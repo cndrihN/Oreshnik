@@ -108,6 +108,7 @@ object AttachmentUtils {
             }
             if (degrees == 0f) bitmap
             else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
+                .also { rotated -> if (rotated !== bitmap) bitmap.recycle() }
         }.getOrNull()
     }
 
@@ -118,8 +119,18 @@ object AttachmentUtils {
     }
 
     /** data: URL for an OpenAI-style {"type":"image_url"} content part. */
-    fun imageDataUrl(path: String, maxSide: Int = 1280): String? =
-        decodeSampled(path, maxSide)?.let { toDataUrl(scale(it, maxSide), 82) }
+    fun imageDataUrl(path: String, maxSide: Int = 1280): String? {
+        val decoded = decodeSampled(path, maxSide) ?: return null
+        var scaled: Bitmap? = null
+        try {
+            val output = scale(decoded, maxSide)
+            if (output !== decoded) scaled = output
+            return toDataUrl(output, 82)
+        } finally {
+            scaled?.recycle()
+            decoded.recycle()
+        }
+    }
 
     /** Evenly spaced frames from a video as data: URLs. Chat Completions has no video input, so frames are sent as images. */
     fun videoFrameDataUrls(path: String, count: Int = 6, maxSide: Int = 768): List<String> {
