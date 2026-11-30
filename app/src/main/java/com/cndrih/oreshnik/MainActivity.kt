@@ -1963,11 +1963,22 @@ class MainActivity : AppCompatActivity() {
                     step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
                     streamBuffer.setLength(0)
                     liveAnswer?.visibility = View.GONE
-                    val assistant = api.streamWithTools(
-                        runtimeMessages, toolDefs.first, activeAgent.model, activeAgent.reasoningEffort,
-                        onToken = { delta -> runOnUiThread { streamBuffer.append(delta); showStreamedText() } },
-                        onNotice = { note -> runOnUiThread { step("note", note) } }
-                    )
+                    val assistant = try {
+                        api.streamWithTools(
+                            runtimeMessages, toolDefs.first, activeAgent.model, activeAgent.reasoningEffort,
+                            onToken = { delta -> runOnUiThread { streamBuffer.append(delta); showStreamedText() } },
+                            onNotice = { note -> runOnUiThread { step("note", note) } }
+                        )
+                    } finally {
+                        // Device images are request-only: erase their base64 strings as soon as this model round ends.
+                        for (messageIndex in runtimeMessages.length() - 1 downTo 0) {
+                            val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
+                            if (message.optString("role") != "user") continue
+                            val content = message.opt("content") as? JSONArray ?: continue
+                            val textPart = content.optJSONObject(0)?.optString("text").orEmpty()
+                            if (textPart.startsWith("ORESHNIK_TEMP_DEVICE_IMAGE:")) runtimeMessages.remove(messageIndex)
+                        }
+                    }
                     // Providers that expose reasoning text (reasoning_content / reasoning) feed the Summary sheet.
                     val reasoningText = assistant.optString("reasoning_content").ifBlank { assistant.optString("reasoning") }
                     if (reasoningText.isNotBlank()) step("note", reasoningText.trim().replace(Regex("\\s+"), " ").take(240))
@@ -2059,7 +2070,7 @@ class MainActivity : AppCompatActivity() {
                                     val result = toolRegistry.execute(localId, ToolRequest(argsMap))
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
-                            } else if (approveLocalTool(localId)) {
+                            } else if (approveLocalTool(localId, argsMap)) {
                                 val result = when {
                                     localId == "device_use" && !visionOk &&
                                         (argsMap["action"] == "screenshot" ||
@@ -2124,9 +2135,9 @@ class MainActivity : AppCompatActivity() {
                                 val imageParts = JSONArray()
                                     .put(JSONObject().put("type", "text").put("text",
                                         if (argsMap["action"] == "screenshot")
-                                            "Temporary live screenshot from this device. Analyze the visible screen and accessibility context to guide the next requested action. This image is request-only and is not saved as a chat attachment."
+                                            "ORESHNIK_TEMP_DEVICE_IMAGE: Temporary live screenshot from this device. Analyze the visible screen and accessibility context to guide the next requested action. This image is request-only and is not saved as a chat attachment."
                                         else
-                                            "Temporary image from the user's selected shared-storage file. Analyze it for the current request only; it is not saved as a chat attachment."))
+                                            "ORESHNIK_TEMP_DEVICE_IMAGE: Temporary image from the user's selected shared-storage file. Analyze it for the current request only; it is not saved as a chat attachment."))
                                     .put(JSONObject().put("type", "image_url")
                                         .put("image_url", JSONObject().put("url", dataUrl)))
                                 runtimeMessages.put(JSONObject().put("role", "user").put("content", imageParts))
@@ -2863,7 +2874,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal suspend fun approveLocalTool(toolId: String): Boolean {
+    internal suspend fun approveLocalTool(toolId: String, args: Map<String, String> = emptyMap()): Boolean {
         val descriptor = toolRegistry.find(toolId)?.descriptor ?: return false
         if (!permissionStore.isGranted(toolId)) return false
         if (permissionStore.isUnrestricted()) return true
@@ -2871,7 +2882,18 @@ class MainActivity : AppCompatActivity() {
         notifyActionNeeded("Device action needs approval", "Open Oreshnik to review the requested device interaction.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
-            val message = "The model wants to use ${descriptor.name}. This tool is already allowed. Continue?"
+            val actionDetail = when {
+                toolId == "device_use" && args["action"] == "screenshot" ->
+                    "Capture the current screen and send it to the selected provider's vision model for this request only. The image is deleted from temporary memory after analysis."
+                toolId == "device_use" && args["action"] == "read_file" ->
+                    "Read a user-selected file: ${args["path"].orEmpty()}"
+                toolId == "device_use" && args["action"] == "list_files" ->
+                    "List shared storage directory: ${args["path"].orEmpty()}"
+                toolId == "device_use" ->
+                    "Requested Android action: ${args["action"].orEmpty()} · selector: ${args["selector"].orEmpty()}"
+                else -> "The requested action is already enabled."
+            }
+            val message = "The model wants to use ${descriptor.name}.\n\n$actionDetail\n\nContinue?"
             val dialog = MaterialAlertDialogBuilder(this)
                 .setTitle("Local tool permission")
                 .setMessage(message)
