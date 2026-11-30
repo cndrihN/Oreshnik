@@ -57,15 +57,15 @@ object AppFileLogger {
 
     private fun redact(value: String): String = value
         .replace(
-            Regex("""(?im)^\\s*([\\w-]*(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|private[_-]?key)[\\w-]*\\s*:\\s*)[^\\r\\n]*"""),
+            Regex("""(?im)^\s*([\w-]*(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|private[_-]?key)[\w-]*\s*:\s*)[^\r\n]*"""),
             "$1[REDACTED]"
         )
         .replace(
-            Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy-authorization|cookie|password|passwd|secret|private[_-]?key)(\\s*[=:]\\s*)([^\\s,;&]+)"""),
+            Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy-authorization|cookie|password|passwd|secret|private[_-]?key)(\s*[=:]\s*)([^\s,;&]+)"""),
             "$1$2[REDACTED]"
         )
-        .replace(Regex("""(?i)([?&](?:access_token|refresh_token|token|api_key|key|password|secret)=)[^&\\s]+"""), "$1[REDACTED]")
-        .replace(Regex("""(?i)Bearer\\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
+        .replace(Regex("""(?i)([?&](?:access_token|refresh_token|token|api_key|key|password|secret)=)[^&\s]+"""), "$1[REDACTED]")
+        .replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
 
     private fun pruneOldLogs() {
         val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 60L * 60L * 1000L

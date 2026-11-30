@@ -257,12 +257,12 @@ class TrafficCaptureManager(
               rm -f $PID_FILE
             fi
             for IPT in iptables ip6tables; do
-              command -v "$IPT" >/dev/null 2>&1 || continue
-              while "$IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "$IPT" -D OUTPUT -j $CHAIN; done
-              while "$IPT" -C INPUT -j $CHAIN 2>/dev/null; do "$IPT" -D INPUT -j $CHAIN; done
-              while "$IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "$IPT" -D FORWARD -j $CHAIN; done
-              "$IPT" -F $CHAIN 2>/dev/null || true
-              "$IPT" -X $CHAIN 2>/dev/null || true
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
             done
             echo "Oreshnik traffic capture stopped; bounded packet snapshots retained for review."
         """.trimIndent()
