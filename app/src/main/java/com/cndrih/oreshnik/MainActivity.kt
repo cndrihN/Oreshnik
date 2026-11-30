@@ -1681,56 +1681,102 @@ class MainActivity : AppCompatActivity() {
         val activeId = providerProfileStore.activeId()
         val listPanel = roundedPanel()
         providers.forEachIndexed { index, provider ->
-            val row = sheetRow(provider.name, provider.model.ifBlank { "No model set" }, null, onClick = {
-                providerProfileStore.setActive(provider.id)
-                providerProfileStore.active()?.let { profile ->
-                    prefs.baseUrl = profile.baseUrl
-                    prefs.model = profile.model
-                    prefs.fallbackModels = profile.fallbackModels
-                    prefs.reasoningEffort = profile.reasoningEffort
+            val row = sheetRow(
+                provider.name,
+                provider.model.ifBlank { "No model set" },
+                null,
+                onClick = {
+                    providerProfileStore.setActive(provider.id)
+                    providerProfileStore.active()?.let { profile ->
+                        prefs.baseUrl = profile.baseUrl
+                        prefs.model = profile.model
+                        prefs.fallbackModels = profile.fallbackModels
+                        prefs.reasoningEffort = profile.reasoningEffort
+                    }
+                    dialog.dismiss()
+                    chat()
                 }
-                dialog.dismiss()
-                chat()
-            } as LinearLayout
+            ) as LinearLayout
             if (provider.id == activeId) {
-                row.addView(ImageView(this).apply { setImageResource(R.drawable.ic_check) }, LinearLayout.LayoutParams(dp(28), dp(28)))
+                row.addView(
+                    ImageView(this).apply { setImageResource(R.drawable.ic_check) },
+                    LinearLayout.LayoutParams(dp(28), dp(28))
+                )
             }
             listPanel.addView(row)
             if (index < providers.lastIndex) listPanel.addView(thinDivider())
         }
-        if (providers.isEmpty()) listPanel.addView(sheetRow("No providers yet", "Add one in Model settings", null, onClick = {
-            dialog.dismiss(); providerProfiles()
-        })
+        if (providers.isEmpty()) {
+            listPanel.addView(
+                sheetRow(
+                    "No providers yet",
+                    "Add one in Model settings",
+                    null,
+                    onClick = {
+                        dialog.dismiss()
+                        providerProfiles()
+                    }
+                )
+            )
+        }
         root.addView(listPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         val effortPanel = roundedPanel()
         val efforts = listOf("none", "minimal", "low", "medium", "high", "xhigh")
-        val effortRow = sheetRow("Effort", null, null, onClick = {
-            MaterialAlertDialogBuilder(this)
-                .setTitle("Reasoning effort")
-                .setSingleChoiceItems(efforts.toTypedArray(), efforts.indexOf(prefs.reasoningEffort).coerceAtLeast(0)) { picker, which ->
-                    prefs.reasoningEffort = efforts[which]
-                    runCatching { providerProfileStore.active()?.let { providerProfileStore.save(it.copy(reasoningEffort = efforts[which])) } }
-                    picker.dismiss()
-                    dialog.dismiss()
-                    chat()
-                }
-                .setNegativeButton("Cancel", null)
-                .show()
-        } as LinearLayout
+        val effortRow = sheetRow(
+            "Effort",
+            null,
+            null,
+            onClick = {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Reasoning effort")
+                    .setSingleChoiceItems(
+                        efforts.toTypedArray(),
+                        efforts.indexOf(prefs.reasoningEffort).coerceAtLeast(0)
+                    ) { picker, which ->
+                        prefs.reasoningEffort = efforts[which]
+                        runCatching {
+                            providerProfileStore.active()?.let {
+                                providerProfileStore.save(it.copy(reasoningEffort = efforts[which]))
+                            }
+                        }.onFailure {
+                            AppFileLogger.warn("Models", "Failed to save reasoning effort.", it)
+                        }
+                        picker.dismiss()
+                        dialog.dismiss()
+                        chat()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        ) as LinearLayout
         effortRow.addView(TextView(this).apply {
             text = prefs.reasoningEffort.replaceFirstChar { it.uppercase() }
             textSize = 15f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(0, 0, dp(8), 0)
         })
-        effortRow.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron_right) }, LinearLayout.LayoutParams(dp(20), dp(20)))
+        effortRow.addView(
+            ImageView(this).apply { setImageResource(R.drawable.ic_chevron_right) },
+            LinearLayout.LayoutParams(dp(20), dp(20))
+        )
         effortPanel.addView(effortRow)
         root.addView(effortPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
         val morePanel = roundedPanel()
-        val moreRow = sheetRow("More models", null, null, onClick = { dialog.dismiss(); settings() }) as LinearLayout
-        moreRow.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron_right) }, LinearLayout.LayoutParams(dp(20), dp(20)))
+        val moreRow = sheetRow(
+            "More models",
+            null,
+            null,
+            onClick = {
+                dialog.dismiss()
+                settings()
+            }
+        ) as LinearLayout
+        moreRow.addView(
+            ImageView(this).apply { setImageResource(R.drawable.ic_chevron_right) },
+            LinearLayout.LayoutParams(dp(20), dp(20))
+        )
         morePanel.addView(moreRow)
         root.addView(morePanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
