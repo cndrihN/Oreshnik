@@ -98,9 +98,12 @@ class PublicProxyRepository(context: Context) {
                 .put("status", item.status).put("exitIp", item.exitIp))
         }
         require(username.isBlank() == password.isBlank()) { "Enter both a proxy username and password, or leave both blank." }
+        // Adding an endpoint changes selected_url immediately. Disable the previous route
+        // atomically so traffic can never be sent to a newly added, unverified server.
         prefs.edit().putString("servers_json", json.toString())
             .putString("selected_url", normalized)
             .putString("custom_url", normalized)
+            .putBoolean("enabled", false)
             .apply()
         credentialVault.save(username, PROXY_USERNAME_KEY)
         credentialVault.save(password, PROXY_PASSWORD_KEY)

@@ -4313,6 +4313,9 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                         candidate.onSuccess { server ->
+                            proxyRepository.setEnabled(false)
+                            if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity))
+                                com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
                             lifecycleScope.launch {
                                 val tested = withContext(Dispatchers.IO) { runCatching { proxyRepository.test(server) } }
                                 tested.onSuccess { verified ->
