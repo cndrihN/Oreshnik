@@ -1128,6 +1128,30 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    internal fun ensureBrowserPanel(): BrowserUsePanel {
+        browserPanel?.let { existing ->
+            existing.expand()
+            return existing
+        }
+        val panel = BrowserUsePanel(this).apply {
+            onChooseFile = {
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(pick, requestBrowserFile)
+            }
+            onClose = {
+                if (browserPanel === this) {
+                    browserPanel = null
+                    if (!isFinishing && chatScreenActive) chat()
+                }
+            }
+        }
+        browserPanel = panel
+        return panel
+    }
+
     internal fun greeting(): String {
         val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
         val part = when {
@@ -1981,7 +2005,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(webPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         rowPanel("Open browser", null, R.drawable.ic_globe) {
-            if (browserPanel == null) browserPanel = BrowserUsePanel(this@MainActivity)
+            ensureBrowserPanel()
             chat()
         }
         rowPanel("Connectors", "MCP servers", R.drawable.ic_connectors) { mcpServers() }
@@ -2326,21 +2350,15 @@ class MainActivity : AppCompatActivity() {
                                         )
                                     localId == "browser_use" -> {
                                         val output = withContext(Dispatchers.Main) {
-                                            if (browserPanel == null) browserPanel = BrowserUsePanel(this@MainActivity).apply {
-                                                onChooseFile = {
-                                                    val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                                                        addCategory(Intent.CATEGORY_OPENABLE)
-                                                        type = "*/*"
-                                                    }
-                                                    startActivityForResult(pick, requestBrowserFile)
-                                                }
-                                            }
+                                            val panel = ensureBrowserPanel()
                                             chat()
-                                            val panel = browserPanel ?: return@withContext "Browser panel unavailable."
                                             if (argsMap["action"] == "extract_page") panel.extractPageContext()
                                             else panel.performAction(argsMap)
                                         }
-                                        com.cndrih.oreshnik.tools.ToolResult(true, output)
+                                        com.cndrih.oreshnik.tools.ToolResult(
+                                            !output.startsWith("Unsupported browser action") && !output.startsWith("No active browser tab"),
+                                            output
+                                        )
                                     }
                                     else -> toolRegistry.execute(localId, ToolRequest(argsMap))
                                 }

@@ -13,6 +13,7 @@ import android.widget.*
 import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.cndrih.oreshnik.R
 import java.net.URLEncoder
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -26,39 +27,154 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private val tabBar = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
     private val cursor = TextView(context)
     private val status = TextView(context)
+    private val foldableViews = mutableListOf<View>()
+    private var minimized = false
+    private var destroyed = false
+    private var minimizeControl: TextView? = null
     var onChooseFile: (() -> Unit)? = null
+    var onClose: (() -> Unit)? = null
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private val current: WebView? get() = tabs.getOrNull(selected)?.web
 
     init {
-        radius = dp(16).toFloat(); cardElevation = dp(2).toFloat()
-        val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(10)) }
-        column.addView(TextView(context).apply { text = "◉ Browser Use · In-chat browser"; textSize = 13f })
+        radius = dp(16).toFloat()
+        cardElevation = 0f
+        strokeWidth = 0
+        val column = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(10))
+        }
+        val header = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        header.addView(TextView(context).apply {
+            text = "◉ Browser Use · In-chat browser"
+            textSize = 13f
+            setTextColor(context.getColor(R.color.text_primary))
+        }, LinearLayout.LayoutParams(0, dp(40), 1f))
+        minimizeControl = button("−") { setMinimized(!minimized) }.apply {
+            contentDescription = "Minimize or expand browser"
+        }
+        header.addView(minimizeControl, LinearLayout.LayoutParams(dp(42), dp(40)))
+        header.addView(button("Exit") { stopAndClose() }, LinearLayout.LayoutParams(-2, dp(40)))
+        column.addView(header)
+
         address.apply {
-            setSingleLine(true); hint = "URL or search"; setText("https://www.google.com")
+            setSingleLine(true)
+            hint = "URL or search"
+            setText("https://www.google.com")
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            setOnEditorActionListener { _, _, _ -> navigate(text.toString()); true }
+            setOnEditorActionListener { _, _, _ -> expand(); navigate(text.toString()); true }
         }
         val addressRow = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
         addressRow.addView(address, LinearLayout.LayoutParams(0, dp(44), 1f))
-        addressRow.addView(button("Go") { navigate(address.text.toString()) })
-        addressRow.addView(button("+") { newTab("https://www.google.com") })
+        addressRow.addView(button("Go") { expand(); navigate(address.text.toString()) })
+        addressRow.addView(button("+") { expand(); newTab("https://www.google.com") })
         column.addView(addressRow)
+        foldableViews.add(addressRow)
+
         val controls = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        controls.addView(button("‹") { current?.let { if (it.canGoBack()) it.goBack() } })
-        controls.addView(button("›") { current?.let { if (it.canGoForward()) it.goForward() } })
-        controls.addView(button("↻") { current?.reload() })
-        controls.addView(button("⌂") { navigate("https://www.google.com") })
+        controls.addView(button("‹") { current?.let { if (it.canGoBack()) it.goBack() }; moveCursor(dp(30).toFloat(), dp(18).toFloat(), true) })
+        controls.addView(button("›") { current?.let { if (it.canGoForward()) it.goForward() }; moveCursor(dp(72).toFloat(), dp(18).toFloat(), true) })
+        controls.addView(button("↻") { current?.reload(); moveCursor(dp(112).toFloat(), dp(18).toFloat(), true) })
+        controls.addView(button("⌂") { navigate("https://www.google.com"); moveCursor(dp(150).toFloat(), dp(18).toFloat(), true) })
         controls.addView(button("−") { current?.zoomOut() })
         controls.addView(button("+") { current?.zoomIn() })
         controls.addView(button("×") { closeTab() })
         column.addView(controls)
-        column.addView(HorizontalScrollView(context).apply { isHorizontalScrollBarEnabled = false; addView(tabBar) })
-        cursor.text = "●"; cursor.textSize = 22f; cursor.setTextColor(0xffb455ff.toInt()); cursor.visibility = View.GONE
-        column.addView(frame)
-        status.textSize = 10f; column.addView(status)
+        foldableViews.add(controls)
+
+        val tabsScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(tabBar)
+        }
+        column.addView(tabsScroll)
+        foldableViews.add(tabsScroll)
+
+        cursor.apply {
+            text = "●"
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setTextColor(context.getColor(R.color.accent_blue))
+            setShadowLayer(dp(9).toFloat(), 0f, 0f, context.getColor(R.color.accent_blue))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(0x223B82F6)
+                setStroke(dp(2), context.getColor(R.color.accent_blue))
+            }
+            elevation = dp(8).toFloat()
+            visibility = View.GONE
+            isClickable = false
+            isFocusable = false
+        }
+        column.addView(frame, LinearLayout.LayoutParams(-1, dp(360)))
+        foldableViews.add(frame)
+        status.textSize = 10f
+        status.setTextColor(context.getColor(R.color.text_secondary))
+        status.maxLines = 1
+        status.ellipsize = android.text.TextUtils.TruncateAt.END
+        column.addView(status)
+        foldableViews.add(status)
         addView(column)
         newTab("https://www.google.com")
+    }
+
+    fun minimize() = setMinimized(true)
+    fun expand() = setMinimized(false)
+
+    private fun setMinimized(value: Boolean) {
+        if (destroyed) return
+        minimized = value
+        foldableViews.forEach { it.visibility = if (value) View.GONE else View.VISIBLE }
+        minimizeControl?.text = if (value) "+" else "−"
+        minimizeControl?.contentDescription = if (value) "Expand browser" else "Minimize browser"
+    }
+
+    private fun renderCurrentWeb() {
+        frame.removeAllViews()
+        val web = current ?: return
+        frame.addView(web, FrameLayout.LayoutParams(-1, dp(360)))
+        frame.addView(cursor, FrameLayout.LayoutParams(dp(26), dp(26)))
+    }
+
+    private fun moveCursor(x: Float, y: Float, clicked: Boolean = false) {
+        if (destroyed) return
+        cursor.visibility = View.VISIBLE
+        cursor.animate().cancel()
+        cursor.alpha = 1f
+        cursor.scaleX = if (clicked) 1.25f else 1f
+        cursor.scaleY = if (clicked) 1.25f else 1f
+        cursor.translationX = (x - dp(13)).coerceAtLeast(0f)
+        cursor.translationY = (y - dp(13)).coerceAtLeast(0f)
+        cursor.animate().scaleX(1f).scaleY(1f).alpha(0.25f).setStartDelay(1100).setDuration(350).start()
+    }
+
+    fun stopAndClose() {
+        if (destroyed) return
+        destroyed = true
+        chooser?.onReceiveValue(null)
+        chooser = null
+        tabs.toList().forEach { tab ->
+            runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
+        }
+        tabs.clear()
+        frame.removeAllViews()
+        onClose?.invoke()
+        onClose = null
+    }
+
+    fun dispose() {
+        if (destroyed) return
+        destroyed = true
+        chooser?.onReceiveValue(null)
+        chooser = null
+        tabs.toList().forEach { tab ->
+            runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
+        }
+        tabs.clear()
+        frame.removeAllViews()
+        onClose = null
     }
 
     private fun createWebView(): WebView = WebView(context).apply {
@@ -141,9 +257,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         }
         setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
-                cursor.visibility = View.VISIBLE
-                cursor.translationX = (event.x - dp(5)).coerceAtLeast(0f)
-                cursor.translationY = (event.y - dp(5)).coerceAtLeast(0f)
+                moveCursor(event.x, event.y, event.action == MotionEvent.ACTION_DOWN)
             }
             false
         }
@@ -152,8 +266,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private fun newTab(url: String) {
         val web = createWebView()
         tabs.add(Tab(web, "New tab")); selected = tabs.lastIndex
-        frame.removeAllViews()
-        frame.addView(web, FrameLayout.LayoutParams(-1, dp(360)))
+        renderCurrentWeb()
         renderTabs()
         navigate(url)
     }
@@ -165,8 +278,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 maxWidth = dp(145); isSingleLine = true; gravity = Gravity.CENTER
                 setPadding(dp(10), dp(8), dp(10), dp(8))
                 setOnClickListener {
-                    selected = index; frame.removeAllViews()
-                    frame.addView(tab.web, FrameLayout.LayoutParams(-1, dp(360)))
+                    selected = index
+                    renderCurrentWeb()
                     tab.web.url?.let { address.setText(it) }
                     renderTabs()
                 }
@@ -177,24 +290,74 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         if (tabs.size <= 1) { current?.loadUrl("https://www.google.com"); return }
         tabs.removeAt(selected).web.apply { stopLoading(); destroy() }
         selected = (selected - 1).coerceAtLeast(0)
-        frame.removeAllViews(); current?.let { frame.addView(it, FrameLayout.LayoutParams(-1, dp(360))) }
+        renderCurrentWeb()
         renderTabs()
     }
     fun handleFileResult(uri: Uri?) { chooser?.onReceiveValue(if (uri == null) null else arrayOf(uri)); chooser = null }
     fun performAction(args: Map<String, String>): String {
+        if (destroyed) return "Browser is closed. Open it again from Add to chat."
+        val action = args["action"]?.lowercase().orEmpty()
+        if (action == "exit" || action == "close" || action == "stop_browser") {
+            stopAndClose()
+            return "Browser closed and all browser tabs stopped."
+        }
+        if (action == "minimize") { minimize(); return "Browser minimized. Use the expand button to reopen it." }
+        if (action == "stop") {
+            current?.stopLoading()
+            status.text = "Navigation stopped"
+            return "Browser navigation stopped."
+        }
+        expand()
         val web = current ?: return "No active browser tab"
-        return when (args["action"]?.lowercase()) {
-            "open", "navigate" -> { val url = args["url"].orEmpty(); if (url.isBlank()) "URL required" else { navigate(url); "Opened $url" } }
-            "new_tab" -> { newTab(args["url"].orEmpty().ifBlank { "https://www.google.com" }); "New tab opened" }
+        return when (action) {
+            "open", "navigate" -> {
+                val url = args["url"].orEmpty()
+                if (url.isBlank()) "URL required" else {
+                    moveCursor((web.width * 0.5f), dp(24).toFloat(), true)
+                    navigate(url)
+                    "Opened $url"
+                }
+            }
+            "new_tab" -> { newTab(args["url"].orEmpty().ifBlank { "https://www.google.com" }); moveCursor(dp(40).toFloat(), dp(20).toFloat(), true); "New tab opened" }
             "close_tab" -> { closeTab(); "Tab closed" }
-            "switch_tab" -> { val i = args["index"]?.toIntOrNull() ?: return "Tab index required"; if (i !in tabs.indices) "Invalid tab index" else { selected = i; frame.removeAllViews(); frame.addView(tabs[i].web, FrameLayout.LayoutParams(-1, dp(360))); renderTabs(); "Switched to tab ${i + 1}" } }
-            "back" -> if (web.canGoBack()) { web.goBack(); "Back" } else "No previous page"
-            "forward" -> if (web.canGoForward()) { web.goForward(); "Forward" } else "No next page"
-            "reload" -> { web.reload(); "Reloaded" }
-            "scroll" -> { val n = (args["pixels"]?.toIntOrNull() ?: 500).coerceIn(-3000, 3000); web.evaluateJavascript("window.scrollBy(0,$n)", null); "Scrolled $n pixels" }
-            "click", "tap" -> { val x = args["x"]?.toIntOrNull() ?: return "x and y required"; val y = args["y"]?.toIntOrNull() ?: return "x and y required"; web.evaluateJavascript("document.elementFromPoint($x,$y)?.click()", null); "Clicked ($x,$y)" }
-            "type_text" -> { val text = org.json.JSONObject.quote(args["text"].orEmpty().take(2000)); web.evaluateJavascript("(function(){let e=document.activeElement;if(!e)return false;e.value=(e.value||'')+$text;e.dispatchEvent(new Event('input',{bubbles:true}));return true})()", null); "Text entered" }
-            "find" -> { web.findAllAsync(args["text"].orEmpty()); "Search requested" }
+            "switch_tab" -> {
+                val i = args["index"]?.toIntOrNull() ?: return "Tab index required"
+                if (i !in tabs.indices) "Invalid tab index" else {
+                    selected = i
+                    renderCurrentWeb()
+                    renderTabs()
+                    "Switched to tab ${i + 1}"
+                }
+            }
+            "back" -> if (web.canGoBack()) { moveCursor(dp(28).toFloat(), dp(18).toFloat(), true); web.goBack(); "Back" } else "No previous page"
+            "forward" -> if (web.canGoForward()) { moveCursor(dp(70).toFloat(), dp(18).toFloat(), true); web.goForward(); "Forward" } else "No next page"
+            "reload" -> { moveCursor(dp(112).toFloat(), dp(18).toFloat(), true); web.reload(); "Reloaded" }
+            "scroll" -> {
+                val n = (args["pixels"]?.toIntOrNull() ?: 500).coerceIn(-3000, 3000)
+                moveCursor(web.width * 0.5f, web.height * 0.65f, true)
+                web.evaluateJavascript("window.scrollBy(0,$n)", null)
+                "Scrolled $n pixels"
+            }
+            "click", "tap" -> {
+                val x = args["x"]?.toIntOrNull() ?: return "x and y required"
+                val y = args["y"]?.toIntOrNull() ?: return "x and y required"
+                val px = x * web.scale
+                val py = y * web.scale
+                moveCursor(px, py, true)
+                web.evaluateJavascript("document.elementFromPoint($x,$y)?.click()", null)
+                "Clicked ($x,$y)"
+            }
+            "type_text" -> {
+                moveCursor(web.width * 0.5f, web.height * 0.45f, true)
+                val text = org.json.JSONObject.quote(args["text"].orEmpty().take(2000))
+                web.evaluateJavascript("(function(){let e=document.activeElement;if(!e)return false;e.value=(e.value||'')+$text;e.dispatchEvent(new Event('input',{bubbles:true}));return true})()", null)
+                "Text entered"
+            }
+            "find" -> {
+                moveCursor(web.width * 0.75f, dp(20).toFloat(), true)
+                web.findAllAsync(args["text"].orEmpty())
+                "Search requested"
+            }
             else -> "Unsupported browser action"
         }
     }
@@ -232,7 +395,11 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                         val decoded = runCatching {
                             org.json.JSONTokener(encoded ?: "null").nextValue() as? String
                         }.getOrNull()
-                        continuation.resumeWith(Result.success(decoded ?: "Page context could not be decoded."))
+                        val pageContext = decoded ?: "Page context could not be decoded."
+                        // The agent has finished reading the page; collapse the live browser but keep
+                        // its header so the user can expand it or exit it whenever they like.
+                        minimize()
+                        continuation.resumeWith(Result.success(pageContext))
                     }
                 }
                 continuation.invokeOnCancellation { /* WebView owns the evaluation callback. */ }
@@ -240,6 +407,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         }
 
     private fun navigate(raw: String) {
+        if (destroyed) return
         val value = raw.trim(); if (value.isBlank()) return
         val url = when {
             value.startsWith("https://") || value.startsWith("http://") -> value
