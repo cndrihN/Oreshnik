@@ -188,7 +188,7 @@ internal fun MainActivity.showProjectForm(existing: Project?) {
         val handleRow = FrameLayout(this)
         handleRow.addView(View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(android.graphics.Color.rgb(214, 214, 214))
+                setColor(getColor(R.color.sheet_handle))
                 cornerRadius = dp(3).toFloat()
             }
         }, FrameLayout.LayoutParams(dp(36), dp(4), android.view.Gravity.CENTER))
@@ -567,7 +567,12 @@ internal fun MainActivity.showAddContentSheet(id: String) {
         val dialog = BottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.sheet_background))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_background))
+                val radius = dp(36).toFloat()
+                cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
+            }
+            clipToOutline = true
             setPadding(dp(24), dp(8), dp(24), dp(24))
         }
 
@@ -575,7 +580,7 @@ internal fun MainActivity.showAddContentSheet(id: String) {
         val handleRow = FrameLayout(this)
         handleRow.addView(View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(android.graphics.Color.rgb(214, 214, 214))
+                setColor(getColor(R.color.sheet_handle))
                 cornerRadius = dp(3).toFloat()
             }
         }, FrameLayout.LayoutParams(dp(36), dp(4), android.view.Gravity.CENTER))
@@ -644,7 +649,10 @@ internal fun MainActivity.showAddContentSheet(id: String) {
         dialog.behavior.skipCollapsed = true
         dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
         dialog.setOnShowListener {
-            dialog.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            dialog.findViewById<FrameLayout>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                setBackgroundColor(android.graphics.Color.TRANSPARENT)
+                clipToOutline = true
+            }
             dialog.window?.let { window ->
                 window.setDimAmount(0.38f)
                 window.navigationBarColor = android.graphics.Color.WHITE

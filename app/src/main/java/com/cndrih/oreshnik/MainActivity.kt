@@ -1498,7 +1498,17 @@ class MainActivity : AppCompatActivity() {
                 setColor(getColor(R.color.sheet_background))
                 cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
             }
+            clipToOutline = true
         }
+        val handleRow = FrameLayout(this)
+        handleRow.addView(View(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_handle))
+                cornerRadius = dp(3).toFloat()
+            }
+        }, FrameLayout.LayoutParams(dp(36), dp(4), android.view.Gravity.CENTER))
+        root.addView(handleRow, LinearLayout.LayoutParams(-1, dp(12)))
+
         val header = FrameLayout(this)
         header.addView(ImageView(this).apply {
             setImageResource(if (back) R.drawable.ic_arrow_back else R.drawable.ic_close)
