@@ -4534,18 +4534,6 @@ class MainActivity : AppCompatActivity() {
         }
         device.row("Device root (SU)", "Magisk, KernelSU or another su provider. Android displays its own SU approval prompt; root is never silently granted.", trailing = listOf(rootSwitch))
 
-        device.row(
-            "Traffic capture",
-            "Start or stop metadata-only packet capture from Add to chat. Device Root (SU) must be enabled here first. No packet payloads, web contents, credentials or messages are recorded.",
-            chip = if (trafficCaptureManager.isEnabled()) "Active · headers only" else "Controlled in chat",
-            onClick = {
-                MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("Traffic capture")
-                    .setMessage("Use Add to chat → Use VPN/Proxy & Capture Traffic to enable or stop capture. Root (SU) must be enabled first. Only packet-header metadata and counters are captured; payloads, page contents and messages are not.")
-                    .setPositiveButton("OK", null)
-                    .show()
-            }
-        )
         device.row("Notification permission", if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             "Granted. Runtime and task status notifications can be shown."
         } else {
