@@ -484,6 +484,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        browserPanel?.dispose()
+        browserPanel = null
         voiceMode?.close()
         runCatching { readAloudTts?.shutdown() }
         super.onDestroy()

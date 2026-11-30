@@ -53,10 +53,11 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             textSize = 13f
             setTextColor(context.getColor(R.color.text_primary))
         }, LinearLayout.LayoutParams(0, dp(40), 1f))
-        minimizeControl = button("−") { setMinimized(!minimized) }.apply {
+        val minimizeButton = button("−") { setMinimized(!minimized) }.apply {
             contentDescription = "Minimize or expand browser"
         }
-        header.addView(minimizeControl, LinearLayout.LayoutParams(dp(42), dp(40)))
+        minimizeControl = minimizeButton
+        header.addView(minimizeButton, LinearLayout.LayoutParams(dp(42), dp(40)))
         header.addView(button("Exit") { stopAndClose() }, LinearLayout.LayoutParams(-2, dp(40)))
         column.addView(header)
 
