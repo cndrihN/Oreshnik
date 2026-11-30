@@ -19,6 +19,8 @@ import android.net.Uri
 import android.util.Log
 import androidx.room.Room
 import com.cndrih.oreshnik.tools.DeviceUseTool
+import com.cndrih.oreshnik.tools.TrafficCaptureTool
+import com.cndrih.oreshnik.network.TrafficCaptureManager
 import com.cndrih.oreshnik.tools.BrowserUseTool
 import com.cndrih.oreshnik.tools.RootShellTool
 import com.cndrih.oreshnik.tools.WorkspaceFileTool
@@ -145,6 +147,7 @@ class MainActivity : AppCompatActivity() {
     internal val mcpToolBindings = mutableMapOf<String, McpToolBinding>()
     internal var browserPanel: BrowserUsePanel? = null
     internal lateinit var rootAccessManager: RootAccessManager
+    internal lateinit var trafficCaptureManager: TrafficCaptureManager
     internal val requestBrowserFile = 6103
     internal val requestPickWorkspaceFolder = 6115
     internal var pendingExportSession: ConversationSession? = null
@@ -214,6 +217,7 @@ class MainActivity : AppCompatActivity() {
         mcpStore.seedDefaults()
         mcpCredentialVault = McpCredentialVault(this)
         rootAccessManager = RootAccessManager(this)
+        trafficCaptureManager = TrafficCaptureManager(applicationContext, rootAccessManager)
         workspaceFolderAccess = WorkspaceFolderAccess(this)
         workspaceChangeSet = WorkspaceChangeSetStore(this)
         projectStore = ProjectStore(this)
@@ -222,7 +226,8 @@ class MainActivity : AppCompatActivity() {
         toolRegistry = ToolRegistry(permissionStore).apply {
             register(DeviceInfoTool(this@MainActivity))
             register(LocalTimeTool())
-            register(DeviceUseTool())
+            register(DeviceUseTool(applicationContext, rootAccessManager))
+            register(TrafficCaptureTool(trafficCaptureManager))
             register(BrowserUseTool())
             register(RootShellTool(rootAccessManager))
             register(WorkspaceFileTool(this@MainActivity, workspaceChangeSet, workspaceFolderAccess))
@@ -2046,6 +2051,7 @@ class MainActivity : AppCompatActivity() {
                         } else {
                             "Tool unavailable: this tool is no longer connected."
                         }
+                        var completedImageDataUrl: String? = null
                         val completedText = if (binding == null && localId != null) {
                             if (localId == "root_shell") {
                                 if (approveRootCommand(argsMap)) {
@@ -2054,24 +2060,34 @@ class MainActivity : AppCompatActivity() {
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
                             } else if (approveLocalTool(localId)) {
-                                val result = if (localId == "browser_use") {
-                                    val output = withContext(Dispatchers.Main) {
-                                        if (browserPanel == null) browserPanel = BrowserUsePanel(this@MainActivity).apply {
-                                            onChooseFile = {
-                                                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                                                    addCategory(Intent.CATEGORY_OPENABLE)
-                                                    type = "*/*"
+                                val result = when {
+                                    localId == "device_use" && argsMap["action"] == "screenshot" && !visionOk ->
+                                        com.cndrih.oreshnik.tools.ToolResult(
+                                            false,
+                                            "The selected model/provider is not configured for image input. Enable Image input in Settings only when this provider supports OpenAI-compatible image_url parts, then retry. No screenshot was taken.",
+                                            "VISION_NOT_ENABLED"
+                                        )
+                                    localId == "browser_use" -> {
+                                        val output = withContext(Dispatchers.Main) {
+                                            if (browserPanel == null) browserPanel = BrowserUsePanel(this@MainActivity).apply {
+                                                onChooseFile = {
+                                                    val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                                                        addCategory(Intent.CATEGORY_OPENABLE)
+                                                        type = "*/*"
+                                                    }
+                                                    startActivityForResult(pick, requestBrowserFile)
                                                 }
-                                                startActivityForResult(pick, requestBrowserFile)
                                             }
+                                            chat()
+                                            val panel = browserPanel ?: return@withContext "Browser panel unavailable."
+                                            if (argsMap["action"] == "extract_page") panel.extractPageContext()
+                                            else panel.performAction(argsMap)
                                         }
-                                        chat()
-                                        val panel = browserPanel ?: return@withContext "Browser panel unavailable."
-                                        if (argsMap["action"] == "extract_page") panel.extractPageContext()
-                                        else panel.performAction(argsMap)
+                                        com.cndrih.oreshnik.tools.ToolResult(true, output)
                                     }
-                                    com.cndrih.oreshnik.tools.ToolResult(true, output)
-                                } else toolRegistry.execute(localId, ToolRequest(argsMap))
+                                    else -> toolRegistry.execute(localId, ToolRequest(argsMap))
+                                }
+                                completedImageDataUrl = result.imageDataUrl
                                 if (result.success) result.output else "Tool error: ${result.output}"
                             } else "Call denied by the user."
                         } else if (binding == null) "Tool unavailable: this tool is no longer connected." else resultText
@@ -2100,6 +2116,16 @@ class MainActivity : AppCompatActivity() {
                         } else completedText
                         runtimeMessages.put(JSONObject().put("role", "tool")
                             .put("tool_call_id", callId).put("content", boundedToolOutput))
+                        completedImageDataUrl?.let { dataUrl ->
+                            if (visionOk) {
+                                val imageParts = JSONArray()
+                                    .put(JSONObject().put("type", "text").put("text",
+                                        "Temporary live screenshot from this device. Analyze the visible screen and accessibility context to guide the next requested action. This image is request-only and is not saved as a chat attachment."))
+                                    .put(JSONObject().put("type", "image_url")
+                                        .put("image_url", JSONObject().put("url", dataUrl)))
+                                runtimeMessages.put(JSONObject().put("role", "user").put("content", imageParts))
+                            }
+                        }
                     }
                 }
                 if (finalText.isBlank()) finalText = "I reached the 12-step tool-call safety limit for this turn. The work so far is preserved; ask me to continue and I will resume."
@@ -2728,10 +2754,22 @@ class MainActivity : AppCompatActivity() {
             val properties = JSONObject()
             when (descriptor.id) {
                 "device_use" -> {
-                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("tap", "swipe", "scroll", "back", "type_text"))))
-                    listOf("x", "y", "x1", "y1", "x2", "y2", "duration_ms").forEach { properties.put(it, JSONObject().put("type", "number")) }
-                    listOf("text", "direction").forEach { properties.put(it, JSONObject().put("type", "string")) }
+                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
+                        "read_tree", "find_node", "click_node", "long_click_node", "set_node_text",
+                        "tap", "swipe", "scroll", "back", "type_text", "screenshot"
+                    ))))
+                    properties.put("backend", JSONObject().put("type", "string").put("enum", JSONArray(listOf("auto", "accessibility", "root")))
+                        .put("description", "auto prefers Accessibility and falls back to root only when enabled; accessibility/root forces one backend."))
+                    properties.put("selector", JSONObject().put("type", "string").put("description", "Visible text, content description, or resource/view ID to find or act on."))
+                    properties.put("text", JSONObject().put("type", "string").put("description", "Text to enter into the focused or selected editable field."))
+                    properties.put("direction", JSONObject().put("type", "string").put("enum", JSONArray(listOf("up", "down", "forward", "backward"))))
+                    listOf("x", "y", "x1", "y1", "x2", "y2", "duration_ms").forEach {
+                        properties.put(it, JSONObject().put("type", "number"))
+                    }
                 }
+                "traffic_capture" -> properties.put("action", JSONObject()
+                    .put("type", "string").put("enum", JSONArray(listOf("status", "read")))
+                    .put("description", "Read only. Packet capture must first be explicitly enabled by the user in Settings > Device & data."))
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
@@ -2767,7 +2805,7 @@ class MainActivity : AppCompatActivity() {
                 JSONObject().put("name", name).put("description", descriptor.description)
                     .put("parameters", JSONObject().put("type", "object").put("properties", properties)
                         .put("required", when (descriptor.id) {
-                            "device_use", "browser_use" -> JSONArray().put("action")
+                            "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
                             "workspace_files" -> JSONArray().put("action")
                             "workspace_command" -> JSONArray()
@@ -3279,7 +3317,7 @@ class MainActivity : AppCompatActivity() {
         )
         column.row("Model connection", "${prefs.model.ifBlank { "No model selected" }} · ${prefs.baseUrl}",
             chip = com.cndrih.oreshnik.network.ModelCapabilities.label(prefs, prefs.model), onClick = { settings() })
-        column.row("Device Use", "Android taps, swipes, scrolling, Back and text entry through Accessibility. Each action asks first.",
+        column.row("Device Use", "Read the foreground accessibility tree, find and click nodes, enter text, swipe, scroll, and send temporary screenshots to the selected vision model. Accessibility is preferred; enabled SU can be used as a fallback.",
             chip = if (deviceReady) "Connected" else "Setup needed",
             onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         column.row("Browser Use", "Live browsing in a compact in-chat browser with address bar, zoom and scrolling.", chip = "In-chat")
@@ -4197,9 +4235,70 @@ class MainActivity : AppCompatActivity() {
         ))))
         val rootSwitch = SwitchMaterial(this).apply {
             isChecked = prefs.rootAccessEnabled
-            setOnCheckedChangeListener { _, checked -> prefs.rootAccessEnabled = checked }
+            setOnCheckedChangeListener { button, checked ->
+                if (!checked && trafficCaptureManager.isEnabled()) {
+                    button.isChecked = true
+                    toast("Stop Traffic capture first so Oreshnik can remove its iptables rules safely.")
+                } else prefs.rootAccessEnabled = checked
+            }
         }
         device.row("Device root (SU)", "Magisk, KernelSU or another su provider. Android displays its own SU approval prompt; root is never silently granted.", trailing = listOf(rootSwitch))
+
+        val trafficCaptureSwitch = SwitchMaterial(this).apply {
+            isChecked = trafficCaptureManager.isEnabled()
+        }
+        trafficCaptureSwitch.setOnCheckedChangeListener { button, checked ->
+            if (checked) {
+                if (!prefs.rootAccessEnabled) {
+                    button.isChecked = false
+                    toast("Enable Device Root (SU) first; Android must approve root access.")
+                } else {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Enable traffic capture?")
+                        .setMessage("Oreshnik will add its own IPv4/IPv6 iptables LOG rules and collect packet-header metadata (source/destination IP, protocol, ports, TCP flags and counters) for this device. It will NOT capture packet payloads, web page contents, passwords, authorization headers, cookies or messages. An ongoing notification will show while capture is active. The model can read recent metadata only while this switch remains enabled.")
+                        .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
+                        .setPositiveButton("Enable capture") { _, _ ->
+                            button.isEnabled = false
+                            lifecycleScope.launch {
+                                val result = runCatching { withContext(Dispatchers.IO) { trafficCaptureManager.enable() } }
+                                button.isEnabled = true
+                                result.onSuccess {
+                                    toast("Traffic capture enabled · metadata only")
+                                    settings()
+                                }.onFailure {
+                                    button.isChecked = false
+                                    toast("Could not enable traffic capture: ${it.message}")
+                                }
+                            }
+                        }.show()
+                }
+            } else if (trafficCaptureManager.isEnabled()) {
+                button.isEnabled = false
+                lifecycleScope.launch {
+                    val result = runCatching { withContext(Dispatchers.IO) { trafficCaptureManager.disable() } }
+                    button.isEnabled = true
+                    result.onSuccess {
+                        toast("Traffic capture stopped and iptables rules removed")
+                        settings()
+                    }.onFailure {
+                        button.isChecked = true
+                        toast("Could not stop capture; root is required to remove rules: ${it.message}")
+                    }
+                }
+            }
+        }
+        device.row(
+            "Traffic capture",
+            "Opt-in iptables packet-header capture for IPv4/IPv6 INPUT and OUTPUT. No packet payload is stored. The chat model receives recent metadata through the Traffic Capture Reader tool.",
+            chip = if (trafficCaptureManager.isEnabled()) "Active · metadata only" else "Off",
+            trailing = listOf(trafficCaptureSwitch),
+            onClick = {
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Traffic capture privacy")
+                    .setMessage("Capture is visible and user-controlled. Only packet headers and counters are collected. Stop capture here to remove Oreshnik's iptables rules.")
+                    .setPositiveButton("OK", null).show()
+            }
+        )
         device.row("Notification permission", if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
             "Granted. Runtime and task status notifications can be shown."
         } else {
