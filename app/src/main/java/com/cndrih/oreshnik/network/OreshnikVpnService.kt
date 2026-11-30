@@ -1,0 +1,221 @@
+package com.cndrih.oreshnik.network
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.net.VpnService
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.content.pm.ServiceInfo
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.cndrih.oreshnik.MainActivity
+import com.cndrih.oreshnik.R
+import hev.htproxy.TProxyService
+import java.io.File
+import java.net.InetAddress
+import java.net.URI
+
+/**
+ * Device-wide SOCKS5 VPN adapter. The app's own package is excluded from the TUN interface
+ * so its upstream SOCKS connection cannot loop back through the tunnel it is carrying.
+ */
+class OreshnikVpnService : VpnService() {
+    private val state by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private var detachedTunFd = -1
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopTunnel()
+                return START_NOT_STICKY
+            }
+            ACTION_START -> {
+                startForegroundCompat()
+                runCatching {
+                    val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+                    val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
+                    val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
+                    startTunnel(url, username, password)
+                }.onFailure { error ->
+                    state.edit().putBoolean(KEY_ACTIVE, false).apply()
+                    AppFileLogger.error("VpnService", "Unable to start SOCKS5 tunnel", error)
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+            else -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+        }
+    }
+
+    private fun startForegroundCompat() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun startTunnel(rawUrl: String, username: String, password: String) {
+        if (TProxyService.TProxyIsRunning()) {
+            state.edit().putBoolean(KEY_ACTIVE, true).apply()
+            return
+        }
+        val uri = URI(rawUrl)
+        require(uri.scheme.equals("socks5", ignoreCase = true)) {
+            "Full-device VPN requires a SOCKS5 endpoint. HTTP proxies can only route supported Oreshnik API traffic."
+        }
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: error("SOCKS5 host is missing")
+        val port = uri.port.takeIf { it in 1..65535 } ?: error("SOCKS5 port is invalid")
+        val upstreamIp = InetAddress.getAllByName(host).firstOrNull()?.hostAddress
+            ?.substringBefore('%') ?: error("Could not resolve SOCKS5 host $host")
+
+        val builder = Builder()
+            .setSession("Oreshnik VPN")
+            .setMtu(TUN_MTU)
+            .addAddress(TUN_IPV4, 30)
+            .addRoute("0.0.0.0", 0)
+            .addDnsServer(DNS_IPV4)
+            .addAddress(TUN_IPV6, 126)
+            .addRoute("::", 0)
+            .addDnsServer(DNS_IPV6)
+
+        // The tunnel's own process must reach the upstream SOCKS server over the physical network.
+        builder.addDisallowedApplication(packageName)
+
+        val pfd = builder.establish() ?: error("Android did not create the VPN interface. Grant the system VPN request and retry.")
+        detachedTunFd = pfd.detachFd()
+        val config = File(filesDir, "vpn/hev-socks5.yml").apply {
+            parentFile?.mkdirs()
+            writeText(buildString {
+                appendLine("tunnel:")
+                appendLine("  name: tun0")
+                appendLine("  mtu: $TUN_MTU")
+                appendLine("  ipv4: $TUN_IPV4")
+                appendLine("  ipv6: '$TUN_IPV6'")
+                appendLine("socks5:")
+                appendLine("  address: '$upstreamIp'")
+                appendLine("  port: $port")
+                appendLine("  udp: 'udp'")
+                if (username.isNotBlank()) appendLine("  username: '${yamlQuote(username)}'")
+                if (password.isNotBlank()) appendLine("  password: '${yamlQuote(password)}'")
+                appendLine("misc:")
+                appendLine("  log-level: warn")
+            })
+        }
+
+        val fd = detachedTunFd
+        val started = TProxyService.TProxyStartService(config.absolutePath, fd)
+        if (!started) {
+            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+            detachedTunFd = -1
+            error("Hev SOCKS5 tunnel refused to start. Check the upstream host, port and credentials.")
+        }
+        state.edit().putBoolean(KEY_ACTIVE, true).putString(KEY_URL, rawUrl).apply()
+        AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN started for $host:$port")
+        val manager = getSystemService(NotificationManager::class.java)
+        manager.notify(NOTIFICATION_ID, buildNotification())
+    }
+
+    private fun stopTunnel() {
+        runCatching { TProxyService.TProxyStopService() }
+        if (detachedTunFd >= 0) {
+            runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
+            detachedTunFd = -1
+        }
+        state.edit().putBoolean(KEY_ACTIVE, false).apply()
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf()
+        AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN stopped")
+    }
+
+    override fun onRevoke() {
+        stopTunnel()
+        super.onRevoke()
+    }
+
+    override fun onDestroy() {
+        runCatching { TProxyService.TProxyStopService() }
+        state.edit().putBoolean(KEY_ACTIVE, false).apply()
+        if (detachedTunFd >= 0) {
+            runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
+            detachedTunFd = -1
+        }
+        super.onDestroy()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val channel = NotificationChannel(CHANNEL_ID, "Oreshnik VPN", NotificationManager.IMPORTANCE_LOW)
+            getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val stopIntent = PendingIntent.getService(
+            this, 1, Intent(this, OreshnikVpnService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_remix_logo)
+            .setContentTitle("Oreshnik VPN connected")
+            .setContentText("Device traffic is routed through the selected SOCKS5 proxy.")
+            .setOngoing(true)
+            .setContentIntent(openIntent)
+            .addAction(R.drawable.ic_close, "Disconnect", stopIntent)
+            .build()
+    }
+
+    private fun yamlQuote(value: String): String = value.replace("'", "''")
+
+    companion object {
+        const val ACTION_START = "com.cndrih.oreshnik.vpn.START"
+        const val ACTION_STOP = "com.cndrih.oreshnik.vpn.STOP"
+        const val EXTRA_URL = "proxy_url"
+        const val EXTRA_USERNAME = "proxy_username"
+        const val EXTRA_PASSWORD = "proxy_password"
+        private const val PREFS = "oreshnik_vpn"
+        private const val KEY_ACTIVE = "active"
+        private const val KEY_URL = "proxy_url"
+        private const val CHANNEL_ID = "oreshnik_vpn"
+        private const val NOTIFICATION_ID = 53021
+        private const val TUN_MTU = 1500
+        private const val TUN_IPV4 = "198.18.0.1"
+        private const val TUN_IPV6 = "fc00::1"
+        private const val DNS_IPV4 = "1.1.1.1"
+        private const val DNS_IPV6 = "2606:4700:4700::1111"
+
+        fun start(context: Context, url: String, username: String = "", password: String = "") {
+            val intent = Intent(context, OreshnikVpnService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_URL, url)
+                .putExtra(EXTRA_USERNAME, username)
+                .putExtra(EXTRA_PASSWORD, password)
+            ContextCompat.startForegroundService(context, intent)
+        }
+
+        fun stop(context: Context) {
+            context.startService(Intent(context, OreshnikVpnService::class.java).setAction(ACTION_STOP))
+        }
+
+        fun isActive(context: Context): Boolean =
+            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACTIVE, false)
+    }
+}

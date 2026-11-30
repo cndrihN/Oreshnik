@@ -4016,7 +4016,7 @@ class MainActivity : AppCompatActivity() {
             Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets, packet inspection and the local HTTP utility"),
             Triple("security_audit", "Security assessment", "Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike; authorized targets only"),
             Triple("storage", "Storage & filesystem", "Archives (7zz, tar, zip), file search, compression, disk usage, SQLite and transfers"),
-            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Composer, Git, grep/ripgrep, shell, editors and build tools")
+            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Kotlin CLI, Composer, Git, grep/ripgrep, shell, editors and build tools")
         )
         categories.forEach { (id, title, description) ->
             val toggle = SwitchMaterial(this).apply {

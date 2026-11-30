@@ -19,7 +19,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val apiKey: () -> String) {
-    private val http = OkHttpClient.Builder().proxySelector(OreshnikProxySelector).connectTimeout(25, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private val http = OkHttpClient.Builder().proxySelector(OreshnikProxySelector).proxyAuthenticator(OreshnikProxyAuthenticator).connectTimeout(25, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).readTimeout(0, TimeUnit.MILLISECONDS).build()
     private fun endpoint(path: String): String {
         val base = prefs.baseUrl.trim().trimEnd('/')
         require(base.startsWith("https://") || base.startsWith("http://")) { "Base URL must start with http:// or https://" }

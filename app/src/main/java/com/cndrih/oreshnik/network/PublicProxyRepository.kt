@@ -4,6 +4,7 @@ import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Credentials
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.InetSocketAddress
@@ -48,9 +49,51 @@ class PublicProxyRepository(context: Context) {
     }.getOrDefault(emptyList())
 
     fun selectedUrl(): String = prefs.getString("selected_url", "").orEmpty()
+    fun credentials(): Pair<String, String> = prefs.getString("proxy_username", "").orEmpty() to prefs.getString("proxy_password", "").orEmpty()
     fun isEnabled(): Boolean = prefs.getBoolean("enabled", false)
     fun setEnabled(enabled: Boolean) { prefs.edit().putBoolean("enabled", enabled).apply() }
-    fun select(url: String) { prefs.edit().putString("selected_url", url).apply() }
+    fun select(url: String) {
+        val editor = prefs.edit().putString("selected_url", url)
+        if (url != prefs.getString("custom_url", "")) {
+            editor.remove("proxy_username").remove("proxy_password")
+        }
+        editor.apply()
+    }
+
+    /** Adds a user-managed HTTP or SOCKS5 endpoint; it must still pass the on-device HTTPS test. */
+    fun addCustomEndpoint(rawUrl: String, username: String = "", password: String = ""): PublicProxyServer {
+        val parsed = URI(rawUrl.trim())
+        val scheme = parsed.scheme?.lowercase()
+        require(scheme in setOf("http", "socks5")) { "Use an http:// or socks5:// proxy URL." }
+        require(parsed.userInfo.isNullOrBlank()) { "Enter proxy credentials in the separate username/password fields." }
+        val host = parsed.host?.takeIf { it.isNotBlank() } ?: error("Proxy host is missing.")
+        val port = parsed.port.takeIf { it in 1..65535 } ?: error("Proxy port must be between 1 and 65535.")
+        val normalized = "$scheme://$host:$port"
+        val server = PublicProxyServer(
+            url = normalized,
+            protocol = if (scheme == "socks5") "SOCKS5" else "HTTP",
+            country = "Custom",
+            latencyMs = -1,
+            anonymity = "user supplied",
+            checkedAt = "",
+            status = "custom-not-tested"
+        )
+        val all = cached().associateBy { it.url }.toMutableMap()
+        all[normalized] = server
+        val json = JSONArray()
+        all.values.forEach { item ->
+            json.put(JSONObject().put("url", item.url).put("protocol", item.protocol).put("country", item.country)
+                .put("latencyMs", item.latencyMs).put("anonymity", item.anonymity).put("checkedAt", item.checkedAt)
+                .put("status", item.status).put("exitIp", item.exitIp))
+        }
+        prefs.edit().putString("servers_json", json.toString())
+            .putString("selected_url", normalized)
+            .putString("custom_url", normalized)
+            .putString("proxy_username", username)
+            .putString("proxy_password", password)
+            .apply()
+        return server
+    }
 
     fun refresh(): List<PublicProxyServer> {
         val collected = linkedMapOf<String, PublicProxyServer>()
@@ -102,7 +145,21 @@ class PublicProxyRepository(context: Context) {
         val parsed = URI(server.url)
         val type = if (parsed.scheme.equals("socks5", true)) Proxy.Type.SOCKS else Proxy.Type.HTTP
         val proxy = Proxy(type, InetSocketAddress(parsed.host, parsed.port))
+        if (type == Proxy.Type.SOCKS) {
+            val (username, password) = if (selectedUrl() == server.url) credentials() else "" to ""
+            require(username.isBlank() && password.isBlank()) {
+                "This OkHttp SOCKS5 test path does not support authenticated SOCKS5. Use a no-auth SOCKS5 endpoint for app-only routing; VPN tunnel mode supports SOCKS5 credentials."
+            }
+        }
         val client = OkHttpClient.Builder().proxy(proxy)
+            .proxyAuthenticator { _, response ->
+                val (username, password) = if (selectedUrl() == server.url) credentials() else "" to ""
+                if (username.isBlank()) null
+                else if (response.request.header("Proxy-Authorization") != null) null
+                else response.request.newBuilder()
+                    .header("Proxy-Authorization", Credentials.basic(username, password))
+                    .build()
+            }
             .connectTimeout(7, TimeUnit.SECONDS).readTimeout(7, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS).build()
         val started = System.nanoTime()
@@ -136,9 +193,25 @@ class PublicProxyRepository(context: Context) {
 }
 
 /** Dynamic process-wide selector used by Oreshnik's OpenAI-compatible HTTP client. */
+object OreshnikProxyAuthenticator : okhttp3.Authenticator {
+    override fun authenticate(route: okhttp3.Route?, response: okhttp3.Response): okhttp3.Request? {
+        val context = OreshnikProxySelector.context() ?: return null
+        val prefs = context.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
+        val username = prefs.getString("proxy_username", "").orEmpty()
+        val password = prefs.getString("proxy_password", "").orEmpty()
+        if (username.isBlank()) return null
+        if (response.request.header("Proxy-Authorization") != null) return null
+        return response.request.newBuilder()
+            .header("Proxy-Authorization", Credentials.basic(username, password))
+            .build()
+    }
+}
+
+/** Dynamic process-wide selector used by Oreshnik's OpenAI-compatible HTTP client. */
 object OreshnikProxySelector : ProxySelector() {
     @Volatile private var appContext: Context? = null
     fun initialize(context: Context) { appContext = context.applicationContext }
+    fun context(): Context? = appContext
 
     override fun select(uri: URI): List<Proxy> {
         val context = appContext ?: return listOf(Proxy.NO_PROXY)
