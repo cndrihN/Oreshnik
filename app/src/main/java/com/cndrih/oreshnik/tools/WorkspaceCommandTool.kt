@@ -34,7 +34,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in both Chat and Workspace. Use action=capabilities to discover executables verified on this device; use action=run for one command or action=pipeline for up to 12 steps. Bundled runtimes include CPython 3.13/pip, Android Node.js 26.13.1/npm 12.2.3, embedded PHP 8.4/Composer 2.11.3, standalone Android/Bionic OpenJDK 21, JADX 1.5.7 CLI and Apktool 3.0.3 CLI; built-in grep and file inspection; OpenSSH ssh/sftp/scp, curl FTP/FTPS, libsmb2 SMB2/3; Radare2 and verified Bionic developer/admin utilities when installed. Only commands reported by capabilities should be treated as available. Headless tools include Rizin, Frida server, Smali/Baksmali, Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike. Security assessment is disabled until enabled in Settings and restricted to hosts entered under Settings > Authorized target scope; one target per run. Binsider has a headless Rizin-backed static-analysis bridge plus its upstream ARM64 TUI binary. Pwndbg uses remote GDB batch mode with Pwndbg loaded in the host .gdbinit; WPScan, Nikto and the Frida client run through remote-tool over SSH. Java's launcher runs from Android APK native-library storage; runtime data stays app-private without Termux or root. FTP uses curl URL syntax. Arguments: action=capabilities|run|pipeline, project (relative path), command, args (JSON array recommended), steps (JSON array for pipelines), timeout_seconds (max 600). Pipeline steps can consume prior output through {{previous_output_file}}. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. IDA Pro headless is a remote-only SSH bridge to a user-managed Linux host with idat64 and a valid IDA Pro license; Oreshnik does not bundle IDA Pro. Use command=ida with --host user@host, optional --identity .ssh/key and optional --file project-relative-library.so, then -- followed by IDA arguments. When --file is used, only that selected project file is uploaded to a temporary remote path and removed after analysis. Batch or service processing may require a separate IDA Pro Headless license under the Hex-Rays EULA. Other bundled runtimes include CPython/pip, Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, JADX, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. Security assessment is disabled until enabled in Settings and restricted to authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -46,11 +46,24 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     /** Commands the agent may safely advertise: built-ins/embedded runtimes plus executables verified on this device. */
     private fun hasSecurityToolsAsset(): Boolean = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" && app.assets.list("")?.contains("security-tools.zip") == true
 
+    private fun isCategoryEnabled(category: String): Boolean =
+        app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
+            .getBoolean(category, category != "security_audit")
+
+    private fun isCommandCategoryEnabled(command: String): Boolean =
+        categoryForCommand(command)?.let { isCategoryEnabled(it) } ?: true
+
     fun availableCommands(): List<String> = COMMANDS.filter { command ->
-        command == "remote-tool" || command in EMBEDDED_PYTHON_COMMANDS ||
-            command in HEADLESS_BUNDLE_COMMANDS && hasSecurityToolsAsset() ||
-            command in PYTHON_SECURITY_TOOLS && isHeadlessToolAvailable(command) ||
-            command == "grep" || command == "file" || resolve(command) != null
+        isCommandCategoryEnabled(command) && when {
+            command in PROCESS_INSPECTION_COMMANDS -> true
+            command == "ida" -> isCategoryEnabled("network") && resolve("ssh") != null
+            command == "remote-tool" -> true
+            command in EMBEDDED_PYTHON_COMMANDS -> true
+            command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
+            command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
+            command == "grep" || command == "file" -> true
+            else -> resolve(command) != null
+        }
     }
 
     fun capabilityReport(): String = buildString {
@@ -61,7 +74,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         appendLine()
         val headless = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "smali", "baksmali", "dexdump", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
         appendLine("Headless reverse engineering/security tools available: " + headless.joinToString().ifBlank { "none" })
-        appendLine("Source-only/remote bridge: Remote-tool bridge: Pwndbg (GDB batch), WPScan, Nikto and Frida client over SSH to a Linux analysis host.")
+        appendLine("Read-only process inspection: " + PROCESS_INSPECTION_COMMANDS.filter { it in availableCommands() }.joinToString().ifBlank { "disabled by category or unavailable" })
+        appendLine("IDA Pro headless: " + if ("ida" in availableCommands()) "remote idat64 bridge available; requires a licensed Linux IDA Pro host" else "not available (enable APK & reverse engineering and Network categories and provide SSH)")
+        appendLine("Remote bridge: Pwndbg (GDB batch), WPScan, Nikto, Frida client and IDA Pro headless via SSH to a user-managed Linux host.")
         append("Authorized target scope: " + authorizedSecurityTargets().joinToString().ifBlank { "not configured; security tools are blocked" })
     }
 
@@ -150,6 +165,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 (0 until array.length()).map { array.getString(it) }
             } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
+            if (command in PROCESS_INSPECTION_COMMANDS) {
+                return@withContext runProcessInspection(command, args)
+            }
+            if (command == "ida") {
+                return@withContext executeRemoteTool(project, listOf("--tool", "ida") + args, timeout)
+            }
             if (command == "remote-tool") {
                 return@withContext executeRemoteTool(project, args, timeout)
             }
@@ -562,22 +583,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         require(host.matches(Regex("[A-Za-z0-9._-]+@[A-Za-z0-9.-]+|[A-Za-z0-9.-]+"))) {
             "remote-tool requires --host user@host; optional --identity .ssh/id_ed25519 selects a private key stored inside the selected project."
         }
-        val allowedTools = setOf("frida", "frida-ps", "frida-trace", "frida-discover", "frida-ls-devices", "pwndbg", "wpscan", "nikto")
+        val allowedTools = setOf("frida", "frida-ps", "frida-trace", "frida-discover", "frida-ls-devices", "pwndbg", "wpscan", "nikto", "ida")
         require(tool in allowedTools) { "Remote tool is not allowlisted. Supported: " + allowedTools.joinToString() }
         val separator = args.indexOf("--")
         require(separator >= 0 && separator < args.lastIndex) {
             "Usage: remote-tool --host user@host --identity .ssh/id_ed25519 --tool wpscan -- --url https://authorized.example.com"
         }
-        val remoteArgs = args.drop(separator + 1)
+        var remoteArgs = args.drop(separator + 1)
         if (tool == "wpscan" || tool == "nikto") validateAuthorizedSecurityTarget(tool, remoteArgs)
-        val remoteExecutable = if (tool == "pwndbg") "gdb" else tool
-        val effectiveArgs = if (tool == "pwndbg") listOf("--quiet", "--batch") + remoteArgs else remoteArgs
-        val remoteCommand = (listOf(remoteExecutable) + effectiveArgs).joinToString(" ") { shellQuote(it) }
-        val sshArgs = mutableListOf(
-            "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
-            "-o", "ConnectTimeout=12"
-        )
-        option("--identity")?.takeIf { it.isNotBlank() }?.let { identityArg ->
+        val identityFile = option("--identity")?.takeIf { it.isNotBlank() }?.let { identityArg ->
             val identity = File(project, identityArg).canonicalFile
             require(identity.isFile && identity.path.startsWith(project.canonicalPath + File.separator)) {
                 "SSH identity must be a private-key file inside the selected project folder."
@@ -586,8 +600,55 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             identity.setWritable(false, false)
             identity.setReadable(true, true)
             identity.setWritable(true, true)
-            sshArgs += listOf("-i", identity.absolutePath)
+            identity
         }
+        var uploadedRemoteFile: String? = null
+        if (tool == "ida") {
+            val fileArg = option("--file")
+            if (!fileArg.isNullOrBlank()) {
+                val source = File(project, fileArg).canonicalFile
+                require(source.isFile && source.path.startsWith(project.canonicalPath + File.separator)) {
+                    "IDA --file must select an existing library or binary inside the selected project."
+                }
+                val remoteName = source.name.replace(Regex("[^A-Za-z0-9._-]"), "_").take(96).ifBlank { "input.bin" }
+                val remotePath = "/tmp/oreshnik-ida-" + UUID.randomUUID().toString() + "-" + remoteName
+                val scpArgs = mutableListOf("-q", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new", "-o", "ConnectTimeout=12")
+                identityFile?.let { scpArgs += listOf("-i", it.absolutePath) }
+                scpArgs += listOf(source.absolutePath, "$host:$remotePath")
+                val uploaded = execute(ToolRequest(mapOf(
+                    "action" to "run",
+                    "project" to project.absolutePath,
+                    "command" to "scp",
+                    "args" to JSONArray(scpArgs).toString(),
+                    "timeout_seconds" to timeout.toString()
+                )))
+                if (!uploaded.success) {
+                    return ToolResult(false, "IDA input upload failed over SSH: " + uploaded.output, uploaded.errorCode ?: "ida_upload_failed")
+                }
+                uploadedRemoteFile = remotePath
+                remoteArgs = remoteArgs + remotePath
+            }
+        }
+        val remoteExecutable = when (tool) {
+            "pwndbg" -> "gdb"
+            "ida" -> "idat64"
+            else -> tool
+        }
+        val effectiveArgs = when (tool) {
+            "pwndbg" -> listOf("--quiet", "--batch") + remoteArgs
+            "ida" -> listOf("-A") + remoteArgs
+            else -> remoteArgs
+        }
+        val analysisCommand = (listOf(remoteExecutable) + effectiveArgs).joinToString(" ") { shellQuote(it) }
+        val remoteCommand = uploadedRemoteFile?.let { remotePath ->
+            val cleanup = "rm -f " + shellQuote(remotePath)
+            "sh -lc " + shellQuote("trap \"" + cleanup + "\" EXIT; " + analysisCommand)
+        } ?: analysisCommand
+        val sshArgs = mutableListOf(
+            "-T", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", "ConnectTimeout=12"
+        )
+        identityFile?.let { sshArgs += listOf("-i", it.absolutePath) }
         sshArgs += listOf(host, remoteCommand)
         AppFileLogger.info("RemoteToolBridge", "Starting SSH tool bridge: tool=$tool host=$host")
         return execute(ToolRequest(mapOf(
@@ -595,6 +656,56 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "command" to "ssh", "args" to JSONArray(sshArgs).toString(),
             "timeout_seconds" to timeout.toString()
         )))
+    }
+
+    /**
+     * Read-only process metadata inspection. Android permissions and SELinux remain authoritative.
+     * No process memory writes, /proc/<pid>/mem access or code injection are exposed here.
+     */
+    private fun runProcessInspection(command: String, args: List<String>): ToolResult {
+        if (args.size > 1) return ToolResult(false, "Usage: $command [pid|self]", "invalid_arguments")
+        val target = args.firstOrNull()?.trim().orEmpty().ifBlank { "self" }
+        val pid = if (target == "self") android.os.Process.myPid().toString() else {
+            if (!target.matches(Regex("[0-9]{1,10}"))) {
+                return ToolResult(false, "Process target must be a numeric PID or self.", "invalid_pid")
+            }
+            target.toLongOrNull()?.takeIf { it in 1..Int.MAX_VALUE.toLong() }?.toString()
+                ?: return ToolResult(false, "Process PID is outside the supported range.", "invalid_pid")
+        }
+        val procFile = when (command) {
+            "proc-maps" -> File("/proc/" + pid + "/maps")
+            "proc-smaps" -> File("/proc/" + pid + "/smaps_rollup").takeIf { it.isFile } ?: File("/proc/" + pid + "/smaps")
+            "proc-status" -> File("/proc/" + pid + "/status")
+            else -> return ToolResult(false, "Unsupported process inspection command.", "unsupported_command")
+        }
+        if (!procFile.isFile) {
+            return ToolResult(false, "Read-only process metadata is unavailable for PID $pid. The process may have exited or Android may restrict access.", "proc_unavailable")
+        }
+        return try {
+            val output = buildString {
+                appendLine("Read-only process inspection")
+                appendLine("Command: $command")
+                appendLine("PID: " + pid + if (target == "self") " (this Oreshnik process)" else "")
+                appendLine("Source: " + procFile.absolutePath)
+                appendLine()
+                var count = 0
+                var truncated = false
+                procFile.bufferedReader().use { reader ->
+                    while (count < 2400 && length < 60000) {
+                        val line = reader.readLine() ?: break
+                        appendLine(line)
+                        count++
+                    }
+                    truncated = reader.readLine() != null
+                }
+                if (truncated) appendLine("[Output truncated at 2,400 lines / 60,000 characters.]")
+            }
+            ToolResult(true, output)
+        } catch (error: SecurityException) {
+            ToolResult(false, "Android denied read-only access to PID $pid metadata: " + (error.message ?: "permission denied"), "proc_access_denied")
+        } catch (error: Exception) {
+            ToolResult(false, "Unable to read PID $pid metadata: " + (error.message ?: error.javaClass.simpleName), "proc_read_failed")
+        }
     }
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
@@ -698,11 +809,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         var previousFile: File? = null
         val handoffFiles = mutableListOf<File>()
         var finalStepSucceeded = true
+        var anyStepFailed = false
+        var lastStepRole = "run"
+        var recoveryVerified = false
         val report = StringBuilder()
         for (index in 0 until steps.length()) {
             val step = steps.optJSONObject(index) ?: return ToolResult(false, "Pipeline step " + (index + 1) + " is not an object.", "invalid_pipeline")
             val command = step.optString("command").trim().lowercase()
             if (command.isBlank()) return ToolResult(false, "Pipeline step " + (index + 1) + " has no command.", "invalid_pipeline")
+            val role = step.optString("role", "run").trim().lowercase().ifBlank { "run" }
+            if (role !in setOf("run", "verify", "diagnose", "repair")) {
+                return ToolResult(false, "Pipeline step " + (index + 1) + " has an invalid role. Use run, diagnose, repair or verify.", "invalid_pipeline")
+            }
             val argsArray = step.optJSONArray("args") ?: JSONArray()
             val args = (0 until argsArray.length()).map { argIndex ->
                 argsArray.optString(argIndex).replace("{{previous_output_file}}", previousFile?.absolutePath.orEmpty())
@@ -715,8 +833,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             ))
             val result = execute(stepRequest)
             finalStepSucceeded = result.success
+            lastStepRole = role
+            if (!result.success) {
+                anyStepFailed = true
+                recoveryVerified = false
+            } else if (role == "verify" && anyStepFailed && step.optBoolean("recovers_previous_failures", false)) {
+                recoveryVerified = true
+            }
             val label = step.optString("label").ifBlank { command }
-            report.append("STEP ").append(index + 1).append(": ").append(label)
+            report.append("STEP ").append(index + 1).append(" [").append(role).append("]: ").append(label)
                 .append(if (result.success) " · completed\n" else " · failed\n")
                 .append(result.output.take(12000)).append("\n\n")
             val outputFile = File(app.cacheDir, "oreshnik-pipeline-" + UUID.randomUUID() + ".txt")
@@ -730,15 +855,23 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         }
         handoffFiles.forEach { it.delete() }
-        return ToolResult(finalStepSucceeded, report.toString() + if (finalStepSucceeded) "Pipeline completed. Treat the final stage as verification only if it was explicitly configured for verification." else "Pipeline ended with a failed final stage.")
+        val pipelineSucceeded = finalStepSucceeded && (!anyStepFailed || (lastStepRole == "verify" && recoveryVerified))
+        val summary = when {
+            pipelineSucceeded && anyStepFailed -> "Pipeline recovered from an earlier failure and the final verification step succeeded."
+            pipelineSucceeded -> "Pipeline completed successfully."
+            anyStepFailed -> "Pipeline did not pass: an earlier step failed and no successful final verification explicitly confirmed recovery."
+            else -> "Pipeline failed in its final step."
+        }
+        return ToolResult(pipelineSucceeded, report.toString() + summary, if (pipelineSucceeded) null else "pipeline_not_verified")
     }
 
     private fun categoryForCommand(command: String): String? = when (command) {
-        "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace" -> "memory_debug"
+        "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace",
+        "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
         "aapt2", "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore", "7zz" -> "apk_reverse"
         "ngrep", "ncat", "socat", "dig", "dog", "curl", "wget", "openssl", "stunnel", "ssh", "sftp", "scp", "ftp", "smb2-ls", "smb2-cp" -> "network"
         "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
-        "frida-server" -> "apk_reverse"
+        "frida-server", "ida" -> "apk_reverse"
         "remote-tool" -> "security_audit"
         "nuclei", "sqlmap", "nikto", "gobuster", "ffuf", "dirsearch", "httpx", "wafw00f", "subfinder", "commix", "xsstrike" -> "security_audit"
         "sqlite3", "rsync", "cpio", "dua", "dust", "eza", "xcp", "find", "fd", "fuser", "xz", "zstd", "gawk" -> "storage"
@@ -748,8 +881,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val COMMANDS = listOf("remote-tool", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("remote-tool", "ida", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
+        private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump")
         private val PYTHON_SECURITY_TOOLS = setOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike")
         private val SECURITY_NETWORK_TOOLS = setOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf")
