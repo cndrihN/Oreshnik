@@ -1872,7 +1872,8 @@ class MainActivity : AppCompatActivity() {
                 val selectedSkills = skillStore.list().filter { it.enabled && it.id in activeAgent.skillIds }
                 val effectivePrompt = buildString {
                     append(activeAgent.systemPrompt.ifBlank { prefs.systemPrompt })
-                    append("\\n\\n## Shared tools across Chat and Workspace\\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build and workspace_command. Call workspace_command with action=capabilities to inspect which commands are actually installed on this device; never claim an unavailable command exists. The tool definitions are refreshed before each model round, and all calls still pass through Oreshnik permissions and approval checks.")
+                    append("\\n\\n## Shared tools across Chat and Workspace\\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build and workspace_command. The workspace_command choices refresh each model round and include only installed commands whose Settings > Tool categories are enabled. Call action=capabilities when you need full runtime status. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
+                    append("\\n\\n## Tool collaboration, recovery and verification\\nTreat tools as a connected workflow, not isolated one-shot commands. After a tool changes a file, library, project or configuration, use an independent tool or method to verify the actual result (for example read the file back with workspace_files, inspect a Git diff, or run workspace_build/tests). Do not report success based only on a tool's success flag or its own completion message. If a tool fails, inspect the error and use a different enabled diagnostic tool where possible; diagnose the cause, repair with an appropriate tool, then run an independent verification step. Do not repeat the same failing call unchanged. For workspace_command pipelines, label steps with role=run, diagnose, repair or verify. Set continue_on_error=true only when a later diagnostic or recovery step is intended. A prior failure is considered recovered only when a final successful verify step explicitly sets recovers_previous_failures=true and its output demonstrates the expected result. If verification is unavailable or inconclusive, say so clearly.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
                     if (prefs.webSearchEnabled) append("\n\nWeb search is enabled. Use the web_search and web_fetch tools when you need current or uncertain information, and mention the source URLs you relied on.")
                     val promptProject = if (isIncognito) null else projectStore.get(chatProjectId)
@@ -2692,7 +2693,7 @@ class MainActivity : AppCompatActivity() {
         val remoteBindings = linkedMapOf<String, McpToolBinding>()
         val localBindings = linkedMapOf<String, String>()
         val allowedIds = agentProfileStore.active().toolIds
-        toolRegistry.list().filter { it.id in allowedIds }.forEach { descriptor ->
+        toolRegistry.list().filter { it.id in allowedIds && permissionStore.isGranted(it.id) }.forEach { descriptor ->
             val name = descriptor.id
             val properties = JSONObject()
             when (descriptor.id) {
@@ -2704,8 +2705,10 @@ class MainActivity : AppCompatActivity() {
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
-                    properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(workspaceCommandTool.availableCommands()))
-                        .put("description", "Choose only an executable listed here. Call action=capabilities first if you need its full status."))
+                    val availableCommands = workspaceCommandTool.availableCommands()
+                    properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
+                        .put("description", "Only installed commands in currently enabled Settings categories are listed. Available now: " +
+                            availableCommands.joinToString(", ").take(1800) + ". Call action=capabilities for full status."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
                     properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
                     properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
@@ -2713,7 +2716,9 @@ class MainActivity : AppCompatActivity() {
                             .put("command", JSONObject().put("type", "string").put("enum", JSONArray(workspaceCommandTool.availableCommands())))
                             .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
                             .put("label", JSONObject().put("type", "string"))
-                            .put("continue_on_error", JSONObject().put("type", "boolean")))
+                            .put("role", JSONObject().put("type", "string").put("enum", JSONArray(listOf("run", "diagnose", "repair", "verify"))))
+                            .put("continue_on_error", JSONObject().put("type", "boolean"))
+                            .put("recovers_previous_failures", JSONObject().put("type", "boolean")))
                             .put("required", JSONArray().put("command")).put("additionalProperties", false)))
                     properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 600))
                 }
@@ -3953,8 +3958,8 @@ class MainActivity : AppCompatActivity() {
             categoryStore.edit().putBoolean("security_audit", false).apply()
         }
         val categories = listOf(
-            Triple("memory_debug", "Memory & process debugging", "GDB, gdbserver, strace, ltrace, pmap, pagemon and process monitors"),
-            Triple("apk_reverse", "APK & reverse engineering", "Rizin, Radare2, JADX, Apktool, Frida server, Smali/Baksmali and DEX inspection"),
+            Triple("memory_debug", "Memory & process debugging", "GDB, gdbserver, strace, ltrace, pmap, pagemon, process monitors and read-only proc-maps/proc-smaps/proc-status inspection"),
+            Triple("apk_reverse", "APK & reverse engineering", "Rizin, Radare2, JADX, Apktool, Frida server, Smali/Baksmali, DEX inspection and licensed remote IDA Pro headless"),
             Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets and packet inspection"),
             Triple("security_audit", "Security assessment", "Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike; authorized targets only"),
             Triple("storage", "Storage & filesystem", "Archives, file search, compression, disk usage and transfers"),
