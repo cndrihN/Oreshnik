@@ -12,6 +12,7 @@ import android.os.ParcelFileDescriptor
 import android.content.pm.ServiceInfo
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.MainActivity
 import com.cndrih.oreshnik.R
 import hev.htproxy.TProxyService
@@ -124,6 +125,8 @@ class OreshnikVpnService : VpnService() {
             detachedTunFd = -1
             error("Hev SOCKS5 tunnel refused to start. Check the upstream host, port and credentials.")
         }
+        // Hev owns the detached descriptor after a successful start. Do not close it again from onDestroy.
+        detachedTunFd = -1
         state.edit().putBoolean(KEY_ACTIVE, true).putString(KEY_URL, rawUrl).apply()
         AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN started for $host:$port")
         val manager = getSystemService(NotificationManager::class.java)

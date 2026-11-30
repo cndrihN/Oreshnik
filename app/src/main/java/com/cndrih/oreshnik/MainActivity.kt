@@ -276,6 +276,7 @@ class MainActivity : AppCompatActivity() {
 
     internal val requestNotificationPermission = 6116
     internal val requestFirstRunPermissions = 6120
+    internal val requestVpnPermission = 6131
 
     internal fun currentRuntimeBuildVersion(): String = runCatching {
         val info = packageManager.getPackageInfo(packageName, 0)
@@ -516,6 +517,26 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Use Activity Result APIs in a future UI migration")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestVpnPermission) {
+            if (resultCode == RESULT_OK) {
+                val repository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
+                val selected = repository.cached().firstOrNull { it.url == repository.selectedUrl() }
+                if (selected == null || selected.protocol != "SOCKS5" || selected.status != "verified-on-device") {
+                    toast("Choose and verify a SOCKS5 server before starting the device VPN")
+                } else {
+                    val credentials = repository.credentials()
+                    com.cndrih.oreshnik.network.OreshnikVpnService.start(this, selected.url, credentials.first, credentials.second)
+                    toast("Starting Oreshnik VPN…")
+                    lifecycleScope.launch {
+                        kotlinx.coroutines.delay(700)
+                        settings()
+                    }
+                }
+            } else {
+                toast("Android VPN permission was not granted")
+            }
+            return
+        }
         if (requestCode == requestExportDiagnostics) {
             if (resultCode == RESULT_OK) data?.data?.let { uri -> runCatching {
                 val output = contentResolver.openOutputStream(uri) ?: error("Unable to open export destination")
@@ -3815,7 +3836,7 @@ class MainActivity : AppCompatActivity() {
         // Public proxy discovery is opt-in. A candidate must pass a real HTTPS exit-IP probe from this device.
         val proxyRepository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
         val proxyCard = panel("Proxy / VPN servers", chips = listOf("Public proxy directory", "HTTP · SOCKS5"))
-        proxyCard.note("Automatically retrieves recently checked public proxies. Only Oreshnik model/API traffic that uses its shared HTTP client is routed; this is not a device-wide VPN. Public servers are untrusted and may monitor or modify traffic.")
+        proxyCard.note("Discover and verify public proxies or add your own HTTP/SOCKS5 endpoint. App proxy routes supported Oreshnik API traffic. Full-device VPN uses Android VpnService and a verified SOCKS5 server; Oreshnik itself is excluded from the tunnel to avoid a routing loop. Public proxies are untrusted and may monitor or modify traffic.")
         fun proxySummary(): String {
             val selected = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
             return when {
@@ -3873,6 +3894,68 @@ class MainActivity : AppCompatActivity() {
                     .onFailure { toast("Proxy discovery failed: ${it.message}") }
             }
         })
+        val addCustomProxy = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = "Add custom proxy server"
+            isAllCaps = false
+            setOnClickListener {
+                val fields = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(8), dp(4), dp(8), 0)
+                }
+                val endpoint = TextInputEditText(this@MainActivity).apply {
+                    hint = "socks5://proxy.example.com:1080 or http://host:8080"
+                    setSingleLine(true)
+                }
+                val username = TextInputEditText(this@MainActivity).apply {
+                    hint = "HTTP Basic username (optional)"
+                    setSingleLine(true)
+                }
+                val password = TextInputEditText(this@MainActivity).apply {
+                    hint = "HTTP Basic password (optional)"
+                    setSingleLine(true)
+                    inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                }
+                fields.addView(endpoint)
+                fields.addView(username)
+                fields.addView(password)
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Add custom proxy")
+                    .setMessage("Enter an HTTP or SOCKS5 address. HTTP Basic credentials are supported for app-level proxy traffic. SOCKS5 credentials are passed to full-device VPN mode; test the endpoint before using it.")
+                    .setView(fields)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save and test") { _, _ ->
+                        val candidate = runCatching {
+                            proxyRepository.addCustomEndpoint(
+                                endpoint.text?.toString().orEmpty(),
+                                username.text?.toString().orEmpty(),
+                                password.text?.toString().orEmpty()
+                            )
+                        }
+                        candidate.onSuccess { server ->
+                            lifecycleScope.launch {
+                                val tested = withContext(Dispatchers.IO) { runCatching { proxyRepository.test(server) } }
+                                tested.onSuccess { verified ->
+                                    proxyRepository.select(verified.url)
+                                    proxyEnabled.isChecked = false
+                                    proxyRepository.setEnabled(false)
+                                    settings()
+                                    MaterialAlertDialogBuilder(this@MainActivity)
+                                        .setTitle("Custom proxy verified")
+                                        .setMessage("HTTPS traffic passed through this custom proxy.\n\nProtocol: ${verified.protocol}\nLatency: ${verified.latencyMs} ms\nExit IP: ${verified.exitIp}")
+                                        .setPositiveButton("OK", null).show()
+                                }.onFailure { error ->
+                                    MaterialAlertDialogBuilder(this@MainActivity)
+                                        .setTitle("Custom proxy test failed")
+                                        .setMessage(error.message ?: "The proxy did not pass the on-device HTTPS test.")
+                                        .setPositiveButton("OK", null).show()
+                                }
+                            }
+                        }.onFailure { toast("Invalid proxy endpoint: ${it.message}") }
+                    }.show()
+            }
+        }
+        proxyCard.addView(addCustomProxy, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+
         val refreshProxies = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Refresh public servers"
             isAllCaps = false
@@ -3909,7 +3992,41 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        proxyCard.row("Full-device VPN", "Not enabled in this build. This switch is an app-level proxy for Oreshnik API traffic, not an Android VPN tunnel.", chip = "Not available")
+        val deviceVpnSwitch = SwitchMaterial(this).apply {
+            text = "Route device traffic"
+            isChecked = com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)
+        }
+        proxyCard.row(
+            "Full-device VPN",
+            "Routes device IPv4/IPv6 traffic through a recently verified SOCKS5 server using Android's VPN permission flow.",
+            chip = if (deviceVpnSwitch.isChecked) "Connected" else "Off",
+            trailing = listOf(deviceVpnSwitch)
+        )
+        deviceVpnSwitch.setOnCheckedChangeListener { _, checked ->
+            if (!checked) {
+                com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
+                toast("Stopping Oreshnik VPN…")
+                return@setOnCheckedChangeListener
+            }
+            val selected = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
+            if (selected == null || selected.protocol != "SOCKS5" || selected.status != "verified-on-device") {
+                deviceVpnSwitch.isChecked = false
+                toast("Full-device VPN requires a SOCKS5 server that passed the on-device test")
+                return@setOnCheckedChangeListener
+            }
+            val permissionIntent = android.net.VpnService.prepare(this@MainActivity)
+            if (permissionIntent != null) {
+                startActivityForResult(permissionIntent, requestVpnPermission)
+            } else {
+                val credentials = proxyRepository.credentials()
+                com.cndrih.oreshnik.network.OreshnikVpnService.start(this@MainActivity, selected.url, credentials.first, credentials.second)
+                toast("Starting Oreshnik VPN…")
+                lifecycleScope.launch {
+                    kotlinx.coroutines.delay(700)
+                    settings()
+                }
+            }
+        }
         // Populate the card automatically on first visit and keep the directory reasonably fresh.
         if (proxyRepository.cached().isEmpty() || System.currentTimeMillis() - proxyRepository.lastRefreshMillis() > 30L * 60L * 1000L) {
             lifecycleScope.launch {
