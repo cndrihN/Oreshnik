@@ -104,28 +104,28 @@ class TrafficCaptureManager(
             set -e
             FOUND=0
             for IPT in iptables ip6tables; do
-              command -v "$IPT" >/dev/null 2>&1 || continue
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
               FOUND=1
-              "$IPT" -N $CHAIN 2>/dev/null || "$IPT" -F $CHAIN
-              "$IPT" -F $CHAIN
-              "$IPT" -A $CHAIN -p tcp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6
-              "$IPT" -A $CHAIN -p udp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6
-              "$IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6
-              "$IPT" -A $CHAIN -j RETURN
-              "$IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "$IPT" -I OUTPUT 1 -j $CHAIN
-              "$IPT" -C INPUT -j $CHAIN 2>/dev/null || "$IPT" -I INPUT 1 -j $CHAIN
+              "${'$'}IPT" -N $CHAIN 2>/dev/null || "${'$'}IPT" -F $CHAIN
+              "${'$'}IPT" -F $CHAIN
+              "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6
+              "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6
+              "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6
+              "${'$'}IPT" -A $CHAIN -j RETURN
+              "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN
+              "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN
             done
-            [ "$FOUND" -eq 1 ] || { echo "Neither iptables nor ip6tables is available on this rooted device." >&2; exit 1; }
+            [ "${'$'}FOUND" -eq 1 ] || { echo "Neither iptables nor ip6tables is available on this rooted device." >&2; exit 1; }
             echo "Oreshnik metadata capture attached to available IPv4/IPv6 INPUT and OUTPUT chains."
         """.trimIndent()
 
         private val STOP_SCRIPT = """
             for IPT in iptables ip6tables; do
-              command -v "$IPT" >/dev/null 2>&1 || continue
-              while "$IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "$IPT" -D OUTPUT -j $CHAIN; done
-              while "$IPT" -C INPUT -j $CHAIN 2>/dev/null; do "$IPT" -D INPUT -j $CHAIN; done
-              "$IPT" -F $CHAIN 2>/dev/null || true
-              "$IPT" -X $CHAIN 2>/dev/null || true
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
             done
             echo "Oreshnik metadata capture rules removed."
         """.trimIndent()
