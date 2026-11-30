@@ -189,3 +189,23 @@ class RootShellTool(private val manager: com.cndrih.oreshnik.device.RootAccessMa
         }
     }
 }
+
+class TrafficCaptureTool(
+    private val manager: com.cndrih.oreshnik.network.TrafficCaptureManager
+) : AgentTool {
+    override val descriptor = ToolDescriptor(
+        id = "traffic_capture",
+        name = "Traffic capture reader",
+        description = "Read recent, explicitly enabled Oreshnik iptables/VPN packet-header diagnostics and counters. Metadata only: IP addresses, ports, protocol and TCP flags. It cannot start or stop capture; the user controls capture in Settings.",
+        permissionLabel = "Read traffic-capture metadata after the user enabled capture in Settings"
+    )
+
+    override suspend fun execute(request: ToolRequest): ToolResult {
+        return when (request.arguments["action"]?.lowercase().orEmpty().ifBlank { "read" }) {
+            "status" -> ToolResult(true, if (manager.isEnabled()) "Traffic capture is enabled." else "Traffic capture is disabled.")
+            "read" -> runCatching { ToolResult(true, manager.read()) }
+                .getOrElse { ToolResult(false, it.message ?: "Unable to read traffic capture.", "TRAFFIC_CAPTURE_READ_FAILED") }
+            else -> ToolResult(false, "Use action=read or action=status. Capture can only be enabled or disabled in Settings.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+        }
+    }
+}
