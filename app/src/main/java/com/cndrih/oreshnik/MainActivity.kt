@@ -1681,7 +1681,7 @@ class MainActivity : AppCompatActivity() {
         val activeId = providerProfileStore.activeId()
         val listPanel = roundedPanel()
         providers.forEachIndexed { index, provider ->
-            val row = sheetRow(provider.name, provider.model.ifBlank { "No model set" }, null) {
+            val row = sheetRow(provider.name, provider.model.ifBlank { "No model set" }, null, onClick = {
                 providerProfileStore.setActive(provider.id)
                 providerProfileStore.active()?.let { profile ->
                     prefs.baseUrl = profile.baseUrl
@@ -1698,14 +1698,14 @@ class MainActivity : AppCompatActivity() {
             listPanel.addView(row)
             if (index < providers.lastIndex) listPanel.addView(thinDivider())
         }
-        if (providers.isEmpty()) listPanel.addView(sheetRow("No providers yet", "Add one in Model settings", null) {
+        if (providers.isEmpty()) listPanel.addView(sheetRow("No providers yet", "Add one in Model settings", null, onClick = {
             dialog.dismiss(); providerProfiles()
         })
         root.addView(listPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         val effortPanel = roundedPanel()
         val efforts = listOf("none", "minimal", "low", "medium", "high", "xhigh")
-        val effortRow = sheetRow("Effort", null, null) {
+        val effortRow = sheetRow("Effort", null, null, onClick = {
             MaterialAlertDialogBuilder(this)
                 .setTitle("Reasoning effort")
                 .setSingleChoiceItems(efforts.toTypedArray(), efforts.indexOf(prefs.reasoningEffort).coerceAtLeast(0)) { picker, which ->
@@ -1729,7 +1729,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(effortPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
         val morePanel = roundedPanel()
-        val moreRow = sheetRow("More models", null, null) { dialog.dismiss(); settings() } as LinearLayout
+        val moreRow = sheetRow("More models", null, null, onClick = { dialog.dismiss(); settings() }) as LinearLayout
         moreRow.addView(ImageView(this).apply { setImageResource(R.drawable.ic_chevron_right) }, LinearLayout.LayoutParams(dp(20), dp(20)))
         morePanel.addView(moreRow)
         root.addView(morePanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
