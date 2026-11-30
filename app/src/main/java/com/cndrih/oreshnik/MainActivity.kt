@@ -3935,11 +3935,37 @@ class MainActivity : AppCompatActivity() {
                 else -> "${selected.protocol} · ${selected.country} · listed by directory; not tested on this device"
             }
         }
-        val proxyEnabled = SwitchMaterial(this).apply {
-            text = "Enable proxy for Oreshnik traffic"
-            isChecked = proxyRepository.isEnabled() && proxyRepository.selectedUrl().isNotBlank()
-        }
-        proxyCard.row("Proxy routing", "Routes supported Oreshnik API requests through the selected public proxy. No direct fallback if the proxy fails.", trailing = listOf(proxyEnabled))
+        proxyCard.row(
+            "Routing method",
+            if (proxyRepository.routingMode() == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN)
+                "Full-device VPN · all apps except Oreshnik; requires a verified SOCKS5 endpoint"
+            else "App proxy · routes Oreshnik AI/API requests only",
+            chip = if (proxyRepository.routingMode() == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN) "Full device" else "App only",
+            onClick = {
+                val methods = arrayOf(
+                    "App proxy · Oreshnik AI/API requests only",
+                    "Full-device VPN · all apps except Oreshnik"
+                )
+                val selectedIndex = if (proxyRepository.routingMode() == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN) 1 else 0
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("VPN / proxy routing method")
+                    .setSingleChoiceItems(methods, selectedIndex) { picker, which ->
+                        val next = if (which == 1)
+                            com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN
+                        else com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_APP_PROXY
+                        if (next != proxyRepository.routingMode()) {
+                            proxyRepository.setEnabled(false)
+                            if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity))
+                                com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
+                            proxyRepository.setRoutingMode(next)
+                        }
+                        picker.dismiss()
+                        settings()
+                    }
+                    .setNegativeButton("Cancel", null)
+                    .show()
+            }
+        )
         proxyCard.row("Selected server", proxySummary(), chip = if (proxyRepository.isEnabled()) "Enabled" else "Off", onClick = {
             val cached = proxyRepository.cached()
             fun showServers(servers: List<com.cndrih.oreshnik.network.PublicProxyServer>) {
@@ -3961,8 +3987,9 @@ class MainActivity : AppCompatActivity() {
                             val result = withContext(Dispatchers.IO) { runCatching { proxyRepository.test(candidate) } }
                             result.onSuccess { verified ->
                                 proxyRepository.select(verified.url)
-                                proxyEnabled.isChecked = false
                                 proxyRepository.setEnabled(false)
+                                if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity))
+                                    com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
                                 settings()
                                 MaterialAlertDialogBuilder(this@MainActivity)
                                     .setTitle("Proxy verified")
@@ -4026,8 +4053,9 @@ class MainActivity : AppCompatActivity() {
                                 val tested = withContext(Dispatchers.IO) { runCatching { proxyRepository.test(server) } }
                                 tested.onSuccess { verified ->
                                     proxyRepository.select(verified.url)
-                                    proxyEnabled.isChecked = false
                                     proxyRepository.setEnabled(false)
+                                    if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity))
+                                        com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
                                     settings()
                                     MaterialAlertDialogBuilder(this@MainActivity)
                                         .setTitle("Custom proxy verified")
@@ -4062,68 +4090,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
         proxyCard.addView(refreshProxies, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        proxyEnabled.setOnCheckedChangeListener { _, checked ->
-            if (checked && proxyRepository.selectedUrl().isBlank()) {
-                proxyEnabled.isChecked = false
-                toast("Select and verify a proxy server first")
-            } else if (checked) {
-                val selectedServer = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
-                val selectedCredentials = proxyRepository.credentials()
-                if (selectedServer?.protocol == "SOCKS5" && selectedCredentials.first.isNotBlank()) {
-                    proxyEnabled.isChecked = false
-                    toast("Authenticated SOCKS5 is supported by Full-device VPN; app-only proxy routing cannot authenticate this SOCKS connection.")
-                    return@setOnCheckedChangeListener
-                }
-                MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("Enable public proxy?")
-                    .setMessage("Public proxies are operated by unknown parties and may inspect or alter traffic. Enable only if you accept this risk. Oreshnik will not silently fall back to a direct connection if this proxy fails.")
-                    .setNegativeButton("Cancel") { _, _ -> proxyEnabled.isChecked = false }
-                    .setPositiveButton("Enable") { _, _ ->
-                        proxyRepository.setEnabled(true)
-                        toast("Proxy enabled for supported Oreshnik API traffic")
-                        settings()
-                    }.show()
-            } else {
-                proxyRepository.setEnabled(false)
-                if (!isFinishing) toast("Proxy disabled")
-            }
-        }
-
-        val deviceVpnSwitch = SwitchMaterial(this).apply {
-            text = "Route device traffic"
-            isChecked = com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)
-        }
-        proxyCard.row(
-            "Full-device VPN",
-            "Routes device IPv4/IPv6 traffic through a recently verified SOCKS5 server using Android's VPN permission flow.",
-            chip = if (deviceVpnSwitch.isChecked) "Connected" else "Off",
-            trailing = listOf(deviceVpnSwitch)
-        )
-        deviceVpnSwitch.setOnCheckedChangeListener { _, checked ->
-            if (!checked) {
-                com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
-                toast("Stopping Oreshnik VPN…")
-                return@setOnCheckedChangeListener
-            }
-            val selected = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
-            if (selected == null || selected.protocol != "SOCKS5" || selected.status != "verified-on-device") {
-                deviceVpnSwitch.isChecked = false
-                toast("Full-device VPN requires a SOCKS5 server that passed the on-device test")
-                return@setOnCheckedChangeListener
-            }
-            val permissionIntent = android.net.VpnService.prepare(this@MainActivity)
-            if (permissionIntent != null) {
-                startActivityForResult(permissionIntent, requestVpnPermission)
-            } else {
-                val credentials = proxyRepository.credentials()
-                com.cndrih.oreshnik.network.OreshnikVpnService.start(this@MainActivity, selected.url, credentials.first, credentials.second)
-                toast("Starting Oreshnik VPN…")
-                lifecycleScope.launch {
-                    kotlinx.coroutines.delay(700)
-                    settings()
-                }
-            }
-        }
         // Populate the card automatically on first visit and keep the directory reasonably fresh.
         if (proxyRepository.cached().isEmpty() || System.currentTimeMillis() - proxyRepository.lastRefreshMillis() > 30L * 60L * 1000L) {
             lifecycleScope.launch {
@@ -4304,59 +4270,16 @@ class MainActivity : AppCompatActivity() {
         }
         device.row("Device root (SU)", "Magisk, KernelSU or another su provider. Android displays its own SU approval prompt; root is never silently granted.", trailing = listOf(rootSwitch))
 
-        val trafficCaptureSwitch = SwitchMaterial(this).apply {
-            isChecked = trafficCaptureManager.isEnabled()
-        }
-        trafficCaptureSwitch.setOnCheckedChangeListener { button, checked ->
-            if (checked) {
-                if (!prefs.rootAccessEnabled) {
-                    button.isChecked = false
-                    toast("Enable Device Root (SU) first; Android must approve root access.")
-                } else {
-                    MaterialAlertDialogBuilder(this@MainActivity)
-                        .setTitle("Enable traffic capture?")
-                        .setMessage("Oreshnik will add its own IPv4/IPv6 iptables LOG rules and collect packet-header metadata (source/destination IP, protocol, ports, TCP flags and counters) for this device. It will NOT capture packet payloads, web page contents, passwords, authorization headers, cookies or messages. An ongoing notification will show while capture is active. The model can read recent metadata only while this switch remains enabled.")
-                        .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
-                        .setPositiveButton("Enable capture") { _, _ ->
-                            button.isEnabled = false
-                            lifecycleScope.launch {
-                                val result = runCatching { withContext(Dispatchers.IO) { trafficCaptureManager.enable() } }
-                                button.isEnabled = true
-                                result.onSuccess {
-                                    toast("Traffic capture enabled · metadata only")
-                                    settings()
-                                }.onFailure {
-                                    button.isChecked = false
-                                    toast("Could not enable traffic capture: ${it.message}")
-                                }
-                            }
-                        }.show()
-                }
-            } else if (trafficCaptureManager.isEnabled()) {
-                button.isEnabled = false
-                lifecycleScope.launch {
-                    val result = runCatching { withContext(Dispatchers.IO) { trafficCaptureManager.disable() } }
-                    button.isEnabled = true
-                    result.onSuccess {
-                        toast("Traffic capture stopped and iptables rules removed")
-                        settings()
-                    }.onFailure {
-                        button.isChecked = true
-                        toast("Could not stop capture; root is required to remove rules: ${it.message}")
-                    }
-                }
-            }
-        }
         device.row(
             "Traffic capture",
-            "Opt-in iptables packet-header capture for IPv4/IPv6 INPUT and OUTPUT. No packet payload is stored. The chat model receives recent metadata through the Traffic Capture Reader tool.",
-            chip = if (trafficCaptureManager.isEnabled()) "Active · metadata only" else "Off",
-            trailing = listOf(trafficCaptureSwitch),
+            "Start or stop metadata-only packet capture from Add to chat. Device Root (SU) must be enabled here first. No packet payloads, web contents, credentials or messages are recorded.",
+            chip = if (trafficCaptureManager.isEnabled()) "Active · headers only" else "Controlled in chat",
             onClick = {
                 MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("Traffic capture privacy")
-                    .setMessage("Capture is visible and user-controlled. Only packet headers and counters are collected. Stop capture here to remove Oreshnik's iptables rules.")
-                    .setPositiveButton("OK", null).show()
+                    .setTitle("Traffic capture")
+                    .setMessage("Use Add to chat → Use VPN/Proxy & Capture Traffic to enable or stop capture. Root (SU) must be enabled first. Only packet-header metadata and counters are captured; payloads, page contents and messages are not.")
+                    .setPositiveButton("OK", null)
+                    .show()
             }
         )
         device.row("Notification permission", if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {

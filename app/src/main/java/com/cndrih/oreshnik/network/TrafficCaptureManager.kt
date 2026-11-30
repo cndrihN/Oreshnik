@@ -54,7 +54,7 @@ class TrafficCaptureManager(
     }
 
     suspend fun read(): String {
-        require(isEnabled()) { "Traffic capture is disabled. Enable it explicitly in Settings > Device & data first." }
+        require(isEnabled()) { "Traffic capture is disabled. Enable it explicitly in Add to chat > Use VPN/Proxy & Capture Traffic first." }
         require(root.enabled) { "Device Root (SU) is no longer enabled; enable it to read capture metadata." }
         val details = root.executeCancellable(READ_SCRIPT, 30000)
         val startedAt = prefs.getLong(KEY_STARTED_AT, 0L)

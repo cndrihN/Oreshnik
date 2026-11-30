@@ -55,6 +55,14 @@ class PublicProxyRepository(context: Context) {
     fun credentials(): Pair<String, String> = credentialVault.read(PROXY_USERNAME_KEY) to credentialVault.read(PROXY_PASSWORD_KEY)
     fun isEnabled(): Boolean = prefs.getBoolean("enabled", false)
     fun setEnabled(enabled: Boolean) { prefs.edit().putBoolean("enabled", enabled).apply() }
+
+    /** Routing method is configuration only; its runtime switch lives in Add to chat. */
+    fun routingMode(): String = prefs.getString("routing_mode", ROUTE_APP_PROXY)
+        ?.takeIf { it == ROUTE_APP_PROXY || it == ROUTE_FULL_DEVICE_VPN } ?: ROUTE_APP_PROXY
+    fun setRoutingMode(mode: String) {
+        require(mode == ROUTE_APP_PROXY || mode == ROUTE_FULL_DEVICE_VPN) { "Unsupported proxy routing mode." }
+        prefs.edit().putString("routing_mode", mode).apply()
+    }
     fun select(url: String) {
         prefs.edit().putString("selected_url", url).apply()
         if (url != prefs.getString("custom_url", "")) {
@@ -263,6 +271,8 @@ class PublicProxyRepository(context: Context) {
     }
 
     companion object {
+        const val ROUTE_APP_PROXY = "app_proxy"
+        const val ROUTE_FULL_DEVICE_VPN = "full_device_vpn"
         private const val PROXY_USERNAME_KEY = "proxy_username"
         private const val PROXY_PASSWORD_KEY = "proxy_password"
     }

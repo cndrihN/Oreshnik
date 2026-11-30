@@ -256,8 +256,8 @@ class TrafficCaptureTool(
     override val descriptor = ToolDescriptor(
         id = "traffic_capture",
         name = "Traffic capture reader",
-        description = "Read recent, explicitly enabled Oreshnik iptables/VPN packet-header diagnostics and counters. Metadata only: IP addresses, ports, protocol and TCP flags. It cannot start or stop capture; the user controls capture in Settings.",
-        permissionLabel = "Read traffic-capture metadata after the user enabled capture in Settings"
+        description = "Read recent, explicitly enabled Oreshnik iptables packet-header diagnostics and counters while capture is active from Add to chat. Metadata only: IP addresses, ports, protocol and TCP flags. It cannot start or stop capture; the user controls capture in the Add to chat sheet.",
+        permissionLabel = "Read metadata after the user explicitly started traffic capture in Add to chat"
     )
 
     override suspend fun execute(request: ToolRequest): ToolResult {
