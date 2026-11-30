@@ -261,11 +261,22 @@ class TrafficCaptureTool(
     )
 
     override suspend fun execute(request: ToolRequest): ToolResult {
-        return when (request.arguments["action"]?.lowercase().orEmpty().ifBlank { "read" }) {
-            "status" -> ToolResult(true, if (manager.isEnabled()) "Traffic capture is enabled." else "Traffic capture is disabled.")
-            "read" -> runCatching { ToolResult(true, manager.read()) }
-                .getOrElse { ToolResult(false, it.message ?: "Unable to read traffic capture.", "TRAFFIC_CAPTURE_READ_FAILED") }
-            else -> ToolResult(false, "Use action=read or action=status. Capture can only be enabled or disabled in Settings.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+        return try {
+            when (request.arguments["action"]?.lowercase().orEmpty().ifBlank { "read" }) {
+                "status" -> ToolResult(true, buildString {
+                    appendLine(if (manager.isEnabled()) "Traffic capture is active." else "Traffic capture is stopped.")
+                    appendLine(if (manager.hasDeepCapture()) "Deep packet snapshot is available (tcpdump)." else "Header metadata only; no tcpdump snapshot is available.")
+                    appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
+                })
+                "apps" -> ToolResult(true, manager.listApps())
+                "read" -> ToolResult(true, manager.read(request.arguments["package_name"]))
+                else -> ToolResult(false, "Use action=status, apps or read. Optional package_name filters UID-tagged kernel traffic logs; PCAP remains interface-wide.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+            }
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AppFileLogger.error("TrafficCaptureTool", "Traffic inspection tool failed (${error.javaClass.simpleName}).", error)
+            ToolResult(false, error.message ?: "Unable to read traffic capture.", "TRAFFIC_CAPTURE_READ_FAILED")
         }
     }
 }

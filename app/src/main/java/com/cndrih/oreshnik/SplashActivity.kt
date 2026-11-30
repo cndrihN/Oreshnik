@@ -57,9 +57,12 @@ class SplashActivity : AppCompatActivity() {
         brand.addView(TextView(this).apply {
             text = getString(R.string.app_name)
             textSize = 38f
-            typeface = Typeface.create("serif", Typeface.NORMAL)
+            typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
+            setTypeface(Typeface.create("sans-serif-light", Typeface.NORMAL), Typeface.NORMAL)
+            paint.isFakeBoldText = false
+            letterSpacing = 0.01f
             setTextColor(foreground)
-            includeFontPadding = true
+            includeFontPadding = false
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(-2, -2))
 

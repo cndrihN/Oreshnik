@@ -32,7 +32,7 @@ class RootAccessManager(context: Context) {
             try {
                 require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
                 require(command.isNotBlank()) { "Command is empty." }
-                require(command.length <= 2000) { "Command is too long." }
+                require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
                 val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
                 val job = currentCoroutineContext()[Job]
                 val cancellation = job?.invokeOnCompletion { cause ->
@@ -86,7 +86,7 @@ class RootAccessManager(context: Context) {
         try {
             require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
             require(command.isNotBlank()) { "Command is empty." }
-            require(command.length <= 2000) { "Command is too long." }
+            require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
             val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
             val output = StringBuilder()
             val reader = Thread {
