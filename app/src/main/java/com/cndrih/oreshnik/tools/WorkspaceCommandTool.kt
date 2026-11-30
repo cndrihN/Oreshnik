@@ -56,8 +56,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun availableCommands(): List<String> = COMMANDS.filter { command ->
         isCommandCategoryEnabled(command) && when {
             command in PROCESS_INSPECTION_COMMANDS -> true
-            command == "ida" -> isCategoryEnabled("network") && resolve("ssh") != null
-            command == "remote-tool" -> true
+            command == "ida" || command == "remote-tool" ->
+                isCategoryEnabled("network") && resolve("ssh") != null
             command in EMBEDDED_PYTHON_COMMANDS -> true
             command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
