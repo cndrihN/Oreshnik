@@ -285,6 +285,11 @@ jobs:
           ASSET_DIR=app/src/main/assets/decompilers
           rm -rf "$BUNDLE"
           mkdir -p "$BUNDLE/jadx" "$BUNDLE/apktool" "$ASSET_DIR"
+          NDK_SYSROOT_LIB="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          ARM64_LIBCXX="$NDK_SYSROOT_LIB/aarch64-linux-android/libc++_shared.so"
+          X86_64_LIBCXX="$NDK_SYSROOT_LIB/x86_64-linux-android/libc++_shared.so"
+          test -s "$ARM64_LIBCXX"
+          test -s "$X86_64_LIBCXX"
 
           JADx_ZIP=/tmp/jadx-1.5.7.zip
           curl -fL --retry 3 "https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip" -o "$JADx_ZIP"
@@ -329,6 +334,13 @@ jobs:
           mkdir -p "$BUNDLE/java-21-openjdk"
           # Resolve runtime symlinks before ZIP packaging; the Android ZIP extractor installs regular files only.
           cp -RL "$JAVA_ROOT/." "$BUNDLE/java-21-openjdk/"
+          if ! readelf -d "$JAVA_LAUNCHER" | grep -Fq "libc++_shared.so"; then
+            echo "::error::The Android ARM64 OpenJDK launcher does not declare its expected libc++_shared.so dependency"
+            exit 1
+          fi
+          cp "$ARM64_LIBCXX" "$BUNDLE/java-21-openjdk/lib/libc++_shared.so"
+          readelf -h "$BUNDLE/java-21-openjdk/lib/libc++_shared.so" | grep -q "AArch64"
+          test -s "$BUNDLE/java-21-openjdk/lib/libc++_shared.so"
           printf 'OpenJDK 21 Android ARM64 (HostCraft source-built headless JRE)\nSHA256=%s\n' "c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f" > "$BUNDLE/java-21-openjdk/ANDROID-BUILD-INFO.txt"
 
           # Also package the matching x86_64 JRE for emulator and x86_64 devices.
@@ -352,6 +364,13 @@ jobs:
           readelf -h app/src/main/jniLibs/x86_64/libjava_exec.so | grep -q 'X86-64'
           mkdir -p "$BUNDLE/java-21-openjdk-x86_64"
           cp -RL "$JAVA_X64_ROOT/." "$BUNDLE/java-21-openjdk-x86_64/"
+          if ! readelf -d "$JAVA_X64_LAUNCHER" | grep -Fq "libc++_shared.so"; then
+            echo "::error::The Android x86_64 OpenJDK launcher does not declare its expected libc++_shared.so dependency"
+            exit 1
+          fi
+          cp "$X86_64_LIBCXX" "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so"
+          readelf -h "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so" | grep -q "X86-64"
+          test -s "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so"
           printf 'OpenJDK 21 Android x86_64 (HostCraft source-built headless JRE)\nSHA256=%s\n' "461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267" > "$BUNDLE/java-21-openjdk-x86_64/ANDROID-BUILD-INFO.txt"
 
           cat > "$BUNDLE/README.txt" <<'EOF'
@@ -361,6 +380,7 @@ jobs:
           JADX 1.5.7: Apache-2.0; official distribution from skylot/jadx.
           Apktool 3.0.3: Apache-2.0; official executable JAR from iBotPeaches/Apktool.
           Runtime and tools are extracted into app-private files/runtimes/decompilers.
+          Each JRE includes the matching Android NDK r27 libc++_shared.so beside its native libraries.
           CLI launchers are started by Oreshnik's workspace command runner using this JRE.
           The runtime is headless; GUI/X11 Java applications are not supported.
           Official sources:
@@ -368,10 +388,13 @@ jobs:
           https://github.com/skylot/jadx/releases/tag/v1.5.7
           https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3
           EOF
+          echo "JAVA_RUNTIME_LIBCXX=Android NDK 27 libc++_shared.so for ARM64 and x86_64" >> "$ASSET_DIR/manifest.txt"
           printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
           (cd "$BUNDLE" && zip -qr "$GITHUB_WORKSPACE/$ASSET_DIR/decompilers.zip" .)
           unzip -l "$ASSET_DIR/decompilers.zip" | tail -n 12
           test -s "$ASSET_DIR/decompilers.zip"
+          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fxq "java-21-openjdk/lib/libc++_shared.so"
+          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fxq "java-21-openjdk-x86_64/lib/libc++_shared.so"
           ls -lh "$ASSET_DIR/decompilers.zip"
       - name: Bundle verified Android ARM64 Radare2 and decompiler plugins
         run: bash .github/scripts/bundle-radare2.sh

@@ -70,7 +70,9 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(decompilerRoot, "apktool/apktool_3.0.3.jar").isFile &&
                 File(nativeLibraryDirectory, "libjava_exec.so").canExecute() &&
                 File(decompilerRoot, "$javaRuntimeDirectoryName/bin/java").isFile &&
-                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/server/libjvm.so").isFile
+                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/server/libjvm.so").isFile &&
+                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/libc++_shared.so").isFile &&
+                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/modules").isFile
         )
         val marker = File(root, ".bundled-runtime-$abi")
         val radare2Marker = File(root, ".radare2-installed")
@@ -192,9 +194,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val javaHome = File(destination, javaRuntimeDirectoryName)
         val javaLauncher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
         val javaVm = File(javaHome, "lib/server/libjvm.so")
+        val javaSharedCpp = File(javaHome, "lib/libc++_shared.so")
         if (archiveUri == null && marker.isFile && marker.readText() == manifest &&
             jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
-            javaVm.isFile && File(javaHome, "lib/modules").isFile) {
+            javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile) {
             return
         }
 
@@ -282,8 +285,12 @@ class WorkspaceRuntimeInstaller(context: Context) {
             val stagedJavaHome = File(staging, javaRuntimeDirectoryName)
             val stagedJava = File(stagedJavaHome, "bin/java")
             val stagedJvm = File(stagedJavaHome, "lib/server/libjvm.so")
+            val stagedSharedCpp = File(stagedJavaHome, "lib/libc++_shared.so")
             require(stagedJava.isFile && stagedJvm.isFile && File(stagedJavaHome, "lib/modules").isFile) {
                 "Android OpenJDK 21 runtime is incomplete (java launcher, libjvm, or modules missing)"
+            }
+            require(stagedSharedCpp.isFile && stagedSharedCpp.length() > 0L) {
+                "Android OpenJDK 21 launcher dependency libc++_shared.so is missing from the decompiler bundle"
             }
             val releaseInfo = File(stagedJavaHome, "release").takeIf { it.isFile }?.readText().orEmpty()
             require(releaseInfo.contains("JAVA_VERSION=\"21") && releaseInfo.contains("java.desktop")) {
@@ -307,7 +314,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 if (hadPreviousInstall) backup.renameTo(destination)
                 throw replaceError
             }
-            require(jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaVm.isFile) {
+            require(jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaVm.isFile && javaSharedCpp.isFile) {
                 "Java runtime or decompiler distributions could not be installed"
             }
             // ZIP extraction does not preserve POSIX mode bits. Runtime data stays in
@@ -338,6 +345,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     environment()["JAVA_HOME"] = javaHome.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
                     environment()["LD_LIBRARY_PATH"] = listOf(
+                        app.applicationInfo.nativeLibraryDir,
                         javaHome.resolve("lib").path,
                         javaHome.resolve("lib/server").path,
                         javaHome.resolve("lib/jli").path,
