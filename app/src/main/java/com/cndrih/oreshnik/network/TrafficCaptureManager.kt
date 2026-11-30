@@ -31,7 +31,12 @@ class TrafficCaptureManager(
 
     suspend fun enable(): String {
         require(root.enabled) { "Enable Device Root (SU) in Settings before starting iptables traffic capture." }
-        val output = root.executeCancellable(START_SCRIPT, 45000)
+        val output = try {
+            root.executeCancellable(START_SCRIPT, 45000)
+        } catch (error: Exception) {
+            runCatching { root.executeCancellable(STOP_SCRIPT, 20000) }
+            throw error
+        }
         prefs.edit().putBoolean(KEY_ENABLED, true).putLong(KEY_STARTED_AT, System.currentTimeMillis()).apply()
         showCaptureNotification()
         AppFileLogger.info("TrafficCapture", "User enabled metadata-only packet header capture using iptables LOG rules.")

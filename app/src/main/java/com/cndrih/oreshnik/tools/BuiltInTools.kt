@@ -65,6 +65,21 @@ class DeviceUseTool(
             return ToolResult(false, "backend must be auto, accessibility or root.", "INVALID_BACKEND")
         }
 
+        if (action in setOf("list_files", "read_file")) {
+            if (!root.enabled) return ToolResult(false, "Shared-storage file access requires Device Root (SU) to be enabled.", "ROOT_REQUIRED")
+            return runCatching {
+                when (action) {
+                    "list_files" -> {
+                        val directory = safeUserFile(request.arguments["path"].orEmpty(), allowDirectory = true)
+                        require(directory.isDirectory) { "The selected path is not a directory." }
+                        val listing = root.executeCancellable("ls -la ${shellQuote(directory.absolutePath)} | head -n 80")
+                        ToolResult(true, "User-storage directory: ${directory.absolutePath}\n$listing")
+                    }
+                    else -> readUserFile(request.arguments["path"].orEmpty())
+                }
+            }.getOrElse { ToolResult(false, it.message ?: "User-storage file operation failed.", "DEVICE_FILE_ACCESS_FAILED") }
+        }
+
         if (action == "screenshot") {
             val accessibilityImage = if (backend != "root" && service != null && android.os.Build.VERSION.SDK_INT >= 30) {
                 runCatching { service.captureScreenshotDataUrl() }.getOrNull()
@@ -80,8 +95,12 @@ class DeviceUseTool(
         }
 
         if (backend != "root" && service != null) {
-            return runCatching { ToolResult(true, service.executeAction(request.arguments)) }
-                .getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
+            return runCatching {
+                val output = service.executeAction(request.arguments)
+                val failed = output.startsWith("Unsupported") || output.startsWith("No active") ||
+                    output.startsWith("No visible") || output.contains("rejected") || output.contains("unavailable")
+                ToolResult(!failed, output, if (failed) "ACCESSIBILITY_ACTION_FAILED" else null)
+            }.getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
         }
         if (!root.enabled) {
             return ToolResult(false, "Enable Oreshnik in Android Settings > Accessibility, or enable Device Root (SU) in Oreshnik Settings. No device action was performed.", "DEVICE_USE_UNAVAILABLE")
@@ -119,6 +138,43 @@ class DeviceUseTool(
                 else -> ToolResult(false, "Root backend supports screenshot, read_tree, find_node, tap, swipe, scroll, Back and text entry. Use Accessibility for selector-based click and long-click.", "ROOT_ACTION_UNSUPPORTED")
             }
         }.getOrElse { ToolResult(false, it.message ?: "Root Device Use failed.", "ROOT_DEVICE_USE_FAILED") }
+    }
+
+    private fun safeUserFile(rawPath: String, allowDirectory: Boolean): java.io.File {
+        require(rawPath.isNotBlank()) { "Provide a file path in Download, Documents, DCIM, Pictures, Movies or Music." }
+        val candidate = java.io.File(rawPath).canonicalFile
+        val storageRoot = android.os.Environment.getExternalStorageDirectory().canonicalFile
+        val allowed = listOf("Download", "Documents", "DCIM", "Pictures", "Movies", "Music")
+            .map { java.io.File(storageRoot, it).canonicalFile }
+        require(allowed.any { rootDir ->
+            candidate.path == rootDir.path || candidate.path.startsWith(rootDir.path + java.io.File.separator)
+        }) { "Device file access is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders." }
+        if (!allowDirectory) {
+            require(candidate.isFile) { "The selected path is not a file." }
+            require(candidate.length() in 1..(2L * 1024L * 1024L)) { "Files must be non-empty and no larger than 2 MiB." }
+        }
+        return candidate
+    }
+
+    private suspend fun readUserFile(rawPath: String): ToolResult {
+        val file = safeUserFile(rawPath, allowDirectory = false)
+        val extension = file.extension.lowercase()
+        if (extension in setOf("png", "jpg", "jpeg", "webp", "gif")) {
+            val temporary = java.io.File(app.cacheDir, "oreshnik-user-image-${java.util.UUID.randomUUID()}.${extension}")
+            try {
+                root.executeCancellable("cp ${shellQuote(file.absolutePath)} ${shellQuote(temporary.absolutePath)} && chmod 644 ${shellQuote(temporary.absolutePath)}")
+                val image = com.cndrih.oreshnik.data.AttachmentUtils.imageDataUrl(temporary.absolutePath, 1600)
+                    ?: error("The selected image could not be decoded.")
+                return ToolResult(true, "Temporary user image loaded for the selected vision model. The cache copy is removed immediately after encoding.", imageDataUrl = image)
+            } finally {
+                temporary.delete()
+            }
+        }
+        require(extension in setOf("txt", "md", "csv", "tsv", "json", "xml", "html", "htm", "log", "ini", "conf", "yml", "yaml", "sql", "sh", "kt", "kts", "java", "py", "js", "ts", "css", "php")) {
+            "Only small text files and common image formats can be read by Device Use."
+        }
+        val contents = root.executeCancellable("cat ${shellQuote(file.absolutePath)}")
+        return ToolResult(true, "Contents of user file ${file.absolutePath} (capped by the root-output limit):\n$contents")
     }
 
     private suspend fun captureRootScreenshot(): String {
