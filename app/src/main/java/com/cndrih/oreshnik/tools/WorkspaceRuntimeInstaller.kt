@@ -39,6 +39,16 @@ class WorkspaceRuntimeInstaller(context: Context) {
         require(manifest.isNotBlank()) { "Bundled runtime manifest is empty" }
 
         val hasRadare2Assets = app.assets.list("$assetPath/radare2")?.contains("r2.tar.gz") == true
+        val hasKotlinAssets = app.assets.list("kotlin")?.contains("kotlin-compiler.zip") == true
+        val kotlinManifest = "ORESHNIK-KOTLIN-CLI-2.4.21"
+        val kotlinMarker = File(root, ".kotlin-cli-installed")
+        val kotlinHome = File(root, "kotlin/kotlinc")
+        val kotlinReady = !hasKotlinAssets || (
+            kotlinMarker.isFile && kotlinMarker.readText() == kotlinManifest &&
+                File(kotlinHome, "lib/kotlin-compiler.jar").isFile &&
+                File(kotlinHome, "bin/kotlinc").isFile &&
+                File(kotlinHome, "bin/kotlin").isFile
+        )
         val hasSecurityToolsAsset = android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" && app.assets.list("")?.contains("security-tools.zip") == true
         val securityToolsMarker = File(root, ".security-tools-installed")
         val securityToolsRoot = File(root, "security-tools")
@@ -92,7 +102,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val radare2Ready = !hasRadare2Assets || (radare2Marker.isFile && radare2Marker.readText() == radare2Manifest &&
             r2Binary.isFile && r2Binary.canExecute() && File(app.filesDir, "libs/libc++_shared.so").isFile &&
             File(app.filesDir, "r2work/radare2/plugins").isDirectory)
-        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady) {
+        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady) {
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
             AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
             return "Bundled runtimes already installed for $abi: $manifest"
@@ -140,6 +150,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             if (hasRadare2Assets) installRadare2(File(root, "radare2"), radare2Manifest, onProgress)
             if (hasSecurityToolsAsset) installSecurityTools(securityToolsManifest, onProgress)
             if (decompilerBundlePresent) installDecompilerBundle(decompilerManifest, onProgress)
+            if (hasKotlinAssets) installKotlinBundle(kotlinManifest, onProgress)
             require(phpIni.isFile) { "Bundled PHP configuration is missing" }
             require(composerPhar.isFile) { "Bundled Composer PHAR is missing" }
             val temp = File(root, "php/tmp").apply { mkdirs() }
@@ -547,6 +558,99 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
             AppFileLogger.error("Radare2", "Radare2 installation failed", error)
             throw IOException("Radare2 installation failed: " + (error.message ?: error.javaClass.simpleName), error)
+        }
+    }
+
+    /** Installs the standalone Kotlin compiler once per bundled compiler version. */
+    private fun installKotlinBundle(manifest: String, onProgress: ((String, Int, Int, Long) -> Unit)?) {
+        val marker = File(root, ".kotlin-cli-installed")
+        val destination = File(root, "kotlin")
+        val kotlinHome = File(destination, "kotlinc")
+        if (marker.isFile && marker.readText() == manifest &&
+            File(kotlinHome, "lib/kotlin-compiler.jar").isFile &&
+            File(kotlinHome, "bin/kotlinc").isFile &&
+            File(kotlinHome, "bin/kotlin").isFile) return
+
+        val archive = File(app.cacheDir, "oreshnik-kotlin-compiler.zip")
+        val staging = File(app.cacheDir, "oreshnik-kotlin-extract").apply { deleteRecursively(); mkdirs() }
+        try {
+            app.assets.open("kotlin/kotlin-compiler.zip").use { input ->
+                archive.outputStream().buffered().use { output -> input.copyTo(output) }
+            }
+            ZipFile(archive).use { zip ->
+                val entries = mutableListOf<ZipEntry>()
+                val enumeration = zip.entries()
+                while (enumeration.hasMoreElements()) entries += enumeration.nextElement()
+                require(entries.isNotEmpty() && entries.size <= 60000) { "Kotlin compiler archive is empty or contains too many entries" }
+                val extractionLimit = 768L * 1024L * 1024L
+                val declaredBytes = entries.filterNot { it.isDirectory }.sumOf { it.size.coerceAtLeast(0L) }
+                require(declaredBytes in 1..extractionLimit) {
+                    "Kotlin compiler archive expands to ${declaredBytes / (1024L * 1024L)} MiB; supported maximum is 768 MiB"
+                }
+                require(staging.usableSpace >= declaredBytes + archive.length() + 64L * 1024L * 1024L) {
+                    "Not enough free storage for the Kotlin compiler runtime"
+                }
+                val started = android.os.SystemClock.elapsedRealtime()
+                var extracted = 0L
+                entries.forEachIndexed { index, entry ->
+                    val name = entry.name.replace('\\', '/')
+                    val segments = name.split('/')
+                    require(name.isNotBlank() && !name.startsWith("/") &&
+                        !name.matches(Regex("^[A-Za-z]:.*")) && segments.none { it == ".." }) {
+                        "Unsafe Kotlin compiler archive entry: $name"
+                    }
+                    val output = File(staging, name).canonicalFile
+                    val base = staging.canonicalFile
+                    require(output.path == base.path || output.path.startsWith(base.path + File.separator)) {
+                        "Kotlin compiler archive entry escapes extraction directory: $name"
+                    }
+                    if (entry.isDirectory) {
+                        output.mkdirs()
+                    } else {
+                        output.parentFile?.mkdirs()
+                        zip.getInputStream(entry).use { input ->
+                            output.outputStream().buffered().use { stream ->
+                                val buffer = ByteArray(32 * 1024)
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    extracted += count
+                                    require(extracted <= extractionLimit) { "Kotlin compiler archive exceeds the 768 MiB safety limit" }
+                                    stream.write(buffer, 0, count)
+                                }
+                            }
+                        }
+                        if (name.startsWith("kotlinc/bin/")) {
+                            output.setReadable(true, false)
+                            output.setExecutable(true, false)
+                        }
+                    }
+                    val elapsed = android.os.SystemClock.elapsedRealtime() - started
+                    val remaining = entries.size - index - 1
+                    val eta = remaining.coerceAtLeast(0) * (elapsed / (index + 1).coerceAtLeast(1))
+                    onProgress?.invoke("Kotlin CLI: $name", index + 1, entries.size, eta)
+                }
+            }
+            val stagedHome = File(staging, "kotlinc")
+            require(File(stagedHome, "lib/kotlin-compiler.jar").isFile &&
+                File(stagedHome, "bin/kotlinc").isFile && File(stagedHome, "bin/kotlin").isFile) {
+                "Kotlin compiler distribution is incomplete (compiler JAR or CLI launchers missing)"
+            }
+            if (destination.exists()) destination.deleteRecursively()
+            destination.mkdirs()
+            val stagedKotlin = File(staging, "kotlinc")
+            val targetKotlin = File(destination, "kotlinc")
+            if (!stagedKotlin.renameTo(targetKotlin)) stagedKotlin.copyRecursively(targetKotlin, overwrite = true)
+            marker.writeText(manifest)
+            AppFileLogger.info("RuntimeInstaller", "Installed standalone Kotlin CLI 2.4.21")
+        } catch (error: Exception) {
+            marker.delete()
+            destination.deleteRecursively()
+            AppFileLogger.error("RuntimeInstaller", "Kotlin CLI installation failed", error)
+            throw IOException("Kotlin CLI installation failed: ${error.message ?: error.javaClass.simpleName}", error)
+        } finally {
+            staging.deleteRecursively()
+            archive.delete()
         }
     }
 

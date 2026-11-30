@@ -88,6 +88,12 @@ Runtime support is architecture- and Android-version-dependent. The packaged Nod
 
 Oreshnik exposes read-only process metadata commands (`proc-maps`, `proc-smaps`, and `proc-status`) for PIDs Android permits the app to inspect. These commands do not read `/proc/<pid>/mem`, modify process memory, patch loaded libraries, or inject code. Android per-process permissions and SELinux restrictions remain authoritative.
 
+## VPN and developer runtimes
+
+Oreshnik can route supported OpenAI-compatible API traffic through a tested app-level HTTP/SOCKS5 proxy. A separate Android VPN mode uses the MIT-licensed Hev SOCKS5 tunnel engine and Android's VpnService consent flow; device-wide mode requires a recently verified SOCKS5 endpoint. The VPN excludes Oreshnik's own app traffic from its virtual route to avoid a tunnel loop. Public proxy operators are untrusted; use a provider you control or trust.
+
+The workspace bundles the standalone Kotlin 2.4.21 command-line compiler and runner. Use `kotlinc` to compile Kotlin/JVM projects and `kotlin` to run compiled classes or scripts with the bundled OpenJDK 21 runtime.
+
 ## Security and permissions
 
 Oreshnik can access project files, external services, and Android device capabilities. Review permissions and targets before enabling these features.

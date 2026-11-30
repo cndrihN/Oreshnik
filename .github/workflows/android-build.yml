@@ -211,6 +211,27 @@ jobs:
           done
           printf 'OpenSSH=10.0p2 (Android/Bionic ARM64)\ncurl=8.23.0 (Android/Bionic ARM64; FTP/FTPS)\nlibsmb2=7.0.0 (Android/Bionic ARM64; SMB2/SMB3)\n' >> "app/src/main/assets/runtimes/$ABI/manifest.txt"
           ls -lh "$DEST"
+      - name: Bundle Kotlin CLI 2.4.21 and licensed Hev SOCKS5 VPN tunnel
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/assets/kotlin app/src/main/assets/third-party/hev
+          KOTLIN_ZIP=/tmp/kotlin-compiler-2.4.21.zip
+          curl -fL --retry 4 "https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip" -o "$KOTLIN_ZIP"
+          echo "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd  $KOTLIN_ZIP" | sha256sum -c -
+          cp "$KOTLIN_ZIP" app/src/main/assets/kotlin/kotlin-compiler.zip
+          printf 'Kotlin CLI 2.4.21, standalone compiler distribution. Source: https://github.com/JetBrains/kotlin/releases/tag/v2.4.21\n' > app/src/main/assets/kotlin/THIRD_PARTY_NOTICES.txt
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/x86_64
+          HEV_VERSION=2.17.0
+          curl -fL --retry 4 "https://github.com/heiher/hev-socks5-tunnel/releases/download/$HEV_VERSION/hev-socks5-tunnel-android-arm64-v8a" -o app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so
+          curl -fL --retry 4 "https://github.com/heiher/hev-socks5-tunnel/releases/download/$HEV_VERSION/hev-socks5-tunnel-android-x86_64" -o app/src/main/jniLibs/x86_64/libhev-socks5-tunnel.so
+          echo "85eb30e0bd59e68d2766dada09cb03a73144dbee6db4105733e4f8a5f5ad761f  app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so" | sha256sum -c -
+          echo "e80eb3de6ccea966a4f3671beef5f323820fcc984e32e68ecd9edf4fcc793b61  app/src/main/jniLibs/x86_64/libhev-socks5-tunnel.so" | sha256sum -c -
+          readelf -h app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so | grep -q 'AArch64'
+          readelf -h app/src/main/jniLibs/x86_64/libhev-socks5-tunnel.so | grep -q 'X86-64'
+          curl -fsSL --retry 4 "https://raw.githubusercontent.com/heiher/hev-socks5-tunnel/2.17.0/LICENSE" -o app/src/main/assets/third-party/hev/LICENSE
+          printf 'Hev Socks5 Tunnel %s (MIT)\nAndroid ABI: arm64-v8a, x86_64\n' "$HEV_VERSION" > app/src/main/assets/third-party/hev/NOTICE.txt
+          ls -lh app/src/main/jniLibs/{arm64-v8a,x86_64}/libhev-socks5-tunnel.so app/src/main/assets/kotlin/kotlin-compiler.zip
       - name: Bundle additional Android/Bionic developer and admin utilities
         run: |
           set -euo pipefail

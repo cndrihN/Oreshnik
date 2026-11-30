@@ -34,6 +34,13 @@ class AgentPreferences(context: Context) {
     var firstRunSetupComplete: Boolean
         get() = p.getBoolean("first_run_setup_complete", false)
         set(v) { p.edit().putBoolean("first_run_setup_complete", v).apply() }
+    /** One automatic extraction attempt per installed APK build; manual repair remains available. */
+    var runtimeInstallAttemptVersion: String
+        get() = p.getString("runtime_install_attempt_version", "").orEmpty()
+        set(v) { p.edit().putString("runtime_install_attempt_version", v).apply() }
+    var runtimeInstallSuccessVersion: String
+        get() = p.getString("runtime_install_success_version", "").orEmpty()
+        set(v) { p.edit().putString("runtime_install_success_version", v).apply() }
     var darkTheme: Boolean get() = p.getBoolean("dark_theme", false)
         set(v) { p.edit().putBoolean("dark_theme", v).apply() }
     /** 0 = follow system, 1 = light, 2 = dark. Existing installs keep whatever they had chosen before. */
