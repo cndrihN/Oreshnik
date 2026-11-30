@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.data
 
 import android.content.Context
+import com.cndrih.oreshnik.AppFileLogger
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Matrix
@@ -62,6 +63,8 @@ object AttachmentUtils {
                     total
                 }
             }
+        }.onFailure {
+            AppFileLogger.warn("Attachment", "Picked file copy failed (kind=$kind, mime=${mime.take(80)}, error=${it.javaClass.simpleName}).")
         }.getOrNull()
         if (copied == null || !dest.exists() || dest.length() == 0L || dest.length() > MAX_FILE_BYTES) {
             dest.delete()
@@ -94,7 +97,8 @@ object AttachmentUtils {
             val thumb = File(file.absolutePath + ".thumb.jpg")
             thumb.outputStream().use { output.compress(Bitmap.CompressFormat.JPEG, 80, it) }
             thumb.absolutePath
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppFileLogger.warn("Attachment", "Video thumbnail generation failed (${error.javaClass.simpleName}).")
             ""
         } finally {
             scaled?.recycle()
@@ -128,6 +132,8 @@ object AttachmentUtils {
             if (degrees == 0f) bitmap
             else Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, Matrix().apply { postRotate(degrees) }, true)
                 .also { rotated -> if (rotated !== bitmap) bitmap.recycle() }
+        }.onFailure {
+            AppFileLogger.warn("Attachment", "Image decode/EXIF processing failed (${it.javaClass.simpleName}).")
         }.getOrNull()
     }
 
@@ -174,7 +180,8 @@ object AttachmentUtils {
                 }
             }
             frames.toList()
-        } catch (_: Exception) {
+        } catch (error: Exception) {
+            AppFileLogger.warn("Attachment", "Video keyframe sampling failed (${error.javaClass.simpleName}).")
             frames.toList()
         } finally {
             runCatching { retriever.release() }
@@ -189,7 +196,11 @@ object AttachmentUtils {
         val file = File(path)
         val format = when (path.substringAfterLast('.', "").lowercase()) { "wav" -> "wav"; "mp3" -> "mp3"; else -> return null }
         if (!file.exists() || file.length() == 0L || file.length() > 20L * 1024 * 1024) return null
-        return android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) to format
+        return runCatching {
+            android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) to format
+        }.onFailure {
+            AppFileLogger.warn("Attachment", "Audio payload encoding failed (${it.javaClass.simpleName}).")
+        }.getOrNull()
     }
 
     fun readText(path: String, name: String, maxChars: Int = 60_000): String? {
@@ -202,6 +213,8 @@ object AttachmentUtils {
                 if (n <= 0) "" else String(buf, 0, n)
             }
             if (text.length > maxChars) text.take(maxChars) + "\n[truncated]" else text
+        }.onFailure {
+            AppFileLogger.warn("Attachment", "Text attachment read failed (${it.javaClass.simpleName}).")
         }.getOrNull()
     }
 }

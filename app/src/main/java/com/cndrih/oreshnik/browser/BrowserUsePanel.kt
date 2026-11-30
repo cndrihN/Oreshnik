@@ -159,6 +159,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         chooser = null
         tabs.toList().forEach { tab ->
             runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
+                .onFailure { AppFileLogger.warn("Browser", "WebView cleanup failed (${it.javaClass.simpleName}).") }
         }
         tabs.clear()
         frame.removeAllViews()
@@ -218,6 +219,30 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 status.text = "Secure connection rejected · certificate error"
             }
 
+            override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                AppFileLogger.error(
+                    "Browser",
+                    "WebView renderer exited (crashed=${detail?.didCrash}, priority=${detail?.rendererPriorityAtExit})."
+                )
+                val index = tabs.indexOfFirst { it.web === view }
+                if (index >= 0) {
+                    tabs.removeAt(index)
+                    runCatching { view?.destroy() }.onFailure {
+                        AppFileLogger.warn("Browser", "Failed to release crashed WebView (${it.javaClass.simpleName}).")
+                    }
+                    if (tabs.isEmpty()) {
+                        selected = 0
+                        newTab("https://www.google.com")
+                    } else {
+                        selected = selected.coerceIn(0, tabs.lastIndex)
+                        renderCurrentWeb()
+                        renderTabs()
+                    }
+                    status.text = "A page renderer stopped unexpectedly; tab recovered."
+                }
+                return true
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, icon: android.graphics.Bitmap?) {
                 if (view === current) { status.text = "Loading…"; if (!url.isNullOrBlank()) address.setText(url) }
             }
@@ -235,7 +260,11 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
                 chooser?.onReceiveValue(null)
                 chooser = callback
-                onChooseFile?.invoke()
+                runCatching { onChooseFile?.invoke() }.onFailure {
+                    AppFileLogger.error("Browser", "Browser file picker launch failed.", it)
+                    chooser?.onReceiveValue(null)
+                    chooser = null
+                }
                 return true
             }
             override fun onCreateWindow(view: WebView?, dialog: Boolean, gesture: Boolean, result: android.os.Message?): Boolean {

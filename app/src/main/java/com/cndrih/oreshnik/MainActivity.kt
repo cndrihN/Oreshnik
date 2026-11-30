@@ -2298,6 +2298,7 @@ class MainActivity : AppCompatActivity() {
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (e: Exception) {
+                                AppFileLogger.error("WebTool", "Web tool $exposedName failed.", e)
                                 "Tool error: ${e.message}"
                             }
                             setStepDetail(webStep, "$exposedName\n" + prettyArgs(webArgs.keys().asSequence().associateWith { webArgs.optString(it) }), webOutput)
@@ -2346,6 +2347,7 @@ class MainActivity : AppCompatActivity() {
                                     }
                                     throw cancelled
                                 } catch (e: Exception) {
+                                    AppFileLogger.error("McpTool", "MCP tool $traceToolName failed.", e)
                                     "Tool error: ${e.message}"
                                 }
                             }
@@ -2386,7 +2388,10 @@ class MainActivity : AppCompatActivity() {
                                     else -> toolRegistry.execute(localId, ToolRequest(argsMap))
                                 }
                                 completedImageDataUrl = result.imageDataUrl
-                                if (result.success) result.output else "Tool error: ${result.output}"
+                                if (result.success) result.output else {
+                                    AppFileLogger.warn("LocalTool", "Local tool $localId returned failure (${result.errorCode ?: "no error code"}).")
+                                    "Tool error: ${result.output}"
+                                }
                             } else "Call denied by the user."
                         } else if (binding == null) "Tool unavailable: this tool is no longer connected." else resultText
                         externalToolRunId?.let { runId ->
@@ -2456,6 +2461,7 @@ class MainActivity : AppCompatActivity() {
                 activeTaskJob = null
                 chat()
             } catch (e: Exception) {
+                AppFileLogger.error("AgentTask", "Chat execution failed (agent=${taskAgent.id}, model=${taskModel}, runId=${runId.ifBlank { "none" }}).", e)
                 messages[index] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + e.message)
                 saveSteps()
                 persist()

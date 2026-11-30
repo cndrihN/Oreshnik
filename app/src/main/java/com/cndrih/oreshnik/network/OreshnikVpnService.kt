@@ -139,6 +139,7 @@ class OreshnikVpnService : VpnService() {
 
     private fun stopTunnel() {
         runCatching { TProxyService.TProxyStopService() }
+            .onFailure { AppFileLogger.error("VpnService", "Native tunnel stop failed.", it) }
         if (detachedTunFd >= 0) {
             runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
             detachedTunFd = -1
@@ -156,6 +157,7 @@ class OreshnikVpnService : VpnService() {
 
     override fun onDestroy() {
         runCatching { TProxyService.TProxyStopService() }
+            .onFailure { AppFileLogger.error("VpnService", "Native tunnel cleanup failed during service destruction.", it) }
         state.edit().putBoolean(KEY_ACTIVE, false).apply()
         if (detachedTunFd >= 0) {
             runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
@@ -228,7 +230,9 @@ class OreshnikVpnService : VpnService() {
         fun isActive(context: Context): Boolean {
             val state = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             if (!state.getBoolean(KEY_ACTIVE, false)) return false
-            val running = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
+            val running = runCatching { TProxyService.TProxyIsRunning() }
+                .onFailure { AppFileLogger.warn("VpnService", "Native tunnel status check failed (${it.javaClass.simpleName}).") }
+                .getOrDefault(false)
             if (!running) state.edit().putBoolean(KEY_ACTIVE, false).apply()
             return running
         }
