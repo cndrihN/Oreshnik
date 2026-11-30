@@ -3090,9 +3090,7 @@ class MainActivity : AppCompatActivity() {
                 "traffic_capture" -> {
                     properties.put("action", JSONObject()
                         .put("type", "string").put("enum", JSONArray(listOf("status", "apps", "read")))
-                        .put("description", "Read-only network inspection. Use apps to list package names/UIDs; use read with optional package_name to analyze one app. Capture must be explicitly started by the user in Add to chat."))
-                    properties.put("package_name", JSONObject().put("type", "string")
-                        .put("description", "Optional exact Android package name, e.g. com.example.testapp. Filters UID-tagged kernel traffic logs and includes socket/conntrack context; the PCAP remains interface-wide."))
+                        .put("description", "Read-only network inspection. Use apps to list package names/UIDs; use read to inspect connection and packet evidence. Capture must be explicitly started by the user in Add to chat."))
                 }
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {

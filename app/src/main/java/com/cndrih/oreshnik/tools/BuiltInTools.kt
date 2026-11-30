@@ -256,7 +256,7 @@ class TrafficCaptureTool(
     override val descriptor = ToolDescriptor(
         id = "traffic_capture",
         name = "Traffic capture reader",
-        description = "Read active or recent Oreshnik network inspection results from Add to chat: outgoing/incoming/forwarded headers, UID/app mapping where available, DNS/TLS handshake metadata, and plaintext HTTP methods, URLs, headers and body snippets when tcpdump is installed. HTTPS/TLS application data, pinned apps and QUIC/HTTP3 remain encrypted; it does not bypass pinning. It cannot start or stop capture.",
+        description = "Inspect the device's active or recent network traffic. Use action=apps to list package names and UIDs, then action=read to analyze outgoing/incoming/forwarded connections, DNS, TLS/SSL handshake metadata, destinations, ports, and plaintext HTTP methods/URLs/headers/body snippets when tcpdump is installed. HTTPS/TLS payloads, pinned apps and QUIC/HTTP3 application data remain encrypted; no pinning bypass. It cannot start or stop capture.",
         permissionLabel = "Read user-authorized packet metadata and available plaintext traffic after capture was explicitly started in Add to chat"
     )
 
@@ -269,7 +269,7 @@ class TrafficCaptureTool(
                     appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
                 })
                 "apps" -> ToolResult(true, manager.listApps())
-                "read" -> ToolResult(true, manager.read(request.arguments["package_name"]))
+                "read" -> ToolResult(true, manager.read())
                 else -> ToolResult(false, "Use action=status, apps or read. Optional package_name filters UID-tagged kernel traffic logs; PCAP remains interface-wide.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
