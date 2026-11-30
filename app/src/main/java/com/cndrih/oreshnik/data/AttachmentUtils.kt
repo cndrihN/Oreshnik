@@ -48,7 +48,20 @@ object AttachmentUtils {
         }
         val dest = newFile(context, name.substringAfterLast('.', "").take(8))
         val copied = runCatching {
-            context.contentResolver.openInputStream(uri)?.use { input -> dest.outputStream().use { input.copyTo(it) } }
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                dest.outputStream().use { output ->
+                    val buffer = ByteArray(64 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read < 0) break
+                        total += read
+                        require(total <= MAX_FILE_BYTES) { "File exceeds the 40 MB chat attachment limit." }
+                        output.write(buffer, 0, read)
+                    }
+                    total
+                }
+            }
         }.getOrNull()
         if (copied == null || !dest.exists() || dest.length() == 0L || dest.length() > MAX_FILE_BYTES) {
             dest.delete()
@@ -59,7 +72,7 @@ object AttachmentUtils {
 
     /** Wrap a file already written to app storage (e.g. by the camera app). */
     fun fromFile(file: File, kind: String, name: String): Attachment? {
-        if (!file.exists() || file.length() == 0L) return null
+        if (!file.exists() || file.length() == 0L || file.length() > MAX_FILE_BYTES) return null
         return finish(file, kind, name)
     }
 
@@ -70,16 +83,22 @@ object AttachmentUtils {
 
     private fun makeVideoThumb(file: File): String {
         val retriever = MediaMetadataRetriever()
+        var frame: Bitmap? = null
+        var scaled: Bitmap? = null
         return try {
             retriever.setDataSource(file.absolutePath)
-            val frame = retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            frame = retriever.getFrameAtTime(500_000, MediaMetadataRetriever.OPTION_CLOSEST)
                 ?: retriever.getFrameAtTime(0) ?: return ""
+            val output = scale(frame!!, 480)
+            if (output !== frame) scaled = output
             val thumb = File(file.absolutePath + ".thumb.jpg")
-            thumb.outputStream().use { scale(frame, 480).compress(Bitmap.CompressFormat.JPEG, 80, it) }
+            thumb.outputStream().use { output.compress(Bitmap.CompressFormat.JPEG, 80, it) }
             thumb.absolutePath
         } catch (_: Exception) {
             ""
         } finally {
+            scaled?.recycle()
+            frame?.recycle()
             runCatching { retriever.release() }
         }
     }
@@ -133,17 +152,30 @@ object AttachmentUtils {
     }
 
     /** Evenly spaced frames from a video as data: URLs. Chat Completions has no video input, so frames are sent as images. */
-    fun videoFrameDataUrls(path: String, count: Int = 6, maxSide: Int = 768): List<String> {
+    fun videoFrameDataUrls(path: String, count: Int = 8, maxSide: Int = 768): List<String> {
         val retriever = MediaMetadataRetriever()
+        val frames = linkedSetOf<String>()
         return try {
             retriever.setDataSource(path)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            (0 until count).mapNotNull { i ->
-                val timeUs = if (durationMs <= 0) 0L else (durationMs * 1000L * (2 * i + 1)) / (2 * count)
-                retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { toDataUrl(scale(it, maxSide), 75) }
+            val sampleCount = count.coerceIn(2, 12)
+            for (i in 0 until sampleCount) {
+                val timeUs = if (durationMs <= 0L) 0L else (durationMs * 1000L * i) / (sampleCount - 1)
+                var frame: Bitmap? = null
+                var scaled: Bitmap? = null
+                try {
+                    frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+                    val output = scale(frame!!, maxSide)
+                    if (output !== frame) scaled = output
+                    frames.add(toDataUrl(output, 75))
+                } finally {
+                    scaled?.recycle()
+                    frame?.recycle()
+                }
             }
+            frames.toList()
         } catch (_: Exception) {
-            emptyList()
+            frames.toList()
         } finally {
             runCatching { retriever.release() }
         }
