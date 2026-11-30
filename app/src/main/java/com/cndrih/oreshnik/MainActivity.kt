@@ -1188,7 +1188,7 @@ class MainActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    androidx.appcompat.app.AlertDialog.Builder(this@MainActivity)
+                    MaterialAlertDialogBuilder(this@MainActivity)
                         .setTitle("About incognito chats")
                         .setMessage("Incognito chats are kept only in this open conversation. Oreshnik does not add them to chat history or long-term memory. Messages are still sent to your selected AI provider, so that provider’s privacy and retention policy applies.")
                         .setPositiveButton("Got it", null)
@@ -4894,11 +4894,8 @@ class MainActivity : AppCompatActivity() {
         if (scrollDownButton.visibility != target) scrollDownButton.visibility = target
     }
 
-    // ------------------------------------------------------------------------------- pill-button dialog
-    /**
-     * Claude-style centered editor dialog: a clean rounded white surface, clear title/description,
-     * a thin outlined multiline field, and equal-width outlined/filled pill actions.
-     */
+    // ------------------------------------------------------------------------------- floating editor dialog
+    /** Centered editor dialog using the shared rounded surface, typography and borderless pill actions. */
     internal fun showPillDialog(title: String, message: String?, content: View, positive: String, onPositive: () -> Unit) {
         val dialog = android.app.Dialog(this)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -4909,15 +4906,15 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(getColor(R.color.dialog_background))
-                cornerRadius = dp(18).toFloat()
+                cornerRadius = dp(30).toFloat()
             }
             setPadding(dp(24), dp(24), dp(24), dp(24))
-            elevation = dp(2).toFloat()
+            elevation = dp(3).toFloat()
         }
 
         root.addView(TextView(this).apply {
             text = title
-            textSize = 20f
+            textSize = 22f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(getColor(R.color.text_primary))
             includeFontPadding = true
@@ -4927,53 +4924,54 @@ class MainActivity : AppCompatActivity() {
             root.addView(TextView(this).apply {
                 text = message
                 textSize = 16f
+                typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 setTextColor(getColor(R.color.text_secondary))
-                setLineSpacing(dp(1).toFloat(), 1f)
+                setLineSpacing(dp(2).toFloat(), 1f)
                 includeFontPadding = true
-            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(4) })
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
         }
 
         root.addView(content, LinearLayout.LayoutParams(-1, dp(122)).apply {
-            topMargin = dp(16)
+            topMargin = dp(18)
         })
 
         val buttons = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
+            orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        val buttonHeight = dp(40)
-        buttons.addView(MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Cancel"
-            textSize = 17f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            isAllCaps = false
-            insetTop = 0
-            insetBottom = 0
-            cornerRadius = dp(28)
-            strokeColor = android.content.res.ColorStateList.valueOf(getColor(R.color.composer_stroke))
-            strokeWidth = dp(1)
-            backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.dialog_background))
-            setTextColor(getColor(R.color.text_primary))
-            setPadding(0, 0, 0, 0)
-            setOnClickListener { dialog.dismiss() }
-        }, LinearLayout.LayoutParams(0, buttonHeight, 1f).apply { marginEnd = dp(4) })
-
+        val buttonHeight = dp(48)
         buttons.addView(MaterialButton(this).apply {
             text = positive
-            textSize = 17f
+            textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             isAllCaps = false
             insetTop = 0
             insetBottom = 0
             cornerRadius = dp(28)
+            strokeWidth = 0
             backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.send_button))
             setTextColor(getColor(R.color.send_button_text))
             setPadding(0, 0, 0, 0)
             setOnClickListener { dialog.dismiss(); onPositive() }
-        }, LinearLayout.LayoutParams(0, buttonHeight, 1f).apply { marginStart = dp(4) })
+        }, LinearLayout.LayoutParams(-1, buttonHeight))
 
-        root.addView(buttons, LinearLayout.LayoutParams(-1, buttonHeight).apply {
-            topMargin = dp(16)
+        buttons.addView(MaterialButton(this).apply {
+            text = "Cancel"
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            isAllCaps = false
+            insetTop = 0
+            insetBottom = 0
+            cornerRadius = dp(28)
+            strokeWidth = 0
+            backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.composer_button))
+            setTextColor(getColor(R.color.text_primary))
+            setPadding(0, 0, 0, 0)
+            setOnClickListener { dialog.dismiss() }
+        }, LinearLayout.LayoutParams(-1, buttonHeight).apply { topMargin = dp(10) })
+
+        root.addView(buttons, LinearLayout.LayoutParams(-1, -2).apply {
+            topMargin = dp(18)
         })
 
         dialog.setContentView(root)

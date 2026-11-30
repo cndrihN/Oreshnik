@@ -12,6 +12,7 @@ import android.webkit.*
 import android.widget.*
 import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import java.net.URLEncoder
 
 @SuppressLint("SetJavaScriptEnabled")
@@ -108,16 +109,16 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 return true
             }
             override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                android.app.AlertDialog.Builder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setOnCancelListener { result?.cancel() }.show()
+                MaterialAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setOnCancelListener { result?.cancel() }.show()
                 return true
             }
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                android.app.AlertDialog.Builder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
+                MaterialAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
                 return true
             }
             override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean {
                 val input = EditText(context).apply { setText(defaultValue.orEmpty()) }
-                android.app.AlertDialog.Builder(context).setTitle(message.orEmpty()).setView(input)
+                MaterialAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
                     .setPositiveButton("OK") { _, _ -> result?.confirm(input.text.toString()) }
                     .setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
                 return true
