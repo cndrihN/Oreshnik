@@ -2526,7 +2526,7 @@ class MainActivity : AppCompatActivity() {
                         val frames = AttachmentUtils.videoFrameDataUrls(att.path)
                         if (frames.isEmpty()) text.append("\n\n[Video ${att.name} could not be read]")
                         else {
-                                                        text.append("\n\n[Video \"\${att.name}\": \${frames.size} distinct keyframes sampled chronologically are attached as images in order. Analyze this as a timeline: describe actions, changes, important events and before/after relationships. This is frame-based analysis only; full-motion video and audio are not sent.]")
+                                                        text.append("\n\n[Video \"${att.name}\": ${frames.size} distinct keyframes sampled chronologically are attached as images in order. Analyze this as a timeline: describe actions, changes, important events and before/after relationships. This is frame-based analysis only; full-motion video and audio are not sent.]")
                             images.addAll(frames)
                         }
                     }
@@ -2540,8 +2540,8 @@ class MainActivity : AppCompatActivity() {
                             this@MainActivity, att.name, file.readBytes()
                         ).take(60_000)
                     }.getOrNull()
-                    if (contents != null) text.append("\n\n[Attached file: \${att.name}]\n$contents")
-                    else text.append("\n\n[Attached file: \${att.name} - unsupported binary format, encrypted document, or file over the 20 MB document-text limit; its contents could not be extracted.]")
+                    if (contents != null) text.append("\n\n[Attached file: ${att.name}]\n$contents")
+                    else text.append("\n\n[Attached file: ${att.name} - unsupported binary format, encrypted document, or file over the 20 MB document-text limit; its contents could not be extracted.]")
                 }
             }
         }
