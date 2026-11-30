@@ -521,8 +521,10 @@ class MainActivity : AppCompatActivity() {
                 val repository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
                 val selected = repository.cached().firstOrNull { it.url == repository.selectedUrl() }
                 if (selected == null || selected.protocol != "SOCKS5" || selected.status != "verified-on-device") {
+                    repository.setEnabled(false)
                     toast("Choose and verify a SOCKS5 server before starting the device VPN")
                 } else {
+                    repository.setEnabled(true)
                     val credentials = repository.credentials()
                     com.cndrih.oreshnik.network.OreshnikVpnService.start(this, selected.url, credentials.first, credentials.second)
                     toast("Starting Oreshnik VPN…")
@@ -1841,7 +1843,14 @@ class MainActivity : AppCompatActivity() {
         networkHeader.addView(routeSwitch, LinearLayout.LayoutParams(-2, -2))
         networkPanel.addView(networkHeader, LinearLayout.LayoutParams(-1, -2))
 
+        var suppressRouteSwitchListener = false
+        fun setRouteSwitchChecked(value: Boolean) {
+            suppressRouteSwitchListener = true
+            routeSwitch.isChecked = value
+            suppressRouteSwitchListener = false
+        }
         routeSwitch.setOnCheckedChangeListener { button, checked ->
+            if (suppressRouteSwitchListener) return@setOnCheckedChangeListener
             if (!checked) {
                 proxyRepository.setEnabled(false)
                 if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)) {
@@ -1853,14 +1862,14 @@ class MainActivity : AppCompatActivity() {
             }
             val selected = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
             if (selected == null || selected.status != "verified-on-device") {
-                button.isChecked = false
+                setRouteSwitchChecked(false)
                 toast("Open Settings → Proxy / VPN servers and verify a server first")
                 return@setOnCheckedChangeListener
             }
             val credentials = proxyRepository.credentials()
             val fullVpn = routeMode == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN
             if (fullVpn && selected.protocol != "SOCKS5") {
-                button.isChecked = false
+                setRouteSwitchChecked(false)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Full-device VPN requires SOCKS5")
                     .setMessage("Choose and verify a SOCKS5 server in Settings. HTTP proxies can route Oreshnik API traffic only.")
@@ -1868,7 +1877,7 @@ class MainActivity : AppCompatActivity() {
                 return@setOnCheckedChangeListener
             }
             if (selected.protocol == "SOCKS5" && credentials.first.isNotBlank()) {
-                button.isChecked = false
+                setRouteSwitchChecked(false)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Authenticated SOCKS5 cannot route Oreshnik chat")
                     .setMessage("Oreshnik excludes its own package from the Android VPN to prevent a tunnel loop. Use an unauthenticated SOCKS5 endpoint for combined app + full-device routing, or choose App proxy mode with an HTTP proxy that supports Basic authentication.")
@@ -1881,7 +1890,7 @@ class MainActivity : AppCompatActivity() {
                     "Traffic will be routed through the proxy server you selected. Public proxy operators are untrusted and can observe destination IPs and connection metadata. HTTPS provider endpoints protect request contents with TLS; an http:// provider endpoint is not encrypted by TLS and should only be used on a trusted network. Oreshnik will not silently fall back to a direct route if the app proxy fails." +
                         if (fullVpn) "\n\nFull-device VPN also routes other apps through the SOCKS5 tunnel. Oreshnik's own AI requests use the same unauthenticated SOCKS5 endpoint through its app proxy to avoid a VPN loop." else ""
                 )
-                .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
+                .setNegativeButton("Cancel") { _, _ -> setRouteSwitchChecked(false) }
                 .setPositiveButton("Enable") { _, _ ->
                     if (!fullVpn) {
                         proxyRepository.setEnabled(true)
@@ -1890,10 +1899,10 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         // Android VPN excludes this package to prevent recursion, so explicitly route
                         // this app's AI connection through the same unauthenticated SOCKS5 endpoint.
-                        proxyRepository.setEnabled(true)
                         val permission = android.net.VpnService.prepare(this@MainActivity)
                         if (permission != null) {
-                            button.isChecked = false
+                            setRouteSwitchChecked(false)
+                            proxyRepository.setEnabled(true)
                             dialog.dismiss()
                             startActivityForResult(permission, requestVpnPermission)
                         } else {
