@@ -131,22 +131,13 @@ class TrafficCaptureManager(
         }
     }
 
-    suspend fun read(packageName: String? = null): String {
+    suspend fun read(): String {
         require(isEnabled() || hasRecentCapture()) {
             "No recent traffic capture is available. Start capture from Add to chat → Use VPN/Proxy & Capture Traffic first."
         }
         require(root.enabled) { "Device Root (SU) is no longer enabled; enable it to read traffic capture results." }
-        val appFilter = packageName?.trim().orEmpty()
-        require(appFilter.length <= 180 && (appFilter.isBlank() || appFilter.matches(Regex("[A-Za-z0-9_.]+")))) {
-            "App filter must be a package name such as com.example.testapp."
-        }
         return try {
-            // Package names are restricted to a conservative alphabet before entering the root script.
-            val raw = root.executeCancellable(
-                "APP_FILTER='$appFilter'\n$READ_SCRIPT",
-                45000,
-                sensitiveOutput = true
-            )
+            val raw = root.executeCancellable(READ_SCRIPT, 45000, sensitiveOutput = true)
             val start = prefs.getLong(KEY_STARTED_AT, 0L)
             val active = isEnabled()
             val deep = hasDeepCapture()
@@ -155,21 +146,20 @@ class TrafficCaptureManager(
                 appendLine("Oreshnik traffic inspection")
                 appendLine("Capture state: ${if (active) "active" else "stopped; recent snapshot"}")
                 appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
-                appendLine("App filter: " + if (appFilter.isBlank()) "all observed traffic" else appFilter)
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
-                appendLine("App attribution: iptables owner/UID annotations, package-to-UID inventory, current process/socket table and conntrack are included where Android exposes them.")
-                appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Use UID logs plus local/remote IP:port and timestamps to attribute sessions; report uncertainty when multiple apps share a destination.")
+                appendLine("App attribution: use package-to-UID inventory, UID-tagged iptables logs, live socket/process ownership and conntrack tuples where Android exposes them.")
+                appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate UID logs with local/remote IP:port and timestamps; report uncertainty when multiple apps share a destination.")
                 appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface. Hotspot client identities may not be available on every OEM build.")
                 appendLine("Packet decoding: ${if (deep) "tcpdump packet snapshot available (root-only rotating ring capped at 8 MiB, snap length 16 KiB)" else "iptables header logs only; tcpdump was not present when capture started"}")
                 appendLine("Decoded when visible: DNS queries/responses, destination IPs, ports, protocols, TCP flags, TLS/SSL ClientHello SNI/ALPN/version and certificate-handshake metadata, plus plaintext HTTP methods/URLs/headers/body snippets.")
-                appendLine("Encryption: TLS/SSL application data, HTTPS headers/bodies, HTTP/2 over TLS, QUIC/HTTP3 and other encrypted payloads remain ciphertext. No CA is silently installed; no certificate pinning or encryption is bypassed. Full HTTPS inspection requires explicit app trust of a user-installed inspection CA and an authorized interception proxy.")
+                appendLine("Encryption: TLS/SSL application data, HTTPS headers/bodies, HTTP/2 over TLS, QUIC/HTTP3 and other encrypted payloads remain ciphertext. No CA is silently installed; no certificate pinning or encryption is bypassed.")
                 appendLine("Credential handling: Authorization, Proxy-Authorization, Cookie, Set-Cookie, bearer tokens, API keys and common JSON/form password/token fields are redacted before model delivery. Plaintext bodies can still contain personal information.")
                 appendLine("Capture files are stored in a root-only /data/local/tmp directory, never in diagnostic logs, and rotate at 8 MiB.")
                 appendLine()
                 append(sanitized)
             }
         } catch (error: Exception) {
-            AppFileLogger.warn("TrafficCapture", "Unable to read capture for filter=${if (appFilter.isBlank()) "all" else appFilter} (${error.javaClass.simpleName}); packet content omitted from diagnostics.")
+            AppFileLogger.warn("TrafficCapture", "Unable to read traffic snapshot (${error.javaClass.simpleName}); packet content omitted from diagnostics.")
             throw error
         }
     }
@@ -300,12 +290,7 @@ class TrafficCaptureManager(
             ip6tables -nvxL $CHAIN 2>/dev/null || true
 
             echo "---- Package to UID inventory ----"
-            PACKAGES=$(cmd package list packages -U 2>/dev/null | sort | head -n 600)
-            printf '%s\n' "${'
-              echo "---- Requested app filter: ${'$'}APP_FILTER ----"
-              if [ -n "${'$'}APP_UID" ]; then echo "Resolved package UID: ${'$'}APP_UID"; else echo "Package name did not resolve to a UID on this device."; fi
-            fi
-
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
             echo "---- Live sockets/process ownership (best effort snapshot) ----"
             (ss -tunap 2>/dev/null | head -n 180) || (netstat -tunap 2>/dev/null | head -n 180) || true
             echo "---- Conntrack table (best effort; original and reply tuples) ----"
@@ -313,14 +298,8 @@ class TrafficCaptureManager(
             echo "---- Interface counters ----"
             (ip -s link 2>/dev/null | head -n 160) || true
             echo "---- Recent packet-header logs with UID annotations ----"
-            KERNEL_LOG=$( (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE') || (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE') || true )
-            if [ -n "${'$'}APP_FILTER" ] && [ -n "${'$'}APP_UID" ]; then
-              printf '%s\\n' "${'$'}KERNEL_LOG" | grep -E "UID=${'$'}APP_UID([[:space:]]|$)" | tail -n 160 || true
-              echo "If this section is empty, this kernel may not expose owner UID in LOG records; use socket/conntrack tuple snapshots for best-effort correlation."
-            else
-              printf '%s\\n' "${'$'}KERNEL_LOG" | tail -n 160
-            fi
-
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
             echo "---- Decoded packet snapshot (chronological ring files) ----"
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
