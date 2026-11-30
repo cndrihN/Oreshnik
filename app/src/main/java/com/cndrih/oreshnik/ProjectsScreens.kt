@@ -159,7 +159,7 @@ internal fun MainActivity.projects() {
 
     /** Bottom sheet used for "Create a project" and "Edit details". */
 
-internal fun MainActivity.showProjectForm(existing: Project?) {
+internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Project) -> Unit)? = null) {
         val dialog = BottomSheetDialog(this)
         // Claude's project composer is a near-full-screen modal sheet, not a centered dialog.
         val root = LinearLayout(this).apply {
@@ -296,8 +296,10 @@ internal fun MainActivity.showProjectForm(existing: Project?) {
                 }
                 val d = description.text?.toString().orEmpty().trim()
                 dialog.dismiss()
-                if (existing == null) projectDetail(projectStore.create(n, d).id)
-                else {
+                if (existing == null) {
+                    val created = projectStore.create(n, d)
+                    if (onCreated != null) onCreated(created) else projectDetail(created.id)
+                } else {
                     projectStore.update(existing.id) { it.copy(name = n.take(80), description = d.take(500)) }
                     projectDetail(existing.id)
                 }
@@ -960,15 +962,34 @@ internal fun MainActivity.deleteProjectChat(session: ConversationSession, after:
 
 internal fun MainActivity.chooseProjectForChat() {
         val all = projectStore.list().filter { !it.archived }
-        if (all.isEmpty()) {
-            toast("Create a project first")
-            projects()
-            return
+        val current = projectStore.get(chatProjectId)
+        val choices = buildList {
+            add("＋ Create a new project…")
+            all.forEach { add(it.name) }
+            if (current != null) add("Remove this chat from " + current.name)
         }
-        pickFromList("Choose a project", all.map { it.name }, projectStore.get(chatProjectId)?.name) { picked ->
-            val project = all.firstOrNull { it.name == picked } ?: return@pickFromList
-            sessionStore.activeId()?.let { projectStore.link(it, project.id) }
-            chatProjectId = project.id
-            chat()
-        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Add this chat to a project")
+            .setItems(choices.toTypedArray()) { _, which ->
+                when {
+                    which == 0 -> showProjectForm(null) { created ->
+                        sessionStore.activeId()?.let { projectStore.link(it, created.id) }
+                        chatProjectId = created.id
+                        chat()
+                    }
+                    which in 1..all.size -> {
+                        val project = all[which - 1]
+                        sessionStore.activeId()?.let { projectStore.link(it, project.id) }
+                        chatProjectId = project.id
+                        chat()
+                    }
+                    current != null && which == choices.lastIndex -> {
+                        sessionStore.activeId()?.let { projectStore.link(it, null) }
+                        chatProjectId = null
+                        chat()
+                    }
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
     }

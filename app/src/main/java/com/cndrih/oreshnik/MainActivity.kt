@@ -1878,7 +1878,7 @@ class MainActivity : AppCompatActivity() {
             MaterialAlertDialogBuilder(this@MainActivity)
                 .setTitle(if (fullVpn) "Enable VPN and proxy?" else "Enable proxy for AI chat?")
                 .setMessage(
-                    "Traffic will be routed through the proxy server you selected. Public proxy operators are untrusted and can observe destination IPs and connection metadata; HTTPS/TLS continues to protect encrypted request contents in transit. Oreshnik will not silently fall back to a direct route if the app proxy fails." +
+                    "Traffic will be routed through the proxy server you selected. Public proxy operators are untrusted and can observe destination IPs and connection metadata. HTTPS provider endpoints protect request contents with TLS; an http:// provider endpoint is not encrypted by TLS and should only be used on a trusted network. Oreshnik will not silently fall back to a direct route if the app proxy fails." +
                         if (fullVpn) "\n\nFull-device VPN also routes other apps through the SOCKS5 tunnel. Oreshnik's own AI requests use the same unauthenticated SOCKS5 endpoint through its app proxy to avoid a VPN loop." else ""
                 )
                 .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
