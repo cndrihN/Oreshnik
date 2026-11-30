@@ -258,18 +258,10 @@ class MainActivity : AppCompatActivity() {
             if (!prefs.firstRunSetupComplete) {
                 showFirstRunSetup()
             } else {
-                val buildVersion = currentRuntimeBuildVersion()
-                if (prefs.runtimeInstallAttemptVersion != buildVersion) {
-                    prefs.runtimeInstallAttemptVersion = buildVersion
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        runCatching { com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled() }
-                            .onSuccess { prefs.runtimeInstallSuccessVersion = buildVersion }
-                            .onFailure { error ->
-                                AppFileLogger.error("RuntimeInstaller", "Automatic bundled runtime setup failed for $buildVersion; it will not be retried on theme recreation", error)
-                                Log.e("OreshnikRuntime", "Bundled runtime setup failed", error)
-                            }
-                    }
-                }
+                com.cndrih.oreshnik.tools.RuntimeInstallCoordinator.ensureInstalled(
+                    applicationContext,
+                    currentRuntimeBuildVersion()
+                )
             }
         }
     }

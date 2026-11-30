@@ -41,6 +41,9 @@ class AgentPreferences(context: Context) {
     var runtimeInstallSuccessVersion: String
         get() = p.getString("runtime_install_success_version", "").orEmpty()
         set(v) { p.edit().putString("runtime_install_success_version", v).apply() }
+    var runtimeInstallState: String
+        get() = p.getString("runtime_install_state", "").orEmpty()
+        set(v) { p.edit().putString("runtime_install_state", v).apply() }
     var darkTheme: Boolean get() = p.getBoolean("dark_theme", false)
         set(v) { p.edit().putBoolean("dark_theme", v).apply() }
     /** 0 = follow system, 1 = light, 2 = dark. Existing installs keep whatever they had chosen before. */
