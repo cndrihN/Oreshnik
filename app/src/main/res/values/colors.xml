@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Light palette: #F8F8F8 app canvas, white cards/dialogs, coral + blue accents -->
+    <color name="md3_primary">#8AB4F8</color>
+    <color name="md3_on_primary">#0A2A5E</color>
+    <color name="md3_primary_container">#DCE8FD</color>
+    <color name="md3_on_primary_container">#0D47A1</color>
+    <color name="md3_secondary">#6B6A64</color>
+    <color name="md3_on_secondary">#FFFFFF</color>
+    <color name="md3_secondary_container">#EFEDE6</color>
+    <color name="md3_on_secondary_container">#141413</color>
+    <color name="md3_tertiary">#D97757</color>
+    <color name="md3_on_tertiary">#FFFFFF</color>
+    <color name="md3_error">#BA1A1A</color>
+    <color name="md3_on_error">#FFFFFF</color>
+    <color name="md3_background">#F8F8F8</color>
+    <color name="md3_on_background">#141413</color>
+    <color name="md3_surface">#F8F8F8</color>
+    <!-- Dialog windows use white, separate from the #FAFAFA app canvas. -->
+    <color name="dialog_background">#FFFFFF</color>
+    <color name="md3_on_surface">#141413</color>
+    <color name="md3_surface_variant">#EFEDE6</color>
+    <color name="md3_on_surface_variant">#6B6A64</color>
+    <color name="md3_outline">#8A8880</color>
+    <color name="md3_outline_variant">#E4E2DA</color>
+    <color name="md3_surface_container_lowest">#FFFFFF</color>
+    <color name="md3_surface_container_low">#FFFFFF</color>
+    <color name="md3_surface_container">#F5F4EE</color>
+    <color name="md3_surface_container_high">#F5F4EE</color>
+    <color name="md3_surface_container_highest">#EFEDE6</color>
+    <color name="md3_inverse_surface">#262624</color>
+    <color name="md3_inverse_on_surface">#F5F4EE</color>
+    <color name="md3_inverse_primary">#8AB4F8</color>
+
+    <!-- Semantic aliases used across the UI -->
+    <color name="purple_500">#1E6FD9</color>
+    <color name="purple_700">#0D47A1</color>
+    <color name="purple_200">#DCE8FD</color>
+    <color name="brand_soft">#DCE8FD</color>
+    <color name="app_background">#F8F8F8</color>
+    <color name="surface_card">#FFFFFF</color>
+    <color name="text_primary">#141413</color>
+    <color name="text_secondary">#6B6A64</color>
+    <color name="user_message">#EFEDE6</color>
+    <color name="drawer_header">#F8F8F8</color>
+    <color name="drawer_header_subtitle">#6B6A64</color>
+    <color name="composer_stroke">#DCDCDC</color>
+    <color name="composer_surface">#FFFFFF</color>
+    <color name="button_surface">#FFFFFF</color>
+    <color name="nav_selected">#EFEDE6</color>
+    <!-- Selected tab inside the bottom navigation pill (neutral grey measured from the Claude reference) -->
+    <color name="nav_pill_selected">#E5E5E5</color>
+    <color name="send_button">#141413</color>
+    <color name="send_button_text">#FFFFFF</color>
+
+    <!-- New tokens -->
+    <color name="accent_coral">#D97757</color>
+    <color name="accent_blue">#1E6FD9</color>
+    <color name="card_stroke">#ECEAE2</color>
+    <color name="divider">#E4E2DA</color>
+    <color name="sheet_background">#FFFFFF</color>
+    <color name="icon_circle">#ECEAE3</color>
+    <!-- Chat composer (measured from the Claude app reference) -->
+    <color name="composer_button">#F0EFEB</color>
+    <color name="composer_hint">#797971</color>
+    <color name="composer_icon_soft">#383934</color>
+    <color name="code_background">#F3F1EA</color>
+    <color name="chip_background">#EFEDE6</color>
+    <color name="white">#FFFFFF</color>
+    <color name="black">#000000</color>
+    <color name="danger_red">#BA1A1A</color>
+    <color name="send_active">#1E6FD9</color>
+</resources>

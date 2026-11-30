@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto">
+    <item android:id="@+id/action_ghost" android:icon="@drawable/ic_ghost_inactive" android:title="Incognito chat" app:showAsAction="always"/>
+    <item android:id="@+id/action_chat_artifacts" android:icon="@drawable/ic_file_doc" android:title="Artifacts in this chat" app:showAsAction="always"/>
+    <item android:id="@+id/action_new_chat" android:icon="@drawable/ic_new_chat" android:title="New chat" app:showAsAction="always"/>
+    <item android:id="@+id/action_project_more" android:icon="@drawable/ic_more" android:title="More" app:showAsAction="always"/>
+    <item android:id="@+id/action_filter" android:icon="@drawable/ic_filter" android:title="Filter" app:showAsAction="always"/>
+</menu>

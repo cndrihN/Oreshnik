@@ -1,0 +1,104 @@
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("com.google.devtools.ksp"); id("com.chaquo.python") }
+android {
+    namespace = "com.cndrih.oreshnik"
+    compileSdk = 36
+    ndkVersion = "27.0.12077973"
+    defaultConfig {
+        applicationId = "com.cndrih.oreshnik"
+        minSdk = 26
+        targetSdk = 35
+        versionCode = 1
+        versionName = "0.1.0"
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+        ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
+        externalNativeBuild {
+            cmake {
+                arguments += "-DANDROID_STL=c++_shared"
+                arguments += "-DANDROID_PLATFORM=android-28"
+            }
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
+    }
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+        }
+    }
+
+    packaging {
+        jniLibs {
+            // Extract the bundled PIE Node executable into nativeLibraryDir so Android grants execute permissions.
+            useLegacyPackaging = true
+            keepDebugSymbols += setOf("**/libnode_exec.so", "**/libjava_exec.so", "**/libexec_*.so")
+        }
+    }
+
+    buildTypes {
+        debug {
+            // Keep debug builds easy to inspect while iterating.
+            isMinifyEnabled = false
+            isShrinkResources = false
+        }
+        release {
+            // R8 performs code shrinking, optimization and obfuscation.
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro"
+            )
+        }
+    }
+}
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
+
+chaquopy { defaultConfig { version = "3.13" } }
+
+ksp { arg("room.schemaLocation", "$projectDir/schemas") }
+
+dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
+    implementation("androidx.core:core-ktx:1.17.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("com.tom-roush:pdfbox-android:2.0.27.0")
+    implementation("androidx.room:room-runtime:2.8.3")
+    implementation("androidx.room:room-ktx:2.8.3")
+    ksp("androidx.room:room-compiler:2.8.3")
+    kspAndroidTest("androidx.room:room-compiler:2.8.3")
+    implementation("androidx.drawerlayout:drawerlayout:1.2.0")
+    implementation("androidx.appcompat:appcompat:1.7.1")
+    implementation("com.google.android.material:material:1.13.0")
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
+    implementation("com.squareup.okhttp3:okhttp:5.1.0")
+    implementation("org.apache.commons:commons-compress:1.28.0")
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test:core:1.6.1")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
+}
+
+
+// Build both variants and expose the generated APKs at the repository root.
+// The CI workflow uploads these root-level files as the downloadable build artifacts.
+tasks.register("copyApksToProjectRoot") {
+    group = "build"
+    description = "Assemble debug/release APKs and copy them to the repository root."
+    dependsOn("assembleDebug", "assembleRelease")
+    doLast {
+        copy {
+            from(layout.buildDirectory.file("outputs/apk/debug/app-debug.apk"))
+            into(rootProject.layout.projectDirectory)
+            rename { "Oreshnik-debug.apk" }
+        }
+        copy {
+            from(layout.buildDirectory.file("outputs/apk/release/app-release-unsigned.apk"))
+            into(rootProject.layout.projectDirectory)
+            rename { "Oreshnik-release-unsigned.apk" }
+        }
+    }
+}

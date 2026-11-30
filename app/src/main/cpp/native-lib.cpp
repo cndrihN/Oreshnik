@@ -1,0 +1,209 @@
+#include <jni.h>
+#include <android/log.h>
+extern "C" {
+#include <php.h>
+#include <php_embed.h>
+#include <zend_compile.h>
+#include <zend_execute.h>
+#include <main/php_main.h>
+}
+#include <mutex>
+#include <string>
+#include <vector>
+#include <cstring>
+#include <cstdlib>
+#include <unistd.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <arpa/inet.h>
+#include <sys/socket.h>
+
+#define LOG_TAG "OreshnikPHP"
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, LOG_TAG, __VA_ARGS__)
+
+extern "C" {
+// PHPAndro's PHP build needs these compatibility entry points on Android.
+__attribute__((used)) void zif_dns_check_record(INTERNAL_FUNCTION_PARAMETERS) { RETURN_FALSE; }
+__attribute__((used)) void zif_dns_get_mx(INTERNAL_FUNCTION_PARAMETERS) { RETURN_FALSE; }
+__attribute__((used)) void zif_dns_get_record(INTERNAL_FUNCTION_PARAMETERS) { RETURN_FALSE; }
+
+__attribute__((used)) void zif_gethostbyname(INTERNAL_FUNCTION_PARAMETERS) {
+    char *hostname = nullptr;
+    size_t hostnameLength = 0;
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "s", &hostname, &hostnameLength) == FAILURE) RETURN_FALSE;
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    addrinfo *addresses = nullptr;
+    if (getaddrinfo(hostname, nullptr, &hints, &addresses) != 0 || addresses == nullptr) RETURN_FALSE;
+    char address[INET_ADDRSTRLEN] = {0};
+    auto *ipv4 = reinterpret_cast<sockaddr_in *>(addresses->ai_addr);
+    const char *converted = inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address));
+    freeaddrinfo(addresses);
+    if (converted == nullptr) RETURN_FALSE;
+    RETURN_STRING(address);
+}
+
+__attribute__((used)) void zif_gethostbynamel(INTERNAL_FUNCTION_PARAMETERS) {
+    char *hostname = nullptr;
+    size_t hostnameLength = 0;
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "s", &hostname, &hostnameLength) == FAILURE) RETURN_FALSE;
+    addrinfo hints{};
+    hints.ai_family = AF_INET;
+    addrinfo *addresses = nullptr;
+    if (getaddrinfo(hostname, nullptr, &hints, &addresses) != 0 || addresses == nullptr) RETURN_FALSE;
+    array_init(return_value);
+    for (addrinfo *entry = addresses; entry != nullptr; entry = entry->ai_next) {
+        if (entry->ai_family != AF_INET) continue;
+        char address[INET_ADDRSTRLEN] = {0};
+        auto *ipv4 = reinterpret_cast<sockaddr_in *>(entry->ai_addr);
+        if (inet_ntop(AF_INET, &ipv4->sin_addr, address, sizeof(address)) != nullptr) {
+            add_next_index_string(return_value, address);
+        }
+    }
+    freeaddrinfo(addresses);
+}
+
+__attribute__((used)) void zif_gethostbyaddr(INTERNAL_FUNCTION_PARAMETERS) {
+    char *addressText = nullptr;
+    size_t addressLength = 0;
+    if (zend_parse_parameters(ZEND_NUM_ARGS(), "s", &addressText, &addressLength) == FAILURE) RETURN_FALSE;
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    if (inet_pton(AF_INET, addressText, &address.sin_addr) != 1) RETURN_FALSE;
+    char hostname[NI_MAXHOST] = {0};
+    if (getnameinfo(reinterpret_cast<sockaddr *>(&address), sizeof(address), hostname, sizeof(hostname),
+                    nullptr, 0, NI_NAMEREQD) != 0) RETURN_FALSE;
+    RETURN_STRING(hostname);
+}
+
+const char *sqlite3_column_table_name(void *statement, int column) { return nullptr; }
+}
+
+static std::mutex gPhpMutex;
+
+static size_t oreshnik_ub_write(const char *, size_t length) {
+    return length;
+}
+
+static void set_cli_arguments(const char *scriptPath, const std::vector<std::string> &arguments) {
+    zval argvValue;
+    array_init(&argvValue);
+    add_next_index_string(&argvValue, scriptPath);
+    for (const auto &argument : arguments) {
+        add_next_index_stringl(&argvValue, argument.data(), argument.size());
+    }
+    const zend_long argc = static_cast<zend_long>(arguments.size() + 1);
+    zend_hash_str_update(&EG(symbol_table), "argv", sizeof("argv") - 1, &argvValue);
+
+    zval argcValue;
+    ZVAL_LONG(&argcValue, argc);
+    zend_hash_str_update(&EG(symbol_table), "argc", sizeof("argc") - 1, &argcValue);
+
+    zval *server = zend_hash_str_find(&EG(symbol_table), "_SERVER", sizeof("_SERVER") - 1);
+    if (server == nullptr || Z_TYPE_P(server) != IS_ARRAY) {
+        zval serverValue;
+        array_init(&serverValue);
+        zend_hash_str_update(&EG(symbol_table), "_SERVER", sizeof("_SERVER") - 1, &serverValue);
+        server = zend_hash_str_find(&EG(symbol_table), "_SERVER", sizeof("_SERVER") - 1);
+    }
+    zval *globalArgv = zend_hash_str_find(&EG(symbol_table), "argv", sizeof("argv") - 1);
+    if (server != nullptr && globalArgv != nullptr) {
+        zval serverArgv;
+        ZVAL_COPY(&serverArgv, globalArgv);
+        zend_hash_str_update(Z_ARRVAL_P(server), "argv", sizeof("argv") - 1, &serverArgv);
+        zval serverArgc;
+        ZVAL_LONG(&serverArgc, argc);
+        zend_hash_str_update(Z_ARRVAL_P(server), "argc", sizeof("argc") - 1, &serverArgc);
+    }
+}
+
+extern "C"
+JNIEXPORT jstring JNICALL
+Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
+    JNIEnv *env, jobject,
+    jstring jPath, jstring jIniPath, jstring jWorkingDirectory,
+    jstring jHomeDirectory, jobjectArray jArguments
+) {
+    std::lock_guard<std::mutex> lock(gPhpMutex);
+    const char *pathChars = env->GetStringUTFChars(jPath, nullptr);
+    const char *iniChars = env->GetStringUTFChars(jIniPath, nullptr);
+    const char *workingChars = env->GetStringUTFChars(jWorkingDirectory, nullptr);
+    const char *homeChars = env->GetStringUTFChars(jHomeDirectory, nullptr);
+    if (pathChars == nullptr || iniChars == nullptr || workingChars == nullptr || homeChars == nullptr) {
+        if (pathChars) env->ReleaseStringUTFChars(jPath, pathChars);
+        if (iniChars) env->ReleaseStringUTFChars(jIniPath, iniChars);
+        if (workingChars) env->ReleaseStringUTFChars(jWorkingDirectory, workingChars);
+        if (homeChars) env->ReleaseStringUTFChars(jHomeDirectory, homeChars);
+        return env->NewStringUTF("EXIT:1\nUnable to read PHP runtime paths");
+    }
+
+    std::string path(pathChars);
+    std::string iniPath(iniChars);
+    std::string workingDirectory(workingChars);
+    std::string homeDirectory(homeChars);
+    env->ReleaseStringUTFChars(jPath, pathChars);
+    env->ReleaseStringUTFChars(jIniPath, iniChars);
+    env->ReleaseStringUTFChars(jWorkingDirectory, workingChars);
+    env->ReleaseStringUTFChars(jHomeDirectory, homeChars);
+
+    char previousDirectory[4096] = {0};
+    if (getcwd(previousDirectory, sizeof(previousDirectory)) == nullptr || chdir(workingDirectory.c_str()) != 0) {
+        return env->NewStringUTF("EXIT:1\nUnable to switch to the selected project directory");
+    }
+    const std::string composerHome = homeDirectory + "/.composer";
+    const std::string tempDirectory = homeDirectory + "/tmp";
+    setenv("HOME", homeDirectory.c_str(), 1);
+    setenv("COMPOSER_HOME", composerHome.c_str(), 1);
+    setenv("TMPDIR", tempDirectory.c_str(), 1);
+
+    std::vector<std::string> arguments;
+    const jsize argumentCount = jArguments == nullptr ? 0 : env->GetArrayLength(jArguments);
+    arguments.reserve(static_cast<size_t>(argumentCount));
+    for (jsize i = 0; i < argumentCount; ++i) {
+        auto value = static_cast<jstring>(env->GetObjectArrayElement(jArguments, i));
+        if (value == nullptr) {
+            arguments.emplace_back();
+            continue;
+        }
+        const char *chars = env->GetStringUTFChars(value, nullptr);
+        arguments.emplace_back(chars == nullptr ? "" : chars);
+        if (chars) env->ReleaseStringUTFChars(value, chars);
+        env->DeleteLocalRef(value);
+    }
+
+    php_embed_module.php_ini_path_override = const_cast<char *>(iniPath.c_str());
+    php_embed_module.ub_write = oreshnik_ub_write;
+    if (php_embed_init(0, nullptr) == FAILURE) {
+        LOGE("php_embed_init failed for %s", path.c_str());
+        php_embed_shutdown();
+        chdir(previousDirectory);
+        return env->NewStringUTF("EXIT:1\nPHP runtime initialization failed");
+    }
+
+    set_cli_arguments(path.c_str(), arguments);
+
+    zend_file_handle fileHandle;
+    std::memset(&fileHandle, 0, sizeof(fileHandle));
+    fileHandle.filename = zend_string_init(path.c_str(), path.size(), 0);
+    fileHandle.type = ZEND_HANDLE_FILENAME;
+
+    php_output_start_user(nullptr, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
+    const bool executionSucceeded = php_execute_script(&fileHandle);
+    const int exitCode = executionSucceeded ? EG(exit_status) : 1;
+
+    zval outputValue;
+    ZVAL_UNDEF(&outputValue);
+    std::string output;
+    if (php_output_get_contents(&outputValue) == SUCCESS && Z_TYPE(outputValue) == IS_STRING) {
+        output.assign(Z_STRVAL(outputValue), Z_STRLEN(outputValue));
+    }
+    php_output_discard();
+    php_output_end_all();
+    if (!Z_ISUNDEF(outputValue)) zval_ptr_dtor(&outputValue);
+    zend_string_release(fileHandle.filename);
+    php_embed_shutdown();
+    chdir(previousDirectory);
+
+    std::string result = "EXIT:" + std::to_string(exitCode) + "\n" + output;
+    return env->NewStringUTF(result.c_str());
+}

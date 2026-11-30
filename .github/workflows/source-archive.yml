@@ -1,0 +1,33 @@
+name: Oreshnik source ZIP
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: write
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+      - name: Create source archive
+        run: |
+          zip -r Oreshnik-source.zip . \
+            -x ".git/*" \
+               "Oreshnik-debug.apk" \
+               "Oreshnik-release-unsigned.apk" \
+               "AI-CN-debug.apk" \
+               "AI-CN-release-unsigned.apk" \
+               "AI-CN-source-claude-ui-v7.zip" \
+               "Oreshnik-source-projects-ui-v3_3.zip" \
+               "app/build/*" \
+               ".gradle/*"
+      - name: Upload source ZIP
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oreshnik-source
+          path: Oreshnik-source.zip
+          if-no-files-found: error
+          retention-days: 7

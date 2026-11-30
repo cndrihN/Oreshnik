@@ -1,0 +1,411 @@
+package com.cndrih.oreshnik.network
+import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.data.AgentPreferences
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
+import java.io.IOException
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.concurrent.TimeUnit
+class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val apiKey: () -> String) {
+    private val http = OkHttpClient.Builder().proxySelector(OreshnikProxySelector).connectTimeout(25, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).readTimeout(0, TimeUnit.MILLISECONDS).build()
+    private fun endpoint(path: String): String {
+        val base = prefs.baseUrl.trim().trimEnd('/')
+        require(base.startsWith("https://") || base.startsWith("http://")) { "Base URL must start with http:// or https://" }
+        return if (base.endsWith("/v1")) "$base/$path" else "$base/v1/$path"
+    }
+    private fun request(url: String) = Request.Builder().url(url).apply {
+        apiKey().takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
+    }
+    fun listModels(): List<String> {
+        http.newCall(request(endpoint("models")).get().build()).execute().use { r ->
+            if (!r.isSuccessful) error("Model discovery failed (${r.code}): ${r.body?.string().orEmpty()}")
+            val data = JSONObject(r.body?.string().orEmpty()).optJSONArray("data") ?: JSONArray()
+            return (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id") }.filter { it.isNotBlank() }.sorted()
+        }
+    }
+
+    /** Cancellable Chat Completions request. Cancelling the calling coroutine cancels the OkHttp call. */
+    suspend fun completeWithTools(
+        messages: JSONArray,
+        tools: JSONArray,
+        modelOverride: String = "",
+        reasoningOverride: String = "inherit"
+    ): JSONObject {
+        val body = JSONObject()
+            .put("model", modelOverride.ifBlank { prefs.model })
+            .put("messages", messages)
+        if (tools.length() > 0) {
+            body.put("tools", tools)
+            body.put("tool_choice", "auto")
+        }
+        val effort = if (reasoningOverride == "inherit") prefs.reasoningEffort else reasoningOverride
+        if (effort != "none") body.put("reasoning_effort", effort)
+
+        val candidates = (listOf(body.optString("model")) +
+            prefs.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
+            .filter { it.isNotBlank() }.distinct().take(5)
+        val failures = mutableListOf<String>()
+
+        for (candidate in candidates) {
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            val attempt = JSONObject(body.toString()).put("model", candidate)
+            try {
+                val message = try {
+                    executeCompletion(attempt)
+                } catch (firstError: Exception) {
+                    val detail = firstError.message.orEmpty()
+                    val rejectsReasoning = attempt.has("reasoning_effort") &&
+                        detail.contains("reasoning_effort", ignoreCase = true) &&
+                        (detail.contains("unsupported", ignoreCase = true) ||
+                         detail.contains("unknown parameter", ignoreCase = true) ||
+                         detail.contains("unrecognized", ignoreCase = true))
+                    if (!rejectsReasoning) throw firstError
+                    // Compatibility retry: some OpenAI-compatible gateways reject
+                    // reasoning_effort even when the selected model does not use it.
+                    executeCompletion(JSONObject(attempt.toString()).apply { remove("reasoning_effort") })
+                }
+                return message
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppFileLogger.warn("Provider", "Request to model $candidate failed (${error.javaClass.simpleName})")
+                failures += "$candidate: ${error.message ?: "request failed"}"
+            }
+        }
+        AppFileLogger.error("Provider", "All configured model requests failed: " + failures.joinToString(" | "))
+        error("All configured models failed. " + failures.joinToString(" | "))
+    }
+
+    data class CompletionProbe(val response: String, val reasoningParameterAccepted: Boolean)
+
+    /** Send a harmless minimal completion to verify the selected model endpoint end-to-end. */
+    suspend fun testCompletion(model: String, effort: String): CompletionProbe {
+        require(model.isNotBlank()) { "Select a model before testing completions." }
+        val payload = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content", "You are a connectivity test."))
+                .put(JSONObject().put("role", "user").put("content", "Reply with exactly OK.")))
+        if (effort != "none") payload.put("reasoning_effort", effort)
+        return try {
+            val message = try {
+                executeCompletion(payload)
+            } catch (firstError: Exception) {
+                val detail = firstError.message.orEmpty()
+                val rejectsReasoning = payload.has("reasoning_effort") &&
+                    detail.contains("reasoning_effort", ignoreCase = true) &&
+                    (detail.contains("unsupported", ignoreCase = true) ||
+                     detail.contains("unknown parameter", ignoreCase = true) ||
+                     detail.contains("unrecognized", ignoreCase = true))
+                if (!rejectsReasoning) throw firstError
+                val compatible = JSONObject(payload.toString()).apply { remove("reasoning_effort") }
+                return CompletionProbe(executeCompletion(compatible).optString("content"), false)
+            }
+            CompletionProbe(message.optString("content"), effort == "none" || payload.has("reasoning_effort"))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        }
+    }
+
+    private suspend fun executeCompletion(payload: JSONObject): JSONObject {
+        val call = http.newCall(
+            request(endpoint("chat/completions"))
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        val response = kotlinx.coroutines.suspendCancellableCoroutine<okhttp3.Response> { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, error: java.io.IOException) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    if (continuation.isActive) continuation.resumeWith(Result.success(response))
+                    else response.close()
+                }
+            })
+        }
+        // Read the body off the main thread, and cancel the call the instant the coroutine is cancelled (Stop button).
+        return blockingRead(call) {
+            response.use { r ->
+                val body = r.body?.string().orEmpty()
+                if (!r.isSuccessful) error("HTTP ${r.code}: ${body.take(500)}")
+                JSONObject(body).optJSONArray("choices")
+                    ?.optJSONObject(0)?.optJSONObject("message")
+                    ?: error("Provider returned no assistant message")
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------------
+    // Streaming (Server-Sent Events) with tool-call support
+    // ---------------------------------------------------------------------------------------------
+
+    private class OpenedCall(val call: okhttp3.Call, val response: okhttp3.Response)
+    private class PartialCall { var id = ""; var name = ""; val args = StringBuilder() }
+
+    private fun rejectsReasoning(payload: JSONObject, detail: String) =
+        payload.has("reasoning_effort") &&
+            detail.contains("reasoning_effort", ignoreCase = true) &&
+            (detail.contains("unsupported", ignoreCase = true) ||
+                detail.contains("unknown parameter", ignoreCase = true) ||
+                detail.contains("unrecognized", ignoreCase = true))
+
+    /**
+     * Runs a blocking OkHttp read on Dispatchers.IO and cancels the call the moment the calling coroutine is
+     * cancelled. A plain blocking read ignores coroutine cancellation, so without this Stop would wait for the network.
+     */
+    private suspend fun <T> blockingRead(call: okhttp3.Call, block: () -> T): T {
+        try {
+            return withContext(Dispatchers.IO) {
+                coroutineScope {
+                    val watchdog = launch { try { awaitCancellation() } finally { call.cancel() } }
+                    try { block() } finally { watchdog.cancel() }
+                }
+            }
+        } catch (io: IOException) {
+            // A cancelled call surfaces as IOException("Canceled"); report it as the cancellation it really is.
+            currentCoroutineContext().ensureActive()
+            throw io
+        }
+    }
+
+    private suspend fun openStream(payload: JSONObject): OpenedCall {
+        val call = http.newCall(
+            request(endpoint("chat/completions"))
+                .header("Accept", "text/event-stream")
+                .post(payload.toString().toRequestBody("application/json".toMediaType()))
+                .build()
+        )
+        val response = suspendCancellableCoroutine<okhttp3.Response> { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : okhttp3.Callback {
+                override fun onFailure(call: okhttp3.Call, error: IOException) {
+                    if (continuation.isActive) continuation.resumeWith(Result.failure(error))
+                }
+                override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                    if (continuation.isActive) continuation.resumeWith(Result.success(response))
+                    else response.close()
+                }
+            })
+        }
+        if (!response.isSuccessful) {
+            val detail = blockingRead(call) { response.use { it.body?.string().orEmpty() } }
+            error("HTTP ${response.code}: ${detail.take(500)}")
+        }
+        return OpenedCall(call, response)
+    }
+
+    /**
+     * Streaming Chat Completions with function-calling. [onToken] receives answer text as it arrives (batched to roughly
+     * 60 ms, called on a background thread) and [onReasoning] receives provider reasoning text when exposed. Returns an
+     * assistant message shaped like the non-streaming response (content, tool_calls, reasoning_content), so the agent
+     * loop can treat both paths identically. Falls back to a normal request if the gateway rejects `stream`.
+     */
+    suspend fun streamWithTools(
+        messages: JSONArray,
+        tools: JSONArray,
+        modelOverride: String = "",
+        reasoningOverride: String = "inherit",
+        onToken: (String) -> Unit,
+        onReasoning: (String) -> Unit = {},
+        onNotice: (String) -> Unit = {}
+    ): JSONObject {
+        var emitted = false
+        val tracked: (String) -> Unit = { emitted = true; onToken(it) }
+        return try {
+            streamOnce(messages, tools, modelOverride, reasoningOverride, tracked, onReasoning)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            // Text-only servers (for example NVIDIA-hosted Nemotron) refuse image_url / input_audio parts with
+            // "multimodal processing is not enabled". Retry once with the media replaced by short text notes.
+            if (emitted || !hasMedia(messages) || !isMediaRejection(error.message.orEmpty())) throw error
+            onNotice("This model doesn't accept images or audio, so the request was retried as text only.")
+            streamOnce(stripMedia(messages), tools, modelOverride, reasoningOverride, tracked, onReasoning)
+        }
+    }
+
+    private fun hasMedia(messages: JSONArray): Boolean {
+        for (i in 0 until messages.length()) if (messages.optJSONObject(i)?.opt("content") is JSONArray) return true
+        return false
+    }
+
+    private fun isMediaRejection(detail: String): Boolean {
+        val d = detail.lowercase()
+        return d.contains("multimodal") || d.contains("image_url") || d.contains("input_audio") ||
+            d.contains("does not support image") || d.contains("does not support vision") ||
+            d.contains("does not support audio") || d.contains("unsupported content type") ||
+            d.contains("only text") || d.contains("text-only") || d.contains("expected string") && d.contains("content")
+    }
+
+    /** Copy of [messages] where every content-parts array becomes a plain string. */
+    private fun stripMedia(messages: JSONArray): JSONArray {
+        val out = JSONArray()
+        for (i in 0 until messages.length()) {
+            val original = messages.getJSONObject(i)
+            val copy = JSONObject(original.toString())
+            val parts = original.opt("content") as? JSONArray
+            if (parts != null) {
+                val text = StringBuilder()
+                for (j in 0 until parts.length()) {
+                    val part = parts.optJSONObject(j) ?: continue
+                    when (part.optString("type")) {
+                        "text" -> { if (text.isNotEmpty()) text.append("\n\n"); text.append(part.optString("text")) }
+                        "image_url" -> text.append("\n[An image was attached but this model cannot view images.]")
+                        "input_audio" -> text.append("\n[Audio was attached but this model cannot hear audio.]")
+                    }
+                }
+                copy.put("content", text.toString())
+            }
+            out.put(copy)
+        }
+        return out
+    }
+
+    private suspend fun streamOnce(
+        messages: JSONArray,
+        tools: JSONArray,
+        modelOverride: String = "",
+        reasoningOverride: String = "inherit",
+        onToken: (String) -> Unit,
+        onReasoning: (String) -> Unit = {}
+    ): JSONObject {
+        val body = JSONObject()
+            .put("model", modelOverride.ifBlank { prefs.model })
+            .put("messages", messages)
+            .put("stream", true)
+        if (tools.length() > 0) {
+            body.put("tools", tools)
+            body.put("tool_choice", "auto")
+        }
+        val effort = if (reasoningOverride == "inherit") prefs.reasoningEffort else reasoningOverride
+        if (effort != "none") body.put("reasoning_effort", effort)
+
+        val candidates = (listOf(body.optString("model")) +
+            prefs.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
+            .filter { it.isNotBlank() }.distinct().take(5)
+        val failures = mutableListOf<String>()
+
+        for (candidate in candidates) {
+            currentCoroutineContext().ensureActive()
+            val attempt = JSONObject(body.toString()).put("model", candidate)
+            val opened = try {
+                try {
+                    openStream(attempt)
+                } catch (first: Exception) {
+                    if (first is CancellationException || !rejectsReasoning(attempt, first.message.orEmpty())) throw first
+                    openStream(JSONObject(attempt.toString()).apply { remove("reasoning_effort") })
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                failures += "$candidate: ${failure.message ?: "request failed"}"
+                continue
+            }
+            // Once tokens have started flowing we cannot switch models; errors from here on are surfaced as-is.
+            return readStream(opened, onToken, onReasoning)
+        }
+        if (failures.any { it.contains("stream", ignoreCase = true) }) {
+            val message = completeWithTools(messages, tools, modelOverride, reasoningOverride)
+            val text = message.text("content")
+            if (text.isNotEmpty()) onToken(text)
+            return message
+        }
+        error("All configured models failed. " + failures.joinToString(" | "))
+    }
+
+    private suspend fun readStream(opened: OpenedCall, onToken: (String) -> Unit, onReasoning: (String) -> Unit): JSONObject =
+        blockingRead(opened.call) {
+            val content = StringBuilder()
+            val reasoning = StringBuilder()
+            val calls = java.util.TreeMap<Int, PartialCall>()
+            val pendingText = StringBuilder()
+            val pendingReasoning = StringBuilder()
+            var lastFlush = 0L
+            fun flush(force: Boolean) {
+                val now = System.currentTimeMillis()
+                if (!force && now - lastFlush < 60) return
+                lastFlush = now
+                if (pendingText.isNotEmpty()) { onToken(pendingText.toString()); pendingText.setLength(0) }
+                if (pendingReasoning.isNotEmpty()) { onReasoning(pendingReasoning.toString()); pendingReasoning.setLength(0) }
+            }
+            opened.response.use { r ->
+                if (r.header("Content-Type").orEmpty().contains("json", ignoreCase = true)) {
+                    // The gateway ignored stream=true and returned an ordinary completion.
+                    val message = JSONObject(r.body?.string().orEmpty()).optJSONArray("choices")
+                        ?.optJSONObject(0)?.optJSONObject("message")
+                        ?: error("Provider returned no assistant message")
+                    val text = message.text("content")
+                    if (text.isNotEmpty()) onToken(text)
+                    return@blockingRead message
+                }
+                val source = r.body?.source() ?: error("Empty response stream")
+                while (true) {
+                    val line = source.readUtf8Line() ?: break
+                    if (!line.startsWith("data:")) continue
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty()) continue
+                    if (data == "[DONE]") break
+                    val json = runCatching { JSONObject(data) }.getOrNull() ?: continue
+                    json.optJSONObject("error")?.let { err ->
+                        error("Provider stream error: " + err.optString("message", err.toString()).take(300))
+                    }
+                    val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                    val piece = delta.text("content")
+                    if (piece.isNotEmpty()) { content.append(piece); pendingText.append(piece) }
+                    val thought = delta.text("reasoning_content").ifEmpty { delta.text("reasoning") }
+                    if (thought.isNotEmpty()) { reasoning.append(thought); pendingReasoning.append(thought) }
+                    val toolDeltas = delta.optJSONArray("tool_calls")
+                    if (toolDeltas != null) {
+                        for (i in 0 until toolDeltas.length()) {
+                            val tc = toolDeltas.optJSONObject(i) ?: continue
+                            val id = tc.text("id")
+                            val index = when {
+                                tc.has("index") && !tc.isNull("index") -> tc.optInt("index")
+                                id.isNotEmpty() -> if (calls.isEmpty()) 0 else calls.lastKey() + 1
+                                else -> if (calls.isEmpty()) 0 else calls.lastKey()
+                            }
+                            val partial = calls.getOrPut(index) { PartialCall() }
+                            if (id.isNotEmpty()) partial.id = id
+                            tc.optJSONObject("function")?.let { fn ->
+                                val name = fn.text("name")
+                                if (name.isNotEmpty() && partial.name.isEmpty()) partial.name = name
+                                partial.args.append(fn.text("arguments"))
+                            }
+                        }
+                    }
+                    flush(false)
+                }
+            }
+            flush(true)
+            val message = JSONObject().put("role", "assistant").put("content", content.toString())
+            if (calls.isNotEmpty()) {
+                val array = JSONArray()
+                calls.values.forEachIndexed { position, c ->
+                    array.put(JSONObject()
+                        .put("id", c.id.ifBlank { "call_${System.currentTimeMillis()}_$position" })
+                        .put("type", "function")
+                        .put("function", JSONObject().put("name", c.name).put("arguments", c.args.toString().ifBlank { "{}" })))
+                }
+                message.put("tool_calls", array)
+            }
+            if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
+            message
+        }
+}
+
+/** org.json returns the string "null" for JSON null; streaming deltas use null constantly, so read them safely. */
+private fun JSONObject.text(name: String): String = if (isNull(name)) "" else optString(name)

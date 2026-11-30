@@ -1,0 +1,46 @@
+package com.cndrih.oreshnik.data
+import android.content.Context
+class AgentPreferences(context: Context) {
+    private val p = context.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+    var baseUrl: String get() = p.getString("base_url", "https://api.openai.com/v1") ?: "https://api.openai.com/v1"
+        set(v) { p.edit().putString("base_url", v.trim().trimEnd('/')).apply() }
+    var model: String get() = p.getString("model", "") ?: ""
+        set(v) { p.edit().putString("model", v).apply() }
+    var reasoningEffort: String get() = p.getString("reasoning_effort", "medium") ?: "medium"
+        set(v) { p.edit().putString("reasoning_effort", v).apply() }
+    /** Maximum model/tool rounds per task. Bounded to prevent runaway agent loops. */
+    var maxAgentSteps: Int
+        get() = p.getInt("max_agent_steps", 12).coerceIn(12, 100)
+        set(v) { p.edit().putInt("max_agent_steps", v.coerceIn(12, 100)).apply() }
+    var systemPrompt: String get() = p.getString("system_prompt", "You are a helpful AI assistant.") ?: "You are a helpful AI assistant."
+        set(v) { p.edit().putString("system_prompt", v).apply() }
+    var fallbackModels: String get() = p.getString("fallback_models", "") ?: ""
+        set(v) { p.edit().putString("fallback_models", v).apply() }
+    /** When on, web_search / web_fetch function tools are sent to the model with every request. */
+    var webSearchEnabled: Boolean
+        get() = p.getBoolean("web_search_enabled", false)
+        set(v) { p.edit().putBoolean("web_search_enabled", v).apply() }
+    /** Model input capabilities: "auto" (detect from the model id), "on" or "off". */
+    var visionMode: String get() = p.getString("vision_mode", "auto") ?: "auto"
+        set(v) { p.edit().putString("vision_mode", v).apply() }
+    var audioMode: String get() = p.getString("audio_mode", "auto") ?: "auto"
+        set(v) { p.edit().putString("audio_mode", v).apply() }
+    var rootAccessEnabled: Boolean
+        get() = p.getBoolean("root_access_enabled", false)
+        set(v) { p.edit().putBoolean("root_access_enabled", v).apply() }
+    private val toolPrefs = context.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
+    fun isToolCategoryEnabled(category: String): Boolean = toolPrefs.getBoolean(category, true)
+    fun setToolCategoryEnabled(category: String, enabled: Boolean) { toolPrefs.edit().putBoolean(category, enabled).apply() }
+    var firstRunSetupComplete: Boolean
+        get() = p.getBoolean("first_run_setup_complete", false)
+        set(v) { p.edit().putBoolean("first_run_setup_complete", v).apply() }
+    var darkTheme: Boolean get() = p.getBoolean("dark_theme", false)
+        set(v) { p.edit().putBoolean("dark_theme", v).apply() }
+    /** 0 = follow system, 1 = light, 2 = dark. Existing installs keep whatever they had chosen before. */
+    var themeMode: Int
+        get() = p.getInt("theme_mode", if (p.contains("dark_theme")) (if (p.getBoolean("dark_theme", false)) 2 else 1) else 0)
+        set(v) { p.edit().putInt("theme_mode", v).apply() }
+    /** Optional name shown in the home greeting, e.g. "Afternoon, Sam". */
+    var displayName: String get() = p.getString("display_name", "") ?: ""
+        set(v) { p.edit().putString("display_name", v.trim()).apply() }
+}

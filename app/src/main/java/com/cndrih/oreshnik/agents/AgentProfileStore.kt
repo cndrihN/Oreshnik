@@ -1,0 +1,49 @@
+package com.cndrih.oreshnik.agents
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+class AgentProfileStore(context: Context) {
+    private val prefs = context.getSharedPreferences("agent_profiles", Context.MODE_PRIVATE)
+    fun list(): List<AgentProfile> = runCatching {
+        val array = JSONArray(prefs.getString("profiles_json", "[]"))
+        (0 until array.length()).map { i ->
+            val item = array.getJSONObject(i)
+            AgentProfile(item.getString("id"), item.getString("name"), item.optString("description"),
+                item.optString("systemPrompt", "You are a helpful AI assistant."), item.optString("model"),
+                item.optString("reasoningEffort", "inherit"), readSet(item.optJSONArray("skillIds")),
+                readSet(item.optJSONArray("toolIds")) + "workspace_command", item.optLong("updatedAt"))
+        }
+    }.getOrDefault(emptyList())
+    fun get(id: String): AgentProfile? = list().firstOrNull { it.id == id }
+    fun active(): AgentProfile {
+        val profiles = list()
+        val selected = prefs.getString("active_profile_id", null)
+        return profiles.firstOrNull { it.id == selected } ?: profiles.firstOrNull()
+            ?: AgentProfile("general", "General assistant").also { save(it); setActive(it.id) }
+    }
+    fun setActive(id: String) {
+        require(list().any { it.id == id }) { "Agent profile not found" }
+        prefs.edit().putString("active_profile_id", id).apply()
+    }
+    fun save(profile: AgentProfile) = persist(list().filterNot { it.id == profile.id } + profile.copy(updatedAt = System.currentTimeMillis()))
+    fun delete(id: String) {
+        val remaining = list().filterNot { it.id == id }
+        persist(remaining)
+        if (prefs.getString("active_profile_id", null) == id) {
+            prefs.edit().remove("active_profile_id").apply()
+            if (remaining.isNotEmpty()) setActive(remaining.first().id)
+        }
+    }
+    private fun persist(profiles: List<AgentProfile>) {
+        val array = JSONArray()
+        profiles.forEach { p -> array.put(JSONObject().put("id", p.id).put("name", p.name)
+            .put("description", p.description).put("systemPrompt", p.systemPrompt).put("model", p.model)
+            .put("reasoningEffort", p.reasoningEffort).put("skillIds", JSONArray(p.skillIds.toList()))
+            .put("toolIds", JSONArray(p.toolIds.toList())).put("updatedAt", p.updatedAt)) }
+        prefs.edit().putString("profiles_json", array.toString()).apply()
+    }
+    private fun readSet(array: JSONArray?): Set<String> = if (array == null) emptySet()
+        else (0 until array.length()).map { array.optString(it) }.filter { it.isNotBlank() }.toSet()
+}

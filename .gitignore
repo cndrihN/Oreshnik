@@ -1,0 +1,10 @@
+# Android / Gradle
+.gradle/
+**/build/
+local.properties
+*.iml
+.idea/
+
+# Generated APKs copied to the repository root by the build task
+/AI-CN-debug.apk
+/AI-CN-release-unsigned.apk

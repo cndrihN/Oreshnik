@@ -1,0 +1,137 @@
+package com.cndrih.oreshnik.data
+
+import androidx.room.withTransaction
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import android.util.Log
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Asynchronous Room mirror used while the UI-facing stores retain their synchronous API.
+ * SharedPreferences remain the immediate-read cache during this transition; every mutation
+ * is also persisted transactionally in Room on Dispatchers.IO.
+ */
+class RoomStoreMirror(private val database: AgentDatabase) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val enqueueLock = Any()
+    private var pendingWrite: Job? = null
+
+    private suspend fun awaitWrites() {
+        val pending = synchronized(enqueueLock) { pendingWrite }
+        pending?.join()
+    }
+
+    suspend fun flush() { awaitWrites() }
+
+    suspend fun loadSessions(): List<ConversationSessionEntity> {
+        awaitWrites()
+        return database.dataDao().sessions()
+    }
+
+    suspend fun loadMessages(sessionId: String): List<ConversationMessageEntity> {
+        awaitWrites()
+        return database.dataDao().messagesForSession(sessionId)
+    }
+
+    suspend fun loadMessagesForSessions(sessionIds: List<String>): List<ConversationMessageEntity> {
+        if (sessionIds.isEmpty()) return emptyList()
+        awaitWrites()
+        return database.dataDao().messagesForSessions(sessionIds)
+    }
+
+    suspend fun loadTasks(): List<TaskRunEntity> {
+        awaitWrites()
+        return database.dataDao().taskRuns(50)
+    }
+
+    suspend fun isLegacyImportComplete(): Boolean = database.dataDao().hasLegacyImport()
+
+    private fun enqueueWrite(block: suspend () -> Unit) {
+        synchronized(enqueueLock) {
+            val previous = pendingWrite
+            pendingWrite = scope.launch {
+                runCatching { previous?.join() }
+                    .onFailure { Log.e("AI-CN-Storage", "Previous Room write failed; continuing with the newest snapshot", it) }
+                runCatching { block() }
+                    .onFailure { Log.e("AI-CN-Storage", "Room snapshot write failed", it) }
+            }
+        }
+    }
+
+    private suspend fun putNormalizedMessages(items: List<ConversationSessionEntity>) {
+        val messages = items.flatMap { session ->
+            runCatching {
+                val array = JSONObject(session.payloadJson).optJSONArray("messages") ?: JSONArray()
+                (0 until array.length()).mapNotNull { index ->
+                    val message = array.optJSONObject(index) ?: return@mapNotNull null
+                    ConversationMessageEntity(
+                        sessionId = session.id,
+                        position = index,
+                        role = message.optString("role", "user"),
+                        content = message.optString("content"),
+                        createdAt = message.optLong("createdAt")
+                    )
+                }
+            }.getOrDefault(emptyList())
+        }
+        if (messages.isNotEmpty()) database.dataDao().putMessages(messages)
+    }
+
+    suspend fun replaceSessionsAndWait(items: List<ConversationSessionEntity>) {
+        awaitWrites()
+        database.withTransaction {
+            val dao = database.dataDao()
+            dao.deleteAllSessions()
+            if (items.isNotEmpty()) {
+                dao.putSessions(items)
+                putNormalizedMessages(items)
+            }
+        }
+    }
+
+    fun replaceSessions(items: List<ConversationSessionEntity>) {
+        enqueueWrite {
+            database.withTransaction {
+                val dao = database.dataDao()
+                dao.deleteAllSessions()
+                if (items.isNotEmpty()) {
+                    dao.putSessions(items)
+                    putNormalizedMessages(items)
+                }
+            }
+        }
+    }
+
+    suspend fun updateTask(item: TaskRunEntity) {
+        awaitWrites()
+        database.dataDao().putTasks(listOf(item))
+    }
+
+    suspend fun clearFinishedTasks() {
+        awaitWrites()
+        database.dataDao().deleteFinishedTaskRuns()
+    }
+
+    suspend fun replaceTasksAndWait(items: List<TaskRunEntity>) {
+        awaitWrites()
+        database.withTransaction {
+            val dao = database.dataDao()
+            dao.deleteAllTasks()
+            if (items.isNotEmpty()) dao.putTasks(items)
+        }
+    }
+
+    fun replaceTasks(items: List<TaskRunEntity>) {
+        enqueueWrite {
+            database.withTransaction {
+                val dao = database.dataDao()
+                dao.deleteAllTasks()
+                if (items.isNotEmpty()) dao.putTasks(items)
+            }
+        }
+    }
+}

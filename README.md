@@ -1,288 +1,229 @@
 # Oreshnik
 
-**A native Android AI agent, coding workspace, and device-automation toolkit.**
+**Oreshnik** is a native Android AI assistant and agent workspace built with Kotlin. It connects to OpenAI-compatible model providers and brings conversational AI, multi-step agent execution, project workflows, and Android integrations into one application.
 
-Oreshnik brings AI model providers, agent orchestration, developer tools, memory, browser access, voice interaction, and Android computer-use capabilities into one Android application. It is designed to run as a standalone app: its Python environment and optional tool runtimes are managed by the app rather than requiring Termux.
+> **Project identity:** The app is named **Oreshnik**. Its source repository is currently hosted at [`cndrihX/AI-CN`](https://github.com/cndrihX/AI-CN), and its Android application ID is now `com.cndrih.oreshnik`.
 
-> **Project status:** Active development. The repository contains a broad feature set, but some advanced tools depend on device permissions, root access, compatible runtime packs, external services, or hardware support. A registered tool does not guarantee that every underlying executable is already installed or available on every device.
+---
 
-## Contents
+## What is Oreshnik?
 
-- [Highlights](#highlights)
-- [AI providers and models](#ai-providers-and-models)
-- [Agent engine and tool system](#agent-engine-and-tool-system)
-- [Developer workspace](#developer-workspace)
-- [Android computer use and device automation](#android-computer-use-and-device-automation)
-- [Reverse engineering and security research](#reverse-engineering-and-security-research)
-- [Voice, vision, and browser](#voice-vision-and-browser)
-- [Memory, skills, and sessions](#memory-skills-and-sessions)
-- [Runtime and standalone architecture](#runtime-and-standalone-architecture)
-- [Permissions and security](#permissions-and-security)
-- [Compatibility](#compatibility)
-- [Build from source](#build-from-source)
-- [Optional runtime packs](#optional-runtime-packs)
-- [Roadmap and suggested improvements](#roadmap-and-suggested-improvements)
-- [Contributing](#contributing)
-- [Disclaimer](#disclaimer)
+Oreshnik is designed to be more than a basic AI chat client. Users can configure compatible model providers, chat with streaming responses, run agents with permission-controlled tools, work with local project files, and inspect task execution history.
 
 ## Highlights
 
-- **Multiple AI backends:** NVIDIA, ChatGPT plan integration, OpenRouter, BlueSmind, NaraRouter, Mistral, and configurable OpenAI-compatible endpoints.
-- **Online and local inference:** switch between remote providers and an on-device GGUF model runtime.
-- **Tool-using agent:** structured tool definitions, a registry, per-tool default/ask/allow/deny policies, hard capability gates, task execution, progress events, and tool collaboration.
-- **Coding tools:** workspace file operations, Python execution, interactive line-oriented shell sessions, Git inspection and HTTPS remote operations, offline project templates, and Android/Gradle build integration.
-- **Android computer use:** screen inspection, accessibility-driven interactions, bounded repeatable UI-test sequences, and app-private UI regression snapshots with pixel-difference comparison.
-- **Voice interaction:** speech UI and an optional always-on wake-word service.
-- **Persistent context:** session memory, searchable saved memory, and reusable agent skills.
-- **Encrypted backups:** passphrase-protected settings/provider/chat/memory/skills exports using PBKDF2-HMAC-SHA256 and AES-256-GCM.
-- **Redacted audit trail:** view and clear app-private JSONL records for tool decisions, outcomes, and durations, with credential redaction.
-- **Workspace recovery:** bounded AES-256-GCM encrypted app-private snapshots using an Android Keystore key, authenticated restore, legacy plaintext ZIP migration, and an automatic encrypted pre-restore safety snapshot.
-- **Reusable workflows:** saved read-only tool workflows with per-step retries, failure checkpoints, resume, and persistent WorkManager schedules.
-- **Provider telemetry:** request counts, token usage, latency, and cost estimates using user-configured per-model rates (no vendor prices are assumed).
-- **Extensible runtimes:** app-managed Python and a verified-download mechanism for optional runtime packs.
-- **Advanced technical tooling:** database utilities, network inspection, APK/ELF/IL2CPP analysis, Ghidra/IDA-oriented workflows, and authorized security testing tools.
-
-## AI providers and models
-
-The provider layer is managed through a common provider registry.
-
-| Provider / mode | Implementation in this repository |
-|---|---|
-| NVIDIA | NVIDIA provider and model repository |
-| ChatGPT plan | ChatGPT plan authentication and provider integration |
-| OpenRouter | OpenRouter provider |
-| BlueSmind | BlueSmind provider |
-| NaraRouter | NaraRouter provider |
-| Mistral | Mistral provider |
-| OpenAI-compatible | User-configurable provider profiles with a base URL and API key |
-| Local / offline | Offline provider backed by the on-device GGUF runtime |
-
-### Provider management
-
-- Select an active provider and model.
-- Store and manage provider credentials in the app's key-management/settings screens.
-- Fetch model lists from providers which expose model discovery.
-- Detect reasoning-effort support from model metadata, then verify it with a low-cost live probe; compatible providers receive reasoning parameters only for supported models and fall back cleanly when rejected.
-- Show live model status separately for online, offline, transient/rate-limited, restricted by credentials/plan, unavailable model IDs, and probing. Probe results are endpoint/key scoped and expire instead of being treated as permanent truth.
-- Validate configured provider keys.
-- Add and remove OpenAI-compatible API profiles.
-- Keep online-provider selection separate from offline execution mode.
-
-Provider availability, model discovery, authentication requirements, rate limits, and supported request features are controlled by each upstream service. Users must supply their own credentials where required.
-
-### Local models
-
-The app includes an Android llama runtime dependency for local GGUF inference. Model weights are **not bundled** in the APK; users must import compatible model files. Local performance depends on device RAM, CPU, model size, quantization, and supported ABI.
-
-## Agent engine and tool system
-
-OreshnikAgent uses a structured agent engine rather than treating every request as a plain chat completion.
-
-The source includes:
-
-- Per-tool policies: use global defaults, ask every time, always allow, or always deny, configurable from the existing expanded tool cards. Explicit deny and disabled top-level capabilities cannot be overridden by an approval dialog; the global ask-before-write safeguard remains active.
-- Redacted app-private audit records for tool permission decisions and execution outcomes. API keys, passwords, bearer tokens, and common inline credentials are redacted before storage.
-- Agent API client, configuration, task manager, and execution service.
-- Tool definitions with names, descriptions, parameters, categories, and permission requirements.
-- Tool registry for exposing available capabilities to the model.
-- Structured tool results and execution progress.
-- Tool collaboration and collaborative analysis helpers.
-- Event bus for agent/task events.
-- Permission approval, per-tool approval policies, hard capability gates, and workspace-ownership components.
-- App-private redacted tool audit records (tool, session, permission outcome, execution result, duration, timestamp).
-- Session learning and context retrieval.
-- Workspace snapshots: app-private ZIP snapshots exclude build/dependency caches, cap file count and archive size, validate every restore path, and automatically create a safety snapshot before rollback.
-- Git operations: local branch list/create/switch/delete, explicit path staging, staged-only commits, patch export, plus HTTPS clone/fetch/pull/push. Persistent shell sessions support start/write/read/stop with bounded output; they are pipe-based rather than a full PTY and require process, workspace-write, and root capability gates because arbitrary commands can modify files or invoke privileged tools. Credentials are supplied per call, never persisted, and force-push is not exposed.
-- Offline project templates: Android/Kotlin, Kotlin CLI, Python, Node.js, and PHP API starters; creation is workspace-scoped and never overwrites an existing target.
-- Accessibility sequence playback: bounded, step-reported tap, long-press, swipe, text click/input, scroll, focus, global navigation, and wait actions. UI snapshots can be captured, listed, and compared with a bounded pixel-difference report.
-- Saved workflow builder: create/list/delete/run read-only inspection workflows, with up to 12 steps, bounded retries, and saved failure checkpoints for resume.
-- Persistent workflow scheduling: WorkManager schedules read-only workflows from 15 minutes upward. Background execution requires every tool permission to be pre-approved; network-dependent workflows automatically require a network connection.
-
-### Tool categories represented in the code
-
-The registered tool surface includes the following areas. Availability of individual operations depends on runtime provisioning, Android version, permissions, root status, and the target environment.
-
-| Area | Representative capabilities |
-|---|---|
-| Files and workspace | List, read, write, search, patch, delete, snapshots, listing, and rollback |
-| Python | Execute code and files; manage packages through the app-owned Python runtime |
-| Build and languages | Node.js/npm, Java/javac, Gradle, Kotlin compiler, PHP/Composer, Ruby, Clang, Make, and offline project templates |
-| Git | Status, diffs, history, branch operations, explicit staging, staged commits, patch export, and HTTPS remotes |
-| Android build | Build Android projects using an app-managed Android SDK/JDK/Gradle toolchain |
-| Databases | SQLite, JDBC, Microsoft Access/Jet, MDBTools, and Python ODBC workflows |
-| System | Process listing/management, installed-app inventory, and process termination |
-| Android accessibility | Read screens, click, scroll, focus, invoke global actions, play bounded UI-test sequences, capture/compare UI snapshots |
-| Web | Search, crawl, and browser interaction |
-| Memory and skills | Search/save/delete memory, inspect memory statistics, list/activate skills, build and schedule read-only workflows |
-| Network and traffic | Port scanning, HTTP capture/history/replay, packet capture, and traffic inspection |
-| Reverse engineering | APK inspection/patch pipeline, ELF utilities, IL2CPP metadata, Ghidra/IDA-oriented analysis |
-| Security research | SQL injection/XSS checks, directory discovery, header checks, sqlmap integration, and exploit-source research |
-
-Some entries are adapters which require a separately provisioned executable or compatible native binary. Do not assume that a command-line tool is present simply because its agent tool is registered.
+- **OpenAI-compatible providers** — configure API base URLs, encrypted API keys, model IDs, fallback models, and reasoning effort. Feature support varies by provider and model.
+- **Streaming chat** — receive model responses as they are generated and keep conversations locally on the device.
+- **Agent Hub** — configure agents, run multi-step tasks, and review recent work and execution traces.
+- **Tool registry** — expose enabled local tools to compatible model requests across Chat and agent workflows, subject to tool availability, permissions, and model tool-calling support.
+- **Project workspace** — browse the app-private workspace or select an existing project folder, edit files, stage changes, review diffs, and apply approved changes.
+- **In-chat browser** — use a compact browser panel for interactive and agent-assisted browsing.
+- **Skills and agent profiles** — manage local skills and agent configurations.
+- **MCP integrations** — configure Model Context Protocol servers, discover remote tools, and confirm remote calls.
+- **Android integrations** — optional root-shell access and Accessibility-based device actions, both requiring user-granted access and approval.
+- **Light and dark themes** — choose light, dark, or system appearance.
+
+## Features
+
+### Chat
+
+- Markdown rendering for headings, emphasis, lists, block quotes, code, tables, and links.
+- Selectable code panels with horizontal scrolling and copy actions.
+- Link safety confirmation before opening a link in the external browser.
+- Web-source links and website favicons for supported results.
+- Optional web search and page fetching through local tools.
+- Image and file attachments; vision support depends on the selected model.
+- Voice input and spoken responses through Android speech recognition and text-to-speech services.
+- Incognito conversations that are not saved to normal conversation history or agent memory.
+- Feedback and retry controls.
+
+### Agent execution
+
+- Configurable agent profiles, model selection, and reasoning settings.
+- Multi-step model and tool execution with completed, failed, and cancelled task records.
+- Configurable execution safety limit, with presets and a custom maximum from **12 to 100 steps**.
+- Deny-by-default local tool permissions with per-tool grants.
+- Explicit confirmation for MCP remote tool calls.
+- Execution traces for model rounds, tool requests, approvals, and outcomes.
+- Notifications for task completion, failure, cancellation, and pending approvals when notification permission is granted.
+
+Tool availability depends on installed runtime components, device architecture, Android version, permissions, and configuration. A command appearing in a category or command map does not by itself mean its executable is installed.
+
+### Project workspace
+
+- App-private project workspace.
+- Direct access to a user-selected project folder through Android's folder access framework.
+- File and folder browsing, text editing, and file creation.
+- Staged multi-file writes and deletions with per-file review.
+- Apply-all confirmation, file snapshot checks, and rollback handling for staged changes.
+- Agent access to workspace files through an approved local tool.
+- Optional Gradle build tool for supported wrapper tasks in trusted projects.
 
-## Developer workspace
+The on-device build runner requires a compatible project wrapper and Java/Gradle/Android SDK environment. Some Android projects will still need Android Studio or CI to build.
 
-The project includes tools intended to help an agent work with code and project files on the device.
+### Data and persistence
 
-- Workspace file listing, reading, writing, searching, patching, and deletion.
-- Python code and script execution through the bundled Python environment.
-- Git status, diff, and log operations using JGit.
-- Android project build integration with managed build tools.
-- Language/runtime adapters for Node.js, npm, Java, javac, Gradle, Kotlin, PHP, Composer, Ruby, Clang, and Make.
-- GGUF tensor inspection/editing and quantization tool integrations.
-- Database inspection and export utilities for supported formats.
+- Room database for conversation sessions, normalized messages, agent task history, and execution events.
+- Migration and import support for legacy locally stored data.
+- Database health checks and versioned backup/restore.
+- Provider API keys stored using Android Keystore-backed encryption.
+- Portable database backups exclude API keys and MCP bearer tokens. Credentials are not portable between devices.
 
-Build and language adapters may require their corresponding runtime pack. See [Optional runtime packs](#optional-runtime-packs).
+### Runtime support
 
-## Android computer use and device automation
+The project currently includes or packages these runtime components:
 
-The Android integration includes accessibility and device-action tools.
+| Runtime | Integration | Notes |
+| --- | --- | --- |
+| Python | CPython 3.13 via Chaquopy | pip support; package compatibility depends on Android wheels |
+| Node.js | Node.js 26.13.1 / npm 12.2.3 | Android/Bionic ARM64 build |
+| PHP | PHP 8.4 Android runtime | ARM64 and x86_64; execution enabled on Android API 28+ |
+| Composer | Composer 2.11.3 PHAR | Runs through the embedded PHP runtime |
+| Java | Android-compatible Java execution support | Availability depends on bundled runtime and device architecture |
+| Gradle | Project wrapper integration | Requires a compatible Java/Gradle/Android SDK environment |
 
-- Capture or inspect the current screen.
-- Tap coordinates or visible text/elements.
-- Type text, scroll, swipe, and long-press.
-- Navigate back or home and open installed apps.
-- Focus UI elements and invoke global accessibility actions.
-- Use screen-capture and vision-analysis components as part of agent workflows.
-- Send SMS or open application settings through dedicated actions where permissions and platform policy allow.
-- Inspect installed apps and process state.
-- Optional root-backed device operations on rooted devices.
+Runtime support is architecture- and Android-version-dependent. The packaged Node runtime is ARM64-only. Oreshnik does not require Termux for the runtimes described above. Do not assume desktop Linux binaries or optional command-line utilities are available on every device.
 
-**Setup required:** Android computer-use actions require the user to enable the app's Accessibility Service. Screen capture, microphone, camera, contacts, notifications, SMS, and other operations require their respective Android permissions or system-granted access. Root-only functions require a rooted device and explicit superuser approval.
+## Security and permissions
 
-### MIUI / HyperOS resilience
+Oreshnik can access project files, external services, and Android device capabilities. Review permissions and targets before enabling these features.
 
-The app contains additional components intended to improve long-running accessibility and wake-word service reliability on Xiaomi MIUI/HyperOS devices:
+- **API credentials:** provider API keys use Android Keystore-backed encryption. Never commit API keys, access tokens, or private configuration files.
+- **Local tools:** tool execution uses per-tool grants and approval checks. Enable only the tools you intend to use.
+- **MCP servers:** remote tool calls require confirmation. Connect only servers you trust.
+- **Root access:** optional. Root commands can make system-level changes; review commands and grant SU access only to a trusted app.
+- **Accessibility:** optional and used for explicitly requested device interactions. The user must enable the service in Android settings.
+- **Workspace changes:** review staged changes before applying them. Build scripts and project commands can execute code; only run trusted projects.
+- **Public proxies:** public proxy endpoints are operated by third parties and must be treated as untrusted. The proxy setting is app-level, not a device-wide VPN.
+- **External links:** chat links show a confirmation dialog before launching the external browser.
 
-- Accessibility watchdog and keep-alive service.
-- Boot-completed receiver.
-- Root-assisted battery/PowerKeeper remediation helpers.
-- Wake-word diagnostics.
+Oreshnik does not bypass Android permission prompts or user approval requirements.
+
+## Requirements
+
+| Setting | Current value |
+| --- | --- |
+| Platform | Android |
+| Minimum Android version | Android 8.0 (API 26) |
+| Target SDK | 35 |
+| Compile SDK | 36 |
+| Application ID | `com.cndrih.oreshnik` |
+| Version | `0.1.0` |
+| Main language | Kotlin |
+| Java compatibility | Java 17 |
+| Configured native ABIs | `arm64-v8a`, `x86_64` |
+
+Some optional runtime features have higher Android-version or architecture requirements, as described above.
 
-These mechanisms cannot guarantee that MIUI/HyperOS or another Android vendor will keep a background service alive. Autostart, background-start, battery, and microphone restrictions may still need manual configuration.
+## Build from source
 
-## Reverse engineering and security research
+### Prerequisites
 
-The codebase contains advanced analysis and testing tools, including:
+- Android Studio with Android SDK Platform 36.
+- JDK 17.
+- Android NDK `27.0.12077973`.
+- Gradle and Android Gradle Plugin versions configured by the project.
+- Internet access to resolve Gradle and Maven dependencies on the first build.
 
-- APK archive, manifest, resource, DEX, native-library, and signature inspection.
-- APK decode/build/sign/install/patch workflow adapters.
-- ELF and binary identification/analysis helpers.
-- IL2CPP metadata parsing and runtime-resolution helpers.
-- Ghidra headless analysis, decompilation, cross-reference, project, annotation, and script adapters.
-- IDA-oriented capabilities, analysis, offsets, cross-references, and memory-correlation tools.
-- Unity runtime dump helpers.
-- HTTP capture, modification, replay, and history tools.
-- TCP dump/packet-capture adapters and port scanning.
-- Web vulnerability checks and exploit research/source review helpers.
+### Open in Android Studio
 
-Availability of full Ghidra, IDA, radare2, apktool, sqlmap, packet-capture, and other external tool functionality depends on the relevant runtime pack, license, native compatibility, and device permissions. The presence of an integration does not mean proprietary software is included.
+1. Clone or download this repository.
+2. Open the project root in Android Studio.
+3. Allow Gradle sync and dependency resolution to complete.
+4. Select an Android device or emulator running Android 8.0 (API 26) or newer.
+5. Run the `app` configuration.
 
-**Use these capabilities only on applications, devices, networks, and systems you own or are explicitly authorized to assess.** Do not use them to bypass access controls, compromise third-party systems, or access data without permission.
+### Build APKs
 
-## Voice, vision, and browser
+From the repository root:
 
-### Voice
+```bash
+gradle :app:assembleDebug
+gradle :app:assembleRelease
+```
 
-- Dedicated voice activity and wake-word service.
-- Microphone-based interaction where permission is granted.
-- Background wake-word diagnostics.
-- Foreground-service declarations for long-running microphone use.
+Build both variants and copy the APKs to the repository root:
 
-Always-on listening can affect battery life and is subject to Android background microphone restrictions. Review the app's microphone permission and wake-word settings before enabling it.
+```bash
+gradle :app:copyApksToProjectRoot
+```
 
-### Vision and screen understanding
+Current Gradle copy-task filenames:
 
-- Vision analyzer component for image/screen interpretation.
-- Screen-capture manager for supported capture workflows.
-- Visual analysis tools integrated with Android computer use.
+- `Oreshnik-debug.apk`
+- `Oreshnik-release-unsigned.apk`
 
-Vision requests may require a compatible provider/model and network access. Local model vision support depends on the imported model and runtime.
+Build output locations:
 
-### Browser
+- Debug: `app/build/outputs/apk/debug/app-debug.apk`
+- Release: `app/build/outputs/apk/release/app-release-unsigned.apk`
 
-- Live browser component and overlay/cursor UI.
-- Agent tools for web search, crawling, and browser interaction.
-- HTTP networking and page parsing support.
+The release APK is **unsigned** unless a signing configuration is supplied. Configure release signing securely outside source control before distributing a production build.
 
-Web access depends on connectivity, target website behavior, and provider/runtime configuration.
+## Continuous integration
 
-## Memory, skills, and sessions
+GitHub Actions builds Oreshnik on pushes to `main`, pull requests, and manual dispatches. A successful build publishes a **versioned GitHub Release** and marks the newest successful release as the repository's latest release.
 
-### Memory
+Each release includes:
+- `AI-CN-debug.apk` — debug build for testing.
+- `AI-CN-release-unsigned.apk` — optimized release build; unsigned unless signing is configured.
+- `BUILD-INFO.txt` — build number, commit SHA, and build timestamp.
+- `SHA256SUMS` — checksums for both APK files.
 
-- Persistent app database and memory store.
-- Search, save, delete, and statistics tools.
-- Session learning/context helpers.
-- Memory screen for inspecting and managing stored context.
+**Always download from the latest successful release**, not from old APK files or an in-progress Actions run.
 
-Memory is intended to support continuity across tasks. Users should avoid storing passwords, private keys, or other secrets as general memory.
+- [Download latest Oreshnik APK release](https://github.com/cndrihX/AI-CN/releases/latest)
+- [Direct debug APK download](https://github.com/cndrihX/AI-CN/releases/latest/download/AI-CN-debug.apk)
+- [Direct unsigned release APK download](https://github.com/cndrihX/AI-CN/releases/latest/download/AI-CN-release-unsigned.apk)
+- [Android build workflow](https://github.com/cndrihX/AI-CN/actions/workflows/android-build.yml)
+- [Workflow run history](https://github.com/cndrihX/AI-CN/actions)
 
-### Skills
+APK binaries are distributed as release assets rather than committed to Git history. This avoids bloating the source repository with large generated files. Pull-request builds validate compilation but do not publish releases. Failed or cancelled builds never publish APK releases.
 
-- Skill repository and database-backed skill management.
-- Seeded skill catalogue assets plus live Skills.sh community search.
-- Import a selected GitHub `SKILL.md` with size/frontmatter validation; community skills are installed disabled for user review.
-- Skill listing, editing, deletion, bulk enable/disable, import/export, and activation through agent tools.
-- Request-time matching uses names, descriptions, categories, and instruction-body tokens; only the top relevant instructions are injected.
-- Imported skill content is treated as untrusted guidance and cannot override app permissions or higher-priority safety rules.
+## Project structure
 
-Skills guide the agent's workflow; they do not grant permissions or override tool security checks.
+A simplified view of the source tree:
 
-### Sessions and chat
+```text
+.
+├── app/
+│   └── src/main/
+│       ├── java/com/aicn/agent/
+│       │   ├── data/        # Persistence and application data
+│       │   ├── tools/       # Agent tools and tool registry
+│       │   ├── network/     # Provider and network integrations
+│       │   ├── browser/     # In-chat browser
+│       │   ├── device/      # Android device integrations
+│       │   ├── voice/       # Voice interaction
+│       │   └── ui/          # UI and Markdown rendering
+│       ├── assets/          # Bundled runtime/tool assets
+│       └── AndroidManifest.xml
+├── docs/
+│   ├── REVIEW.md
+│   └── ROADMAP.md
+├── .github/
+│   └── workflows/           # Android CI
+├── build.gradle.kts
+├── settings.gradle.kts
+└── README.md
+```
 
-The application includes chat/session models, session adapters, message rendering, attachment request building, and notification helpers. Markdown rendering supports common formatting, tables, links, and strikethrough.
+This tree is abbreviated; package contents may change as development continues.
 
-## Runtime and standalone architecture
+## Documentation
 
-OreshnikAgent is designed as a **standalone Android application**. It does not require Termux to be installed.
+- [Review notes](docs/REVIEW.md)
+- [Development roadmap](docs/ROADMAP.md)
+- [Change history](CHANGES.md)
 
-### App-managed components
+## Project status
 
-- Chaquopy-managed CPython 3.12 runtime.
-- Python packages declared for the build, including Paramiko, AsyncSSH, Fabric, and smbprotocol.
-- Runtime manager and Python runtime integration.
-- Runtime catalogue repository and tool-pack installer.
-- App-managed Android build toolchain support.
-- App-private storage for imported model files and runtime data.
+Oreshnik is under active development. This README describes the current source and project configuration, but individual capabilities may depend on runtime installation, Android version, hardware architecture, provider behavior, permissions, and CI verification. Not every optional command-line utility or external integration is guaranteed to be available on every device.
 
-### Optional runtime downloads
+## License
 
-The app fetches a remote runtime catalogue and installs optional packs on demand. Downloads are HTTPS-only and verified using SHA-256 before installation, with manifest and archive-path validation. The repository now includes an automated ARM64 pack builder that queries the official Termux main APT repository, verifies its signed InRelease metadata and package-index hash, resolves package dependencies, verifies each downloaded .deb checksum, and records package versions and source checksums in the runtime manifest. The pack is relocated into the app-owned runtime directory and its Termux interpreter prefix is rewritten at install time.
+This repository includes the [Apache License 2.0](LICENSE). Third-party runtimes, libraries, and bundled tools may have separate licenses and attribution requirements. Consult their respective notices and source projects before redistribution.
 
-The first published ARM64 pack is available in the [Termux runtime release](https://github.com/casndrih/OreshnikAgent/releases/tag/termux-runtime-packs). It is built from 94 packages in the official signed Termux main repository, with a 51 MB archive, SHA-256 catalogue verification, and a manifest for the available entrypoints and safe relative symlinks. The app downloads it from the Runtime screen and installs it into app-private storage; no Termux app installation is required. Device-level execution still depends on Android ABI, SELinux and the availability of required system interfaces. Tool adapters that need binaries absent from the pack continue to report the runtime as missing.
+---
 
-Runtime archives must contain Android/Bionic-compatible binaries for the target ABI. A normal Linux/glibc executable cannot simply be copied onto Android and expected to run.
-
-## Permissions and security
-
-The manifest declares permissions for capabilities such as internet access, microphone, camera, notifications, wake locks, foreground services, boot completion, contacts, SMS, and package inventory. Android may require runtime prompts, special settings pages, or explicit user action for these features.
-
-Security-related implementation points include:
-
-- Tool permission categories and a permission approval coordinator.
-- Workspace ownership guard.
-- Root operations routed through a root manager.
-- App-private runtime installation and validation.
-- HTTPS runtime catalogue and checksum verification.
-- Android FileProvider for controlled file sharing.
-
-### Recommended operating practices
-
-1. Grant only the permissions needed for the task.
-2. Review tool permission prompts before approving actions.
-3. Use root access only when a task genuinely requires it.
-4. Keep API keys in the app's credential management rather than source files.
-5. Only install runtime packs from trusted release sources.
-6. Avoid running untrusted scripts or binaries.
-7. Back up important workspace files before automated edits or APK patching.
-8. Use network and reverse-engineering tools only with explicit authorization.
-
-## Compatibility
-
-| Requirement | Current project configuration |
-|---|---|
-| Android | Minimum API 26 (Android 8.0) |
-| Compile SDK | Android API 36 |
-| Target SDK | Android API 36 |
-| Pri
+**Oreshnik** — an Android AI assistant and agent workspace.

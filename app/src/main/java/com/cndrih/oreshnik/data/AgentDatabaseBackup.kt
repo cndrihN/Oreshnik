@@ -1,0 +1,251 @@
+package com.cndrih.oreshnik.data
+
+import android.content.Context
+import androidx.room.withTransaction
+import org.json.JSONArray
+import org.json.JSONObject
+import java.security.MessageDigest
+import com.cndrih.oreshnik.mcp.McpProfileStore
+import com.cndrih.oreshnik.mcp.McpServerProfile
+
+/**
+ * Portable, versioned backup for local agent history.
+ *
+ * Deliberately excludes provider credentials, MCP secrets, permissions and other settings.
+ * Import validates the complete document before replacing any database rows.
+ */
+class AgentDatabaseBackup(
+    private val database: AgentDatabase,
+    private val mirror: RoomStoreMirror,
+    private val context: Context? = null,
+    private val extras: MessageExtrasStore? = null
+) {
+    companion object {
+        const val FORMAT = "aicn.database-backup"
+        const val VERSION = 2
+        const val MAX_BACKUP_CHARS = 20_000_000
+        private const val MAX_SESSIONS = 10_000
+        private const val MAX_TASKS = 10_000
+        private const val MAX_MESSAGES = 200_000
+        private const val EXTRAS_BUDGET_CHARS = 8_000_000L
+    }
+
+    suspend fun exportJson(): String {
+        mirror.flush()
+        val dao = database.dataDao()
+        val sessions = dao.sessions()
+        val tasks = dao.taskRuns(MAX_TASKS)
+        val messages = dao.allMessages()
+        require(sessions.size <= MAX_SESSIONS && tasks.size <= MAX_TASKS && messages.size <= MAX_MESSAGES) {
+            "Database exceeds the supported backup limits"
+        }
+        val sessionArray = JSONArray().apply {
+            sessions.forEach { row ->
+                put(JSONObject()
+                    .put("id", row.id).put("title", row.title).put("agentId", row.agentId)
+                    .put("createdAt", row.createdAt).put("updatedAt", row.updatedAt)
+                    .put("payloadJson", row.payloadJson))
+            }
+        }
+        val taskArray = JSONArray().apply {
+            tasks.forEach { row ->
+                put(JSONObject()
+                    .put("id", row.id).put("status", row.status).put("startedAt", row.startedAt)
+                    .put("finishedAt", row.finishedAt).put("payloadJson", row.payloadJson))
+            }
+        }
+        val messageArray = JSONArray().apply {
+            messages.forEach { row ->
+                put(JSONObject()
+                    .put("sessionId", row.sessionId).put("position", row.position)
+                    .put("role", row.role).put("content", row.content).put("createdAt", row.createdAt))
+            }
+        }
+        val data = JSONObject()
+            .put("sessions", sessionArray)
+            .put("tasks", taskArray)
+            .put("messages", messageArray)
+        context?.let { app ->
+            val providers = ProviderProfileStore(app)
+            val providerArray = JSONArray().apply {
+                providers.list().forEach { profile ->
+                    put(JSONObject().put("id", profile.id).put("name", profile.name)
+                        .put("baseUrl", profile.baseUrl).put("model", profile.model)
+                        .put("fallbackModels", profile.fallbackModels).put("reasoningEffort", profile.reasoningEffort))
+                }
+            }
+            val mcpArray = JSONArray().apply {
+                McpProfileStore(app).list().forEach { profile ->
+                    put(JSONObject().put("id", profile.id).put("name", profile.name)
+                        .put("endpoint", profile.endpoint).put("transport", profile.transport)
+                        .put("enabled", profile.enabled).put("requiresApproval", profile.requiresApproval)
+                        .put("protocolVersion", profile.protocolVersion))
+                }
+            }
+            data.put("providerProfiles", providerArray)
+                .put("activeProviderId", providers.activeId())
+                .put("mcpProfiles", mcpArray)
+        }
+        // Per-message extras: thinking steps, thumbs feedback and attachments (small files embedded). Optional section,
+        // so older backups still restore and older apps ignore it.
+        if (context != null && extras != null) {
+            val budget = ExtrasPortability.Budget(EXTRAS_BUDGET_CHARS)
+            val extrasArray = JSONArray()
+            messages.forEach { row ->
+                ExtrasPortability.export(context, extras, row.role, row.createdAt, budget)?.let { extrasArray.put(it) }
+            }
+            data.put("extras", extrasArray)
+        }
+        val canonical = data.toString()
+        return JSONObject()
+            .put("format", FORMAT)
+            .put("version", VERSION)
+            .put("createdAt", System.currentTimeMillis())
+            .put("sha256", sha256(canonical))
+            .put("data", data)
+            .toString(2)
+    }
+
+    suspend fun restoreJson(raw: String): RestoreReport {
+        mirror.flush()
+        require(raw.length in 1..MAX_BACKUP_CHARS) { "Backup file is empty or exceeds the 20 MB limit" }
+        val root = JSONObject(raw)
+        require(root.optString("format") == FORMAT) { "This is not an AI-CN database backup" }
+        val backupVersion = root.optInt("version", -1)
+        require(backupVersion in 1..VERSION) { "Unsupported backup version" }
+        val data = root.optJSONObject("data") ?: error("Backup data section is missing")
+        val suppliedHash = root.optString("sha256")
+        require(suppliedHash.isNotBlank() && suppliedHash.equals(sha256(data.toString()), ignoreCase = true)) {
+            "Backup integrity check failed (SHA-256 mismatch)"
+        }
+
+        val sessionArray = data.optJSONArray("sessions") ?: error("Backup sessions are missing")
+        val taskArray = data.optJSONArray("tasks") ?: error("Backup tasks are missing")
+        val messageArray = data.optJSONArray("messages") ?: error("Backup messages are missing")
+        require(sessionArray.length() <= MAX_SESSIONS) { "Backup contains too many conversations" }
+        require(taskArray.length() <= MAX_TASKS) { "Backup contains too many task records" }
+        require(messageArray.length() <= MAX_MESSAGES) { "Backup contains too many messages" }
+
+        val sessions = (0 until sessionArray.length()).map { index ->
+            val item = sessionArray.getJSONObject(index)
+            val payload = item.getString("payloadJson")
+            val parsed = JSONObject(payload)
+            val id = item.getString("id")
+            require(id.isNotBlank() && parsed.optString("id") == id) { "Invalid conversation record at index $index" }
+            ConversationSessionEntity(
+                id = id, title = item.optString("title"), agentId = item.optString("agentId"),
+                createdAt = item.optLong("createdAt"), updatedAt = item.optLong("updatedAt"),
+                payloadJson = payload
+            )
+        }
+        require(sessions.map { it.id }.distinct().size == sessions.size) { "Backup contains duplicate conversation IDs" }
+        val sessionIds = sessions.map { it.id }.toSet()
+
+        val tasks = (0 until taskArray.length()).map { index ->
+            val item = taskArray.getJSONObject(index)
+            val payload = item.getString("payloadJson")
+            val parsed = JSONObject(payload)
+            val id = item.getString("id")
+            val status = item.optString("status")
+            require(id.isNotBlank() && parsed.optString("id") == id) { "Invalid task record at index $index" }
+            require(status in setOf("running", "completed", "failed", "cancelled", "unknown")) { "Invalid task status at index $index" }
+            TaskRunEntity(id, status, item.optLong("startedAt"), item.optLong("finishedAt"), payload)
+        }
+        require(tasks.map { it.id }.distinct().size == tasks.size) { "Backup contains duplicate task IDs" }
+
+        val messages = (0 until messageArray.length()).map { index ->
+            val item = messageArray.getJSONObject(index)
+            val sessionId = item.getString("sessionId")
+            val role = item.getString("role")
+            val position = item.getInt("position")
+            require(sessionId in sessionIds) { "Message references a missing conversation at index $index" }
+            require(role in setOf("user", "assistant", "system", "tool")) { "Invalid message role at index $index" }
+            require(position >= 0 && item.optString("content").length <= 200_000) { "Invalid message at index $index" }
+            ConversationMessageEntity(
+                sessionId = sessionId, position = position, role = role,
+                content = item.optString("content"), createdAt = item.optLong("createdAt")
+            )
+        }
+        require(messages.groupBy { it.sessionId to it.position }.values.all { it.size == 1 }) {
+            "Backup contains duplicate message positions"
+        }
+
+        val providerProfiles = if (backupVersion >= 2) {
+            val array = data.optJSONArray("providerProfiles") ?: JSONArray()
+            require(array.length() <= 20) { "Backup contains too many provider profiles" }
+            (0 until array.length()).map { index ->
+                val item = array.getJSONObject(index)
+                val id = item.getString("id")
+                val baseUrl = item.getString("baseUrl")
+                require(id.isNotBlank() && (baseUrl.startsWith("https://") || baseUrl.startsWith("http://"))) {
+                    "Invalid provider profile at index $index"
+                }
+                ProviderProfile(id, item.optString("name", "Provider"), baseUrl, item.optString("model"),
+                    item.optString("fallbackModels"), item.optString("reasoningEffort", "medium"))
+            }.also { require(it.map { p -> p.id }.distinct().size == it.size) { "Duplicate provider profile IDs" } }
+        } else null
+        val mcpProfiles = if (backupVersion >= 2) {
+            val array = data.optJSONArray("mcpProfiles") ?: JSONArray()
+            require(array.length() <= 100) { "Backup contains too many MCP profiles" }
+            (0 until array.length()).map { index ->
+                val item = array.getJSONObject(index)
+                val id = item.getString("id")
+                val endpoint = item.getString("endpoint")
+                require(id.isNotBlank() && (endpoint.startsWith("https://") || endpoint.startsWith("http://"))) {
+                    "Invalid MCP profile at index $index"
+                }
+                McpServerProfile(id, item.optString("name", "MCP server"), endpoint,
+                    item.optString("transport", "streamable_http"), item.optBoolean("enabled", false),
+                    item.optBoolean("requiresApproval", true), item.optString("protocolVersion", "2025-03-26"))
+            }.also { require(it.map { p -> p.id }.distinct().size == it.size) { "Duplicate MCP profile IDs" } }
+        } else null
+        val activeProviderId = data.optString("activeProviderId")
+        val extrasArray = data.optJSONArray("extras")
+        if (extrasArray != null) {
+            require(extrasArray.length() <= MAX_MESSAGES) { "Backup contains too many message extras" }
+            for (i in 0 until extrasArray.length()) {
+                ExtrasPortability.validate(extrasArray.optJSONObject(i) ?: error("Invalid extras record at index $i"))
+            }
+        }
+
+        database.withTransaction {
+            val dao = database.dataDao()
+            dao.deleteAllSessions()
+            dao.deleteAllTasks()
+            if (sessions.isNotEmpty()) dao.putSessions(sessions)
+            if (tasks.isNotEmpty()) dao.putTasks(tasks)
+            if (messages.isNotEmpty()) dao.putMessages(messages)
+        }
+        if (context != null && providerProfiles != null) {
+            ProviderProfileStore(context).replaceAll(providerProfiles, activeProviderId)
+            McpProfileStore(context).replaceAll(mcpProfiles.orEmpty())
+        }
+        // Extras live in SharedPreferences/files, so they are applied after the database transaction succeeds.
+        var restoredExtras = 0
+        val restoreContext = context
+        val restoreExtras = extras
+        if (extrasArray != null && restoreContext != null && restoreExtras != null) {
+            for (i in 0 until extrasArray.length()) {
+                val item = extrasArray.optJSONObject(i) ?: continue
+                if (runCatching { ExtrasPortability.import(restoreContext, restoreExtras, item) }.isSuccess) restoredExtras++
+            }
+        }
+        return RestoreReport(sessions.size, tasks.size, messages.size, root.optLong("createdAt"), restoredExtras,
+            providerProfiles?.size ?: 0, mcpProfiles?.size ?: 0)
+    }
+
+    private fun sha256(value: String): String =
+        MessageDigest.getInstance("SHA-256")
+            .digest(value.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+}
+
+data class RestoreReport(
+    val conversations: Int,
+    val taskRuns: Int,
+    val messages: Int,
+    val backupCreatedAt: Long,
+    val extras: Int = 0,
+    val providerProfiles: Int = 0,
+    val mcpProfiles: Int = 0
+)

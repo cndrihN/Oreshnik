@@ -1,0 +1,293 @@
+package com.cndrih.oreshnik.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
+
+/** Device-local conversation history with one independently persisted message list per session. */
+class ConversationSessionStore(context: Context, private val roomMirror: RoomStoreMirror? = null) {
+    private val prefs = context.getSharedPreferences("conversation_sessions_v1", Context.MODE_PRIVATE)
+
+    fun list(): List<ConversationSession> = runCatching {
+        val array = JSONArray(prefs.getString(KEY_SESSIONS, "[]"))
+        (0 until array.length()).map { index ->
+            val item = array.getJSONObject(index)
+            val messagesJson = item.optJSONArray("messages") ?: JSONArray()
+            val messages = (0 until messagesJson.length()).mapNotNull { messageIndex ->
+                val message = messagesJson.optJSONObject(messageIndex) ?: return@mapNotNull null
+                ChatMessage(
+                    role = message.optString("role"),
+                    content = message.optString("content"),
+                    createdAt = message.optLong("createdAt", System.currentTimeMillis())
+                )
+            }
+            ConversationSession(
+                id = item.getString("id"),
+                title = item.optString("title", "New conversation"),
+                agentId = item.optString("agentId"),
+                messages = messages,
+                createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+                updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
+            )
+        }.sortedByDescending { it.updatedAt }
+    }.getOrDefault(emptyList())
+
+    suspend fun listFromRoom(): List<ConversationSession> {
+        val mirror = roomMirror ?: return list()
+        val rows = mirror.loadSessions()
+        if (rows.isEmpty()) return if (mirror.isLegacyImportComplete()) emptyList() else list()
+        val messagesBySession = mirror.loadMessagesForSessions(rows.map { it.id }).groupBy { it.sessionId }
+        return rows.mapNotNull { row ->
+            runCatching {
+                parseSession(
+                    JSONObject(row.payloadJson),
+                    messagesBySession[row.id].orEmpty().map { ChatMessage(it.role, it.content, it.createdAt) }
+                )
+            }.getOrNull()
+        }.sortedByDescending { it.updatedAt }
+    }
+
+    suspend fun findFromRoom(id: String): ConversationSession? {
+        val mirror = roomMirror ?: return list().firstOrNull { it.id == id }
+        val row = mirror.loadSessions().firstOrNull { it.id == id }
+            ?: return if (mirror.isLegacyImportComplete()) null else list().firstOrNull { it.id == id }
+        val normalized = mirror.loadMessages(id).map { ChatMessage(it.role, it.content, it.createdAt) }
+        return runCatching { parseSession(JSONObject(row.payloadJson), normalized) }.getOrNull()
+    }
+
+    private fun parseSession(item: JSONObject, normalizedMessages: List<ChatMessage>? = null): ConversationSession {
+        val messagesJson = item.optJSONArray("messages") ?: JSONArray()
+        val parsedMessages = normalizedMessages?.takeIf { it.isNotEmpty() } ?: (0 until messagesJson.length()).mapNotNull { messageIndex ->
+            val message = messagesJson.optJSONObject(messageIndex) ?: return@mapNotNull null
+            ChatMessage(
+                role = message.optString("role"),
+                content = message.optString("content"),
+                createdAt = message.optLong("createdAt", System.currentTimeMillis())
+            )
+        }
+        return ConversationSession(
+            id = item.getString("id"),
+            title = item.optString("title", "New conversation"),
+            agentId = item.optString("agentId"),
+            messages = parsedMessages,
+            createdAt = item.optLong("createdAt", System.currentTimeMillis()),
+            updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
+        )
+    }
+
+    suspend fun ensureInitializedInRoom(defaultAgentId: String, legacyMessages: List<ChatMessage>) {
+        val existing = listFromRoom()
+        if (existing.isNotEmpty()) {
+            if (activeId() !in existing.map { it.id }) prefs.edit().putString(KEY_ACTIVE, existing.first().id).apply()
+            return
+        }
+        val initial = ConversationSession(
+            id = UUID.randomUUID().toString(),
+            title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
+            agentId = defaultAgentId,
+            messages = legacyMessages.takeLast(MAX_MESSAGES)
+        )
+        persistRoom(listOf(initial))
+        prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
+    }
+
+    suspend fun activeFromRoom(): ConversationSession? {
+        val items = listFromRoom()
+        val id = activeId()
+        return items.firstOrNull { it.id == id } ?: items.firstOrNull()
+    }
+
+    suspend fun createInRoom(agentId: String): ConversationSession {
+        val created = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
+        persistRoom(listFromRoom() + created)
+        prefs.edit().putString(KEY_ACTIVE, created.id).apply()
+        return created
+    }
+
+    suspend fun activateFromRoom(id: String): ConversationSession {
+        val session = findFromRoom(id) ?: error("Conversation not found")
+        prefs.edit().putString(KEY_ACTIVE, id).apply()
+        return session
+    }
+
+    suspend fun saveActiveInRoom(messages: List<ChatMessage>, agentId: String) {
+        val items = listFromRoom()
+        val currentId = activeId()
+        val current = items.firstOrNull { it.id == currentId } ?: items.firstOrNull()
+            ?: ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
+        val firstUserMessage = messages.firstOrNull { it.role == "user" }?.content
+        val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank())
+            firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48) else current.title
+        val updated = current.copy(title = title, agentId = agentId, messages = messages.takeLast(MAX_MESSAGES), updatedAt = System.currentTimeMillis())
+        persistRoom(items.filterNot { it.id == current.id } + updated)
+        prefs.edit().putString(KEY_ACTIVE, updated.id).apply()
+    }
+
+    suspend fun renameInRoom(id: String, title: String) {
+        val clean = title.trim().take(80)
+        require(clean.isNotBlank()) { "Conversation title cannot be empty" }
+        val items = listFromRoom()
+        require(items.any { it.id == id }) { "Conversation not found" }
+        persistRoom(items.map { if (it.id == id) it.copy(title = clean, updatedAt = System.currentTimeMillis()) else it })
+    }
+
+    suspend fun clearActiveInRoom() {
+        val current = activeFromRoom() ?: return
+        persistRoom(listFromRoom().map {
+            if (it.id == current.id) it.copy(messages = emptyList(), title = "New conversation", updatedAt = System.currentTimeMillis()) else it
+        })
+    }
+
+    suspend fun deleteInRoom(id: String, fallbackAgentId: String): ConversationSession? {
+        val remaining = listFromRoom().filterNot { it.id == id }
+        val next = if (remaining.isEmpty()) listOf(ConversationSession(UUID.randomUUID().toString(), "New conversation", fallbackAgentId)) else remaining
+        persistRoom(next)
+        val active = if (activeId() == id || activeId() !in next.map { it.id }) next.first() else next.first { it.id == activeId() }
+        prefs.edit().putString(KEY_ACTIVE, active.id).apply()
+        return active
+    }
+
+    suspend fun importSessionInRoom(title: String, agentId: String, messages: List<ChatMessage>): ConversationSession {
+        require(messages.size <= MAX_MESSAGES)
+        require(messages.all { it.role in setOf("user", "assistant") && it.content.length <= 200_000 })
+        val imported = ConversationSession(UUID.randomUUID().toString(), title.trim().take(80).ifBlank { "Imported conversation" }, agentId, messages)
+        persistRoom(listFromRoom() + imported)
+        prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
+        return imported
+    }
+
+    private suspend fun persistRoom(sessions: List<ConversationSession>) {
+        val mirror = roomMirror ?: run { persist(sessions); return }
+        mirror.replaceSessionsAndWait(sessions.map(::toEntity))
+        persist(sessions, mirror = false)
+    }
+
+    private fun toEntity(session: ConversationSession): ConversationSessionEntity {
+        val messages = JSONArray()
+        session.messages.takeLast(MAX_MESSAGES).forEach { message ->
+            messages.put(JSONObject().put("role", message.role).put("content", message.content).put("createdAt", message.createdAt))
+        }
+        val payload = JSONObject().put("id", session.id).put("title", session.title).put("agentId", session.agentId)
+            .put("messages", messages).put("createdAt", session.createdAt).put("updatedAt", session.updatedAt)
+        return ConversationSessionEntity(session.id, session.title, session.agentId, session.createdAt, session.updatedAt, payload.toString())
+    }
+    fun activeId(): String? = prefs.getString(KEY_ACTIVE, null)
+
+    fun active(): ConversationSession? {
+        val id = activeId()
+        return list().firstOrNull { it.id == id } ?: list().firstOrNull()
+    }
+
+    fun ensureInitialized(defaultAgentId: String, legacyMessages: List<ChatMessage>) {
+        if (list().isNotEmpty()) {
+            if (active() == null) activate(list().first().id)
+            return
+        }
+        val initial = ConversationSession(
+            id = UUID.randomUUID().toString(),
+            title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
+            agentId = defaultAgentId,
+            messages = legacyMessages.takeLast(MAX_MESSAGES)
+        )
+        persist(listOf(initial))
+        prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
+    }
+
+    fun create(agentId: String): ConversationSession {
+        val session = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
+        persist(list() + session)
+        prefs.edit().putString(KEY_ACTIVE, session.id).apply()
+        return session
+    }
+
+    fun activate(id: String): ConversationSession {
+        val session = list().firstOrNull { it.id == id } ?: error("Conversation not found")
+        prefs.edit().putString(KEY_ACTIVE, id).apply()
+        return session
+    }
+
+    fun saveActive(messages: List<ChatMessage>, agentId: String) {
+        val current = active() ?: create(agentId)
+        val firstUserMessage = messages.firstOrNull { it.role == "user" }?.content
+        val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank()) {
+            firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48)
+        } else current.title
+        val updated = current.copy(
+            title = title,
+            agentId = agentId,
+            messages = messages.takeLast(MAX_MESSAGES),
+            updatedAt = System.currentTimeMillis()
+        )
+        persist(list().filterNot { it.id == current.id } + updated)
+    }
+
+    fun rename(id: String, title: String) {
+        val clean = title.trim().take(80)
+        require(clean.isNotBlank()) { "Conversation title cannot be empty" }
+        persist(list().map { if (it.id == id) it.copy(title = clean, updatedAt = System.currentTimeMillis()) else it })
+    }
+
+    fun clearActive() {
+        val current = active() ?: return
+        persist(list().map { if (it.id == current.id) it.copy(messages = emptyList(), title = "New conversation", updatedAt = System.currentTimeMillis()) else it })
+    }
+
+    fun delete(id: String, fallbackAgentId: String): ConversationSession? {
+        val remaining = list().filterNot { it.id == id }
+        if (remaining.isEmpty()) {
+            val replacement = ConversationSession(UUID.randomUUID().toString(), "New conversation", fallbackAgentId)
+            persist(listOf(replacement))
+            prefs.edit().putString(KEY_ACTIVE, replacement.id).apply()
+            return replacement
+        }
+        persist(remaining)
+        if (activeId() == id) prefs.edit().putString(KEY_ACTIVE, remaining.first().id).apply()
+        return active()
+    }
+
+    fun importSession(title: String, agentId: String, messages: List<ChatMessage>): ConversationSession {
+        require(messages.size <= MAX_MESSAGES)
+        require(messages.all { it.role in setOf("user", "assistant") && it.content.length <= 200_000 })
+        val imported = ConversationSession(UUID.randomUUID().toString(), title.trim().take(80).ifBlank { "Imported conversation" }, agentId, messages)
+        persist(list() + imported)
+        prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
+        return imported
+    }
+
+    private fun persist(sessions: List<ConversationSession>, mirror: Boolean = true) {
+        val array = JSONArray()
+        val roomRows = mutableListOf<ConversationSessionEntity>()
+        sessions.forEach { session ->
+            val messages = JSONArray()
+            session.messages.takeLast(MAX_MESSAGES).forEach { message ->
+                messages.put(JSONObject().put("role", message.role).put("content", message.content).put("createdAt", message.createdAt))
+            }
+            val payload = JSONObject()
+                .put("id", session.id)
+                .put("title", session.title)
+                .put("agentId", session.agentId)
+                .put("messages", messages)
+                .put("createdAt", session.createdAt)
+                .put("updatedAt", session.updatedAt)
+            array.put(payload)
+            roomRows += ConversationSessionEntity(
+                id = session.id,
+                title = session.title,
+                agentId = session.agentId,
+                createdAt = session.createdAt,
+                updatedAt = session.updatedAt,
+                payloadJson = payload.toString()
+            )
+        }
+        prefs.edit().putString(KEY_SESSIONS, array.toString()).apply()
+        if (mirror) roomMirror?.replaceSessions(roomRows)
+    }
+
+    companion object {
+        private const val KEY_SESSIONS = "sessions_json"
+        private const val KEY_ACTIVE = "active_session_id"
+        /** Messages kept per conversation (was 100). Only a character-bounded window is sent to the model. */
+        const val MAX_MESSAGES = 500
+    }
+}

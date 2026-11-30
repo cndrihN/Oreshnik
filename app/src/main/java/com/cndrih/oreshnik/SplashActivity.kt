@@ -1,0 +1,87 @@
+package com.cndrih.oreshnik
+
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Typeface
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import com.cndrih.oreshnik.data.AgentPreferences
+
+/** Full-screen, minimal wordmark splash inspired by the supplied reference. */
+class SplashActivity : AppCompatActivity() {
+    private val launchHandler = Handler(Looper.getMainLooper())
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val mode = AgentPreferences(this).themeMode
+        val systemDark = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+        val dark = when (mode) { 1 -> false; 2 -> true; else -> systemDark }
+
+        // Pure white in light mode, with a matching dark surface in dark mode.
+        val background = if (dark) android.graphics.Color.rgb(8, 8, 8) else android.graphics.Color.WHITE
+        val foreground = if (dark) android.graphics.Color.WHITE else android.graphics.Color.rgb(20, 20, 19)
+
+        window.statusBarColor = background
+        window.navigationBarColor = background
+        window.decorView.systemUiVisibility = if (dark) 0 else
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
+
+        val root = FrameLayout(this).apply { setBackgroundColor(background) }
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        // Use the exact app mark without a tile, alongside the app name.
+        brand.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_remix_logo)
+            imageTintList = android.content.res.ColorStateList.valueOf(foreground)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = getString(R.string.app_name) + " logo"
+        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
+            marginEnd = dp(8)
+        })
+
+        brand.addView(TextView(this).apply {
+            text = getString(R.string.app_name)
+            textSize = 38f
+            typeface = Typeface.create("serif", Typeface.BOLD)
+            setTextColor(foreground)
+            includeFontPadding = true
+            gravity = Gravity.CENTER_VERTICAL
+        }, LinearLayout.LayoutParams(-2, -2))
+
+        // Center the wordmark vertically and horizontally, like the reference.
+        root.addView(brand, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+
+        setContentView(root)
+        AppFileLogger.info("Splash", "Displayed ${if (dark) "dark" else "light"} launch screen")
+        launchHandler.postDelayed({
+            if (!isFinishing) {
+                startActivity(Intent(this, MainActivity::class.java))
+                finish()
+                overridePendingTransition(0, 0)
+            }
+        }, 720L)
+    }
+
+    override fun onDestroy() {
+        launchHandler.removeCallbacksAndMessages(null)
+        super.onDestroy()
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+
+}

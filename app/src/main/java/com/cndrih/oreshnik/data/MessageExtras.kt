@@ -1,0 +1,90 @@
+package com.cndrih.oreshnik.data
+
+import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** A file the user attached to a message (photo, camera shot, video clip or document). Stored in app-private storage. */
+data class Attachment(val path: String, val kind: String, val name: String, val thumb: String = "")
+
+/**
+ * Per-message extras that do not fit the plain role/content chat history:
+ * - steps: the "thinking" progress timeline (format "kind|text", kind = note | model | tool | web)
+ * - feedback: 1 = thumbs up, -1 = thumbs down, 0 = none
+ * - attachments: files shown on (and sent with) a user message
+ *
+ * Stored separately (SharedPreferences) so the existing Room schema does not need a migration.
+ * In incognito mode extras are only kept in memory.
+ */
+data class MessageExtras(
+    val steps: List<String> = emptyList(),
+    val feedback: Int = 0,
+    val attachments: List<Attachment> = emptyList(),
+    val seconds: Int = 0
+)
+
+class MessageExtrasStore(context: Context) {
+    private val prefs = context.getSharedPreferences("message_extras_v1", Context.MODE_PRIVATE)
+    private val memory = mutableMapOf<String, MessageExtras>()
+
+    private fun key(role: String, createdAt: Long) = "${role}_$createdAt"
+
+    fun get(role: String, createdAt: Long): MessageExtras {
+        val k = key(role, createdAt)
+        memory[k]?.let { return it }
+        val raw = prefs.getString(k, null) ?: return MessageExtras()
+        return runCatching { parse(JSONObject(raw)) }.getOrDefault(MessageExtras())
+    }
+
+    fun put(role: String, createdAt: Long, extras: MessageExtras, persist: Boolean) {
+        val k = key(role, createdAt)
+        if (persist) {
+            memory.remove(k)
+            prefs.edit().putString(k, toJson(extras).toString()).apply()
+        } else {
+            memory[k] = extras
+        }
+    }
+
+    fun update(role: String, createdAt: Long, persist: Boolean, transform: (MessageExtras) -> MessageExtras) {
+        put(role, createdAt, transform(get(role, createdAt)), persist)
+    }
+
+    fun clearMemory() = memory.clear()
+
+    /** Forget one message's extras (steps, feedback, attachment records). Attachment files are not touched here. */
+    fun remove(role: String, createdAt: Long) {
+        val k = key(role, createdAt)
+        memory.remove(k)
+        prefs.edit().remove(k).apply()
+    }
+
+    /** Raw JSON of every persisted record, keyed "role_createdAt". Used to find attachment files still in use. */
+    fun allPersisted(): Map<String, String> =
+        prefs.all.entries.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
+
+    /** Attachment files (and video thumbnails) referenced by a raw persisted record. */
+    fun filesIn(raw: String): List<String> = runCatching {
+        parse(JSONObject(raw)).attachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
+    }.getOrDefault(emptyList())
+
+    private fun toJson(e: MessageExtras) = JSONObject()
+        .put("steps", JSONArray(e.steps.takeLast(120)))
+        .put("feedback", e.feedback)
+        .put("seconds", e.seconds)
+        .put("attachments", JSONArray().also { arr ->
+            e.attachments.forEach {
+                arr.put(JSONObject().put("path", it.path).put("kind", it.kind).put("name", it.name).put("thumb", it.thumb))
+            }
+        })
+
+    private fun parse(o: JSONObject): MessageExtras {
+        val steps = o.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
+        val atts = o.optJSONArray("attachments")?.let { a ->
+            (0 until a.length()).mapNotNull { i ->
+                a.optJSONObject(i)?.let { Attachment(it.optString("path"), it.optString("kind"), it.optString("name"), it.optString("thumb")) }
+            }
+        }.orEmpty()
+        return MessageExtras(steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0))
+    }
+}
