@@ -524,7 +524,6 @@ class MainActivity : AppCompatActivity() {
                     val credentials = repository.credentials()
                     com.cndrih.oreshnik.network.OreshnikVpnService.start(this, selected.url, credentials.first, credentials.second)
                     toast("Starting Oreshnik VPN…")
-                    proxyRepository?.setEnabled(true)
                     lifecycleScope.launch {
                         kotlinx.coroutines.delay(1200)
                         val active = com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)
