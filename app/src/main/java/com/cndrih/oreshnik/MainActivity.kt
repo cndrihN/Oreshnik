@@ -625,7 +625,7 @@ class MainActivity : AppCompatActivity() {
                         toast("Connected to ${workspaceFolderAccess.selectedName}")
                         if (workspacePickerReturnToChat) chat() else workspaceFiles()
                         workspacePickerReturnToChat = false
-                    }.onFailure { toast("Unable to access project folder: ${it.message}") }
+                    }.onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to access project folder: ${it.message}") }
                 }
             }
             return
@@ -646,7 +646,7 @@ class MainActivity : AppCompatActivity() {
                                 ?: error("Unable to open CSV destination")
                         }
                     }.onSuccess { toast("Exported all 10,000 professional skills to CSV") }
-                        .onFailure { toast("Catalogue CSV export failed: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Catalogue CSV export failed: ${it.message}") }
                 }
                 return
             } else if (requestCode == requestExportSkills) {
@@ -658,7 +658,7 @@ class MainActivity : AppCompatActivity() {
                                 ?: error("Unable to open CSV destination")
                         }
                     }.onSuccess { toast("Exported ${skillStore.list().size} saved skills to CSV"); skills() }
-                        .onFailure { toast("Skill CSV export failed: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Skill CSV export failed: ${it.message}") }
                 }
                 return
             } else if (requestCode == requestImportSkills) {
@@ -670,7 +670,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         skillStore.importCsv(csv)
                     }.onSuccess { result -> toast("Skills imported: ${result.first} added, ${result.second} updated"); skills() }
-                        .onFailure { toast("Skill CSV import failed: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Skill CSV import failed: ${it.message}") }
                 }
                 return
             } else if (requestCode == requestExportDatabase) {
@@ -681,9 +681,9 @@ class MainActivity : AppCompatActivity() {
                                 contentResolver.openOutputStream(uri)?.use { it.write(backup.toByteArray(Charsets.UTF_8)) }
                                     ?: error("Unable to open backup destination")
                             }.onSuccess { toast("Database backup exported") }
-                                .onFailure { toast("Backup export failed: ${it.message}") }
+                                .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Backup export failed: ${it.message}") }
                         }
-                        .onFailure { toast("Backup creation failed: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Backup creation failed: ${it.message}") }
                 }
             } else if (requestCode == requestImportDatabase) {
                 val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Unable to read backup")
@@ -709,7 +709,7 @@ class MainActivity : AppCompatActivity() {
                                 messages.addAll(active?.messages.orEmpty())
                                 chat()
                                 toast("Restored ${report.conversations} conversations, ${report.messages} messages, ${report.taskRuns} tasks, ${report.providerProfiles} providers and ${report.mcpProfiles} MCP profiles. Existing local credentials were preserved; add credentials again only if restoring onto a new device.")
-                            }.onFailure { toast("Restore failed: ${it.message}") }
+                            }.onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Restore failed: ${it.message}") }
                         }
                     }.show()
             } else if (requestCode == requestExportSession) {
@@ -723,7 +723,7 @@ class MainActivity : AppCompatActivity() {
                             } ?: error("Unable to open export destination")
                         }
                     }.onSuccess { toast("Conversation exported") }
-                        .onFailure { toast("Conversation export failed: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Conversation export failed: ${it.message}") }
                     pendingExportSession = null
                 }
             } else if (requestCode == requestImportSession) {
@@ -756,7 +756,10 @@ class MainActivity : AppCompatActivity() {
                     toast("Conversation imported")
                 }
             }
-        } catch (e: Exception) { toast("Import/export failed: ${e.message}") }
+        } catch (e: Exception) {
+            AppFileLogger.error("ImportExport", "Conversation/database import or export failed.", e)
+            toast("Import/export failed: ${e.message}")
+        }
     }
 
     internal fun sessionJson(session: ConversationSession): JSONObject {
@@ -1456,6 +1459,7 @@ class MainActivity : AppCompatActivity() {
             try {
                 startActivityForResult(intent, requestDictation)
             } catch (e: Exception) {
+                AppFileLogger.warn("Voice", "Speech recognizer could not be launched.", e)
                 pendingDictation = null
                 toast("Speech input isn't available on this device")
             }
@@ -2039,7 +2043,10 @@ class MainActivity : AppCompatActivity() {
             if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        try { startActivityForResult(pick, code) } catch (e: Exception) { toast("No file picker available") }
+        try { startActivityForResult(pick, code) } catch (e: Exception) {
+            AppFileLogger.error("Attachment", "Android document picker could not be launched.", e)
+            toast("No file picker available")
+        }
     }
 
     /** Opens the system camera app (photo or short video). No CAMERA permission is needed for this route. */
@@ -2059,6 +2066,7 @@ class MainActivity : AppCompatActivity() {
         try {
             startActivityForResult(intent, if (video) requestRecordVideo else requestTakePhoto)
         } catch (e: Exception) {
+            AppFileLogger.error("Attachment", "System camera capture could not be launched (video=$video).", e)
             pendingCapturePath = null
             toast("No camera app available")
         }
@@ -2680,6 +2688,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (e: Exception) {
+                    AppFileLogger.warn("Navigation", "External browser could not open the requested link.", e)
                     toast("No external browser can open this link")
                 }
             }
@@ -3444,7 +3453,7 @@ class MainActivity : AppCompatActivity() {
                 if (skillStore.list().any { it.id == skill.id }) toast("Skill already in your library")
                 else runCatching { skillStore.save(skill) }
                     .onSuccess { add.setImageResource(R.drawable.ic_check); toast("Added ${skill.name}") }
-                    .onFailure { toast(it.message ?: "Unable to add skill") }
+                    .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast(it.message ?: "Unable to add skill") }
             }
             column.row(skill.name, skill.category + " · " + skill.description, trailing = listOf(add))
         }
@@ -3466,7 +3475,7 @@ class MainActivity : AppCompatActivity() {
                 iconButton(R.drawable.ic_save, "Save memory") {
                     runCatching { memoryStore.save(agent.id, editor.text?.toString().orEmpty()) }
                         .onSuccess { toast("Agent memory saved"); memories() }
-                        .onFailure { toast("Unable to save memory: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save memory: ${it.message}") }
                 },
                 overflowButton(listOf("Clear memory" to {
                     confirm("Clear all saved memory for '${agent.name}'?", "Clear") { memoryStore.clear(agent.id); memories() }
@@ -3623,7 +3632,7 @@ class MainActivity : AppCompatActivity() {
                 val value = title.text?.toString().orEmpty()
                 lifecycleScope.launch {
                     runCatching { sessionStore.renameInRoom(session.id, value) }
-                        .onFailure { toast(it.message ?: "Invalid title") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast(it.message ?: "Invalid title") }
                     sessions()
                 }
             }.show()
@@ -4147,7 +4156,7 @@ class MainActivity : AppCompatActivity() {
                             prefs.model = list[i]
                             providerProfileStore.active()?.let { providerProfileStore.save(it.copy(model = list[i])) }
                         }.show()
-                }.onFailure { toast("Discovery failed: ${it.message}") }
+                }.onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Discovery failed: ${it.message}") }
             }
         }
 
@@ -4161,7 +4170,7 @@ class MainActivity : AppCompatActivity() {
                 iconButton(R.drawable.ic_save, "Save connection") {
                     runCatching { saveProviderFields() }
                         .onSuccess { toast("Provider settings saved securely") }
-                        .onFailure { toast("Unable to save provider: ${it.message}") }
+                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save provider: ${it.message}") }
                 },
                 overflowButton(listOf(
                     "Test connection" to { testProviderConnection() },
@@ -4281,7 +4290,7 @@ class MainActivity : AppCompatActivity() {
             else lifecycleScope.launch {
                 val result = withContext(Dispatchers.IO) { runCatching { proxyRepository.refresh() } }
                 result.onSuccess { showServers(it) }
-                    .onFailure { toast("Proxy discovery failed: ${it.message}") }
+                    .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Proxy discovery failed: ${it.message}") }
             }
         })
         val addCustomProxy = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
@@ -4344,7 +4353,7 @@ class MainActivity : AppCompatActivity() {
                                         .setPositiveButton("OK", null).show()
                                 }
                             }
-                        }.onFailure { toast("Invalid proxy endpoint: ${it.message}") }
+                        }.onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Invalid proxy endpoint: ${it.message}") }
                     }.show()
             }
         }
@@ -4361,7 +4370,7 @@ class MainActivity : AppCompatActivity() {
                     result.onSuccess { servers ->
                         settings()
                         toast("Retrieved ${servers.size} public proxy candidates. Test one before enabling.")
-                    }.onFailure { toast("Proxy refresh failed: ${it.message}") }
+                    }.onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Proxy refresh failed: ${it.message}") }
                 }
             }
         }
@@ -4843,7 +4852,7 @@ class MainActivity : AppCompatActivity() {
                     if (existing == null && providerProfileStore.list().size == 1) providerProfileStore.setActive(profile.id)
                     if (profile.id == providerProfileStore.activeId()) applyProviderProfile(profile)
                 }.onSuccess { providerProfiles(); toast("Provider profile saved") }
-                    .onFailure { toast("Unable to save profile: ${it.message}") }
+                    .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save profile: ${it.message}") }
             }
             .show()
     }
