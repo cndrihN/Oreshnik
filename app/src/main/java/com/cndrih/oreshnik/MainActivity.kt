@@ -1899,6 +1899,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         // Android VPN excludes this package to prevent recursion, so explicitly route
                         // this app's AI connection through the same unauthenticated SOCKS5 endpoint.
+                        proxyRepository.setEnabled(true)
                         val permission = android.net.VpnService.prepare(this@MainActivity)
                         if (permission != null) {
                             setRouteSwitchChecked(false)
