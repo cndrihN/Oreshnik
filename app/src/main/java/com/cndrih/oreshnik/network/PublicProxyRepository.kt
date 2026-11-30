@@ -244,8 +244,8 @@ class PublicProxyRepository(context: Context) {
                 else -> error("SOCKS5 returned an invalid address type.")
             }
             input.readUnsignedShort()
-            val ssl = javax.net.ssl.SSLSocketFactory.getDefault()
-                .createSocket(raw, "api.ipify.org", 443, true) as javax.net.ssl.SSLSocket
+            val sslFactory = javax.net.ssl.SSLSocketFactory.getDefault() as javax.net.ssl.SSLSocketFactory
+            val ssl = sslFactory.createSocket(raw, "api.ipify.org", 443, true) as javax.net.ssl.SSLSocket
             ssl.soTimeout = 12000
             ssl.use { secure ->
                 secure.startHandshake()
