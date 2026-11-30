@@ -71,8 +71,9 @@ class DeviceUseTool(
                 when (action) {
                     "list_files" -> {
                         val directory = safeUserFile(request.arguments["path"].orEmpty(), allowDirectory = true)
-                        require(directory.isDirectory) { "The selected path is not a directory." }
-                        val listing = root.executeCancellable("ls -la ${shellQuote(directory.absolutePath)} | head -n 80")
+                        val listing = root.executeCancellable(
+                            "test -d ${shellQuote(directory.absolutePath)} && ls -la ${shellQuote(directory.absolutePath)} | head -n 80"
+                        )
                         ToolResult(true, "User-storage directory: ${directory.absolutePath}\n$listing")
                     }
                     else -> readUserFile(request.arguments["path"].orEmpty())
@@ -149,15 +150,17 @@ class DeviceUseTool(
         require(allowed.any { rootDir ->
             candidate.path == rootDir.path || candidate.path.startsWith(rootDir.path + java.io.File.separator)
         }) { "Device file access is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders." }
-        if (!allowDirectory) {
-            require(candidate.isFile) { "The selected path is not a file." }
-            require(candidate.length() in 1..(2L * 1024L * 1024L)) { "Files must be non-empty and no larger than 2 MiB." }
-        }
+        // The owning app process may not see shared-storage files under scoped storage.
+        // Type and size validation are performed with SU in readUserFile instead.
         return candidate
     }
 
     private suspend fun readUserFile(rawPath: String): ToolResult {
         val file = safeUserFile(rawPath, allowDirectory = false)
+        val size = root.executeCancellable(
+            "test -f ${shellQuote(file.absolutePath)} && stat -c %s ${shellQuote(file.absolutePath)}"
+        ).trim().toLongOrNull() ?: error("The selected path is not a readable regular file.")
+        require(size in 1..(2L * 1024L * 1024L)) { "Files must be non-empty and no larger than 2 MiB." }
         val extension = file.extension.lowercase()
         if (extension in setOf("png", "jpg", "jpeg", "webp", "gif")) {
             val temporary = java.io.File(app.cacheDir, "oreshnik-user-image-${java.util.UUID.randomUUID()}.${extension}")

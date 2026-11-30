@@ -82,7 +82,10 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                         AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
                     } else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
                     if (node.performAction(scrollAction)) "Scroll action completed." else "The selected element rejected scrolling."
-                } finally { node.recycle() }
+                } finally {
+                    node.recycle()
+                    root.recycle()
+                }
             }
             "read_tree" -> readWindowTree()
             "find_node" -> {
@@ -90,7 +93,10 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                 val selector = args["selector"].orEmpty()
                 if (selector.isBlank()) return "find_node requires selector text, a content description, or a view ID."
                 val node = findMatching(root, selector) ?: return "No visible node matched: $selector"
-                try { describeNode(node) } finally { node.recycle() }
+                try { describeNode(node) } finally {
+                    node.recycle()
+                    root.recycle()
+                }
             }
             "click_node", "long_click_node", "set_node_text" -> {
                 val root = rootInActiveWindow ?: return "No active window is available."
@@ -116,7 +122,10 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                             } else "Android rejected the text update."
                         }
                     }
-                } finally { node.recycle() }
+                } finally {
+                    node.recycle()
+                    root.recycle()
+                }
             }
             else -> "Unsupported Device Use action: $action"
         }
@@ -198,7 +207,7 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                 try { visit(child, depth + 1) } finally { child.recycle() }
             }
         }
-        visit(root, 0)
+        try { visit(root, 0) } finally { root.recycle() }
         if (count >= maxNodes) output.append("[Tree truncated at $maxNodes visible nodes.]")
         return "Foreground accessibility tree ($count nodes, max depth $maxDepth):\n$output"
     }
