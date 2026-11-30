@@ -230,9 +230,11 @@ class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val ap
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
+            AppFileLogger.warn("Provider", "Streaming request failed (${error.javaClass.simpleName}); evaluating compatibility fallback.")
             // Text-only servers (for example NVIDIA-hosted Nemotron) refuse image_url / input_audio parts with
             // "multimodal processing is not enabled". Retry once with the media replaced by short text notes.
             if (emitted || !hasMedia(messages) || !isMediaRejection(error.message.orEmpty())) throw error
+            AppFileLogger.warn("Provider", "Selected model rejected multimodal input; retrying with media removed.")
             onNotice("This model doesn't accept images or audio, so the request was retried as text only.")
             streamOnce(stripMedia(messages), tools, modelOverride, reasoningOverride, tracked, onReasoning)
         }

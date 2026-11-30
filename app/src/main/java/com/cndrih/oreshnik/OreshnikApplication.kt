@@ -76,11 +76,14 @@ object AppFileLogger {
 class OreshnikApplication : Application() {
     override fun onCreate() {
         super.onCreate()
-        AppFileLogger.initialize(filesDir)
+        // Install the global crash handler before app logging and services are initialized.
         val previous = Thread.getDefaultUncaughtExceptionHandler()
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            AppFileLogger.error("UncaughtException", "Fatal error on thread ${thread.name}", throwable)
+            AppFileLogger.error("UncaughtException", "Fatal uncaught error on thread ${thread.name}", throwable)
             previous?.uncaughtException(thread, throwable)
         }
+        runCatching { AppFileLogger.initialize(filesDir) }
+            .onFailure { android.util.Log.e("Oreshnik", "Could not initialize private diagnostic logs", it) }
+        AppFileLogger.info("Application", "Oreshnik application process initialized")
     }
 }

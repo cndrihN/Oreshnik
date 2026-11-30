@@ -13,6 +13,7 @@ import android.widget.*
 import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.R
 import java.net.URLEncoder
 
@@ -192,6 +193,31 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         CookieManager.getInstance().setAcceptCookie(true)
         webViewClient = object : WebViewClient() {
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
+                if (request?.isForMainFrame == true) {
+                    AppFileLogger.warn(
+                        "Browser",
+                        "Main-frame navigation failed: code=${error?.errorCode}, description=${error?.description}, host=${request.url?.host.orEmpty()}"
+                    )
+                    status.text = "Page load failed · ${error?.errorCode ?: "unknown"}"
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: android.webkit.WebResourceResponse?) {
+                if (request?.isForMainFrame == true && (response?.statusCode ?: 200) >= 400) {
+                    AppFileLogger.warn("Browser", "Main-frame HTTP error: status=${response?.statusCode}, host=${request.url?.host.orEmpty()}")
+                    status.text = "HTTP error · ${response?.statusCode}"
+                }
+            }
+
+            override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
+                val host = error?.url?.let { runCatching { java.net.URI(it).host }.getOrNull() }.orEmpty()
+                AppFileLogger.error("Browser", "TLS certificate validation failed for host=$host, primaryError=${error?.primaryError}")
+                // Never proceed through an invalid certificate.
+                handler?.cancel()
+                status.text = "Secure connection rejected · certificate error"
+            }
+
             override fun onPageStarted(view: WebView?, url: String?, icon: android.graphics.Bitmap?) {
                 if (view === current) { status.text = "Loading…"; if (!url.isNullOrBlank()) address.setText(url) }
             }
@@ -254,7 +280,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 }
                 (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
                 Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
-            }.onFailure { Toast.makeText(context, "Download failed: ${it.message}", Toast.LENGTH_LONG).show() }
+            }.onFailure {
+                AppFileLogger.error("Browser", "Browser download failed.", it)
+                Toast.makeText(context, "Download failed: ${it.message}", Toast.LENGTH_LONG).show()
+            }
         }
         setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
