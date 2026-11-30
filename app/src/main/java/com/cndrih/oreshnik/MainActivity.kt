@@ -3960,10 +3960,10 @@ class MainActivity : AppCompatActivity() {
         val categories = listOf(
             Triple("memory_debug", "Memory & process debugging", "GDB, gdbserver, strace, ltrace, pmap, pagemon, process monitors and read-only proc-maps/proc-smaps/proc-status inspection"),
             Triple("apk_reverse", "APK & reverse engineering", "Rizin, Radare2, JADX, Apktool, Frida server, Smali/Baksmali, DEX inspection and licensed remote IDA Pro headless"),
-            Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets and packet inspection"),
+            Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets, packet inspection and the local HTTP utility"),
             Triple("security_audit", "Security assessment", "Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike; authorized targets only"),
-            Triple("storage", "Storage & filesystem", "Archives, file search, compression, disk usage and transfers"),
-            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Composer, Git, editors and build tools")
+            Triple("storage", "Storage & filesystem", "Archives (7zz, tar, zip), file search, compression, disk usage, SQLite and transfers"),
+            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Composer, Git, grep/ripgrep, shell, editors and build tools")
         )
         categories.forEach { (id, title, description) ->
             val toggle = SwitchMaterial(this).apply {
