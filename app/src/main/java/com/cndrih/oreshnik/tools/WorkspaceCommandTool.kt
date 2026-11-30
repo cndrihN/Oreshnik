@@ -59,8 +59,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             command == "ida" || command == "remote-tool" ->
                 isCategoryEnabled("network") && resolve("ssh") != null
             command in EMBEDDED_PYTHON_COMMANDS -> true
-            command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
+            command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
             command == "grep" || command == "file" -> true
             else -> resolve(command) != null
         }
