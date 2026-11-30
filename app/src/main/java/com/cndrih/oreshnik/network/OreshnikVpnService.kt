@@ -225,7 +225,12 @@ class OreshnikVpnService : VpnService() {
             context.startService(Intent(context, OreshnikVpnService::class.java).setAction(ACTION_STOP))
         }
 
-        fun isActive(context: Context): Boolean =
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ACTIVE, false)
+        fun isActive(context: Context): Boolean {
+            val state = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (!state.getBoolean(KEY_ACTIVE, false)) return false
+            val running = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
+            if (!running) state.edit().putBoolean(KEY_ACTIVE, false).apply()
+            return running
+        }
     }
 }

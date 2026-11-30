@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.provider.Settings
 import androidx.core.app.NotificationCompat
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.MainActivity
@@ -27,7 +28,23 @@ class TrafficCaptureManager(
     private val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val notifications by lazy { app.getSystemService(NotificationManager::class.java) }
 
-    fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
+    fun isEnabled(): Boolean {
+        if (!prefs.getBoolean(KEY_ENABLED, false)) return false
+        val savedBoot = prefs.getInt(KEY_BOOT_COUNT, -1)
+        val currentBoot = runCatching {
+            Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        }.getOrDefault(-1)
+        // iptables LOG rules do not survive an Android reboot. Clear the stale persisted state
+        // rather than showing a false "Capturing" chip or blocking the Device Root switch.
+        if (savedBoot >= 0 && currentBoot >= 0 && savedBoot != currentBoot) {
+            prefs.edit().putBoolean(KEY_ENABLED, false)
+                .remove(KEY_STARTED_AT).remove(KEY_BOOT_COUNT).apply()
+            notifications.cancel(NOTIFICATION_ID)
+            AppFileLogger.info("TrafficCapture", "Cleared stale capture state after Android reboot; the user must enable capture again.")
+            return false
+        }
+        return true
+    }
 
     suspend fun enable(): String {
         require(root.enabled) { "Enable Device Root (SU) in Settings before starting iptables traffic capture." }
@@ -37,7 +54,13 @@ class TrafficCaptureManager(
             runCatching { root.executeCancellable(STOP_SCRIPT, 20000) }
             throw error
         }
-        prefs.edit().putBoolean(KEY_ENABLED, true).putLong(KEY_STARTED_AT, System.currentTimeMillis()).apply()
+        val bootCount = runCatching {
+            Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+        }.getOrDefault(-1)
+        prefs.edit().putBoolean(KEY_ENABLED, true)
+            .putLong(KEY_STARTED_AT, System.currentTimeMillis())
+            .putInt(KEY_BOOT_COUNT, bootCount)
+            .apply()
         showCaptureNotification()
         AppFileLogger.info("TrafficCapture", "User enabled metadata-only packet header capture using iptables LOG rules.")
         return output.ifBlank { "iptables metadata capture enabled for IPv4/IPv6 INPUT and OUTPUT." }
@@ -47,7 +70,7 @@ class TrafficCaptureManager(
         // The Settings UI prevents disabling the root switch while capture is active, so cleanup remains available.
         require(root.enabled) { "Re-enable Device Root (SU) to remove Oreshnik's traffic-capture iptables rules." }
         val output = root.executeCancellable(STOP_SCRIPT, 45000)
-        prefs.edit().putBoolean(KEY_ENABLED, false).remove(KEY_STARTED_AT).apply()
+        prefs.edit().putBoolean(KEY_ENABLED, false).remove(KEY_STARTED_AT).remove(KEY_BOOT_COUNT).apply()
         notifications.cancel(NOTIFICATION_ID)
         AppFileLogger.info("TrafficCapture", "User stopped metadata-only packet capture and removed Oreshnik iptables rules.")
         return output.ifBlank { "Oreshnik packet-header capture rules removed." }
@@ -96,6 +119,7 @@ class TrafficCaptureManager(
         private const val PREFS = "oreshnik_traffic_capture"
         private const val KEY_ENABLED = "enabled"
         private const val KEY_STARTED_AT = "started_at"
+        private const val KEY_BOOT_COUNT = "boot_count"
         private const val CHANNEL_ID = "oreshnik_traffic_capture"
         private const val NOTIFICATION_ID = 53022
         private const val CHAIN = "ORESHNIK_CAPTURE"
