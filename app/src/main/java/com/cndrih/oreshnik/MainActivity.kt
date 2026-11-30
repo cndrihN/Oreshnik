@@ -1568,11 +1568,21 @@ class MainActivity : AppCompatActivity() {
         return root
     }
 
-    internal fun sheetRow(label: String, sub: String?, iconRes: Int?, onClick: () -> Unit): View {
+    internal fun sheetRow(
+        label: String,
+        sub: String?,
+        iconRes: Int?,
+        onClick: () -> Unit,
+        compact: Boolean = false
+    ): View {
+        val horizontalInset = dp(if (compact) 12 else 18)
+        val verticalInset = dp(if (compact) 6 else 10)
+        val iconSize = dp(if (compact) 36 else 40)
         val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(10))
+            setPadding(horizontalInset, verticalInset, horizontalInset, verticalInset)
+            if (compact) minimumHeight = dp(if (sub.isNullOrBlank()) 48 else 56)
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
@@ -1581,15 +1591,20 @@ class MainActivity : AppCompatActivity() {
             val circle = ImageView(this).apply {
                 setImageResource(iconRes)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(9), dp(9), dp(9), dp(9))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.bg_icon_circle)
             }
-            row.addView(circle, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(14) })
+            row.addView(circle, LinearLayout.LayoutParams(iconSize, iconSize).apply {
+                marginEnd = dp(if (compact) 12 else 14)
+            })
         }
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         texts.addView(TextView(this).apply {
             text = label
-            textSize = 15f
+            textSize = if (compact) 14.5f else 15f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
             setTextColor(getColor(R.color.text_primary))
         })
         if (!sub.isNullOrBlank()) texts.addView(TextView(this).apply {
@@ -1597,6 +1612,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 12.5f
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
+            includeFontPadding = false
             setTextColor(getColor(R.color.text_secondary))
         })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
@@ -1681,7 +1697,10 @@ class MainActivity : AppCompatActivity() {
 
     internal fun showAddSheet() {
         val dialog = BottomSheetDialog(this)
-        val root = sheetRoot("Add to chat", dialog)
+        val root = sheetRoot("Add to chat", dialog).apply {
+            // Match Claude's narrower card gutters while keeping the sheet itself full width.
+            setPadding(dp(8), dp(8), dp(8), dp(28))
+        }
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         fun tile(iconRes: Int, label: String, onClick: () -> Unit) {
             val box = LinearLayout(this).apply {
@@ -1695,21 +1714,27 @@ class MainActivity : AppCompatActivity() {
                 isFocusable = true
                 setOnClickListener { dialog.dismiss(); onClick() }
             }
+            // The reference uses a compact 40dp circular icon badge above each label.
             box.addView(ImageView(this).apply {
                 setImageResource(iconRes)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setPadding(dp(14), dp(14), dp(14), dp(14))
+                setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.bg_icon_circle)
-            }, LinearLayout.LayoutParams(dp(52), dp(52)))
+            }, LinearLayout.LayoutParams(dp(40), dp(40)))
             box.addView(TextView(this).apply {
                 text = label
-                textSize = 13f
+                textSize = 14f
                 maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
                 gravity = android.view.Gravity.CENTER
                 setTextColor(getColor(R.color.text_primary))
                 setPadding(0, dp(8), 0, 0)
             }, LinearLayout.LayoutParams(-1, -2))
-            tiles.addView(box, LinearLayout.LayoutParams(0, dp(96), 1f).apply { marginStart = dp(4); marginEnd = dp(4) })
+            tiles.addView(box, LinearLayout.LayoutParams(0, dp(96), 1f).apply {
+                marginStart = dp(3)
+                marginEnd = dp(3)
+            })
         }
         tile(R.drawable.ic_camera, "Camera") { launchCapture(video = false) }
         tile(R.drawable.ic_photo, "Photos") { pickMedia(requestPickPhoto, arrayOf("image/*", "video/*")) }
@@ -1718,15 +1743,20 @@ class MainActivity : AppCompatActivity() {
 
         fun rowPanel(label: String, sub: String?, iconRes: Int, onClick: () -> Unit) {
             val panel = roundedPanel()
-            panel.addView(sheetRow(label, sub, iconRes) { dialog.dismiss(); onClick() })
+            panel.addView(sheetRow(label, sub, iconRes, { dialog.dismiss(); onClick() }, compact = true))
             root.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
         }
-        rowPanel("Record video", "Attach a short clip", R.drawable.ic_video) { launchCapture(video = true) }
+        rowPanel("Record video", null, R.drawable.ic_video) { launchCapture(video = true) }
+
+        // Project placement is presented before chat tools, matching the reference's action order.
+        rowPanel("Add to project", projectStore.get(chatProjectId)?.name ?: "None", R.drawable.ic_projects) {
+            chooseProjectForChat()
+        }
 
         // Web search toggle: when on, web_search / web_fetch function tools are sent to the model.
         val webSwitch = SwitchMaterial(this).apply { isChecked = prefs.webSearchEnabled }
         val webPanel = roundedPanel()
-        val webRow = sheetRow("Web search", "Let the model look things up online", R.drawable.ic_globe) { webSwitch.toggle() } as LinearLayout
+        val webRow = sheetRow("Web search", null, R.drawable.ic_globe, { webSwitch.toggle() }, compact = true) as LinearLayout
         webSwitch.setOnCheckedChangeListener { _, on ->
             prefs.webSearchEnabled = on
             toast(if (on) "Web search on" else "Web search off")
@@ -1740,7 +1770,6 @@ class MainActivity : AppCompatActivity() {
             if (browserPanel == null) browserPanel = BrowserUsePanel(this@MainActivity)
             chat()
         }
-        rowPanel("Add to project", projectStore.get(chatProjectId)?.name ?: "Choose a project for this chat", R.drawable.ic_projects) { chooseProjectForChat() }
         rowPanel("Connectors", "MCP servers", R.drawable.ic_connectors) { mcpServers() }
         rowPanel("Memory", "Saved notes and skills", R.drawable.ic_memory) { memories() }
 
