@@ -3977,6 +3977,13 @@ class MainActivity : AppCompatActivity() {
                 proxyEnabled.isChecked = false
                 toast("Select and verify a proxy server first")
             } else if (checked) {
+                val selectedServer = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
+                val selectedCredentials = proxyRepository.credentials()
+                if (selectedServer?.protocol == "SOCKS5" && selectedCredentials.first.isNotBlank()) {
+                    proxyEnabled.isChecked = false
+                    toast("Authenticated SOCKS5 is supported by Full-device VPN; app-only proxy routing cannot authenticate this SOCKS connection.")
+                    return@setOnCheckedChangeListener
+                }
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Enable public proxy?")
                     .setMessage("Public proxies are operated by unknown parties and may inspect or alter traffic. Enable only if you accept this risk. Oreshnik will not silently fall back to a direct connection if this proxy fails.")

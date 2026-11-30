@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.network
 
 import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.data.ApiKeyVault
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Credentials
@@ -27,7 +28,9 @@ data class PublicProxyServer(
 
 /** Discovers recently checked public proxies and verifies a candidate from this device before activation. */
 class PublicProxyRepository(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
+    private val credentialVault = ApiKeyVault(appContext)
     private val directClient = OkHttpClient.Builder()
         .proxy(Proxy.NO_PROXY)
         .connectTimeout(8, TimeUnit.SECONDS)
@@ -49,15 +52,15 @@ class PublicProxyRepository(context: Context) {
     }.getOrDefault(emptyList())
 
     fun selectedUrl(): String = prefs.getString("selected_url", "").orEmpty()
-    fun credentials(): Pair<String, String> = prefs.getString("proxy_username", "").orEmpty() to prefs.getString("proxy_password", "").orEmpty()
+    fun credentials(): Pair<String, String> = credentialVault.read(PROXY_USERNAME_KEY) to credentialVault.read(PROXY_PASSWORD_KEY)
     fun isEnabled(): Boolean = prefs.getBoolean("enabled", false)
     fun setEnabled(enabled: Boolean) { prefs.edit().putBoolean("enabled", enabled).apply() }
     fun select(url: String) {
-        val editor = prefs.edit().putString("selected_url", url)
+        prefs.edit().putString("selected_url", url).apply()
         if (url != prefs.getString("custom_url", "")) {
-            editor.remove("proxy_username").remove("proxy_password")
+            credentialVault.save("", PROXY_USERNAME_KEY)
+            credentialVault.save("", PROXY_PASSWORD_KEY)
         }
-        editor.apply()
     }
 
     /** Adds a user-managed HTTP or SOCKS5 endpoint; it must still pass the on-device HTTPS test. */
@@ -86,12 +89,13 @@ class PublicProxyRepository(context: Context) {
                 .put("latencyMs", item.latencyMs).put("anonymity", item.anonymity).put("checkedAt", item.checkedAt)
                 .put("status", item.status).put("exitIp", item.exitIp))
         }
+        require(username.isBlank() == password.isBlank()) { "Enter both a proxy username and password, or leave both blank." }
         prefs.edit().putString("servers_json", json.toString())
             .putString("selected_url", normalized)
             .putString("custom_url", normalized)
-            .putString("proxy_username", username)
-            .putString("proxy_password", password)
             .apply()
+        credentialVault.save(username, PROXY_USERNAME_KEY)
+        credentialVault.save(password, PROXY_PASSWORD_KEY)
         return server
     }
 
@@ -144,13 +148,17 @@ class PublicProxyRepository(context: Context) {
     fun test(server: PublicProxyServer): PublicProxyServer {
         val parsed = URI(server.url)
         val type = if (parsed.scheme.equals("socks5", true)) Proxy.Type.SOCKS else Proxy.Type.HTTP
-        val proxy = Proxy(type, InetSocketAddress(parsed.host, parsed.port))
+        val started = System.nanoTime()
         if (type == Proxy.Type.SOCKS) {
             val (username, password) = if (selectedUrl() == server.url) credentials() else "" to ""
-            require(username.isBlank() && password.isBlank()) {
-                "This OkHttp SOCKS5 test path does not support authenticated SOCKS5. Use a no-auth SOCKS5 endpoint for app-only routing; VPN tunnel mode supports SOCKS5 credentials."
-            }
+            val exitIp = testSocks5(server, username, password)
+            val elapsed = ((System.nanoTime() - started) / 1_000_000L).toInt()
+            val verified = server.copy(latencyMs = elapsed, status = "verified-on-device", exitIp = exitIp)
+            updateCached(verified)
+            AppFileLogger.info("Proxy", "SOCKS5 proxy verified on device: latencyMs=$elapsed")
+            return verified
         }
+        val proxy = Proxy(type, InetSocketAddress(parsed.host, parsed.port))
         val client = OkHttpClient.Builder().proxy(proxy)
             .proxyAuthenticator { _, response ->
                 val (username, password) = if (selectedUrl() == server.url) credentials() else "" to ""
@@ -162,7 +170,6 @@ class PublicProxyRepository(context: Context) {
             }
             .connectTimeout(7, TimeUnit.SECONDS).readTimeout(7, TimeUnit.SECONDS)
             .callTimeout(10, TimeUnit.SECONDS).build()
-        val started = System.nanoTime()
         val request = Request.Builder().url("https://api.ipify.org?format=json").get().build()
         return client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) error("Proxy check returned HTTP ${response.code}")
@@ -190,15 +197,80 @@ class PublicProxyRepository(context: Context) {
     }
 
     fun lastRefreshMillis(): Long = prefs.getLong("last_refresh", 0L)
+
+    private fun testSocks5(server: PublicProxyServer, username: String, password: String): String {
+        val parsed = URI(server.url)
+        val host = parsed.host ?: error("SOCKS5 host is missing")
+        val port = parsed.port.takeIf { it in 1..65535 } ?: error("SOCKS5 port is invalid")
+        require(username.isBlank() == password.isBlank()) { "SOCKS5 authentication requires both username and password." }
+        val socket = java.net.Socket()
+        socket.connect(InetSocketAddress(host, port), 8000)
+        socket.soTimeout = 12000
+        socket.use { raw ->
+            val input = java.io.DataInputStream(raw.getInputStream())
+            val output = java.io.DataOutputStream(raw.getOutputStream())
+            output.write(byteArrayOf(5, 1, if (username.isBlank()) 0 else 2))
+            output.flush()
+            val version = input.readUnsignedByte()
+            val method = input.readUnsignedByte()
+            require(version == 5 && method != 0xff) { "SOCKS5 authentication negotiation failed." }
+            if (method == 2) {
+                require(username.isNotBlank()) { "SOCKS5 server requires a username and password." }
+                val userBytes = username.toByteArray(Charsets.UTF_8)
+                val passBytes = password.toByteArray(Charsets.UTF_8)
+                require(userBytes.size in 1..255 && passBytes.size in 1..255) { "SOCKS5 username and password must be 1–255 UTF-8 bytes." }
+                output.writeByte(1); output.writeByte(userBytes.size); output.write(userBytes)
+                output.writeByte(passBytes.size); output.write(passBytes); output.flush()
+                require(input.readUnsignedByte() == 1 && input.readUnsignedByte() == 0) { "SOCKS5 username/password authentication failed." }
+            } else {
+                require(method == 0) { "SOCKS5 server selected an unsupported authentication method." }
+            }
+            val target = "api.ipify.org".toByteArray(Charsets.US_ASCII)
+            output.write(byteArrayOf(5, 1, 0, 3, target.size.toByte()))
+            output.write(target); output.writeShort(443); output.flush()
+            val replyVersion = input.readUnsignedByte()
+            val replyCode = input.readUnsignedByte()
+            input.readUnsignedByte()
+            val addressType = input.readUnsignedByte()
+            require(replyVersion == 5 && replyCode == 0) { "SOCKS5 CONNECT request failed (reply=$replyCode)." }
+            when (addressType) {
+                1 -> input.skipBytes(4)
+                3 -> input.skipBytes(input.readUnsignedByte())
+                4 -> input.skipBytes(16)
+                else -> error("SOCKS5 returned an invalid address type.")
+            }
+            input.readUnsignedShort()
+            val ssl = javax.net.ssl.SSLSocketFactory.getDefault()
+                .createSocket(raw, "api.ipify.org", 443, true) as javax.net.ssl.SSLSocket
+            ssl.soTimeout = 12000
+            ssl.use { secure ->
+                secure.startHandshake()
+                secure.outputStream.write(
+                    "GET /?format=json HTTP/1.1\r\nHost: api.ipify.org\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
+                        .toByteArray(Charsets.US_ASCII)
+                )
+                secure.outputStream.flush()
+                val response = secure.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                return Regex("\\\"ip\\\"\\s*:\\s*\\\"([0-9a-fA-F:.]{3,45})\\\"")
+                    .find(response)?.groupValues?.get(1)
+                    ?: error("SOCKS5 HTTPS test returned no valid exit IP.")
+            }
+        }
+    }
+
+    companion object {
+        private const val PROXY_USERNAME_KEY = "proxy_username"
+        private const val PROXY_PASSWORD_KEY = "proxy_password"
+    }
 }
 
 /** Dynamic process-wide selector used by Oreshnik's OpenAI-compatible HTTP client. */
 object OreshnikProxyAuthenticator : okhttp3.Authenticator {
     override fun authenticate(route: okhttp3.Route?, response: okhttp3.Response): okhttp3.Request? {
         val context = OreshnikProxySelector.context() ?: return null
-        val prefs = context.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
-        val username = prefs.getString("proxy_username", "").orEmpty()
-        val password = prefs.getString("proxy_password", "").orEmpty()
+        val vault = ApiKeyVault(context)
+        val username = vault.read("proxy_username")
+        val password = vault.read("proxy_password")
         if (username.isBlank()) return null
         if (response.request.header("Proxy-Authorization") != null) return null
         return response.request.newBuilder()
@@ -223,7 +295,11 @@ object OreshnikProxySelector : ProxySelector() {
             val host = parsed.host ?: error("Selected proxy host is missing")
             val port = parsed.port.takeIf { it in 1..65535 } ?: error("Selected proxy port is invalid")
             val type = if (parsed.scheme.equals("socks5", true)) Proxy.Type.SOCKS else Proxy.Type.HTTP
-            listOf(Proxy(type, InetSocketAddress(host, port)))
+            val username = ApiKeyVault(context).read("proxy_username")
+            if (type == Proxy.Type.SOCKS && username.isNotBlank()) {
+                AppFileLogger.warn("Proxy", "Authenticated SOCKS5 is supported by the device VPN only; app-only SOCKS routing is disabled for this endpoint")
+                emptyList()
+            } else listOf(Proxy(type, InetSocketAddress(host, port)))
         }.getOrElse {
             AppFileLogger.warn("Proxy", "Proxy enabled but no valid selected endpoint is configured")
             emptyList()
