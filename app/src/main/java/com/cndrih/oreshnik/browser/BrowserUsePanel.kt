@@ -222,7 +222,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
                 AppFileLogger.error(
                     "Browser",
-                    "WebView renderer exited (crashed=${detail?.didCrash}, priority=${detail?.rendererPriorityAtExit})."
+                    "WebView renderer exited (crashed=${detail?.didCrash()}, priority=${detail?.rendererPriorityAtExit()})."
                 )
                 val index = tabs.indexOfFirst { it.web === view }
                 if (index >= 0) {
