@@ -388,8 +388,7 @@ jobs:
           https://github.com/skylot/jadx/releases/tag/v1.5.7
           https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3
           EOF
-          echo "JAVA_RUNTIME_LIBCXX=Android NDK 27 libc++_shared.so for ARM64 and x86_64" >> "$ASSET_DIR/manifest.txt"
-          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
+          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJAVA_RUNTIME_LIBCXX=Android NDK 27 libc++_shared.so for ARM64 and x86_64\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
           (cd "$BUNDLE" && zip -qr "$GITHUB_WORKSPACE/$ASSET_DIR/decompilers.zip" .)
           unzip -l "$ASSET_DIR/decompilers.zip" | tail -n 12
           test -s "$ASSET_DIR/decompilers.zip"
