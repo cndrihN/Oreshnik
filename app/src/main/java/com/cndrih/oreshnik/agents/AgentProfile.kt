@@ -8,6 +8,6 @@ data class AgentProfile(
     val model: String = "",
     val reasoningEffort: String = "inherit",
     val skillIds: Set<String> = emptySet(),
-    val toolIds: Set<String> = setOf("device_info", "local_time", "device_use", "browser_use", "root_shell", "workspace_files", "workspace_build", "workspace_command"),
+    val toolIds: Set<String> = setOf("device_info", "local_time", "device_use", "browser_use", "root_shell", "workspace_files", "workspace_build", "workspace_command", "traffic_capture"),
     val updatedAt: Long = System.currentTimeMillis()
 )

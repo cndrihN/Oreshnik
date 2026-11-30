@@ -6,16 +6,25 @@ import org.json.JSONObject
 
 class AgentProfileStore(context: Context) {
     private val prefs = context.getSharedPreferences("agent_profiles", Context.MODE_PRIVATE)
-    fun list(): List<AgentProfile> = runCatching {
-        val array = JSONArray(prefs.getString("profiles_json", "[]"))
-        (0 until array.length()).map { i ->
-            val item = array.getJSONObject(i)
-            AgentProfile(item.getString("id"), item.getString("name"), item.optString("description"),
-                item.optString("systemPrompt", "You are a helpful AI assistant."), item.optString("model"),
-                item.optString("reasoningEffort", "inherit"), readSet(item.optJSONArray("skillIds")),
-                readSet(item.optJSONArray("toolIds")) + "workspace_command", item.optLong("updatedAt"))
+    fun list(): List<AgentProfile> {
+        val profiles = runCatching {
+            val array = JSONArray(prefs.getString("profiles_json", "[]"))
+            (0 until array.length()).map { i ->
+                val item = array.getJSONObject(i)
+                AgentProfile(item.getString("id"), item.getString("name"), item.optString("description"),
+                    item.optString("systemPrompt", "You are a helpful AI assistant."), item.optString("model"),
+                    item.optString("reasoningEffort", "inherit"), readSet(item.optJSONArray("skillIds")),
+                    readSet(item.optJSONArray("toolIds")) + "workspace_command", item.optLong("updatedAt"))
+            }
+        }.getOrDefault(emptyList())
+        if (!prefs.getBoolean("traffic_capture_tool_migrated_v1", false)) {
+            val upgraded = profiles.map { it.copy(toolIds = it.toolIds + "traffic_capture") }
+            if (upgraded.isNotEmpty()) persist(upgraded)
+            prefs.edit().putBoolean("traffic_capture_tool_migrated_v1", true).apply()
+            return upgraded
         }
-    }.getOrDefault(emptyList())
+        return profiles
+    }
     fun get(id: String): AgentProfile? = list().firstOrNull { it.id == id }
     fun active(): AgentProfile {
         val profiles = list()
