@@ -479,6 +479,13 @@ class MainActivity : AppCompatActivity() {
         foregroundSignal.complete(Unit)
     }
 
+    override fun onResume() {
+        super.onResume()
+        // Refresh permission status after returning from Android's app-settings screen.
+        if (::topBar.isInitialized && topBar.title.toString() == "Connectors") connectors()
+    }
+
+
     override fun onStop() {
         isAppInForeground = false
         foregroundSignal = CompletableDeferred()
@@ -3294,7 +3301,7 @@ class MainActivity : AppCompatActivity() {
         return suspendCancellableCoroutine { continuation ->
             val dialog = MaterialAlertDialogBuilder(this)
                 .setTitle("Approve agent tool call?")
-                .setMessage("Server: ${binding.profile.name}\\nTool: ${binding.tool.name}\\nArguments:\\n${arguments.toString(2)}\\n\\nThe model requested this action. Data will be sent to the remote server only if you approve.")
+                .setMessage("Server: ${binding.profile.name}\nTool: ${binding.tool.name}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the remote server only if you approve.")
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
                 .setPositiveButton("Approve") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(true) }
                 .create()
