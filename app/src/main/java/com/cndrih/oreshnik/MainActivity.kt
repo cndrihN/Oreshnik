@@ -2061,10 +2061,13 @@ class MainActivity : AppCompatActivity() {
                                 } else "Root command denied or cancelled."
                             } else if (approveLocalTool(localId)) {
                                 val result = when {
-                                    localId == "device_use" && argsMap["action"] == "screenshot" && !visionOk ->
+                                    localId == "device_use" && !visionOk &&
+                                        (argsMap["action"] == "screenshot" ||
+                                            (argsMap["action"] == "read_file" &&
+                                                argsMap["path"].orEmpty().substringAfterLast('.', "").lowercase() in setOf("png", "jpg", "jpeg", "webp", "gif"))) ->
                                         com.cndrih.oreshnik.tools.ToolResult(
                                             false,
-                                            "The selected model/provider is not configured for image input. Enable Image input in Settings only when this provider supports OpenAI-compatible image_url parts, then retry. No screenshot was taken.",
+                                            "The selected model/provider is not configured for image input. Enable Image input in Settings only when this provider supports OpenAI-compatible image_url parts, then retry. No screenshot or image file was captured.",
                                             "VISION_NOT_ENABLED"
                                         )
                                     localId == "browser_use" -> {
@@ -2120,7 +2123,10 @@ class MainActivity : AppCompatActivity() {
                             if (visionOk) {
                                 val imageParts = JSONArray()
                                     .put(JSONObject().put("type", "text").put("text",
-                                        "Temporary live screenshot from this device. Analyze the visible screen and accessibility context to guide the next requested action. This image is request-only and is not saved as a chat attachment."))
+                                        if (argsMap["action"] == "screenshot")
+                                            "Temporary live screenshot from this device. Analyze the visible screen and accessibility context to guide the next requested action. This image is request-only and is not saved as a chat attachment."
+                                        else
+                                            "Temporary image from the user's selected shared-storage file. Analyze it for the current request only; it is not saved as a chat attachment."))
                                     .put(JSONObject().put("type", "image_url")
                                         .put("image_url", JSONObject().put("url", dataUrl)))
                                 runtimeMessages.put(JSONObject().put("role", "user").put("content", imageParts))

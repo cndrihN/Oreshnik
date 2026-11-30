@@ -181,8 +181,8 @@ class DeviceUseTool(
         require(root.enabled) { "Enable Device Root (SU) first." }
         val file = java.io.File(app.cacheDir, "oreshnik-live-screen-${java.util.UUID.randomUUID()}.png")
         try {
-            root.executeCancellable("screencap -p ${shellQuote(file.absolutePath)}")
-            require(file.isFile && file.length() > 0L) { "Android screencap did not create an image." }
+            root.executeCancellable("screencap -p ${shellQuote(file.absolutePath)} && chmod 644 ${shellQuote(file.absolutePath)}")
+            require(file.isFile && file.length() > 0L && file.canRead()) { "Android screencap did not create a readable image." }
             return com.cndrih.oreshnik.data.AttachmentUtils.imageDataUrl(file.absolutePath, 1600)
                 ?: error("Could not encode the root screenshot.")
         } finally {
@@ -195,9 +195,10 @@ class DeviceUseTool(
         require(root.enabled)
         val file = java.io.File(app.cacheDir, "oreshnik-uiautomator-${java.util.UUID.randomUUID()}.xml")
         try {
-            root.executeCancellable("uiautomator dump ${shellQuote(file.absolutePath)} >/dev/null 2>&1 && cat ${shellQuote(file.absolutePath)}")
-            require(file.isFile) { "uiautomator could not read the active window hierarchy." }
-            val xml = file.readText().take(24000)
+            val xml = root.executeCancellable(
+                "uiautomator dump ${shellQuote(file.absolutePath)} >/dev/null 2>&1 && chmod 644 ${shellQuote(file.absolutePath)} && cat ${shellQuote(file.absolutePath)}; rm -f ${shellQuote(file.absolutePath)}"
+            ).take(24000)
+            require(xml.contains("<hierarchy")) { "uiautomator could not return the active window hierarchy." }
             val selector = args["selector"].orEmpty()
             if (args["action"] == "find_node" && selector.isNotBlank()) {
                 return xml.lineSequence().firstOrNull { it.contains(selector, true) }?.let(::redactUiTree)

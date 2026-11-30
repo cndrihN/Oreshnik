@@ -102,8 +102,10 @@ class TrafficCaptureManager(
 
         private val START_SCRIPT = """
             set -e
+            FOUND=0
             for IPT in iptables ip6tables; do
               command -v "$IPT" >/dev/null 2>&1 || continue
+              FOUND=1
               "$IPT" -N $CHAIN 2>/dev/null || "$IPT" -F $CHAIN
               "$IPT" -F $CHAIN
               "$IPT" -A $CHAIN -p tcp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6
@@ -113,7 +115,8 @@ class TrafficCaptureManager(
               "$IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "$IPT" -I OUTPUT 1 -j $CHAIN
               "$IPT" -C INPUT -j $CHAIN 2>/dev/null || "$IPT" -I INPUT 1 -j $CHAIN
             done
-            echo "Oreshnik metadata capture attached to IPv4/IPv6 INPUT and OUTPUT chains."
+            [ "$FOUND" -eq 1 ] || { echo "Neither iptables nor ip6tables is available on this rooted device." >&2; exit 1; }
+            echo "Oreshnik metadata capture attached to available IPv4/IPv6 INPUT and OUTPUT chains."
         """.trimIndent()
 
         private val STOP_SCRIPT = """
