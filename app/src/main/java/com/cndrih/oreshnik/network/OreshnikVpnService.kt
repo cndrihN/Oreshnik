@@ -40,7 +40,6 @@ class OreshnikVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                startForegroundCompat()
                 runCatching {
                     val url = intent.getStringExtra(EXTRA_URL).orEmpty()
                     val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
@@ -99,6 +98,7 @@ class OreshnikVpnService : VpnService() {
 
         val pfd = builder.establish() ?: error("Android did not create the VPN interface. Grant the system VPN request and retry.")
         detachedTunFd = pfd.detachFd()
+        startForegroundCompat()
         val config = File(filesDir, "vpn/hev-socks5.yml").apply {
             parentFile?.mkdirs()
             writeText(buildString {

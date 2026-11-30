@@ -131,7 +131,11 @@ class PublicProxyRepository(context: Context) {
                 }
             }
         }
-        val result = collected.values.sortedWith(compareBy<PublicProxyServer> { if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs })
+        // Keep user-managed endpoints across directory refreshes; the public feed does not know about them.
+        cached().filter { it.country == "Custom" }.forEach { custom ->
+            collected.putIfAbsent(custom.url, custom)
+        }
+        val result = collected.values.sortedWith(compareBy<PublicProxyServer> { if (it.country == "Custom") -1 else if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs })
             .take(150)
         val json = JSONArray()
         result.forEach { p ->
