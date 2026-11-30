@@ -1699,9 +1699,10 @@ class MainActivity : AppCompatActivity() {
         val dialog = BottomSheetDialog(this)
         val root = sheetRoot("Add to chat", dialog).apply {
             // Match Claude's narrower card gutters while keeping the sheet itself full width.
-            setPadding(dp(8), dp(8), dp(8), dp(28))
+            setPadding(dp(10), dp(8), dp(10), dp(28))
         }
         val tiles = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        var tileCount = 0
         fun tile(iconRes: Int, label: String, onClick: () -> Unit) {
             val box = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
@@ -1731,10 +1732,11 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.text_primary))
                 setPadding(0, dp(8), 0, 0)
             }, LinearLayout.LayoutParams(-1, -2))
-            tiles.addView(box, LinearLayout.LayoutParams(0, dp(96), 1f).apply {
-                marginStart = dp(3)
-                marginEnd = dp(3)
-            })
+            tiles.addView(box, LinearLayout.LayoutParams(0, dp(96), 1f))
+            tileCount++
+            if (tileCount < 3) {
+                tiles.addView(View(this), LinearLayout.LayoutParams(dp(6), 1))
+            }
         }
         tile(R.drawable.ic_camera, "Camera") { launchCapture(video = false) }
         tile(R.drawable.ic_photo, "Photos") { pickMedia(requestPickPhoto, arrayOf("image/*", "video/*")) }
