@@ -524,13 +524,18 @@ class MainActivity : AppCompatActivity() {
                     val credentials = repository.credentials()
                     com.cndrih.oreshnik.network.OreshnikVpnService.start(this, selected.url, credentials.first, credentials.second)
                     toast("Starting Oreshnik VPN…")
+                    proxyRepository?.setEnabled(true)
                     lifecycleScope.launch {
-                        kotlinx.coroutines.delay(700)
-                        settings()
+                        kotlinx.coroutines.delay(1200)
+                        val active = com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)
+                        chat()
+                        toast(if (active) "VPN and AI proxy connected" else "VPN did not start; check the proxy endpoint and try again")
                     }
                 }
             } else {
+                com.cndrih.oreshnik.network.PublicProxyRepository(this).setEnabled(false)
                 toast("Android VPN permission was not granted")
+                chat()
             }
             return
         }
@@ -1754,6 +1759,214 @@ class MainActivity : AppCompatActivity() {
         rowPanel("Add to project", projectStore.get(chatProjectId)?.name ?: "None", R.drawable.ic_projects) {
             chooseProjectForChat()
         }
+
+        // Network routing and metadata capture are started from the chat sheet, not Settings.
+        val proxyRepository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
+        val routeMode = proxyRepository.routingMode()
+        fun routeIsActive(): Boolean =
+            if (routeMode == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN)
+                com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity) || proxyRepository.isEnabled()
+            else proxyRepository.isEnabled()
+        fun statusChip(label: String): TextView = TextView(this).apply {
+            text = label
+            textSize = 11f
+            includeFontPadding = false
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(9), dp(6), dp(9), dp(6))
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.chip_background))
+                cornerRadius = dp(12).toFloat()
+            }
+        }
+        fun routeStatusText(): String = when {
+            routeMode == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN &&
+                com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity) -> "VPN active"
+            routeMode == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN &&
+                proxyRepository.isEnabled() -> "App proxy only"
+            proxyRepository.isEnabled() -> "Proxy active"
+            else -> "Off"
+        }
+        val networkPanel = roundedPanel().apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
+        val networkHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val networkCopy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        networkCopy.addView(TextView(this).apply {
+            text = "Use VPN/Proxy & Capture Traffic"
+            textSize = 14.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        })
+        networkCopy.addView(TextView(this).apply {
+            text = "Route AI traffic through your configured server"
+            textSize = 12f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(3), dp(6), 0)
+        })
+        networkHeader.addView(networkCopy, LinearLayout.LayoutParams(0, -2, 1f))
+        val routeChip = statusChip(routeStatusText())
+        networkHeader.addView(routeChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        val routeSwitch = SwitchMaterial(this).apply {
+            isChecked = routeIsActive()
+            contentDescription = "Enable VPN or proxy routing"
+        }
+        networkHeader.addView(routeSwitch, LinearLayout.LayoutParams(-2, -2))
+        networkPanel.addView(networkHeader, LinearLayout.LayoutParams(-1, -2))
+
+        routeSwitch.setOnCheckedChangeListener { button, checked ->
+            if (!checked) {
+                proxyRepository.setEnabled(false)
+                if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)) {
+                    com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
+                }
+                routeChip.text = "Off"
+                toast("VPN / proxy routing stopped")
+                return@setOnCheckedChangeListener
+            }
+            val selected = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
+            if (selected == null || selected.status != "verified-on-device") {
+                button.isChecked = false
+                toast("Open Settings → Proxy / VPN servers and verify a server first")
+                return@setOnCheckedChangeListener
+            }
+            val credentials = proxyRepository.credentials()
+            val fullVpn = routeMode == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN
+            if (fullVpn && selected.protocol != "SOCKS5") {
+                button.isChecked = false
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Full-device VPN requires SOCKS5")
+                    .setMessage("Choose and verify a SOCKS5 server in Settings. HTTP proxies can route Oreshnik API traffic only.")
+                    .setPositiveButton("OK", null).show()
+                return@setOnCheckedChangeListener
+            }
+            if (selected.protocol == "SOCKS5" && credentials.first.isNotBlank()) {
+                button.isChecked = false
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Authenticated SOCKS5 cannot route Oreshnik chat")
+                    .setMessage("Oreshnik excludes its own package from the Android VPN to prevent a tunnel loop. Use an unauthenticated SOCKS5 endpoint for combined app + full-device routing, or choose App proxy mode with an HTTP proxy that supports Basic authentication.")
+                    .setPositiveButton("OK", null).show()
+                return@setOnCheckedChangeListener
+            }
+            MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle(if (fullVpn) "Enable VPN and proxy?" else "Enable proxy for AI chat?")
+                .setMessage(
+                    "Traffic will be routed through the proxy server you selected. Public proxy operators are untrusted and can observe destination IPs and connection metadata; HTTPS/TLS continues to protect encrypted request contents in transit. Oreshnik will not silently fall back to a direct route if the app proxy fails." +
+                        if (fullVpn) "\n\nFull-device VPN also routes other apps through the SOCKS5 tunnel. Oreshnik's own AI requests use the same unauthenticated SOCKS5 endpoint through its app proxy to avoid a VPN loop." else ""
+                )
+                .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
+                .setPositiveButton("Enable") { _, _ ->
+                    if (!fullVpn) {
+                        proxyRepository.setEnabled(true)
+                        routeChip.text = "Proxy active"
+                        toast("Oreshnik AI traffic is routed through the selected proxy")
+                    } else {
+                        // Android VPN excludes this package to prevent recursion, so explicitly route
+                        // this app's AI connection through the same unauthenticated SOCKS5 endpoint.
+                        proxyRepository.setEnabled(true)
+                        val permission = android.net.VpnService.prepare(this@MainActivity)
+                        if (permission != null) {
+                            button.isChecked = false
+                            dialog.dismiss()
+                            startActivityForResult(permission, requestVpnPermission)
+                        } else {
+                            routeChip.text = "Starting VPN…"
+                            com.cndrih.oreshnik.network.OreshnikVpnService.start(
+                                this@MainActivity, selected.url, credentials.first, credentials.second
+                            )
+                            lifecycleScope.launch {
+                                kotlinx.coroutines.delay(1200)
+                                val connected = com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity)
+                                routeSwitch.isChecked = connected || proxyRepository.isEnabled()
+                                routeChip.text = if (connected) "VPN active" else if (proxyRepository.isEnabled()) "App proxy only" else "Off"
+                                toast(if (connected) "VPN and AI proxy connected" else "VPN did not start; AI proxy remains active")
+                            }
+                        }
+                    }
+                }
+                .show()
+        }
+
+        networkPanel.addView(thinDivider(), LinearLayout.LayoutParams(-1, dp(1)).apply {
+            topMargin = dp(8)
+            bottomMargin = dp(2)
+        })
+        val captureSwitch = SwitchMaterial(this).apply {
+            isChecked = trafficCaptureManager.isEnabled()
+            contentDescription = "Enable metadata-only traffic capture"
+        }
+        val captureChip = statusChip(if (trafficCaptureManager.isEnabled()) "Capturing" else if (rootAccessManager.enabled) "Off" else "Needs root")
+        val captureRow = sheetRow(
+            "Capture traffic",
+            "Header metadata only · readable by the chat model while active",
+            null,
+            { captureSwitch.toggle() },
+            compact = true
+        ) as LinearLayout
+        captureRow.addView(captureChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        captureRow.addView(captureSwitch, LinearLayout.LayoutParams(-2, -2))
+        networkPanel.addView(captureRow, LinearLayout.LayoutParams(-1, -2))
+        captureSwitch.setOnCheckedChangeListener { button, checked ->
+            if (checked) {
+                if (!rootAccessManager.enabled) {
+                    button.isChecked = false
+                    captureChip.text = "Needs root"
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Root access required")
+                        .setMessage("Traffic metadata capture uses iptables and needs Device Root (SU). Enable Device Root in Settings → Device & data first. Capture does not record packet payloads, pages, credentials or chat messages.")
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Open Settings") { _, _ -> dialog.dismiss(); settings() }
+                        .show()
+                    return@setOnCheckedChangeListener
+                }
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Start traffic capture?")
+                    .setMessage("Oreshnik will collect rate-limited IPv4/IPv6 packet-header metadata and iptables counters only (source/destination IPs, protocol, ports where available and TCP flags). No packet payloads, HTTP/TLS bodies, web pages, passwords, cookies or chat messages are captured. An ongoing notification remains visible while capture is active. The chat model can read the recent metadata with its Traffic Capture Reader tool.")
+                    .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
+                    .setPositiveButton("Start capture") { _, _ ->
+                        button.isEnabled = false
+                        lifecycleScope.launch {
+                            val result = withContext(Dispatchers.IO) {
+                                runCatching { trafficCaptureManager.enable() }
+                            }
+                            button.isEnabled = true
+                            result.onSuccess {
+                                captureChip.text = "Capturing"
+                                toast("Traffic capture started · packet headers only")
+                            }.onFailure { error ->
+                                button.isChecked = false
+                                captureChip.text = "Off"
+                                toast("Traffic capture could not start: ${error.message}")
+                            }
+                        }
+                    }.show()
+            } else if (trafficCaptureManager.isEnabled()) {
+                button.isEnabled = false
+                lifecycleScope.launch {
+                    val result = withContext(Dispatchers.IO) {
+                        runCatching { trafficCaptureManager.disable() }
+                    }
+                    button.isEnabled = true
+                    result.onSuccess {
+                        captureChip.text = if (rootAccessManager.enabled) "Off" else "Needs root"
+                        toast("Traffic capture stopped and iptables rules removed")
+                    }.onFailure { error ->
+                        button.isChecked = true
+                        captureChip.text = "Capturing"
+                        toast("Could not stop traffic capture: ${error.message}")
+                    }
+                }
+            }
+        }
+        networkPanel.addView(TextView(this).apply {
+            text = "Traffic capture records connection metadata only; it cannot read encrypted traffic contents. Ask the assistant to summarize the captured headers while capture is active."
+            textSize = 11.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(4), dp(2), dp(4), dp(4))
+        })
+        root.addView(networkPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         // Web search toggle: when on, web_search / web_fetch function tools are sent to the model.
         val webSwitch = SwitchMaterial(this).apply { isChecked = prefs.webSearchEnabled }
