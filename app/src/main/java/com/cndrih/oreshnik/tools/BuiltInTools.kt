@@ -270,7 +270,7 @@ class TrafficCaptureTool(
                 })
                 "apps" -> ToolResult(true, manager.listApps())
                 "read" -> ToolResult(true, manager.read())
-                else -> ToolResult(false, "Use action=status, apps or read. Optional package_name filters UID-tagged kernel traffic logs; PCAP remains interface-wide.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+                else -> ToolResult(false, "Use action=status to check capture, apps to list package-to-UID mappings, or read to inspect the recent packet/socket evidence. PCAP remains interface-wide; correlate app UIDs with socket tuples and timestamps.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
