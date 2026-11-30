@@ -57,7 +57,7 @@ class SplashActivity : AppCompatActivity() {
         brand.addView(TextView(this).apply {
             text = getString(R.string.app_name)
             textSize = 38f
-            typeface = Typeface.create("serif", Typeface.BOLD)
+            typeface = Typeface.create("serif", Typeface.NORMAL)
             setTextColor(foreground)
             includeFontPadding = true
             gravity = Gravity.CENTER_VERTICAL

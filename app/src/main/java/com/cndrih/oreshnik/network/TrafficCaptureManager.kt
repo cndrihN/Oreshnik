@@ -12,13 +12,22 @@ import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.MainActivity
 import com.cndrih.oreshnik.R
 import com.cndrih.oreshnik.device.RootAccessManager
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Opt-in, root-backed packet-header diagnostics.
+ * Opt-in rooted traffic inspector.
  *
- * Only iptables LOG metadata and rule counters are collected. No packet payload, TLS body,
- * HTTP authorization header, cookies, passwords or message contents are captured.
- * No packet capture files are written to storage.
+ * The metadata path logs IPv4/IPv6 INPUT, OUTPUT and FORWARD headers with UID where the kernel
+ * provides it. If tcpdump is installed, a bounded 2 x 4 MiB ring captures packet snapshots on
+ * all visible interfaces; tcpdump decodes DNS and TLS handshake metadata and prints plaintext
+ * HTTP bytes for inspection. TLS application data remains encrypted without a user-trusted MITM
+ * certificate, and certificate pinning/QUIC protections are not bypassed.
+ *
+ * Packet snapshots live in /data/local/tmp and are rotated on the next capture start. They are
+ * not copied into the app diagnostic log. The AI reader redacts common credential fields and
+ * caps each response before exposing it to the selected model.
  */
 class TrafficCaptureManager(
     context: Context,
@@ -30,72 +39,142 @@ class TrafficCaptureManager(
 
     fun isEnabled(): Boolean {
         if (!prefs.getBoolean(KEY_ENABLED, false)) return false
-        val savedBoot = prefs.getInt(KEY_BOOT_COUNT, -1)
-        val currentBoot = runCatching {
-            Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
-        }.getOrDefault(-1)
-        // iptables LOG rules do not survive an Android reboot. Clear the stale persisted state
-        // rather than showing a false "Capturing" chip or blocking the Device Root switch.
-        if (savedBoot >= 0 && currentBoot >= 0 && savedBoot != currentBoot) {
+        if (bootChanged()) {
             prefs.edit().putBoolean(KEY_ENABLED, false)
-                .remove(KEY_STARTED_AT).remove(KEY_BOOT_COUNT).apply()
+                .putBoolean(KEY_HAS_CAPTURE, false)
+                .putBoolean(KEY_HAS_TCPDUMP, false)
+                .remove(KEY_STARTED_AT)
+                .remove(KEY_BOOT_COUNT)
+                .apply()
             notifications.cancel(NOTIFICATION_ID)
-            AppFileLogger.info("TrafficCapture", "Cleared stale capture state after Android reboot; the user must enable capture again.")
+            AppFileLogger.info("TrafficCapture", "Cleared stale capture state after Android reboot; capture must be enabled again.")
             return false
         }
         return true
     }
 
+    /** True while a current-boot capture snapshot is available, including after the switch is stopped. */
+    fun hasRecentCapture(): Boolean {
+        if (bootChanged()) {
+            prefs.edit().putBoolean(KEY_ENABLED, false)
+                .putBoolean(KEY_HAS_CAPTURE, false)
+                .putBoolean(KEY_HAS_TCPDUMP, false)
+                .remove(KEY_STARTED_AT)
+                .remove(KEY_BOOT_COUNT)
+                .apply()
+            return false
+        }
+        return prefs.getBoolean(KEY_HAS_CAPTURE, false)
+    }
+
+    fun hasDeepCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_TCPDUMP, false)
+
+    private fun currentBootCount(): Int = runCatching {
+        Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
+    }.getOrDefault(-1)
+
+    private fun bootChanged(): Boolean {
+        val saved = prefs.getInt(KEY_BOOT_COUNT, -1)
+        val current = currentBootCount()
+        return saved >= 0 && current >= 0 && saved != current
+    }
+
     suspend fun enable(): String {
-        require(root.enabled) { "Enable Device Root (SU) in Settings before starting iptables traffic capture." }
-        val output = try {
-            root.executeCancellable(START_SCRIPT, 45000)
+        require(root.enabled) { "Enable Device Root (SU) in Settings before starting traffic inspection." }
+        return try {
+            val output = root.executeCancellable(START_SCRIPT, 45000)
+            val tcpdumpAvailable = output.contains("DEEP_CAPTURE=ON")
+            val bootCount = currentBootCount()
+            prefs.edit()
+                .putBoolean(KEY_ENABLED, true)
+                .putBoolean(KEY_HAS_CAPTURE, true)
+                .putBoolean(KEY_HAS_TCPDUMP, tcpdumpAvailable)
+                .putLong(KEY_STARTED_AT, System.currentTimeMillis())
+                .putInt(KEY_BOOT_COUNT, bootCount)
+                .apply()
+            showCaptureNotification(tcpdumpAvailable)
+            AppFileLogger.info(
+                "TrafficCapture",
+                "User enabled traffic inspection; tcpdump=${if (tcpdumpAvailable) "available" else "unavailable"}, interfaces=any, direction=INPUT/OUTPUT/FORWARD."
+            )
+            output
         } catch (error: Exception) {
+            AppFileLogger.error("TrafficCapture", "Failed to start root traffic inspection; attempting rollback.", error)
             runCatching { root.executeCancellable(STOP_SCRIPT, 20000) }
+                .onFailure { cleanupError -> AppFileLogger.error("TrafficCapture", "Capture rollback failed", cleanupError) }
             throw error
         }
-        val bootCount = runCatching {
-            Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
-        }.getOrDefault(-1)
-        prefs.edit().putBoolean(KEY_ENABLED, true)
-            .putLong(KEY_STARTED_AT, System.currentTimeMillis())
-            .putInt(KEY_BOOT_COUNT, bootCount)
-            .apply()
-        showCaptureNotification()
-        AppFileLogger.info("TrafficCapture", "User enabled metadata-only packet header capture using iptables LOG rules.")
-        return output.ifBlank { "iptables metadata capture enabled for IPv4/IPv6 INPUT and OUTPUT." }
     }
 
     suspend fun disable(): String {
-        // The Settings UI prevents disabling the root switch while capture is active, so cleanup remains available.
-        require(root.enabled) { "Re-enable Device Root (SU) to remove Oreshnik's traffic-capture iptables rules." }
-        val output = root.executeCancellable(STOP_SCRIPT, 45000)
-        prefs.edit().putBoolean(KEY_ENABLED, false).remove(KEY_STARTED_AT).remove(KEY_BOOT_COUNT).apply()
-        notifications.cancel(NOTIFICATION_ID)
-        AppFileLogger.info("TrafficCapture", "User stopped metadata-only packet capture and removed Oreshnik iptables rules.")
-        return output.ifBlank { "Oreshnik packet-header capture rules removed." }
-    }
-
-    suspend fun read(): String {
-        require(isEnabled()) { "Traffic capture is disabled. Enable it explicitly in Add to chat > Use VPN/Proxy & Capture Traffic first." }
-        require(root.enabled) { "Device Root (SU) is no longer enabled; enable it to read capture metadata." }
-        val details = root.executeCancellable(READ_SCRIPT, 30000)
-        val startedAt = prefs.getLong(KEY_STARTED_AT, 0L)
-        return buildString {
-            appendLine("Oreshnik traffic capture · metadata only")
-            appendLine("Capture enabled: yes")
-            appendLine("Started: " + if (startedAt > 0L) java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", java.util.Locale.getDefault()).format(java.util.Date(startedAt)) else "unknown")
-            appendLine("Capture scope: this Android device's IPv4/IPv6 INPUT and OUTPUT packet headers.")
-            appendLine("Captured fields: source/destination IP, protocol, source/destination ports where available, TCP flags and iptables counters.")
-            appendLine("Payload capture: OFF. No HTTP/TLS bodies, credentials, cookies or message contents are collected.")
-            appendLine()
-            append(details.take(22000))
-            appendLine()
-            appendLine("Note: kernel log buffers rotate. Read or export a capture summary before the buffer overwrites older entries.")
+        require(root.enabled) { "Re-enable Device Root (SU) to stop tcpdump and remove Oreshnik's iptables rules." }
+        return try {
+            val output = root.executeCancellable(STOP_SCRIPT, 45000)
+            prefs.edit().putBoolean(KEY_ENABLED, false).remove(KEY_STARTED_AT).apply()
+            notifications.cancel(NOTIFICATION_ID)
+            AppFileLogger.info("TrafficCapture", "User stopped traffic inspection; bounded packet snapshots retained until next start/reboot for AI review.")
+            output
+        } catch (error: Exception) {
+            AppFileLogger.error("TrafficCapture", "Failed to stop traffic inspection or remove Oreshnik iptables rules.", error)
+            throw error
         }
     }
 
-    private fun showCaptureNotification() {
+    suspend fun read(): String {
+        require(isEnabled() || hasRecentCapture()) {
+            "No recent traffic capture is available. Start capture from Add to chat → Use VPN/Proxy & Capture Traffic first."
+        }
+        require(root.enabled) { "Device Root (SU) is no longer enabled; enable it to read traffic capture results." }
+        return try {
+            val raw = root.executeCancellable(READ_SCRIPT, 45000)
+            val start = prefs.getLong(KEY_STARTED_AT, 0L)
+            val active = isEnabled()
+            val deep = hasDeepCapture()
+            val sanitized = redactSensitiveTraffic(raw).take(MAX_MODEL_OUTPUT_CHARS)
+            buildString {
+                appendLine("Oreshnik traffic inspection")
+                appendLine("Capture state: ${if (active) "active" else "stopped; recent snapshot"}")
+                appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
+                appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
+                appendLine("App mapping: outgoing kernel UID annotations plus package-to-UID inventory where available.")
+                appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface; OEMs may route tethering differently.")
+                appendLine("Packet decoding: ${if (deep) "tcpdump packet snapshot available (ring capped at 8 MiB)" else "iptables header logs only; tcpdump was not present when capture started"}")
+                appendLine("Decoded when visible: DNS names, IPs, ports, protocols, TCP flags, TLS ClientHello/SNI/ALPN metadata, and plaintext HTTP request lines/headers/body bytes.")
+                appendLine("TLS limitation: HTTPS/TLS application data, HTTP/2 over TLS, QUIC/HTTP/3 and encrypted payloads remain ciphertext. This build does not install a CA, defeat pinning or decrypt arbitrary app sessions.")
+                appendLine("Credential handling: common Authorization, Cookie, token, password and API-key fields are redacted before the model receives the capture. Other personal content in plaintext requests may still be present.")
+                appendLine("Raw traffic is not written to AppFileLogger diagnostics.")
+                appendLine()
+                append(sanitized)
+            }
+        } catch (error: Exception) {
+            AppFileLogger.error("TrafficCapture", "Unable to read or decode the recent traffic snapshot.", error)
+            throw error
+        }
+    }
+
+    private fun redactSensitiveTraffic(raw: String): String {
+        var safe = raw
+            .replace(
+                Regex("""(?im)^\s*(Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key|Api-Key|X-Auth-Token|X-Access-Token)\s*:\s*[^\r\n]*"""),
+                "$1: [REDACTED]"
+            )
+            .replace(
+                Regex("""(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*"""),
+                "$1[REDACTED]"
+            )
+            .replace(
+                Regex("""(?i)([?&](?:access_token|refresh_token|token|api[_-]?key|client_secret|password|passwd|secret)=)[^&\s]+"""),
+                "$1[REDACTED]"
+            )
+            .replace(
+                Regex("""(?i)(["']?(?:password|passwd|passcode|pin|otp|token|access_token|refresh_token|api[_-]?key|client_secret|secret)["']?\s*[:=]\s*["']?)[^"'&,}\s]+"""),
+                "$1[REDACTED]"
+            )
+        if (safe.length > MAX_MODEL_OUTPUT_CHARS) safe = safe.take(MAX_MODEL_OUTPUT_CHARS) + "\n[Capture output truncated at the safe model-context limit.]"
+        return safe
+    }
+
+    private fun showCaptureNotification(tcpdumpAvailable: Boolean) {
         if (Build.VERSION.SDK_INT >= 26) {
             notifications.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Traffic capture", NotificationManager.IMPORTANCE_LOW)
@@ -107,22 +186,32 @@ class TrafficCaptureManager(
         )
         val notification = NotificationCompat.Builder(app, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_remix_logo)
-            .setContentTitle("Oreshnik traffic capture is active")
-            .setContentText("Packet headers and counters only · no payload content")
+            .setContentTitle("Oreshnik traffic inspection is active")
+            .setContentText(
+                if (tcpdumpAvailable) "Packet snapshots + headers · TLS payloads remain encrypted"
+                else "Packet headers and counters only · install tcpdump for protocol decoding"
+            )
             .setOngoing(true)
             .setContentIntent(openIntent)
             .build()
         runCatching { notifications.notify(NOTIFICATION_ID, notification) }
+            .onFailure { AppFileLogger.error("TrafficCapture", "Could not publish capture notification", it) }
     }
 
     companion object {
         private const val PREFS = "oreshnik_traffic_capture"
         private const val KEY_ENABLED = "enabled"
+        private const val KEY_HAS_CAPTURE = "has_capture"
+        private const val KEY_HAS_TCPDUMP = "has_tcpdump"
         private const val KEY_STARTED_AT = "started_at"
         private const val KEY_BOOT_COUNT = "boot_count"
         private const val CHANNEL_ID = "oreshnik_traffic_capture"
         private const val NOTIFICATION_ID = 53022
         private const val CHAIN = "ORESHNIK_CAPTURE"
+        private const val CAPTURE_DIR = "/data/local/tmp/oreshnik-traffic"
+        private const val CAPTURE_BASE = "$CAPTURE_DIR/capture.pcap"
+        private const val PID_FILE = "$CAPTURE_DIR/tcpdump.pid"
+        private const val MAX_MODEL_OUTPUT_CHARS = 18000
 
         private val START_SCRIPT = """
             set -e
@@ -132,36 +221,73 @@ class TrafficCaptureManager(
               FOUND=1
               "${'$'}IPT" -N $CHAIN 2>/dev/null || "${'$'}IPT" -F $CHAIN
               "${'$'}IPT" -F $CHAIN
-              "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6
-              "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 8/second --limit-burst 30 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6
-              "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6
+              "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6
+              "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6
+              "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6
               "${'$'}IPT" -A $CHAIN -j RETURN
               "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN
               "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN
+              "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null || "${'$'}IPT" -I FORWARD 1 -j $CHAIN
             done
             [ "${'$'}FOUND" -eq 1 ] || { echo "Neither iptables nor ip6tables is available on this rooted device." >&2; exit 1; }
-            echo "Oreshnik metadata capture attached to available IPv4/IPv6 INPUT and OUTPUT chains."
+
+            mkdir -p $CAPTURE_DIR
+            rm -f $CAPTURE_BASE* $PID_FILE "$CAPTURE_DIR/tcpdump.log"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "$TCPDUMP" ]; then
+              nohup "$TCPDUMP" -i any -n -s 4096 -C 4 -W 2 -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
+              echo $! > $PID_FILE
+              sleep 1
+              if kill -0 "$(cat $PID_FILE)" 2>/dev/null; then
+                echo "DEEP_CAPTURE=ON"
+              else
+                rm -f $PID_FILE
+                echo "DEEP_CAPTURE=OFF (tcpdump failed to start)"
+              fi
+            else
+              echo "DEEP_CAPTURE=OFF (tcpdump not installed; iptables metadata capture remains active)"
+            fi
+            echo "Oreshnik capture attached to available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
         """.trimIndent()
 
         private val STOP_SCRIPT = """
+            if [ -f $PID_FILE ]; then
+              PID=$(cat $PID_FILE 2>/dev/null || true)
+              case "$PID" in ''|*[!0-9]*) ;; *) kill "$PID" 2>/dev/null || true ;; esac
+              rm -f $PID_FILE
+            fi
             for IPT in iptables ip6tables; do
-              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
-              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
-              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
-              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
-              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+              command -v "$IPT" >/dev/null 2>&1 || continue
+              while "$IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "$IPT" -D OUTPUT -j $CHAIN; done
+              while "$IPT" -C INPUT -j $CHAIN 2>/dev/null; do "$IPT" -D INPUT -j $CHAIN; done
+              while "$IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "$IPT" -D FORWARD -j $CHAIN; done
+              "$IPT" -F $CHAIN 2>/dev/null || true
+              "$IPT" -X $CHAIN 2>/dev/null || true
             done
-            echo "Oreshnik metadata capture rules removed."
+            echo "Oreshnik traffic capture stopped; bounded packet snapshots retained for review."
         """.trimIndent()
 
         private val READ_SCRIPT = """
-            echo "---- IPv4 capture counters ----"
+            echo "---- IPv4 INPUT / OUTPUT / FORWARD counters ----"
             iptables -nvxL $CHAIN 2>/dev/null || true
-            echo "---- IPv6 capture counters ----"
+            echo "---- IPv6 INPUT / OUTPUT / FORWARD counters ----"
             ip6tables -nvxL $CHAIN 2>/dev/null || true
-            echo "---- Recent packet headers (kernel ring buffer) ----"
-            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 100) ||
-              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 100) || true
+            echo "---- Recent packet-header log lines ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 120) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 120) || true
+            echo "---- Package UID inventory (to correlate LOG UID with app package) ----"
+            (cmd package list packages -U 2>/dev/null | head -n 300) || true
+            echo "---- Decoded packet snapshot (most recent ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "$TCPDUMP" ]; then
+              for FILE in $CAPTURE_BASE0 $CAPTURE_BASE1; do
+                [ -f "$FILE" ] || continue
+                echo "### $FILE"
+                "$TCPDUMP" -nn -tttt -vvv -A -r "$FILE" 2>/dev/null | tail -c 12000
+              done
+            else
+              echo "tcpdump is unavailable; no DNS/TLS/HTTP payload decoding is possible in this session."
+            fi
         """.trimIndent()
     }
 }

@@ -1936,12 +1936,12 @@ class MainActivity : AppCompatActivity() {
         })
         val captureSwitch = SwitchMaterial(this).apply {
             isChecked = trafficCaptureManager.isEnabled()
-            contentDescription = "Enable metadata-only traffic capture"
+            contentDescription = "Enable rooted traffic inspection"
         }
         val captureChip = statusChip(if (trafficCaptureManager.isEnabled()) "Capturing" else if (rootAccessManager.enabled) "Off" else "Needs root")
         val captureRow = sheetRow(
             "Capture traffic",
-            "Header metadata only · readable by the chat model while active",
+            "Packets + DNS/TLS metadata · plaintext HTTP when available",
             null,
             { captureSwitch.toggle() },
             compact = true
@@ -1956,7 +1956,7 @@ class MainActivity : AppCompatActivity() {
                     captureChip.text = "Needs root"
                     MaterialAlertDialogBuilder(this@MainActivity)
                         .setTitle("Root access required")
-                        .setMessage("Traffic metadata capture uses iptables and needs Device Root (SU). Enable Device Root in Settings → Device & data first. Capture does not record packet payloads, pages, credentials or chat messages.")
+                        .setMessage("Traffic inspection requires Device Root (SU). Enable Device Root in Settings → Device & data first. If tcpdump is installed, Oreshnik captures bounded packet snapshots across visible interfaces, including outgoing, incoming and forwarded hotspot traffic where exposed. Plaintext HTTP can expose URLs, methods, headers and body content. HTTPS/TLS payloads remain encrypted unless the inspected app independently trusts a user-installed inspection CA; pinned apps are not bypassed.")
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Open Settings") { _, _ -> dialog.dismiss(); settings() }
                         .show()
@@ -1964,7 +1964,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Start traffic capture?")
-                    .setMessage("Oreshnik will collect rate-limited IPv4/IPv6 packet-header metadata and iptables counters only (source/destination IPs, protocol, ports where available and TCP flags). No packet payloads, HTTP/TLS bodies, web pages, passwords, cookies or chat messages are captured. An ongoing notification remains visible while capture is active. The chat model can read the recent metadata with its Traffic Capture Reader tool.")
+                    .setMessage("Oreshnik will collect outgoing OUTPUT, incoming INPUT and forwarded FORWARD traffic using root. It always records rate-limited IP/port/protocol/UID metadata. If tcpdump is installed, it also keeps a bounded 8 MiB rotating packet snapshot on visible interfaces; the AI can decode DNS names, TLS SNI/handshake details and plaintext HTTP methods, URLs, headers and body bytes. HTTPS/TLS, HTTP/2 over TLS and QUIC/HTTP/3 application data remain encrypted. Decryption would require a user-installed inspection CA trusted by that app; certificate-pinned apps are not bypassed. Hotspot clients are visible only when tethered packets traverse a root-visible interface/FORWARD chain. Captured plaintext can contain personal data; common credentials/cookies are redacted before model delivery. Nothing from the capture is written to diagnostic logs. An ongoing notification remains visible while active.")
                     .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
                     .setPositiveButton("Start capture") { _, _ ->
                         button.isEnabled = false
@@ -1974,8 +1974,8 @@ class MainActivity : AppCompatActivity() {
                             }
                             button.isEnabled = true
                             result.onSuccess {
-                                captureChip.text = "Capturing"
-                                toast("Traffic capture started · packet headers only")
+                                captureChip.text = if (trafficCaptureManager.hasDeepCapture()) "Inspecting" else "Headers"
+                                toast(if (trafficCaptureManager.hasDeepCapture()) "Traffic inspection started · tcpdump protocol decoding enabled" else "Traffic metadata capture started · tcpdump not installed")
                             }.onFailure { error ->
                                 button.isChecked = false
                                 captureChip.text = "Off"
@@ -2002,7 +2002,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         networkPanel.addView(TextView(this).apply {
-            text = "Traffic capture records connection metadata only; it cannot read encrypted traffic contents. Ask the assistant to summarize the captured headers while capture is active."
+            text = "Captures outgoing, incoming and forwarded packet metadata. If tcpdump is installed, the AI can also inspect DNS/TLS handshake details and plaintext HTTP request data. HTTPS/TLS bodies remain encrypted; no certificate pinning is bypassed."
             textSize = 11.5f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(dp(4), dp(2), dp(4), dp(4))
