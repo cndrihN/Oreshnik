@@ -53,6 +53,7 @@ import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpHttpClient
 import com.cndrih.oreshnik.mcp.McpRemoteTool
 import com.cndrih.oreshnik.mcp.McpCredentialVault
+import com.cndrih.oreshnik.mcp.McpToolPolicyStore
 import org.json.JSONObject
 import org.json.JSONArray
 import kotlin.coroutines.resume
@@ -113,6 +114,10 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var agentProfileStore: AgentProfileStore
     internal lateinit var mcpStore: McpProfileStore
     internal lateinit var mcpCredentialVault: McpCredentialVault
+    internal lateinit var mcpToolPolicyStore: McpToolPolicyStore
+    internal val connectorAddMenuItemId = 62001
+    internal val requestConnectorLocationPermission = 6124
+    internal val requestConnectorCalendarPermission = 6125
     internal lateinit var permissionStore: ToolPermissionStore
     internal lateinit var toolRegistry: ToolRegistry
     internal lateinit var workspaceChangeSet: WorkspaceChangeSetStore
@@ -216,6 +221,7 @@ class MainActivity : AppCompatActivity() {
         mcpStore = McpProfileStore(this)
         mcpStore.seedDefaults()
         mcpCredentialVault = McpCredentialVault(this)
+        mcpToolPolicyStore = McpToolPolicyStore(this)
         rootAccessManager = RootAccessManager(this)
         trafficCaptureManager = TrafficCaptureManager(applicationContext, rootAccessManager)
         workspaceFolderAccess = WorkspaceFolderAccess(this)
@@ -510,6 +516,12 @@ class MainActivity : AppCompatActivity() {
             else toast("Microphone permission is needed for voice mode")
         } else if (requestCode == requestNotificationPermission && grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
             toast("Notifications are off. Enable them in Android app settings to receive background task updates.")
+        }
+        else if (requestCode == requestConnectorLocationPermission || requestCode == requestConnectorCalendarPermission) {
+            if (grantResults.none { it == PackageManager.PERMISSION_GRANTED }) {
+                toast("Permission was not granted. You can enable it later in Android app settings.")
+            }
+            connectors()
         }
     }
 
@@ -915,6 +927,7 @@ class MainActivity : AppCompatActivity() {
                     R.id.action_chat_artifacts -> artifacts(sessionStore.activeId())
                     R.id.action_filter -> showArtifactFilter(findViewById<View>(R.id.action_filter) ?: this)
                     R.id.action_project_more -> showMenu(findViewById<View>(R.id.action_project_more) ?: this, topMoreItems, topMoreTitle)
+                    connectorAddMenuItemId -> showConnectorAddMenu()
                     else -> startNewSession(chatProjectId)
                 }
                 true
@@ -2076,7 +2089,6 @@ class MainActivity : AppCompatActivity() {
             ensureBrowserPanel()
             chat()
         }
-        rowPanel("Connectors", "MCP servers", R.drawable.ic_connectors) { mcpServers() }
         rowPanel("Memory", "Saved notes and skills", R.drawable.ic_memory) { memories() }
 
         showSheet(dialog, root)
@@ -3195,7 +3207,8 @@ class MainActivity : AppCompatActivity() {
             mcpDiscoveredTools[profile.id].orEmpty().forEach { remote ->
                 val safeName = (profile.name + "_" + remote.name)
                     .replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
-                if (safeName.isBlank() || safeName !in allowedIds || remoteBindings.containsKey(safeName) || localBindings.containsKey(safeName)) return@forEach
+                if (mcpToolPolicyStore.access(profile.id, remote.name) == McpToolPolicyStore.BLOCKED ||
+                    safeName.isBlank() || remoteBindings.containsKey(safeName) || localBindings.containsKey(safeName)) return@forEach
                 val schema = JSONObject(remote.inputSchema.toString())
                 if (!schema.has("type")) schema.put("type", "object")
                 definitions.put(JSONObject().put("type", "function").put("function",
@@ -3265,16 +3278,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal suspend fun approveMcpCall(binding: McpToolBinding, arguments: JSONObject): Boolean {
-        if (permissionStore.isUnrestricted()) {
-            AppFileLogger.warn("ToolApproval", "Unrestricted mode skipped MCP confirmation for ${binding.profile.name}/${binding.tool.name}")
+        val access = mcpToolPolicyStore.access(binding.profile.id, binding.tool.name)
+        if (access == McpToolPolicyStore.BLOCKED || !binding.profile.enabled) {
+            AppFileLogger.warn("ToolApproval", "Blocked remote tool call for ${binding.profile.name}/${binding.tool.name}")
+            return false
+        }
+        if (access == McpToolPolicyStore.ALWAYS_ALLOW) {
+            AppFileLogger.info("ToolApproval", "Always-allow policy accepted ${binding.profile.name}/${binding.tool.name}")
             return true
         }
+        // NEEDS_APPROVAL always prompts, regardless of the global local-tool approval setting.
         notifyActionNeeded("Remote tool call needs approval", "Open Oreshnik to review a request to send data to a connected server.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
             val dialog = MaterialAlertDialogBuilder(this)
                 .setTitle("Approve agent tool call?")
-                .setMessage("Server: ${binding.profile.name}\nTool: ${binding.tool.name}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the remote server only if you approve.")
+                .setMessage("Server: ${binding.profile.name}\\nTool: ${binding.tool.name}\\nArguments:\\n${arguments.toString(2)}\\n\\nThe model requested this action. Data will be sent to the remote server only if you approve.")
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
                 .setPositiveButton("Approve") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(true) }
                 .create()
@@ -3691,15 +3710,12 @@ class MainActivity : AppCompatActivity() {
         val revoked = permissionStore.revokedToolIds()
         val enabledCount = registered.count { it.id !in revoked }
         val deviceReady = DeviceUseAccessibilityService.current != null
-        val mcpProfiles = mcpStore.list()
         val column = panel(
             "Tools & connections",
             chips = listOf("$enabledCount of ${registered.size} tools on", if (deviceReady) "Device Use ready" else "Device Use needs Accessibility"),
             actions = listOf(overflowButton(listOf(
                 "Choose which tools are on" to { chooseTools() },
                 "Turn all tools on" to { permissionStore.grantAll(); tools() },
-                "Add MCP server" to { editMcp(null) },
-                "Manage MCP servers" to { mcpServers() },
                 "Set up Device Use" to { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             )))
         )
@@ -3717,10 +3733,6 @@ class MainActivity : AppCompatActivity() {
                     "\n\nNode.js/npm (ARM64), PHP 8.4 and Composer 2.11.3 are packaged into the APK and installed automatically on first launch. No runtime import or Termux setup is required. SSH/SFTP, FTP and SMB adapters are still pending integration.")
                 .setPositiveButton("OK", null).show()
         })
-        column.row("MCP servers",
-            if (mcpProfiles.isEmpty()) "No servers yet. Add an endpoint to keep its connection details on this device."
-            else mcpProfiles.joinToString { it.name },
-            chip = "${mcpProfiles.size}", onClick = { mcpServers() })
     }
 
     internal fun chooseTools() {
@@ -3737,141 +3749,399 @@ class MainActivity : AppCompatActivity() {
             }.show()
     }
 
-    internal fun mcpServers() {
-        resetBody()
-        heading("MCP servers", "Built-in and custom connectors. Nothing connects until you enable it.", back = { tools() })
-        val profiles = mcpStore.list()
-        val column = panel("Servers", chips = listOf("${profiles.size} saved"),
-            actions = listOf(iconButton(R.drawable.ic_plus, "Add server") { editMcp(null) }))
-        if (profiles.isEmpty()) column.note("No servers yet. Tap + to save a server endpoint.")
-        profiles.forEach { profile ->
-            val menu = listOf<Pair<String, () -> Unit>>(
-                "Connect and discover tools" to { if (profile.enabled) connectMcp(profile) else toast("Enable this server first") },
-                (if (profile.enabled) "Disable" else "Enable") to {
-                    if (!profile.enabled && !profile.endpoint.startsWith("https://")) { toast("Set an HTTPS endpoint first"); editMcp(profile) }
-                    else { mcpStore.save(profile.copy(enabled = !profile.enabled)); mcpServers() }
-                },
-                "Edit" to { editMcp(profile) },
-                "Delete" to {
-                    confirm("Delete this MCP profile?", "Delete") {
-                        mcpStore.delete(profile.id); mcpCredentialVault.delete(profile.id)
-                        mcpSessions.remove(profile.id); mcpDiscoveredTools.remove(profile.id); mcpServers()
-                    }
-                }
-            )
-            column.row(profile.name, profile.endpoint.ifBlank { "Endpoint not set - tap Edit" },
-                chip = if (profile.enabled) "Enabled" else "Disabled",
-                trailing = listOf(overflowButton(menu))) { mcpDetails(profile) }
+    internal fun configureConnectorToolbar(title: String, back: () -> Unit, showAdd: Boolean = false) {
+        setScreenTitle(title)
+        topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
+        topBar.setNavigationOnClickListener { back() }
+        val item = topBar.menu.findItem(connectorAddMenuItemId)
+        if (showAdd) {
+            val add = item ?: topBar.menu.add(android.view.Menu.NONE, connectorAddMenuItemId, android.view.Menu.NONE, "Add connector")
+            add.setIcon(R.drawable.ic_plus)
+            add.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            add.isVisible = true
+        } else {
+            item?.isVisible = false
         }
     }
 
+    internal fun showConnectorAddMenu() {
+        MaterialAlertDialogBuilder(this)
+            .setItems(arrayOf("Browse connectors", "Add custom connector")) { _, choice ->
+                when (choice) {
+                    0 -> browseConnectors()
+                    1 -> addCustomConnector()
+                }
+            }
+            .show()
+    }
 
-    /** Connector details screen: author, category, sign-in, URL, docs, tool count and connect/disconnect. */
-    internal fun mcpDetails(profile: McpServerProfile) {
+    internal fun connectors() {
         resetBody()
-        val info = DefaultMcpCatalog.infoFor(profile.id)
-        heading(profile.name, info?.note ?: "Custom MCP server", back = { mcpServers() })
-        val connected = mcpSessions[profile.id] != null || mcpDiscoveredTools.containsKey(profile.id)
-        val toolCount = mcpDiscoveredTools[profile.id]?.size
-        val details = panel("Details")
-        if (info != null) {
-            details.row("Author", info.author, onClick = null)
-            details.row("Categories", info.category, onClick = null)
-            details.row("Sign-in", info.signIn, onClick = null)
-        } else {
-            details.row("Sign-in", "Optional bearer token", onClick = null)
-        }
-        details.row("Connector URL", profile.endpoint.ifBlank { "Not set" },
-            trailing = listOf(iconButton(R.drawable.ic_copy, "Copy connector URL") {
-                val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
-                clipboard.setPrimaryClip(ClipData.newPlainText("MCP URL", profile.endpoint))
-                toast("URL copied")
-            }))
-        if (info != null) details.row("Documentation", info.docsUrl, trailing = listOf(
-            iconButton(R.drawable.ic_share, "Open documentation") {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.docsUrl))) }
-            }))
-        val tools = panel()
-        tools.row("Tools", if (toolCount == null) "Connect to discover tools" else "$toolCount available",
-            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Show tools") { showMcpTools(profile) })) { showMcpTools(profile) }
-        val actions = panel()
-        actions.row(if (connected) "Disconnect" else "Connect and discover tools", null) {
-            if (connected) {
-                mcpSessions.remove(profile.id); mcpDiscoveredTools.remove(profile.id); mcpStore.clearSession(profile.id)
-                mcpStore.save(profile.copy(enabled = false)); toast("Disconnected"); mcpDetails(mcpStore.list().first { it.id == profile.id })
-            } else if (!profile.endpoint.startsWith("https://")) {
-                toast("Set an HTTPS endpoint first"); editMcp(profile)
-            } else {
-                val live = if (profile.enabled) profile else profile.copy(enabled = true).also { mcpStore.save(it) }
-                connectMcp(live)
+        configureConnectorToolbar("Connectors", back = { settings() }, showAdd = true)
+        body.addView(TextView(this).apply {
+            text = "Connect services and control how their remote tools can access data."
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(2), dp(2), dp(2), dp(14))
+        })
+
+        val discoverySwitch = SwitchMaterial(this).apply {
+            isChecked = mcpToolPolicyStore.discoveryEnabled()
+            setOnCheckedChangeListener { _, enabled ->
+                mcpToolPolicyStore.setDiscoveryEnabled(enabled)
             }
         }
-        actions.row("Edit server / token", null) { editMcp(profile) }
+        val discovery = panel("Connector discovery")
+        discovery.row(
+            "Connector discovery",
+            "Browse available integrations in the built-in connector directory.",
+            trailing = listOf(discoverySwitch),
+            divided = false
+        )
+
+        val locationPermissions = arrayOf(
+            android.Manifest.permission.ACCESS_COARSE_LOCATION,
+            android.Manifest.permission.ACCESS_FINE_LOCATION
+        )
+        val calendarPermissions = arrayOf(
+            android.Manifest.permission.READ_CALENDAR,
+            android.Manifest.permission.WRITE_CALENDAR
+        )
+        val locationGranted = locationPermissions.any {
+            checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+        val calendarGranted = calendarPermissions.all {
+            checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
+        }
+        fun settingsButton(action: () -> Unit): MaterialButton =
+            MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Settings"
+                isAllCaps = false
+                textSize = 12f
+                minWidth = 0
+                minimumWidth = 0
+                setPadding(dp(6), 0, dp(6), 0)
+                layoutParams = LinearLayout.LayoutParams(dp(88), dp(40))
+                setOnClickListener { action() }
+            }
+
+        val onDevice = panel("On this device")
+        onDevice.row(
+            "Location",
+            if (locationGranted) "Location permission is enabled for this device."
+            else "To allow access to your location, enable the permission in Android settings.",
+            chip = if (locationGranted) "Allowed" else "Off",
+            trailing = listOf(settingsButton {
+                requestConnectorPermissions(locationPermissions, requestConnectorLocationPermission)
+            })
+        )
+        onDevice.row(
+            "Calendar",
+            if (calendarGranted) "Calendar read and write permissions are enabled."
+            else "To allow calendar access, enable read and write permissions in Android settings.",
+            chip = if (calendarGranted) "Allowed" else "Off",
+            trailing = listOf(settingsButton {
+                requestConnectorPermissions(calendarPermissions, requestConnectorCalendarPermission)
+            })
+        )
+
+        val profiles = mcpStore.list()
+        val services = panel("Your connectors", chips = listOf("${profiles.size} saved"))
+        if (profiles.isEmpty()) {
+            services.note("No connectors have been added yet. Use + to browse or add a custom MCP server.")
+        }
+        profiles.forEach { profile ->
+            val info = DefaultMcpCatalog.infoFor(profile.id)
+            val tools = mcpDiscoveredTools[profile.id]
+            val status = when {
+                tools != null -> "${tools.size}"
+                profile.enabled -> "Reconnect"
+                else -> "Connect"
+            }
+            val menu = if (profile.enabled) {
+                listOf(
+                    "Disconnect" to { disconnectConnector(profile) },
+                    "Remove" to { removeConnector(profile) }
+                )
+            } else {
+                listOf(
+                    "Connect" to { connectMcp(profile) },
+                    "Remove" to { removeConnector(profile) }
+                )
+            }
+            services.row(
+                profile.name,
+                info?.category ?: "Custom connector",
+                chip = status,
+                trailing = listOf(overflowButton(menu))
+            ) { connectorDetails(profile) }
+        }
+    }
+
+    internal fun requestConnectorPermissions(permissions: Array<String>, requestCode: Int) {
+        val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) {
+            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+        } else {
+            requestPermissions(missing.toTypedArray(), requestCode)
+        }
+    }
+
+    internal fun browseConnectors() {
+        if (!mcpToolPolicyStore.discoveryEnabled()) {
+            toast("Connector discovery is turned off. Enable it on the Connectors screen to browse the directory.")
+            return
+        }
+        resetBody()
+        configureConnectorToolbar("Browse connectors", back = { connectors() })
+        body.addView(TextView(this).apply {
+            text = "Choose a connector from the built-in directory. Authentication requirements vary by provider."
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(2), dp(2), dp(2), dp(14))
+        })
+        val directory = panel("Available connectors", chips = listOf("${DefaultMcpCatalog.entries.size} integrations"))
+        DefaultMcpCatalog.entries.forEach { entry ->
+            val existing = mcpStore.list().firstOrNull { it.id == entry.profile.id }
+            directory.row(
+                entry.profile.name,
+                entry.info.category + " · " + entry.info.signIn,
+                chip = if (existing == null) "Add" else "Open"
+            ) {
+                val selected = existing ?: entry.profile.also { mcpStore.save(it) }
+                connectorDetails(selected)
+            }
+        }
+        val custom = panel("Custom connector")
+        custom.row("Add custom connector", "Connect to any trusted HTTPS MCP Streamable HTTP server.", onClick = {
+            addCustomConnector()
+        })
+    }
+
+    internal fun addCustomConnector(existing: McpServerProfile? = null) {
+        resetBody()
+        configureConnectorToolbar(
+            if (existing == null) "Add custom connector" else "Edit connector",
+            back = { if (existing == null) connectors() else connectorDetails(existing) }
+        )
+        body.addView(TextView(this).apply {
+            text = "Saved locally on this device. Connector credentials are encrypted with Android Keystore."
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(2), dp(2), dp(2), dp(14))
+        })
+        val form = panel("Connection details")
+        val nameField = form.input("Name", existing?.name.orEmpty())
+        val endpointField = form.input("MCP server URL", existing?.endpoint.orEmpty())
+        val tokenField = form.input("Bearer token (optional)", "", secret = true)
+        form.note("Use an HTTPS endpoint that accepts MCP Streamable HTTP requests. Leave the token blank to keep an existing credential when editing.")
+        val warning = TextView(this).apply {
+            text = "Only use connectors from developers you trust. Remote tools may send data to the server and can have external effects."
+            textSize = 12.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), dp(10), dp(4), dp(12))
+        }
+        form.addView(warning, LinearLayout.LayoutParams(-1, -2))
+        val continueButton = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+            text = if (existing == null) "Continue" else "Save"
+            isAllCaps = false
+            setOnClickListener {
+                val label = nameField.text?.toString()?.trim().orEmpty()
+                val endpoint = endpointField.text?.toString()?.trim().orEmpty()
+                val parsed = Uri.parse(endpoint)
+                if (label.isBlank() || parsed.scheme != "https" || parsed.host.isNullOrBlank()) {
+                    toast("Enter a connector name and a valid HTTPS MCP server URL.")
+                    return@setOnClickListener
+                }
+                val id = existing?.id ?: UUID.randomUUID().toString()
+                val updated = McpServerProfile(
+                    id = id,
+                    name = label,
+                    endpoint = endpoint,
+                    transport = "streamable_http",
+                    enabled = false,
+                    requiresApproval = true,
+                    protocolVersion = existing?.protocolVersion ?: "2025-03-26"
+                )
+                mcpStore.save(updated)
+                val token = tokenField.text?.toString()?.trim().orEmpty()
+                if (token.isNotBlank()) mcpCredentialVault.save(id, token)
+                mcpSessions.remove(id)
+                mcpDiscoveredTools.remove(id)
+                mcpStore.clearSession(id)
+                connectorDetails(updated)
+            }
+        }
+        form.addView(continueButton, LinearLayout.LayoutParams(-1, dp(48)).apply {
+            topMargin = dp(10)
+        })
+    }
+
+    internal fun connectorDetails(profile: McpServerProfile) {
+        resetBody()
+        configureConnectorToolbar(profile.name, back = { connectors() })
+        val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
+        val info = DefaultMcpCatalog.infoFor(current.id)
+        val remoteTools = mcpDiscoveredTools[current.id].orEmpty()
+        val connected = mcpDiscoveredTools.containsKey(current.id)
+        val details = panel("Connector details")
+        details.row("Developer", info?.author ?: "Custom connector", divided = false)
+        details.row("Category", info?.category ?: "Custom", divided = true)
+        details.row(
+            "Sign-in",
+            if (mcpCredentialVault.read(current.id).isNotBlank()) "Bearer token saved securely"
+            else info?.signIn ?: "Optional bearer token"
+        )
+        details.row("MCP server URL", current.endpoint.ifBlank { "Not configured" })
+        if (info != null) {
+            details.note(info.note ?: "Use the provider's documentation to configure this connector.")
+            details.row("Documentation", info.docsUrl, trailing = listOf(iconButton(R.drawable.ic_share, "Open documentation") {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.docsUrl))) }
+                    .onFailure { toast("Unable to open provider documentation.") }
+            }))
+        } else {
+            details.note("This connector uses MCP Streamable HTTP. Obtain its HTTPS endpoint and any required bearer token from a developer you trust.")
+        }
+
+        val access = panel("Tool access", chips = listOf(mcpToolPolicyStore.summary(current.id, remoteTools.map { it.name })))
+        access.row(
+            "Set all tools",
+            "Set the default access for every current and future tool from this connector.",
+            chip = mcpToolPolicyStore.label(mcpToolPolicyStore.defaultAccess(current.id)),
+            onClick = { showMcpToolAccessPicker(current, null) }
+        )
+
+        val toolsPanel = panel("Available tools", chips = listOf(if (connected) "${remoteTools.size} discovered" else "Not discovered"))
+        if (remoteTools.isEmpty()) {
+            toolsPanel.note("Connect to this server to discover its tools. Blocked tools are never offered to the model.")
+        } else {
+            remoteTools.forEach { tool ->
+                toolsPanel.row(
+                    tool.name,
+                    tool.description.ifBlank { "No description provided by the connector." },
+                    chip = mcpToolPolicyStore.label(mcpToolPolicyStore.access(current.id, tool.name)),
+                    onClick = { showMcpToolAccessPicker(current, tool.name) }
+                )
+            }
+        }
+
+        val connection = panel("Connection")
+        connection.row(
+            if (connected) "Disconnect" else "Connect and discover tools",
+            if (current.endpoint.isBlank()) "Add an HTTPS server URL before connecting."
+            else if (connected) "Connected · ${remoteTools.size} tools discovered in this session."
+            else "Negotiate an MCP session and load the server's available tools.",
+            chip = if (connected) "Connected" else if (current.enabled) "Reconnect" else "Off",
+            onClick = {
+                if (connected) disconnectConnector(current)
+                else if (!current.endpoint.startsWith("https://")) addCustomConnector(current)
+                else connectMcp(current)
+            }
+        )
+        connection.row("Edit connector", "Change its name, endpoint or bearer token.", onClick = {
+            addCustomConnector(current)
+        })
+        connection.row("Remove connector", "Remove this connector and its saved token from this device.", onClick = {
+            removeConnector(current)
+        })
+    }
+
+    internal fun showMcpToolAccessPicker(profile: McpServerProfile, toolName: String?) {
+        val current = if (toolName == null) mcpToolPolicyStore.defaultAccess(profile.id)
+            else mcpToolPolicyStore.access(profile.id, toolName)
+        val labels = arrayOf(
+            "Always allow · run without asking",
+            "Needs approval · ask before every use",
+            "Blocked · do not expose to the model"
+        )
+        val selected = when (current) {
+            McpToolPolicyStore.ALWAYS_ALLOW -> 0
+            McpToolPolicyStore.BLOCKED -> 2
+            else -> 1
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (toolName == null) "Set all tools" else toolName)
+            .setSingleChoiceItems(labels, selected) { dialog, choice ->
+                dialog.dismiss()
+                val next = when (choice) {
+                    0 -> McpToolPolicyStore.ALWAYS_ALLOW
+                    2 -> McpToolPolicyStore.BLOCKED
+                    else -> McpToolPolicyStore.NEEDS_APPROVAL
+                }
+                val applyChoice = {
+                    if (toolName == null) mcpToolPolicyStore.setAll(profile.id, next)
+                    else mcpToolPolicyStore.setToolAccess(profile.id, toolName, next)
+                    connectorDetails(profile)
+                }
+                if (next == McpToolPolicyStore.ALWAYS_ALLOW) {
+                    confirm(
+                        "Allow ${if (toolName == null) "all tools from ${profile.name}" else toolName} to run without an Oreshnik confirmation? Only do this for a server and tool you trust.",
+                        "Always allow",
+                        applyChoice
+                    )
+                } else {
+                    applyChoice()
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    internal fun disconnectConnector(profile: McpServerProfile) {
+        mcpSessions.remove(profile.id)
+        mcpDiscoveredTools.remove(profile.id)
+        mcpStore.clearSession(profile.id)
+        val updated = profile.copy(enabled = false)
+        mcpStore.save(updated)
+        toast("Disconnected from ${profile.name}.")
+        connectorDetails(updated)
+    }
+
+    internal fun removeConnector(profile: McpServerProfile) {
+        confirm("Remove ${profile.name} and delete its saved bearer token from this device?", "Remove") {
+            mcpStore.delete(profile.id)
+            mcpCredentialVault.delete(profile.id)
+            mcpToolPolicyStore.clearServer(profile.id)
+            mcpSessions.remove(profile.id)
+            mcpDiscoveredTools.remove(profile.id)
+            connectors()
+        }
     }
 
     internal fun connectMcp(profile: McpServerProfile) {
-        lifecycleScope.launch {
-            val result = runCatching { withContext(Dispatchers.IO) { McpHttpClient(mcpCredentialVault.read(profile.id)).discover(profile) } }
-            result.onSuccess { connection ->
-                mcpSessions[profile.id] = connection.sessionId
-                mcpStore.saveSession(profile.id, connection.sessionId)
-                mcpStore.save(profile.copy(protocolVersion = connection.protocolVersion))
-                mcpDiscoveredTools[profile.id] = connection.tools
-                val names = connection.tools.joinToString("\n") { it.name }
-                    .ifBlank { "No tools were advertised by this server." }
-                MaterialAlertDialogBuilder(this@MainActivity)
-                    .setTitle("Connected: " + connection.serverName)
-                    .setMessage("MCP " + connection.protocolVersion + "\n\nDiscovered " + connection.tools.size + " tools:\n" + names)
-                    .setPositiveButton("View tools") { _, _ -> showMcpTools(profile) }
-                    .setNegativeButton("Close", null).show()
-            }.onFailure { error ->
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle("MCP connection failed")
-                    .setMessage(error.message ?: "Unknown connection error")
-                    .setPositiveButton("OK", null).show()
-            }
-        }
-    }
-
-    internal fun showMcpTools(profile: McpServerProfile) {
-        val tools = mcpDiscoveredTools[profile.id].orEmpty()
-        if (tools.isEmpty()) {
-            toast("No discovered tools. Connect to the server first.")
+        val saved = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
+        if (!saved.endpoint.startsWith("https://")) {
+            addCustomConnector(saved)
             return
         }
-        val labels = tools.map { it.name + " — " + it.description }.toTypedArray()
-        MaterialAlertDialogBuilder(this).setTitle("Choose an MCP tool").setItems(labels) { _, index ->
-            requestMcpToolCall(profile, tools[index])
-        }.setNegativeButton("Close", null).show()
-    }
-
-    internal fun requestMcpToolCall(profile: McpServerProfile, tool: McpRemoteTool) {
-        val args = dialogField("Tool arguments as JSON object", "{}")
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
-            addView(TextView(this@MainActivity).apply {
-                text = tool.description
-                alpha = .75f
-                setPadding(0, 0, 0, dp(8))
-            })
-            addView(args)
-        }
-        MaterialAlertDialogBuilder(this).setTitle("Prepare " + tool.name)
-            .setMessage("Review the arguments. The server will receive this request only after you approve the next confirmation.")
-            .setView(layout).setNegativeButton("Cancel", null).setPositiveButton("Review call") { _, _ ->
-                val parsed = runCatching { JSONObject(args.text?.toString().orEmpty()) }
-                if (parsed.isFailure) {
-                    toast("Arguments must be a valid JSON object")
-                    return@setPositiveButton
+        val connecting = saved.copy(enabled = true)
+        mcpStore.save(connecting)
+        lifecycleScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    McpHttpClient(mcpCredentialVault.read(connecting.id)).discover(connecting)
                 }
-                val payload = parsed.getOrThrow()
-                MaterialAlertDialogBuilder(this).setTitle("Approve remote tool call?")
-                    .setMessage("Server: " + profile.name + "\nTool: " + tool.name + "\nArguments:\n" + payload.toString(2) +
-                        "\n\nThis action sends data to the remote MCP server and may have external effects.")
-                    .setNegativeButton("Cancel", null).setPositiveButton("Approve & execute") { _, _ ->
-                        executeMcpTool(profile, tool, payload)
-                    }.show()
-            }.show()
+            }
+            result.onSuccess { connection ->
+                val updated = connecting.copy(protocolVersion = connection.protocolVersion)
+                mcpStore.save(updated)
+                mcpSessions[updated.id] = connection.sessionId
+                mcpStore.saveSession(updated.id, connection.sessionId)
+                mcpDiscoveredTools[updated.id] = connection.tools
+                toast("Connected to ${updated.name}: ${connection.tools.size} tools discovered.")
+                if (!isFinishing) connectorDetails(updated)
+            }.onFailure { error ->
+                if (!saved.enabled) mcpStore.save(saved)
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("Connector connection failed")
+                    .setMessage((error.message ?: "Unknown connection error") +
+                        "\n\nCheck the HTTPS endpoint and bearer token. Google connectors currently use a bearer token supplied by the user; interactive OAuth sign-in is not configured in this build.")
+                    .setPositiveButton("Edit connector") { _, _ -> addCustomConnector(saved) }
+                    .setNegativeButton("Close", null)
+                    .show()
+            }
+        }
     }
 
     internal suspend fun callMcpTool(
@@ -3880,6 +4150,9 @@ class MainActivity : AppCompatActivity() {
         arguments: JSONObject,
         inputSchema: JSONObject
     ): JSONObject {
+        check(mcpToolPolicyStore.access(profile.id, toolName) != McpToolPolicyStore.BLOCKED) {
+            "This MCP tool is blocked in Connectors settings."
+        }
         val session = mcpSessions[profile.id] ?: mcpStore.sessionId(profile.id)
         val outcome = withContext(Dispatchers.IO) {
             McpHttpClient(mcpCredentialVault.read(profile.id))
@@ -3892,53 +4165,6 @@ class MainActivity : AppCompatActivity() {
             mcpDiscoveredTools[profile.id] = tools
         }
         return outcome.result
-    }
-
-    internal fun executeMcpTool(profile: McpServerProfile, tool: McpRemoteTool, arguments: JSONObject) {
-        if (!profile.enabled) {
-            toast("Enable this server before executing a remote tool.")
-            return
-        }
-        lifecycleScope.launch {
-            val result = runCatching {
-                callMcpTool(profile, tool.name, arguments, tool.inputSchema)
-            }
-            result.onSuccess { response ->
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Tool result: " + tool.name)
-                    .setMessage(response.toString(2)).setPositiveButton("OK", null).show()
-            }.onFailure { error ->
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Tool execution failed")
-                    .setMessage(error.message ?: "Unknown execution error")
-                    .setPositiveButton("OK", null).show()
-            }
-        }
-    }
-
-    internal fun editMcp(existing: McpServerProfile?) {
-        val name = dialogField("Server name", existing?.name.orEmpty())
-        val endpoint = dialogField("HTTPS endpoint URL", existing?.endpoint.orEmpty())
-        val bearer = dialogField("Bearer token (optional; blank keeps existing)", "")
-        val transport = Spinner(this).apply {
-            adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, listOf("streamable_http"))
-            setSelection(0)
-        }
-        val approval = SwitchMaterial(this).apply { text = "Require approval for remote tools"; isChecked = existing?.requiresApproval ?: true }
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(endpoint); addView(bearer); addView(transport); addView(approval) }
-        MaterialAlertDialogBuilder(this).setTitle(if (existing == null) "Add MCP server" else "Edit MCP server")
-            .setView(layout).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
-                val label = name.editableText?.toString()?.trim().orEmpty()
-                val url = endpoint.editableText?.toString()?.trim().orEmpty()
-                if (label.isBlank() || !url.startsWith("https://")) {
-                    toast("Enter a name and valid HTTPS endpoint"); return@setPositiveButton
-                }
-                val profileId = existing?.id ?: UUID.randomUUID().toString()
-                mcpStore.save(McpServerProfile(profileId, label, url,
-                    transport.selectedItem.toString(), existing?.enabled ?: false, approval.isChecked))
-                // Blank keeps the existing token; a new value replaces it.
-                val token = bearer.editableText?.toString()?.trim().orEmpty()
-                if (token.isNotBlank()) mcpCredentialVault.save(profileId, token)
-                mcpServers()
-            }.show()
     }
 
 
@@ -4068,6 +4294,15 @@ class MainActivity : AppCompatActivity() {
         colorModePicker(general)
         val nameField = general.input("Your name (shown in the home greeting)", prefs.displayName)
         nameField.doAfterTextChanged { prefs.displayName = it?.toString().orEmpty() }
+
+        val appSettings = panel("App")
+        appSettings.row("Capabilities", "Manage local tools and device capabilities.", onClick = { tools() })
+        appSettings.row(
+            "Connectors",
+            "Connect Google Drive, Gmail, GitHub and trusted custom MCP servers.",
+            chip = "${mcpStore.list().size}",
+            onClick = { connectors() }
+        )
 
         lateinit var url: TextInputEditText
         lateinit var key: TextInputEditText
