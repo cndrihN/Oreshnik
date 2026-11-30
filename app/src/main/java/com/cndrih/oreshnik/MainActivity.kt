@@ -1320,7 +1320,13 @@ class MainActivity : AppCompatActivity() {
                         shape = android.graphics.drawable.GradientDrawable.OVAL
                         setColor(getColor(R.color.send_button))
                     }
-                    setOnClickListener { pendingAttachments.remove(att); chat() }
+                    setOnClickListener {
+                        if (pendingAttachments.remove(att)) {
+                            runCatching { File(att.path).delete() }
+                            if (att.thumb.isNotBlank()) runCatching { File(att.thumb).delete() }
+                            chat()
+                        }
+                    }
                 }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.TOP or android.view.Gravity.END))
                 chips.addView(cell, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
             }
@@ -2980,6 +2986,10 @@ class MainActivity : AppCompatActivity() {
         if (activeTaskJob?.isActive == true) { toast("Wait for the running task to finish first"); return }
         incognito = !incognito
         messages.clear()
+        pendingAttachments.toList().forEach { attachment ->
+            runCatching { File(attachment.path).delete() }
+            if (attachment.thumb.isNotBlank()) runCatching { File(attachment.thumb).delete() }
+        }
         pendingAttachments.clear()
         draftText = ""
         extrasStore.clearMemory()
