@@ -4624,7 +4624,7 @@ class MainActivity : AppCompatActivity() {
             setImageResource(R.mipmap.ic_launcher)
             contentDescription = "Oreshnik app logo"
             scaleType = ImageView.ScaleType.FIT_CENTER
-        }, LinearLayout.LayoutParams(dp(80), dp(80)).apply { bottomMargin = dp(10) })
+        }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { bottomMargin = dp(10) })
 
         content.addView(TextView(this).apply {
             text = getString(R.string.app_name)
