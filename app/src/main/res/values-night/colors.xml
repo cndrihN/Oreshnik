@@ -9,7 +9,7 @@
     <color name="md3_on_secondary">#141413</color>
     <color name="md3_secondary_container">#2C2C2B</color>
     <color name="md3_on_secondary_container">#F0EEE8</color>
-    <color name="md3_tertiary">#D97757</color>
+    <color name="md3_tertiary">#9CC2FF</color>
     <color name="md3_on_tertiary">#141413</color>
     <color name="md3_error">#FFB4AB</color>
     <color name="md3_on_error">#690005</color>
@@ -47,8 +47,8 @@
     <color name="button_surface">#202020</color>
     <color name="nav_selected">#232322</color>
     <color name="nav_pill_selected">#363634</color>
-    <color name="send_button">#F0EEE8</color>
-    <color name="send_button_text">#141413</color>
+    <color name="send_button">#9CC2FF</color>
+    <color name="send_button_text">#08264F</color>
 
     <color name="accent_coral">#D97757</color>
     <color name="accent_blue">#9CC2FF</color>

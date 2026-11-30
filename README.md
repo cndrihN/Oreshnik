@@ -88,10 +88,6 @@ Runtime support is architecture- and Android-version-dependent. The packaged Nod
 
 Oreshnik exposes read-only process metadata commands (`proc-maps`, `proc-smaps`, and `proc-status`) for PIDs Android permits the app to inspect. These commands do not read `/proc/<pid>/mem`, modify process memory, patch loaded libraries, or inject code. Android per-process permissions and SELinux restrictions remain authoritative.
 
-IDA Pro is not bundled. The `ida` workspace command is an optional SSH bridge to a user-managed Linux analysis host with Hex-Rays IDA Pro installed and licensed. It invokes the text-mode `idat64` interface in autonomous mode. With `--file`, it uploads only the selected project-local binary to a temporary remote path and removes it after analysis. The host is responsible for the IDA version, plugins, activation and license compliance. Automated or service-style processing may require an IDA Pro Headless license under the Hex-Rays EULA.
-
-The `ida` command is exposed only when the APK & reverse engineering and Network categories are enabled and the bundled SSH client is available. It is not an Android-native IDA installation.
-
 ## Security and permissions
 
 Oreshnik can access project files, external services, and Android device capabilities. Review permissions and targets before enabling these features.

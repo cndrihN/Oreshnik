@@ -255,12 +255,20 @@ class MainActivity : AppCompatActivity() {
             shell()
             chat()
             handleLaunchIntent(intent)
-            if (!prefs.firstRunSetupComplete) showFirstRunSetup()
-            else {
-                ensureNotificationPermission()
-                lifecycleScope.launch(Dispatchers.IO) {
-                    runCatching { com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled() }
-                        .onFailure { AppFileLogger.error("RuntimeInstaller", "Bundled runtime setup failed", it); Log.e("OreshnikRuntime", "Bundled runtime setup failed", it) }
+            if (!prefs.firstRunSetupComplete) {
+                showFirstRunSetup()
+            } else {
+                val buildVersion = currentRuntimeBuildVersion()
+                if (prefs.runtimeInstallAttemptVersion != buildVersion) {
+                    prefs.runtimeInstallAttemptVersion = buildVersion
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        runCatching { com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled() }
+                            .onSuccess { prefs.runtimeInstallSuccessVersion = buildVersion }
+                            .onFailure { error ->
+                                AppFileLogger.error("RuntimeInstaller", "Automatic bundled runtime setup failed for $buildVersion; it will not be retried on theme recreation", error)
+                                Log.e("OreshnikRuntime", "Bundled runtime setup failed", error)
+                            }
+                    }
                 }
             }
         }
@@ -268,6 +276,12 @@ class MainActivity : AppCompatActivity() {
 
     internal val requestNotificationPermission = 6116
     internal val requestFirstRunPermissions = 6120
+
+    internal fun currentRuntimeBuildVersion(): String = runCatching {
+        val info = packageManager.getPackageInfo(packageName, 0)
+        val code = if (Build.VERSION.SDK_INT >= 28) info.longVersionCode else info.versionCode.toLong()
+        "${info.versionName ?: "unknown"}:$code"
+    }.getOrDefault("unknown")
 
     internal fun showFirstRunSetup() {
         val rootSwitch = SwitchMaterial(this).apply {
@@ -305,6 +319,7 @@ class MainActivity : AppCompatActivity() {
         dialog.setOnShowListener {
             dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
                 prefs.rootAccessEnabled = rootSwitch.isChecked
+                prefs.firstRunSetupComplete = true
                 dialog.dismiss()
                 if (deviceUseSwitch.isChecked) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 requestFirstRunPermissionsIfNeeded()
@@ -322,6 +337,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun runRuntimeSetupProgress() {
+        prefs.runtimeInstallAttemptVersion = currentRuntimeBuildVersion()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(12), dp(22), dp(12))
@@ -341,7 +357,7 @@ class MainActivity : AppCompatActivity() {
             max = 100
             progress = 0
             // Keep the fill on-brand in both light and dark themes; leave the track theme-neutral.
-            progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_coral))
+            progressTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_blue))
         }
         val percent = TextView(this).apply {
             text = "0% · 0 / 0 files · Estimating time…"
@@ -386,6 +402,7 @@ class MainActivity : AppCompatActivity() {
                 AppFileLogger.info("RuntimeInstaller", "First-run runtime extraction completed: $it")
                 taskNotifications.runtimeFinished(true, "Workspace runtimes and bundled tools are ready.")
                 prefs.firstRunSetupComplete = true
+                prefs.runtimeInstallSuccessVersion = currentRuntimeBuildVersion()
                 if (prefs.rootAccessEnabled) lifecycleScope.launch(Dispatchers.IO) {
                     runCatching { rootAccessManager.checkRoot() }
                         .onFailure { Log.w("OreshnikRootSetup", "Root authorization was not granted", it) }
@@ -766,7 +783,7 @@ class MainActivity : AppCompatActivity() {
     internal fun markDrawer(itemId: Int) {
         drawerRows.forEach { (id, view) ->
             val selected = id == itemId
-            val tint = getColor(if (selected) R.color.accent_coral else R.color.text_primary)
+            val tint = getColor(if (selected) R.color.accent_blue else R.color.text_primary)
             view.background = if (selected) {
                 android.graphics.drawable.GradientDrawable().apply {
                     setColor(getColor(R.color.nav_selected))
@@ -1142,7 +1159,7 @@ class MainActivity : AppCompatActivity() {
             welcome.addView(TextView(this).apply {
                 val chatProject = projectStore.get(chatProjectId)
                 text = if (chatProject != null) android.text.SpannableString("How can I help with ${chatProject.name}?").apply {
-                    setSpan(android.text.style.ForegroundColorSpan(getColor(R.color.accent_coral)), 20, 20 + chatProject.name.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    setSpan(android.text.style.ForegroundColorSpan(getColor(R.color.accent_blue)), 20, 20 + chatProject.name.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 } else "Let’s have a think"
                 // Claude's project-chat welcome title is a compact serif heading (about 22sp),
                 // not the oversized 28sp title previously used here.
@@ -2768,6 +2785,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal suspend fun approveRootCommand(args: Map<String, String>): Boolean {
+        if (permissionStore.isUnrestricted()) {
+            AppFileLogger.warn("ToolApproval", "Unrestricted mode skipped Oreshnik's root confirmation; Android SU authorization remains required")
+            return prefs.rootAccessEnabled
+        }
         notifyActionNeeded("Root action needs approval", "Open Oreshnik to review a requested superuser command.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
@@ -2787,7 +2808,8 @@ class MainActivity : AppCompatActivity() {
     internal suspend fun approveLocalTool(toolId: String): Boolean {
         val descriptor = toolRegistry.find(toolId)?.descriptor ?: return false
         if (!permissionStore.isGranted(toolId)) return false
-        if (toolId !in setOf("device_use")) return true
+        if (permissionStore.isUnrestricted()) return true
+        if (!permissionStore.asksForEveryCall() && toolId !in setOf("device_use")) return true
         notifyActionNeeded("Device action needs approval", "Open Oreshnik to review the requested device interaction.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
@@ -2804,6 +2826,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal suspend fun approveMcpCall(binding: McpToolBinding, arguments: JSONObject): Boolean {
+        if (permissionStore.isUnrestricted()) {
+            AppFileLogger.warn("ToolApproval", "Unrestricted mode skipped MCP confirmation for ${binding.profile.name}/${binding.tool.name}")
+            return true
+        }
         notifyActionNeeded("Remote tool call needs approval", "Open Oreshnik to review a request to send data to a connected server.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
@@ -3951,6 +3977,33 @@ class MainActivity : AppCompatActivity() {
             }
         )
 
+        val approvalPolicy = panel("Tool approval policy", chips = listOf(permissionStore.approvalModeLabel()))
+        approvalPolicy.note("Choose how Oreshnik handles in-app approval prompts. Android permissions, VPN consent, Accessibility activation, Android superuser (SU) authorization, category switches and individual tool switches remain independently controlled.")
+        approvalPolicy.row("Approval mode", permissionStore.approvalModeDescription(), chip = permissionStore.approvalModeLabel(), onClick = {
+            val choices = arrayOf("Confirm sensitive actions (recommended)", "Ask before every tool call", "Allow all enabled tools without prompts")
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Tool approval policy")
+                .setSingleChoiceItems(choices, permissionStore.approvalModeIndex()) { dialog, selected ->
+                    if (selected == ToolPermissionStore.MODE_ALLOW_ALL) {
+                        dialog.dismiss()
+                        MaterialAlertDialogBuilder(this)
+                            .setTitle("Allow all enabled tools?")
+                            .setMessage("This skips Oreshnik's in-app confirmation dialogs for enabled local tools, Device Use and connected MCP tools. A model may run any action permitted by enabled tools and categories without another prompt. Android still controls app permissions, VPN consent, Accessibility and root/SU authorization. Only enable this on a device and with providers you trust.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Enable unrestricted mode") { _, _ ->
+                                permissionStore.setApprovalMode(ToolPermissionStore.MODE_ALLOW_ALL)
+                                settings()
+                            }.show()
+                    } else {
+                        permissionStore.setApprovalMode(selected)
+                        dialog.dismiss()
+                        settings()
+                    }
+                }
+                .setNegativeButton("Cancel", null)
+                .show()
+        })
+
         val toolCategories = panel("Tool categories", chips = listOf("Per-category controls", "Workspace tools"))
         toolCategories.note("Enable only the tool groups you need. Security assessment is off by default and is restricted to the domains/IPs you explicitly authorize below.")
         val categoryStore = getSharedPreferences("tool_categories", MODE_PRIVATE)
@@ -3959,7 +4012,7 @@ class MainActivity : AppCompatActivity() {
         }
         val categories = listOf(
             Triple("memory_debug", "Memory & process debugging", "GDB, gdbserver, strace, ltrace, pmap, pagemon, process monitors and read-only proc-maps/proc-smaps/proc-status inspection"),
-            Triple("apk_reverse", "APK & reverse engineering", "Rizin, Radare2, JADX, Apktool, Frida server, Smali/Baksmali, DEX inspection and licensed remote IDA Pro headless"),
+            Triple("apk_reverse", "APK & reverse engineering", "Rizin, Radare2, JADX, Apktool, Frida server, Smali/Baksmali, DEX inspection"),
             Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets, packet inspection and the local HTTP utility"),
             Triple("security_audit", "Security assessment", "Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike; authorized targets only"),
             Triple("storage", "Storage & filesystem", "Archives (7zz, tar, zip), file search, compression, disk usage, SQLite and transfers"),
@@ -4031,6 +4084,15 @@ class MainActivity : AppCompatActivity() {
             setOnCheckedChangeListener { _, checked -> prefs.rootAccessEnabled = checked }
         }
         device.row("Device root (SU)", "Magisk, KernelSU or another su provider. Android displays its own SU approval prompt; root is never silently granted.", trailing = listOf(rootSwitch))
+        device.row("Notification permission", if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+            "Granted. Runtime and task status notifications can be shown."
+        } else {
+            "Not granted. Tap to ask Android; permission prompts are never repeated automatically on theme changes."
+        }, chip = if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) "Granted" else "Optional", onClick = {
+            if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                ensureNotificationPermission()
+            } else toast("Notification permission is already granted")
+        })
         device.row("Manage Android permissions", "Open Oreshnik's system permission page to review microphone, notifications and other grants.", onClick = {
             startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
         })

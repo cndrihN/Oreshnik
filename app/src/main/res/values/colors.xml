@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Light palette: #F8F8F8 app canvas, white cards/dialogs, coral + blue accents -->
-    <color name="md3_primary">#8AB4F8</color>
+    <color name="md3_primary">#1E6FD9</color>
     <color name="md3_on_primary">#0A2A5E</color>
     <color name="md3_primary_container">#DCE8FD</color>
     <color name="md3_on_primary_container">#0D47A1</color>
@@ -9,7 +9,7 @@
     <color name="md3_on_secondary">#FFFFFF</color>
     <color name="md3_secondary_container">#EFEDE6</color>
     <color name="md3_on_secondary_container">#141413</color>
-    <color name="md3_tertiary">#D97757</color>
+    <color name="md3_tertiary">#1E6FD9</color>
     <color name="md3_on_tertiary">#FFFFFF</color>
     <color name="md3_error">#BA1A1A</color>
     <color name="md3_on_error">#FFFFFF</color>
@@ -50,7 +50,7 @@
     <color name="nav_selected">#EFEDE6</color>
     <!-- Selected tab inside the bottom navigation pill (neutral grey measured from the Claude reference) -->
     <color name="nav_pill_selected">#E5E5E5</color>
-    <color name="send_button">#141413</color>
+    <color name="send_button">#1E6FD9</color>
     <color name="send_button_text">#FFFFFF</color>
 
     <!-- New tokens -->
