@@ -865,6 +865,7 @@ class MainActivity : AppCompatActivity() {
         topBar.menu.findItem(R.id.action_project_more)?.isVisible = false
         topBar.menu.findItem(R.id.action_chat_artifacts)?.isVisible = false
         topBar.menu.findItem(R.id.action_filter)?.isVisible = false
+        topBar.menu.findItem(connectorAddMenuItemId)?.isVisible = false
         topBar.isTitleCentered = true
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_menu)
         topBar.setNavigationOnClickListener { appDrawer.openDrawer(androidx.core.view.GravityCompat.START) }
