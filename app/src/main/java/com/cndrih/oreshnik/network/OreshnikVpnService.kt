@@ -40,6 +40,9 @@ class OreshnikVpnService : VpnService() {
                 return START_NOT_STICKY
             }
             ACTION_START -> {
+                // Promote immediately: DNS resolution and TUN creation may take longer than Android's
+                // foreground-service start deadline on slower mobile networks.
+                startForegroundCompat(connecting = true)
                 runCatching {
                     val url = intent.getStringExtra(EXTRA_URL).orEmpty()
                     val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
@@ -60,8 +63,8 @@ class OreshnikVpnService : VpnService() {
         }
     }
 
-    private fun startForegroundCompat() {
-        val notification = buildNotification()
+    private fun startForegroundCompat(connecting: Boolean = false) {
+        val notification = buildNotification(connecting)
         if (Build.VERSION.SDK_INT >= 34) {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SYSTEM_EXEMPTED)
         } else {
@@ -72,6 +75,7 @@ class OreshnikVpnService : VpnService() {
     private fun startTunnel(rawUrl: String, username: String, password: String) {
         if (TProxyService.TProxyIsRunning()) {
             state.edit().putBoolean(KEY_ACTIVE, true).apply()
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
             return
         }
         val uri = URI(rawUrl)
@@ -167,7 +171,7 @@ class OreshnikVpnService : VpnService() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(connecting: Boolean = false): Notification {
         val openIntent = PendingIntent.getActivity(
             this, 0, Intent(this, MainActivity::class.java),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
@@ -178,8 +182,11 @@ class OreshnikVpnService : VpnService() {
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_remix_logo)
-            .setContentTitle("Oreshnik VPN connected")
-            .setContentText("Device traffic is routed through the selected SOCKS5 proxy.")
+            .setContentTitle(if (connecting) "Oreshnik VPN connecting" else "Oreshnik VPN connected")
+            .setContentText(
+                if (connecting) "Preparing the selected SOCKS5 tunnel…"
+                else "Device traffic is routed through the selected SOCKS5 proxy."
+            )
             .setOngoing(true)
             .setContentIntent(openIntent)
             .addAction(R.drawable.ic_close, "Disconnect", stopIntent)
