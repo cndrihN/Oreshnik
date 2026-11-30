@@ -126,7 +126,7 @@ class TrafficCaptureManager(
         }
         require(root.enabled) { "Device Root (SU) is no longer enabled; enable it to read traffic capture results." }
         return try {
-            val raw = root.executeCancellable(READ_SCRIPT, 45000)
+            val raw = root.executeCancellable(READ_SCRIPT, 45000, sensitiveOutput = true)
             val start = prefs.getLong(KEY_STARTED_AT, 0L)
             val active = isEnabled()
             val deep = hasDeepCapture()
@@ -147,7 +147,8 @@ class TrafficCaptureManager(
                 append(sanitized)
             }
         } catch (error: Exception) {
-            AppFileLogger.error("TrafficCapture", "Unable to read or decode the recent traffic snapshot.", error)
+            // Errors may include tcpdump output; record only the exception class, never packet bytes.
+            AppFileLogger.warn("TrafficCapture", "Unable to read or decode the recent traffic snapshot (${error.javaClass.simpleName}); payload output omitted from diagnostics.")
             throw error
         }
     }
@@ -221,9 +222,12 @@ class TrafficCaptureManager(
               FOUND=1
               "${'$'}IPT" -N $CHAIN 2>/dev/null || "${'$'}IPT" -F $CHAIN
               "${'$'}IPT" -F $CHAIN
-              "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6
-              "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6
-              "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6
+              "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6 2>/dev/null || \
+                "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6
+              "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6 2>/dev/null || \
+                "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6
+              "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6 2>/dev/null || \
+                "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6
               "${'$'}IPT" -A $CHAIN -j RETURN
               "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN
               "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN
@@ -232,6 +236,8 @@ class TrafficCaptureManager(
             [ "${'$'}FOUND" -eq 1 ] || { echo "Neither iptables nor ip6tables is available on this rooted device." >&2; exit 1; }
 
             mkdir -p $CAPTURE_DIR
+            chmod 700 $CAPTURE_DIR
+            umask 077
             rm -f $CAPTURE_BASE* $PID_FILE "$CAPTURE_DIR/tcpdump.log"
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then

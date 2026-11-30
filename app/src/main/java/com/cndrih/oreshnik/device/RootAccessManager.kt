@@ -23,7 +23,11 @@ class RootAccessManager(context: Context) {
         }
     }
 
-    suspend fun executeCancellable(command: String, timeoutMs: Long = 30000): String =
+    suspend fun executeCancellable(
+        command: String,
+        timeoutMs: Long = 30000,
+        sensitiveOutput: Boolean = false
+    ): String =
         withContext(Dispatchers.IO) {
             try {
                 require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
@@ -69,7 +73,11 @@ class RootAccessManager(context: Context) {
                 AppFileLogger.warn("RootAccess", "Root command was cancelled.")
                 throw cancelled
             } catch (error: Exception) {
-                AppFileLogger.error("RootAccess", "Cancellable root command failed.", error)
+                if (sensitiveOutput) {
+                    AppFileLogger.warn("RootAccess", "Sensitive root command failed (${error.javaClass.simpleName}); command output was not written to diagnostics.")
+                } else {
+                    AppFileLogger.error("RootAccess", "Cancellable root command failed.", error)
+                }
                 throw error
             }
         }
