@@ -4009,7 +4009,7 @@ class MainActivity : AppCompatActivity() {
         access.row(
             "Set all tools",
             "Set the default access for every current and future tool from this connector.",
-            chip = mcpToolPolicyStore.label(mcpToolPolicyStore.defaultAccess(current.id)),
+            chip = mcpToolPolicyStore.summary(current.id, remoteTools.map { it.name }),
             onClick = { showMcpToolAccessPicker(current, null) }
         )
 
