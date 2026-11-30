@@ -5001,19 +5001,21 @@ class MainActivity : AppCompatActivity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = roundedBg(getColor(R.color.button_surface), 20)
-            elevation = dp(4).toFloat()
+            // Overflow surfaces stay flat in both themes; avoid the default light-mode shadow.
+            elevation = 0f
             setPadding(0, dp(4), 0, dp(4))
         }
         wrapper.addView(card, FrameLayout.LayoutParams(-1, -2))
         val popup = android.widget.PopupWindow(
             wrapper,
-            minOf(dp(248), resources.displayMetrics.widthPixels - dp(28)),
+            minOf(dp(224), (resources.displayMetrics.widthPixels - dp(32)).coerceAtLeast(dp(184))),
             -2,
             true
         ).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             isOutsideTouchable = true
-            elevation = dp(3).toFloat()
+            // PopupWindow elevation also adds a platform shadow around the rounded menu.
+            elevation = 0f
         }
         if (!title.isNullOrBlank()) card.addView(TextView(this).apply {
             text = title; textSize = 15f; maxLines = 1
@@ -5043,8 +5045,16 @@ class MainActivity : AppCompatActivity() {
             } else if (anyIcon) {
                 row.addView(View(this), LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
             }
-            row.addView(TextView(this).apply { text = label; textSize = 15.5f; setTextColor(tint) }, LinearLayout.LayoutParams(0, -2, 1f))
-            list.addView(row, LinearLayout.LayoutParams(-1, dp(44)))
+            row.addView(TextView(this).apply {
+                text = label
+                textSize = 14.5f
+                maxLines = 2
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                includeFontPadding = false
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setTextColor(tint)
+            }, LinearLayout.LayoutParams(0, -1, 1f))
+            list.addView(row, LinearLayout.LayoutParams(-1, dp(46)))
         }
         card.addView(ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
