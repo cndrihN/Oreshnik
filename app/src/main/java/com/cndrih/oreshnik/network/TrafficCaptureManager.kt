@@ -234,8 +234,8 @@ class TrafficCaptureManager(
             mkdir -p $CAPTURE_DIR
             rm -f $CAPTURE_BASE* $PID_FILE "$CAPTURE_DIR/tcpdump.log"
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
-            if [ -n "$TCPDUMP" ]; then
-              nohup "$TCPDUMP" -i any -n -s 4096 -C 4 -W 2 -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
+            if [ -n "${'$'}TCPDUMP" ]; then
+              nohup "${'$'}TCPDUMP" -i any -n -s 4096 -C 4 -W 2 -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
               echo $! > $PID_FILE
               sleep 1
               if kill -0 "$(cat $PID_FILE)" 2>/dev/null; then
@@ -253,7 +253,7 @@ class TrafficCaptureManager(
         private val STOP_SCRIPT = """
             if [ -f $PID_FILE ]; then
               PID=$(cat $PID_FILE 2>/dev/null || true)
-              case "$PID" in ''|*[!0-9]*) ;; *) kill "$PID" 2>/dev/null || true ;; esac
+              case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
               rm -f $PID_FILE
             fi
             for IPT in iptables ip6tables; do
@@ -279,11 +279,11 @@ class TrafficCaptureManager(
             (cmd package list packages -U 2>/dev/null | head -n 300) || true
             echo "---- Decoded packet snapshot (most recent ring files) ----"
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
-            if [ -n "$TCPDUMP" ]; then
-              for FILE in $CAPTURE_BASE0 $CAPTURE_BASE1; do
-                [ -f "$FILE" ] || continue
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
                 echo "### $FILE"
-                "$TCPDUMP" -nn -tttt -vvv -A -r "$FILE" 2>/dev/null | tail -c 12000
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 12000
               done
             else
               echo "tcpdump is unavailable; no DNS/TLS/HTTP payload decoding is possible in this session."
