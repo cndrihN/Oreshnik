@@ -51,7 +51,7 @@ data class McpOAuthResult(
 class McpOAuthClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(false)
+        .followRedirects(true).followSslRedirects(false)
         .build()
 ) {
     fun begin(
