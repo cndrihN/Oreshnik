@@ -5,6 +5,12 @@ local.properties
 *.iml
 .idea/
 
-# Generated APKs copied to the repository root by the build task
+# Generated APKs copied to the repository root by the build task or release workflow
+/Oreshnik-debug.apk
+/Oreshnik-release-unsigned.apk
+/Oreshnik-release.apk
+
+# Legacy generated APK filenames from pre-Oreshnik releases
 /AI-CN-debug.apk
+/AI-CN-release.apk
 /AI-CN-release-unsigned.apk
