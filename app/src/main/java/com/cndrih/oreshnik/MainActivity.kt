@@ -4455,7 +4455,8 @@ class MainActivity : AppCompatActivity() {
                 mcpCredentialVault.clearPendingOAuth(account.id)
                 mcpAccountStore.save(account.copy(authMode = "oauth"))
                 mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
-                    scopes = tokens.scopes, expiresAtEpochMs = tokens.expiresAtEpochMs)
+                    identity = oauth.identity, scopes = tokens.scopes,
+                    expiresAtEpochMs = tokens.expiresAtEpochMs)
                 val profile = mcpStore.list().firstOrNull { it.id == account.connectorId }
                 if (profile != null) connectMcp(profile, mcpAccountStore.list(profile.id).first { it.id == account.id })
             }.onFailure { error ->
