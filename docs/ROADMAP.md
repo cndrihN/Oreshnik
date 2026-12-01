@@ -1,4 +1,4 @@
-# AI-CN roadmap
+# Oreshnik roadmap
 
 ## Implemented foundation
 - Native Kotlin Android app with classic Material Components / Material Design 2.
@@ -21,7 +21,7 @@
 - Room storage foundation added for conversation sessions and task history, including an idempotent transactional import of legacy SharedPreferences JSON. Phase 1 keeps the legacy stores intact as a recovery source; next step is switching reads/writes to Room behind repositories.
 - Added ordered, transactional Room write-through for every conversation and task-history mutation. SharedPreferences remain the synchronous UI read cache for compatibility; the next storage milestone replaces those reads with asynchronous Room repository reads.
 - Switched conversation history, history search, task activity and execution traces to asynchronous Room reads on IO dispatchers. Room reads wait for queued write-through operations; SharedPreferences remain a compatibility cache for synchronous active-session operations until the remaining UI flows are migrated.
-- CI builds debug and optimized release APK variants, copies both APKs into the repository root, verifies them, and uploads them as build artifacts.
+- CI builds debug and optimized release APK variants and publishes consistently named `Oreshnik-debug.apk` and signed `Oreshnik-release.apk` assets with SHA-256 checksums.
 - MCP tool calls can recover an expired HTTP session once by renegotiating the session; retry is limited to HTTP 404/410 or explicit expired-session errors.
 - MCP Streamable HTTP requests are coroutine-cancellable; tools/list follows cursor pagination with a 100-page safety limit, rejects duplicate/empty tool names, and parses plain JSON or multi-line SSE data events.
 - MCP initialization persists the negotiated protocol version per server and reuses it for later tool calls; instrumentation tests cover required fields, nested object/array schemas, types, enums, patterns and numeric/string bounds.
