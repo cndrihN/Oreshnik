@@ -3417,14 +3417,26 @@ class MainActivity : AppCompatActivity() {
             return false
         }
         val riskName = binding.tool.name.lowercase()
-        val actionValues = listOf("action", "operation", "method", "intent", "command")
+        val actionValues = listOf("action", "operation", "method", "intent", "command", "mode")
             .map { key -> arguments.optString(key).lowercase() }
         val riskTarget = (listOf(riskName) + actionValues).joinToString(" ")
-        val highRisk = listOf(
-            "send", "forward", "delete", "trash", "remove", "create_filter", "merge", "force",
-            "publish", "invite", "transfer", "payment", "purchase", "permission", "admin",
-            "revoke", "unsubscribe", "share"
-        ).any { marker -> riskTarget.contains(marker) }
+        // MCP annotations are hints supplied by the server, not proof of safety. Explicit
+        // destructive / non-read-only / open-world annotations always force a fresh review.
+        val annotations = binding.tool.annotations
+        val annotatedSensitive = annotations.optBoolean("destructiveHint", false) ||
+            annotations.optBoolean("openWorldHint", false) ||
+            (annotations.has("readOnlyHint") && !annotations.optBoolean("readOnlyHint", false))
+        val sensitiveVerbs = setOf(
+            "send", "forward", "delete", "trash", "remove", "create", "update", "set", "add",
+            "edit", "patch", "write", "upload", "download", "execute", "run", "deploy", "publish",
+            "invite", "transfer", "payment", "purchase", "refund", "permission", "admin", "grant",
+            "revoke", "unsubscribe", "share", "archive", "move", "copy", "modify", "submit", "cancel",
+            "merge", "force", "unsubscribe", "filter"
+        )
+        val highRisk = annotatedSensitive || sensitiveVerbs.any { marker ->
+            Regex("(^|[^a-z0-9])" + Regex.escape(marker) + "([^a-z0-9]|$)")
+                .containsMatchIn(riskTarget)
+        }
         if (access == McpToolPolicyStore.ALWAYS_ALLOW && !highRisk) {
             AppFileLogger.info("ToolApproval", "Always-allow policy accepted ${binding.profile.name}/${account.alias}/${binding.tool.name}")
             return true
