@@ -799,4 +799,3 @@ class WorkspaceRuntimeInstaller(context: Context) {
         children.forEach { child -> copyAssetTree(assetPath + "/" + child, File(destination, child), onFile) }
     }
 }
-}
