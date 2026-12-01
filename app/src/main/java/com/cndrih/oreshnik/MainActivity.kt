@@ -976,6 +976,7 @@ class MainActivity : AppCompatActivity() {
         topBar.menu.findItem(R.id.action_filter)?.isVisible = false
         topBar.menu.findItem(connectorAddMenuItemId)?.isVisible = false
         topBar.menu.findItem(connectorShareMenuItemId)?.isVisible = false
+        topBar.menu.findItem(connectorMarketplaceFilterMenuItemId)?.isVisible = false
         topBar.isTitleCentered = true
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_menu)
         topBar.setNavigationOnClickListener { appDrawer.openDrawer(androidx.core.view.GravityCompat.START) }
@@ -1039,6 +1040,7 @@ class MainActivity : AppCompatActivity() {
                     R.id.action_filter -> showArtifactFilter(findViewById<View>(R.id.action_filter) ?: this)
                     R.id.action_project_more -> showMenu(findViewById<View>(R.id.action_project_more) ?: this, topMoreItems, topMoreTitle)
                     connectorAddMenuItemId -> showConnectorAddMenu()
+                    connectorMarketplaceFilterMenuItemId -> showMarketplaceFilterMenu()
                     connectorShareMenuItemId -> {
                         val url = mcpStore.list().firstOrNull { it.name == topBar.title.toString() }?.endpoint.orEmpty()
                         val send = Intent(Intent.ACTION_SEND).apply {
@@ -4302,7 +4304,8 @@ class MainActivity : AppCompatActivity() {
         title: String,
         back: () -> Unit,
         showAdd: Boolean = false,
-        shareUrl: String? = null
+        shareUrl: String? = null,
+        showMarketplaceFilter: Boolean = false
     ) {
         setScreenTitle(title)
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
@@ -4322,6 +4325,14 @@ class MainActivity : AppCompatActivity() {
             share.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
             share.isVisible = true
         } else shareItem?.isVisible = false
+
+        val filterItem = topBar.menu.findItem(connectorMarketplaceFilterMenuItemId)
+        if (showMarketplaceFilter) {
+            val filter = filterItem ?: topBar.menu.add(android.view.Menu.NONE, connectorMarketplaceFilterMenuItemId, android.view.Menu.NONE, "Marketplace filters")
+            filter.setIcon(R.drawable.ic_filter)
+            filter.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            filter.isVisible = true
+        } else filterItem?.isVisible = false
     }
 
     internal fun showConnectorAddMenu() {
