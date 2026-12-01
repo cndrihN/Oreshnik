@@ -92,9 +92,12 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "smali", "baksmali", "dexdump") ->
                 installSecurityBundle(onProgress)
             command in setOf("node", "npm", "npx") -> {
-                installRuntimeDirectory(assetPath, "node", ".node-installed",
-                    listOf("lib/node_modules/npm/bin/npm-cli.js", "lib/node_modules/npm/bin/npx-cli.js"),
-                    onProgress)
+                val nodePayloads = when (command) {
+                    "npm" -> listOf("lib/node_modules/npm/bin/npm-cli.js")
+                    "npx" -> listOf("lib/node_modules/npm/bin/npx-cli.js")
+                    else -> emptyList()
+                }
+                installRuntimeDirectory(assetPath, "node", ".node-installed", nodePayloads, onProgress)
                 val launcher = File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so")
                 require(launcher.isFile && launcher.canExecute()) {
                     "Node.js APK-native launcher is not executable for this ABI: ${launcher.absolutePath}. Reinstall the ABI-matched APK; filesDir executables are blocked by Android SELinux."
@@ -202,7 +205,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val marker = File(root, markerName)
         val version = readRuntimeManifest(assetPath) + ":" + folder
         val destination = File(root, folder)
-        if (marker.isFile && marker.readText() == version &&
+        if (marker.isFile && marker.readText() == version && destination.isDirectory &&
             requiredFiles.all { File(destination, it).isFile } &&
             (folder != "network" || File(destination, "lib").isDirectory)) return
 
