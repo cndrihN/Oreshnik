@@ -22,6 +22,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val app = context.applicationContext
     private val workspace = workspaceAccess.root
     private val runtimeRoot = File(app.filesDir, "runtimes").apply { mkdirs() }
+    private val runtimeLauncherBin = File(runtimeRoot, "launcher-bin").apply { mkdirs() }
     private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") {
         "decompilers/java-21-openjdk-x86_64"
     } else {
@@ -168,6 +169,49 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         }
         else -> if (isCommandRuntimeReady(command)) resolve(command)!!.absolutePath else "not installed for this device ABI"
+    }
+
+    /**
+     * Child processes may spawn sibling tools by command name. Provide aliases whose target
+     * inode is the PackageManager-extracted executable, never a copied ELF under app_data_file.
+     */
+    private fun ensureNativeLauncherAliases() {
+        runtimeLauncherBin.mkdirs()
+        val native = File(app.applicationInfo.nativeLibraryDir)
+        val aliases = linkedMapOf<String, String>()
+        aliases["java"] = "libjava_exec.so"
+        aliases["node"] = "libnode_exec.so"
+        aliases["r2"] = "libexec_r2.so"
+        aliases["radare2"] = "libexec_r2.so"
+        listOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider")
+            .forEach { aliases[it] = "libexec_sec_rizin.so" }
+        listOf("frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf")
+            .forEach { aliases[it] = "libexec_sec_$it.so" }
+        aliases["curl"] = "libexec_net_curl.so"
+        aliases["ftp"] = "libexec_net_curl.so"
+        listOf("ssh", "sftp", "scp", "smb2-ls", "smb2-cp")
+            .forEach { aliases[it] = "libexec_net_$it.so" }
+        listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim",
+            "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat",
+            "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza",
+            "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps",
+            "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
+            .forEach { aliases[it] = "libexec_net_$it.so" }
+
+        aliases.forEach { (alias, nativeName) ->
+            val target = File(native, nativeName)
+            if (!target.isFile || !target.canExecute()) return@forEach
+            val link = File(runtimeLauncherBin, alias)
+            val alreadyCorrect = runCatching { link.canonicalFile == target.canonicalFile }.getOrDefault(false)
+            if (alreadyCorrect) return@forEach
+            if (link.exists() || runCatching { android.system.Os.readlink(link.absolutePath) }.isSuccess) {
+                runCatching { android.system.Os.unlink(link.absolutePath) }
+            }
+            runCatching { android.system.Os.symlink(target.absolutePath, link.absolutePath) }
+                .onFailure {
+                    AppFileLogger.warn("RuntimeLauncher", "Could not create native launcher alias for $alias", it)
+                }
+        }
     }
 
     private fun javaLauncherFile(): File =
@@ -563,14 +607,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 else -> args
             }
             log = File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log")
+            ensureNativeLauncherAliases()
             val path = listOf(
-                File(runtimeRoot, "python/bin").path, File(runtimeRoot, "php/bin").path,
-                File(app.applicationInfo.nativeLibraryDir).path,
-                File(runtimeRoot, "composer/bin").path, File(runtimeRoot, "network/bin").path,
-                File(app.filesDir, "radare2/bin").path, File(runtimeRoot, "security-tools/bin").path, File(runtimeRoot, "security-tools/rizin/bin").path,
-                File(project, "node_modules/.bin").path, File(project, "vendor/bin").path,
+                runtimeLauncherBin.path,
+                app.applicationInfo.nativeLibraryDir,
+                "/system/bin",
+                "/system/xbin",
                 System.getenv("PATH").orEmpty()
-            ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+            ).filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project).redirectErrorStream(true).redirectOutput(log)
                 .apply {
