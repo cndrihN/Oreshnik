@@ -2269,7 +2269,6 @@ class MainActivity : AppCompatActivity() {
         }
         val preview = android.widget.VideoView(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
-            setVideoPath(attachment.path)
         }
         val controller = android.widget.MediaController(this)
         controller.setAnchorView(preview)
@@ -2364,11 +2363,12 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
         }
-        dialog.show()
         preview.setOnPreparedListener {
             it.isLooping = false
             preview.start()
         }
+        dialog.show()
+        preview.setVideoPath(attachment.path)
     }
 
     /** Remove only private attachment files created for a cancelled selection. */
