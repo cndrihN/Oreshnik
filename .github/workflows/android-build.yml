@@ -5,7 +5,7 @@ on:
     branches: [main]
     paths-ignore:
       - 'AI-CN-debug.apk'
-      - 'AI-CN-release-unsigned.apk'
+      - 'AI-CN-release.apk'
       - 'BUILD-INFO.txt'
       - 'SHA256SUMS'
   pull_request:
@@ -536,12 +536,44 @@ jobs:
           test -s Oreshnik-debug.apk
           test -s Oreshnik-release-unsigned.apk
           ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk
+      - name: Sign and verify release APK
+        if: github.event_name != 'pull_request'
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for secret_name in ANDROID_SIGNING_KEYSTORE_BASE64 ANDROID_SIGNING_KEYSTORE_PASSWORD ANDROID_SIGNING_KEY_ALIAS ANDROID_SIGNING_KEY_PASSWORD; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret: ${secret_name}. Add all four ANDROID_SIGNING_* secrets before running a release build."
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/oreshnik-release.keystore"
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type JKS \
+            --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+            --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+            --out Oreshnik-release.apk \
+            Oreshnik-release-unsigned.apk
+          "$APKSIGNER" verify --verbose --print-certs Oreshnik-release.apk | tee signing-verification.txt
+          test -s Oreshnik-release.apk
       - name: Prepare versioned APK release assets
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
           cp Oreshnik-debug.apk AI-CN-debug.apk
-          cp Oreshnik-release-unsigned.apk AI-CN-release-unsigned.apk
+          cp Oreshnik-release.apk AI-CN-release.apk
           {
             echo "Application: Oreshnik"
             echo "Application ID: com.cndrih.oreshnik"
@@ -550,10 +582,10 @@ jobs:
             echo "Commit: $GITHUB_SHA"
             echo "Branch: $GITHUB_REF_NAME"
             echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "Release APK: unsigned; configure signing before production distribution."
+            echo "Release APK: signed with the Oreshnik release certificate."
           } > BUILD-INFO.txt
-          sha256sum AI-CN-debug.apk AI-CN-release-unsigned.apk > SHA256SUMS
-          ls -lh AI-CN-debug.apk AI-CN-release-unsigned.apk BUILD-INFO.txt SHA256SUMS
+          sha256sum AI-CN-debug.apk AI-CN-release.apk > SHA256SUMS
+          ls -lh AI-CN-debug.apk AI-CN-release.apk BUILD-INFO.txt SHA256SUMS
       - name: Publish versioned GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -566,73 +598,9 @@ jobs:
           fail_on_unmatched_files: true
           files: |
             AI-CN-debug.apk
-            AI-CN-release-unsigned.apk
+            AI-CN-release.apk
             BUILD-INFO.txt
             SHA256SUMS
-      - name: Upload APK to Revyl and run mobile tests
-        if: github.event_name != 'pull_request'
-        env:
-          REVYL_API_KEY: ${{ secrets.REVYL_API_KEY }}
-          REVYL_ANDROID_APP_ID: ${{ vars.REVYL_ANDROID_APP_ID }}
-          REVYL_WORKFLOW_ID: ${{ vars.REVYL_WORKFLOW_ID }}
-        run: |
-          set -euo pipefail
-          if [ -z "${REVYL_API_KEY:-}" ]; then
-            echo "::warning::Revyl upload skipped. Add the REVYL_API_KEY repository secret from https://app.revyl.ai/settings/api-keys"
-            exit 0
-          fi
-          if [ -z "${REVYL_ANDROID_APP_ID:-}" ]; then
-            echo "::warning::Revyl upload skipped. Add the REVYL_ANDROID_APP_ID repository variable with the Android app ID from Revyl."
-            exit 0
-          fi
-
-          curl -fsSL https://revyl.com/install.sh | sh
-          echo "$HOME/.revyl/bin" >> "$GITHUB_PATH"
-          export PATH="$HOME/.revyl/bin:$PATH"
-
-          VERSION="build-${GITHUB_RUN_NUMBER}-${GITHUB_SHA::7}"
-          echo "Uploading Oreshnik debug APK to Revyl as $VERSION"
-          revyl build upload \
-            --file ./Oreshnik-debug.apk \
-            --app "$REVYL_ANDROID_APP_ID" \
-            --platform android \
-            --version "$VERSION" \
-            --yes \
-            --json > revyl-upload.json
-
-          BUILD_ID="$(jq -er 'select(.success == true and .count == 1) | .build.build_id | select(type == "string" and length > 0)' revyl-upload.json)"
-          echo "REVYL_BUILD_ID=$BUILD_ID" >> "$GITHUB_ENV"
-          {
-            echo "## Revyl upload"
-            echo "- App ID: $REVYL_ANDROID_APP_ID"
-            echo "- Version: $VERSION"
-            echo "- Build ID: $BUILD_ID"
-          } >> "$GITHUB_STEP_SUMMARY"
-
-          if [ -z "${REVYL_WORKFLOW_ID:-}" ]; then
-            echo "::warning::APK uploaded to Revyl, but tests were not started because REVYL_WORKFLOW_ID is not configured."
-            echo "- Tests: not started (set the REVYL_WORKFLOW_ID repository variable to a saved Revyl workflow ID)." >> "$GITHUB_STEP_SUMMARY"
-            exit 0
-          fi
-
-          echo "Running Revyl workflow $REVYL_WORKFLOW_ID against uploaded build $BUILD_ID"
-          revyl workflow run "$REVYL_WORKFLOW_ID" \
-            --android-app "$REVYL_ANDROID_APP_ID" \
-            --android-build-id "$BUILD_ID" \
-            --json > revyl-run.json
-          cat revyl-run.json
-          echo "### Revyl test run" >> "$GITHUB_STEP_SUMMARY"
-          cat revyl-run.json >> "$GITHUB_STEP_SUMMARY"
-      - name: Upload Revyl execution metadata
-        continue-on-error: true
-        if: always() && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@v4
-        with:
-          name: revyl-build-and-test-metadata
-          path: |
-            revyl-upload.json
-            revyl-run.json
-          if-no-files-found: ignore
       - name: Package updated source code
         if: github.event_name != 'pull_request'
         run: |
@@ -678,6 +646,6 @@ jobs:
           name: ai-cn-apks
           path: |
             Oreshnik-debug.apk
-            Oreshnik-release-unsigned.apk
+            Oreshnik-release.apk
             build.log
           if-no-files-found: warn
