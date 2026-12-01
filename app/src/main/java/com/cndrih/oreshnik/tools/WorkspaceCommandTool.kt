@@ -1180,8 +1180,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
     }
 
-    private fun isEmbeddedPhpReady(): Boolean =
-        File(runtimeRoot, "php/php.ini").isFile && File(runtimeRoot, "php/bin/php").isFile
+    private fun isEmbeddedPhpReady(): Boolean {
+        val nativeDir = File(app.applicationInfo.nativeLibraryDir)
+        return File(runtimeRoot, "php/php.ini").isFile &&
+            File(nativeDir, "libphp.so").isFile &&
+            File(nativeDir, "libnative-lib.so").isFile
+    }
     private fun runtimeCommands(): Map<String, File?> = COMMANDS.associateWith { command ->
         resolve(command)?.takeIf { isCommandRuntimeReady(command) }
     }
