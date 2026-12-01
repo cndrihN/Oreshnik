@@ -2392,7 +2392,7 @@ class MainActivity : AppCompatActivity() {
         preview.setMediaController(controller)
         content.addView(previewFrame, LinearLayout.LayoutParams(-1, dp(260)))
         content.addView(TextView(this).apply {
-            text = "Choose which part of this video the AI should inspect. The preview is playable; only frames inside this range are sent for analysis."
+            text = "Choose which part of this video the AI should inspect. The preview is playable; only video frames and audio inside this selected range are analysed."
             textSize = 12.5f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(0, dp(10), 0, dp(4))
@@ -3348,7 +3348,7 @@ class MainActivity : AppCompatActivity() {
                 "text",
                 "[The selected video/audio interval contained audio, but no working audio-capable model was available. $reason Raw audio was not sent to the text model.]"
             )
-            if (kept.length() > 0) kept.put(note) else kept.put(note)
+            kept.put(note)
             message.put("content", kept)
         }
         return removed
@@ -3608,7 +3608,7 @@ class MainActivity : AppCompatActivity() {
             when (att.kind) {
                 "audio" -> {
                     if (!includeMedia) text.append("\n\n[Earlier audio attached: ${att.name}]")
-                    else if (!audioOk) text.append("\n\n[Audio \"${att.name}\" is attached, but the selected model does not accept audio input. Turn on Audio input in Settings if it does.]")
+                    else if (!audioOk) text.append("\n\n[Audio \"${att.name}\" is attached, but no configured provider has a working audio-capable model. Raw audio will not be sent to the selected text model.]")
                     else {
                         val clip = AttachmentUtils.audioPayload(att.path)
                         if (clip != null) audioClips.add(clip)
@@ -3617,7 +3617,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 "image" -> {
                     if (!includeMedia) text.append("\n\n[Earlier image attached: ${att.name}]")
-                    else if (!vision) text.append("\n\n[Image \"${att.name}\" is attached, but the selected model does not accept images. Turn on Image input in Settings if it does.]")
+                    else if (!vision) text.append("\n\n[Image \"${att.name}\" is attached, but no configured provider has a working vision-capable model. Image data will not be sent to the selected text model.]")
                     else {
                         val url = AttachmentUtils.imageDataUrl(att.path)
                         if (url != null) images.add(url) else text.append("\n\n[Image ${att.name} could not be read]")
