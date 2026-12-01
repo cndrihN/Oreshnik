@@ -3447,8 +3447,8 @@ class MainActivity : AppCompatActivity() {
             replacement.put(JSONObject().put("type", "text").put("text", result))
             for (partIndex in 0 until sourceParts.length()) {
                 val part = sourceParts.optJSONObject(partIndex) ?: continue
-                if (part.optString("type") != "text" ||
-                    part.optString("text") != "[audio payload released after analysis]") {
+                // The original text is already included in result; preserve only non-audio media parts.
+                if (part.optString("type") != "text" && part.optString("type") != "input_audio") {
                     replacement.put(JSONObject(part.toString()))
                 }
             }
@@ -3603,14 +3603,34 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 "video" -> {
-                    if (!includeMedia) text.append("\n\n[Earlier video attached: ${att.name}]")
-                    else if (!vision) text.append("\n\n[Video \"${att.name}\" is attached, but the selected model does not accept images. Turn on Image input in Settings if it does.]")
-                    else {
-                        val frames = AttachmentUtils.videoFrameDataUrls(att.path, startMs = att.videoStartMs, endMs = att.videoEndMs)
-                        if (frames.isEmpty()) text.append("\n\n[Video ${att.name} could not be read]")
-                        else {
-                                                        text.append("\n\n[Video \"${att.name}\": ${frames.size} distinct keyframes sampled chronologically are attached as images in order. Analyze this as a timeline: describe actions, changes, important events and before/after relationships. This is frame-based analysis only; full-motion video and audio are not sent.]")
-                            images.addAll(frames)
+                    if (!includeMedia) {
+                        text.append("\n\n[Earlier video attached: ${att.name}]")
+                    } else {
+                        if (vision) {
+                            val frames = AttachmentUtils.videoFrameDataUrls(
+                                att.path,
+                                startMs = att.videoStartMs,
+                                endMs = att.videoEndMs
+                            )
+                            if (frames.isEmpty()) {
+                                text.append("\n\n[Video frames for ${att.name} could not be decoded]")
+                            } else {
+                                text.append("\n\n[Video \"${att.name}\": ${frames.size} keyframes sampled chronologically from the selected interval. Analyze the images as a visual timeline and relate changes to the audio transcript.]")
+                                images.addAll(frames)
+                            }
+                        } else {
+                            text.append("\n\n[No working vision-capable model was found for video ${att.name}; visual frames will not be sent to a text-only model.]")
+                        }
+                        if (audioOk) {
+                            val clip = AttachmentUtils.videoAudioPayload(
+                                att.path,
+                                startMs = att.videoStartMs,
+                                endMs = att.videoEndMs
+                            )
+                            if (clip != null) audioClips.add(clip)
+                            else text.append("\n\n[No decodable audio track was found in the selected interval of video ${att.name}.]")
+                        } else {
+                            text.append("\n\n[No working audio-capable model was found for video ${att.name}; raw audio will not be sent to a text-only model.]")
                         }
                     }
                 }
