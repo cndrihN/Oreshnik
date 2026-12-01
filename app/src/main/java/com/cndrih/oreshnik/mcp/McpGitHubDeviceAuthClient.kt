@@ -121,7 +121,7 @@ class McpGitHubDeviceAuthClient(
             .get().build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            return JSONObject(response.body?.string().orEmpty()).optString("login")
+            return JSONObject(McpHttpResponseReader.read(response, MAX_GITHUB_RESPONSE_BYTES, "GitHub API response")).optString("login")
                 .takeIf { it.isNotBlank() && it != "null" }
         }
     }
@@ -135,7 +135,7 @@ class McpGitHubDeviceAuthClient(
             .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()
         http.newCall(request).execute().use { response ->
-            val raw = response.body?.string().orEmpty()
+            val raw = McpHttpResponseReader.read(response, MAX_GITHUB_RESPONSE_BYTES, "GitHub OAuth response")
             if (!response.isSuccessful) {
                 val error = runCatching { JSONObject(raw).optString("error") }.getOrNull().orEmpty()
                 throw IllegalStateException("GitHub OAuth HTTP " + response.code +
@@ -144,4 +144,8 @@ class McpGitHubDeviceAuthClient(
             return JSONObject(raw)
         }
     }
+    private companion object {
+        const val MAX_GITHUB_RESPONSE_BYTES = 64 * 1024
+    }
+
 }
