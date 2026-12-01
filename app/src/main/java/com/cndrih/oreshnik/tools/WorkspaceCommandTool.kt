@@ -253,7 +253,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     append(runtimeDetails())
                 }
                 val rootReport = if (rootAccessManager?.enabled == true) {
-                    runCatching { rootAccessManager.inspectRuntimeDirectory(runtimeRoot) }
+                    runCatching {
+                        rootAccessManager.inspectRuntimeDirectory(
+                            runtimeRoot,
+                            File(app.applicationInfo.nativeLibraryDir),
+                            android.os.Process.myPid()
+                        )
+                    }
                         .fold({ "\nRoot/SELinux/mount diagnostics:\n" + it }, { "\nRoot diagnostics failed: " + (it.message ?: it.javaClass.simpleName) })
                 } else "\nRoot diagnostics: disabled (ordinary app diagnostics only)"
                 return@withContext ToolResult(true, basic + rootReport)
