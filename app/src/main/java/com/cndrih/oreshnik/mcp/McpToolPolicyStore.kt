@@ -102,5 +102,22 @@ class McpToolPolicyStore(context: Context) {
         const val NEEDS_APPROVAL = "ask"
         const val BLOCKED = "blocked"
         private const val KEY_DISCOVERY_ENABLED = "connector_discovery_enabled"
+
+        /**
+         * BLOCKED is enforced by the caller and can never be bypassed.
+         * Sensitive calls always require a fresh confirmation; global ask-every-call
+         * overrides Always; global unrestricted bypasses ordinary account-level ASK.
+         */
+        fun requiresConfirmation(
+            access: String,
+            askEveryCall: Boolean,
+            unrestricted: Boolean,
+            highRisk: Boolean
+        ): Boolean {
+            if (highRisk) return true
+            if (askEveryCall) return true
+            if (unrestricted) return false
+            return access != ALWAYS_ALLOW
+        }
     }
 }
