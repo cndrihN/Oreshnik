@@ -40,14 +40,14 @@ class McpGitHubDeviceAuthClient(
             "GitHub did not return a device code. Check that Device Flow is enabled for this OAuth App."
         }
         val uri = java.net.URI(verificationUri)
-        require(uri.scheme == "https" && uri.host.equals("github.com", ignoreCase = true)) {
+        require(uri.scheme == "https" && uri.host?.equals("github.com", ignoreCase = true) == true) {
             "GitHub returned an unexpected verification URL."
         }
         return GitHubDeviceCode(
             deviceCode = deviceCode,
             userCode = userCode,
             verificationUri = verificationUri,
-            expiresInSeconds = json.optInt("expires_in", 900).coerceIn(60, 1800),
+            expiresInSeconds = json.optInt("expires_in", 900).coerceIn(1, 3600),
             intervalSeconds = json.optInt("interval", 5).coerceAtLeast(1)
         )
     }
