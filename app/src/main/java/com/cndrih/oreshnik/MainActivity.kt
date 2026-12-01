@@ -3303,8 +3303,167 @@ class MainActivity : AppCompatActivity() {
     }
 
     /**
-     * Analyze image parts with a visual model from the selected provider, then replace Base64 payloads
-     * with the successful description. Failed visual models are retried before any frame bytes are released.
+     * Remove raw audio parts when no tested audio model is available. Images and text remain untouched.
+     */
+    internal fun stripUnanalyzedAudioParts(runtimeMessages: JSONArray, reason: String): Int {
+        var removed = 0
+        for (messageIndex in 0 until runtimeMessages.length()) {
+            val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
+            if (message.optString("role") != "user") continue
+            val source = message.opt("content") as? JSONArray ?: continue
+            val kept = JSONArray()
+            var audioCount = 0
+            for (partIndex in 0 until source.length()) {
+                val part = source.optJSONObject(partIndex) ?: continue
+                if (part.optString("type") == "input_audio") {
+                    audioCount++
+                    continue
+                }
+                kept.put(JSONObject(part.toString()))
+            }
+            if (audioCount == 0) continue
+            removed += audioCount
+            val note = JSONObject().put("type", "text").put(
+                "text",
+                "[The selected video/audio interval contained audio, but no working audio-capable model was available. $reason Raw audio was not sent to the text model.]"
+            )
+            if (kept.length() > 0) kept.put(note) else kept.put(note)
+            message.put("content", kept)
+        }
+        return removed
+    }
+
+    /**
+     * Send extracted audio to the fastest tested audio-capable model and replace its Base64 payload
+     * with a transcription and sound summary before the selected chat model sees the conversation.
+     */
+    internal suspend fun analyzeAudioMessages(
+        runtimeMessages: JSONArray,
+        audioModels: List<MediaModelCandidate>
+    ): Pair<Int, String> {
+        if (audioModels.isEmpty()) return 0 to ""
+        var analyzedCount = 0
+        val successfulModels = linkedSetOf<String>()
+        for (messageIndex in 0 until runtimeMessages.length()) {
+            currentCoroutineContext().ensureActive()
+            val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
+            if (message.optString("role") != "user") continue
+            val sourceParts = message.opt("content") as? JSONArray ?: continue
+            val analysisParts = JSONArray()
+            val text = StringBuilder()
+            var audioCount = 0
+            for (partIndex in 0 until sourceParts.length()) {
+                val part = sourceParts.optJSONObject(partIndex) ?: continue
+                when (part.optString("type")) {
+                    "text" -> {
+                        val value = part.optString("text")
+                        if (value.isNotBlank()) {
+                            if (text.isNotEmpty()) text.append("\n\n")
+                            text.append(value)
+                        }
+                    }
+                    "input_audio" -> {
+                        analysisParts.put(JSONObject(part.toString()))
+                        audioCount++
+                    }
+                }
+            }
+            if (audioCount == 0) continue
+
+            val promptParts = JSONArray().put(JSONObject().put(
+                "type", "text"
+            ).put("text", text.toString() +
+                "\n\nTranscribe all clearly audible speech in the original language, preserving important wording. " +
+                "Then summarize speaker turns without identifying real people, language, music, sound effects, ambient sounds, " +
+                "and relevant timing. Distinguish uncertain words from confident transcription; do not invent speech or events."
+            ))
+            for (index in 0 until analysisParts.length()) {
+                promptParts.put(analysisParts.getJSONObject(index))
+            }
+            val analysisPayload = JSONArray()
+                .put(JSONObject().put("role", "system").put("content",
+                    "You are Oreshnik's audio-analysis model. Listen carefully to the supplied audio. Provide a faithful transcript where speech is audible, identify the language when possible, summarize speaker turns without guessing identities, and describe relevant non-speech sounds, music and timing. Mark unclear words as [unclear]. Never invent missing audio."))
+                .put(JSONObject().put("role", "user").put("content", promptParts))
+
+            var description = ""
+            var modelUsed = ""
+            try {
+                for (candidate in audioModels) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        val response = candidate.client.completeWithTools(
+                            analysisPayload,
+                            JSONArray(),
+                            candidate.model,
+                            "none",
+                            useConfiguredFallbacks = false
+                        )
+                        val candidateText = response.optString("content").trim()
+                        if (candidateText.isNotBlank()) {
+                            description = candidateText
+                            modelUsed = "${candidate.providerName} · ${candidate.model}"
+                            break
+                        }
+                        AppFileLogger.warn("MediaAnalysis", "Audio model ${candidate.model} returned an empty analysis.")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        AppFileLogger.warn(
+                            "MediaAnalysis",
+                            "Audio analysis failed on ${candidate.providerName}/${candidate.model} (${error.javaClass.simpleName}); trying the next audio model."
+                        )
+                    }
+                }
+            } finally {
+                // Replace the original raw payloads immediately after the candidate chain finishes.
+                for (partIndex in 0 until sourceParts.length()) {
+                    val part = sourceParts.optJSONObject(partIndex) ?: continue
+                    if (part.optString("type") == "input_audio") {
+                        sourceParts.put(partIndex, JSONObject().put("type", "text")
+                            .put("text", "[audio payload released after analysis]"))
+                    }
+                }
+                for (partIndex in 1 until promptParts.length()) {
+                    promptParts.put(partIndex, JSONObject().put("type", "text")
+                        .put("text", "[audio payload released after analysis]"))
+                }
+                for (partIndex in 0 until analysisParts.length()) {
+                    analysisParts.put(partIndex, JSONObject().put("type", "text")
+                        .put("text", "[audio payload released after analysis]"))
+                }
+            }
+
+            val result = buildString {
+                if (text.isNotBlank()) append(text.toString()).append("\n\n")
+                if (description.isNotBlank()) {
+                    append("[Audio transcription and sound analysis from $modelUsed]\n")
+                    append(description)
+                } else {
+                    append("[Audio analysis could not be completed. The selected audio-capable models failed to process this clip. The raw audio was safely discarded and was not sent to the selected text model.]")
+                }
+            }
+            // Replace audio placeholders with one readable result while preserving the accompanying video frames.
+            val replacement = JSONArray()
+            replacement.put(JSONObject().put("type", "text").put("text", result))
+            for (partIndex in 0 until sourceParts.length()) {
+                val part = sourceParts.optJSONObject(partIndex) ?: continue
+                if (part.optString("type") != "text" ||
+                    part.optString("text") != "[audio payload released after analysis]") {
+                    replacement.put(JSONObject(part.toString()))
+                }
+            }
+            message.put("content", replacement)
+            if (description.isNotBlank()) {
+                analyzedCount += audioCount
+                successfulModels.add(modelUsed)
+            }
+        }
+        return analyzedCount to successfulModels.joinToString()
+    }
+
+    /**
+     * Analyze image parts with a visual model, then replace Base64 payloads with the successful description.
+     * Failed visual models are retried before any frame bytes are released.
      */
     internal suspend fun analyzeVisionMessages(
         runtimeMessages: JSONArray,
