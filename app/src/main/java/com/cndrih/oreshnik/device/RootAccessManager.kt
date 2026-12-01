@@ -86,26 +86,44 @@ class RootAccessManager(context: Context) {
      * Read-only diagnostics for the app-private runtime directory. This deliberately does not
      * change SELinux mode, mount flags, system paths, or project files.
      */
-    suspend fun inspectRuntimeDirectory(target: java.io.File): String {
+    suspend fun inspectRuntimeDirectory(
+        target: java.io.File,
+        nativeLibraryDirectory: java.io.File,
+        appPid: Int
+    ): String {
         val canonical = target.canonicalFile
+        val nativeCanonical = nativeLibraryDirectory.canonicalFile
         require(canonical.isDirectory) { "Runtime directory does not exist: ${canonical.absolutePath}" }
+        require(nativeCanonical.isDirectory) { "Native library directory does not exist: ${nativeCanonical.absolutePath}" }
+        require(appPid > 0) { "Invalid Oreshnik process ID." }
         val quoted = "'" + canonical.absolutePath.replace("'", "'\\''") + "'"
+        val nativeQuoted = "'" + nativeCanonical.absolutePath.replace("'", "'\\''") + "'"
         val command = """
             echo '=== root identity ==='
             id
-            echo '=== SELinux ==='
+            echo '=== SELinux mode ==='
             (getenforce 2>/dev/null || cat /sys/fs/selinux/enforce 2>/dev/null || echo unavailable)
-            echo '=== process context ==='
+            echo '=== Oreshnik app process SELinux context ==='
+            (cat /proc/$appPid/attr/current 2>/dev/null || echo unavailable)
+            echo '=== root helper SELinux context ==='
             (cat /proc/self/attr/current 2>/dev/null || echo unavailable)
-            echo '=== runtime ownership and mode ==='
+            echo '=== app-private runtime ownership and labels ==='
             ls -ldZ $quoted 2>&1
             stat -c 'uid=%u gid=%g mode=%a type=%F path=%n' $quoted 2>&1
-            echo '=== containing mount ==='
-            awk -v p=$quoted 'BEGIN { best=0 } { m=$2; if (index(p,m)==1 && length(m)>best) { best=length(m); line=$0 } } END { if (best) print line; else print "mount entry unavailable" }' /proc/mounts
-            echo '=== executable mount check ==='
+            echo '=== APK-extracted native library directory ==='
+            ls -ldZ $nativeQuoted 2>&1
+            echo '=== OpenJDK native launcher ==='
+            ls -lZ $nativeQuoted/libjava_exec.so 2>&1
+            stat -c 'uid=%u gid=%g mode=%a type=%F path=%n' $nativeQuoted/libjava_exec.so 2>&1
+            (file $nativeQuoted/libjava_exec.so 2>/dev/null || echo 'file utility unavailable')
+            echo '=== mount containing private runtime directory ==='
+            awk -v p=$quoted 'BEGIN { best=0 } { m=$2; if ((m=="/" || p==m || index(p,m "/")==1) && length(m)>best) { best=length(m); line=$0 } } END { if (best) print line; else print "mount entry unavailable" }' /proc/mounts
+            echo '=== mount containing native library directory ==='
+            awk -v p=$nativeQuoted 'BEGIN { best=0 } { m=$2; if ((m=="/" || p==m || index(p,m "/")==1) && length(m)>best) { best=length(m); line=$0 } } END { if (best) print line; else print "mount entry unavailable" }' /proc/mounts
+            echo '=== noexec mounts (context only) ==='
             grep -F 'noexec' /proc/mounts | head -20
         """.trimIndent()
-        return executeCancellable(command, 15000)
+        return executeCancellable(command, 20000)
     }
 
     /**
