@@ -1953,7 +1953,7 @@ class MainActivity : AppCompatActivity() {
         })
         networkCopy.addView(TextView(this).apply {
             text = "Route AI traffic through your configured server"
-            textSize = 12f
+            textSize = subSize
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_secondary))
@@ -7039,7 +7039,10 @@ class MainActivity : AppCompatActivity() {
         chip: String? = null,
         trailing: List<View> = emptyList(),
         divided: Boolean = true,
-        onClick: (() -> Unit)? = null
+        onClick: (() -> Unit)? = null,
+        leading: View? = null,
+        titleSize: Float = 14.5f,
+        subSize: Float = 12f
     ): LinearLayout {
         if (divided && childCount > 0 && getChildAt(childCount - 1).tag == "row") divider()
         val row = LinearLayout(this@MainActivity).apply {
@@ -7054,10 +7057,13 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { onClick() }
             }
         }
+        if (leading != null) {
+            row.addView(leading, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+        }
         val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), dp(8), dp(8)) }
         texts.addView(TextView(this@MainActivity).apply {
             text = title
-            textSize = 14.5f
+            textSize = titleSize
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_primary))
