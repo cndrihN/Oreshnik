@@ -2504,8 +2504,27 @@ class MainActivity : AppCompatActivity() {
                     history[it].role == "user" && extrasStore.get("user", history[it].createdAt).attachments.isNotEmpty()
                 }.takeLast(3).toSet()
                 val mediaModel = if (activeAgent.model.isNotBlank()) activeAgent.model else prefs.model
-                val visionOk = com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
+                // Keep the chosen provider and final-answer model unchanged. In automatic mode, look for a
+                // vision-capable companion exposed by this same provider when the selected model is text-only.
+                val visionModel = when {
+                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel) -> mediaModel
+                    prefs.visionMode == "off" -> ""
+                    else -> withContext(Dispatchers.IO) {
+                        runCatching {
+                            val namespace = mediaModel.substringBefore('/')
+                            api.listModels()
+                                .filter { it != mediaModel && com.cndrih.oreshnik.network.ModelCapabilities.detectVision(it) }
+                                .sortedWith(compareByDescending<String> { it.substringBefore('/') == namespace }
+                                    .thenByDescending { it.contains("vision", true) || it.contains("-vl", true) || it.contains("vl-") })
+                                .firstOrNull()
+                        }.getOrNull().orEmpty()
+                    }
+                }
+                val visionOk = visionModel.isNotBlank()
                 val audioOk = com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
+                if (visionModel.isNotBlank() && visionModel != mediaModel) {
+                    step("note", "Using $visionModel from the selected provider for image/video analysis; keeping $mediaModel for the answer")
+                }
                 if (attachments.any { it.kind != "file" }) step("note", "Preparing your attached media")
                 withContext(Dispatchers.IO) {
                     var previous: JSONObject? = null
@@ -2528,6 +2547,10 @@ class MainActivity : AppCompatActivity() {
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
+                    if (visionOk) {
+                        val analyzed = analyzeVisionMessages(runtimeMessages, visionModel)
+                        if (analyzed > 0) step("note", "Analyzed $analyzed visual attachment(s) with $visionModel; temporary frame/image data was released")
+                    }
                     val toolDefs = buildAgentToolDefinitions()
                     trace("model", "Model request", "Round $rounds · ${toolDefs.first.length()} available tool(s)")
                     step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
@@ -2816,6 +2839,78 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+
+    /**
+     * Analyze image parts with the selected provider's vision-capable model, then replace Base64 payloads
+     * in the conversation with text. This lets a text-only selected model reason over the description
+     * without changing the user's active provider/model or retaining large frame strings in the chat context.
+     */
+    internal suspend fun analyzeVisionMessages(runtimeMessages: JSONArray, visionModel: String): Int {
+        if (visionModel.isBlank()) return 0
+        var analyzedCount = 0
+        for (index in 0 until runtimeMessages.length()) {
+            currentCoroutineContext().ensureActive()
+            val message = runtimeMessages.optJSONObject(index) ?: continue
+            if (message.optString("role") != "user") continue
+            val sourceParts = message.opt("content") as? JSONArray ?: continue
+            val analysisParts = JSONArray()
+            val text = StringBuilder()
+            var imageCount = 0
+            var audioCount = 0
+            for (partIndex in 0 until sourceParts.length()) {
+                val part = sourceParts.optJSONObject(partIndex) ?: continue
+                when (part.optString("type")) {
+                    "text" -> {
+                        val value = part.optString("text")
+                        if (value.isNotBlank()) {
+                            if (text.isNotEmpty()) text.append("\n\n")
+                            text.append(value)
+                        }
+                    }
+                    "image_url" -> {
+                        analysisParts.put(JSONObject(part.toString()))
+                        imageCount++
+                    }
+                    "input_audio" -> audioCount++
+                }
+            }
+            if (imageCount == 0) {
+                if (audioCount > 0) {
+                    if (text.isNotEmpty()) text.append("\n\n")
+                    text.append("[Audio input is attached, but this request has no audio-capable companion model configured.]")
+                    message.put("content", text.toString())
+                }
+                continue
+            }
+            val promptParts = JSONArray().put(JSONObject().put("type", "text").put("text",
+                text.toString() + "\n\nAnalyze the attached visual content. For video frames, preserve chronological order and call out changes across the selected interval."))
+            for (i in 0 until analysisParts.length()) promptParts.put(analysisParts.getJSONObject(i))
+            val analysisPayload = JSONArray()
+                .put(JSONObject().put("role", "system").put("content",
+                    "You are the visual-analysis model for Oreshnik. Inspect all supplied images or ordered video frames carefully. Describe observable entities, text, actions, scene changes and temporal order. Do not guess details that are not visible. Return a concise but useful factual description for another assistant to use."))
+                .put(JSONObject().put("role", "user").put("content", promptParts))
+            val description = try {
+                api.completeWithTools(analysisPayload, JSONArray(), visionModel, "none")
+                    .optString("content").trim()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppFileLogger.warn("MediaAnalysis", "Companion vision model failed (\${error.javaClass.simpleName}).")
+                ""
+            }
+            val safeDescription = description.ifBlank {
+                "The selected provider's vision model ($visionModel) could not analyze the attached visual content. The raw image/video frames were discarded from the request context."
+            }
+            val result = buildString {
+                if (text.isNotBlank()) append(text.toString()).append("\n\n")
+                append("[Visual analysis from $visionModel on the currently selected provider]\n")
+                append(safeDescription)
+            }
+            message.put("content", result)
+            analyzedCount++
+        }
+        return analyzedCount
+    }
 
     /** Build the OpenAI-compatible `content` for a history message, adding vision parts for attachments. */
     internal fun modelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any {
