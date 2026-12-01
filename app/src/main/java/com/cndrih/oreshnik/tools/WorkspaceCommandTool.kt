@@ -58,6 +58,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         isCommandCategoryEnabled(command) && when {
             command in PROCESS_INSPECTION_COMMANDS -> true
             command == "runtime-doctor" -> true
+            command == "runtime-smoke-test" -> true
             command == "runtime-repair" -> rootAccessManager?.enabled == true
             command == "remote-tool" -> isCategoryEnabled("network") && isCommandRuntimeReady("ssh")
             command in EMBEDDED_PYTHON_COMMANDS -> true
@@ -168,6 +169,119 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun javaLauncherFile(): File =
         File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
 
+    /**
+     * Executes the exact OpenJDK launcher used by normal workspace tools, under the app UID.
+     * It deliberately does not retry as root: that would hide app-domain SELinux/noexec failures.
+     */
+    private fun runRuntimeSmokeTest(): ToolResult {
+        val launcher = javaLauncherFile()
+        val compilerJar = File(kotlinHome, "lib/kotlin-compiler.jar")
+        if (!launcher.isFile || !launcher.canExecute()) {
+            return ToolResult(
+                false,
+                "OpenJDK launcher is missing or not executable: ${launcher.absolutePath}. " +
+                    "Run runtime-doctor to inspect its mount, owner, mode and SELinux labels.",
+                "java_launcher_unavailable"
+            )
+        }
+        if (!compilerJar.isFile) {
+            return ToolResult(
+                false,
+                "Kotlin compiler payload is missing: ${compilerJar.absolutePath}. " +
+                    "The Kotlin bundle was not extracted; run runtime-doctor and retry.",
+                "kotlin_compiler_missing"
+            )
+        }
+
+        val testRoot = File(app.cacheDir, "oreshnik-runtime-smoke-" + UUID.randomUUID())
+        val classes = File(testRoot, "classes")
+        if (!testRoot.mkdirs() || !classes.mkdirs()) {
+            return ToolResult(false, "Could not create private runtime smoke-test workspace.", "smoke_workspace_failed")
+        }
+        val output = StringBuilder()
+        var passed = true
+        fun run(label: String, args: List<String>, timeoutMs: Long): Boolean {
+            val log = File(testRoot, label.lowercase().replace(Regex("[^a-z0-9]+"), "-") + ".log")
+            return try {
+                val process = ProcessBuilder(listOf(launcher.absolutePath) + args)
+                    .directory(testRoot)
+                    .redirectErrorStream(true)
+                    .redirectOutput(log)
+                    .apply {
+                        environment()["HOME"] = home.absolutePath
+                        environment()["TMPDIR"] = app.cacheDir.absolutePath
+                        environment()["JAVA_HOME"] = javaHome.absolutePath
+                        environment()["JAVA_TOOL_OPTIONS"] =
+                            "-Djava.awt.headless=true -Duser.home=${home.absolutePath} -Djava.io.tmpdir=${app.cacheDir.absolutePath}"
+                        environment()["LD_LIBRARY_PATH"] = listOf(
+                            app.applicationInfo.nativeLibraryDir,
+                            javaHome.resolve("lib").path,
+                            javaHome.resolve("lib/server").path,
+                            javaHome.resolve("lib/jli").path,
+                            System.getenv("LD_LIBRARY_PATH").orEmpty()
+                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                    }
+                    .start()
+                if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly()
+                    output.appendLine("$label: TIMEOUT after ${timeoutMs}ms")
+                    output.appendLine(log.takeIf { it.isFile }?.readText()?.takeLast(4000).orEmpty())
+                    return false
+                }
+                val text = log.takeIf { it.isFile }?.readText()?.takeLast(8000).orEmpty()
+                val ok = process.exitValue() == 0
+                output.appendLine("$label: " + if (ok) "PASS" else "FAIL (exit ${process.exitValue()})")
+                if (text.isNotBlank()) output.appendLine(text.trim())
+                ok
+            } catch (error: Exception) {
+                output.appendLine("$label: FAIL (${error.javaClass.simpleName}: ${error.message})")
+                false
+            } finally {
+                log.delete()
+            }
+        }
+
+        return try {
+            output.appendLine("Execution identity: app UID ${android.os.Process.myUid()}, not root")
+            output.appendLine("SELinux mode is unchanged; no SU fallback is used.")
+            val javaOk = run("OpenJDK 21 -version", listOf("-version"), 25000)
+            passed = javaOk && passed
+            if (javaOk) {
+                val source = File(testRoot, "RuntimeSmoke.kt")
+                source.writeText("fun main() { println(\"ORESHNIK_KOTLIN_SMOKE_OK\") }")
+                val compilerArgs = listOf(
+                    "-Djava.awt.headless=true", "-Xmx768m", "-XX:ActiveProcessorCount=4",
+                    "-cp", File(kotlinHome, "lib/*").absolutePath,
+                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler",
+                    source.absolutePath, "-d", classes.absolutePath
+                )
+                val compileOk = run("Kotlin CLI compile", compilerArgs, 120000)
+                passed = compileOk && passed
+                if (compileOk) {
+                    val classPath = classes.absolutePath + File.pathSeparator +
+                        File(kotlinHome, "lib/*").absolutePath
+                    val runOk = run(
+                        "Kotlin program execution",
+                        listOf("-Djava.awt.headless=true", "-Xmx512m", "-cp", classPath, "RuntimeSmokeKt"),
+                        30000
+                    )
+                    val marker = output.contains("ORESHNIK_KOTLIN_SMOKE_OK")
+                    // The marker is emitted by the executed Kotlin program and is visible in the
+                    // per-step output accumulated by run(); inspect the execution log result too.
+                    passed = runOk && marker && passed
+                }
+            }
+            output.appendLine()
+            output.appendLine(if (passed) "RESULT: OpenJDK 21 launch, Kotlin compile and Kotlin execution all passed under the ordinary app UID."
+                else "RESULT: Runtime smoke test failed. Run runtime-doctor; do not switch SELinux to permissive or execute the test as root.")
+            output.appendLine("Launcher: " + launcher.absolutePath)
+            output.appendLine("Kotlin home: " + kotlinHome.absolutePath)
+            ToolResult(passed, output.toString(), if (passed) null else "runtime_smoke_test_failed")
+        } finally {
+            testRoot.deleteRecursively()
+        }
+    }
+
     private fun isJavaRuntimeVerified(): Boolean {
         val expectedManifest = runCatching {
             app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
@@ -238,6 +352,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 (0 until array.length()).map { array.getString(it) }
             } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
+            if (command == "runtime-smoke-test") {
+                require(args.isEmpty()) { "Usage: runtime-smoke-test" }
+                val installFailure = runCatching { runtimeInstaller.installJavaRuntime("kotlinc") }.exceptionOrNull()
+                if (installFailure != null) {
+                    return@withContext ToolResult(
+                        false,
+                        "Runtime installation could not reach the Java/Kotlin smoke tests.\n" +
+                            (installFailure.message ?: installFailure.javaClass.simpleName) + "\n\n" +
+                            "Kotlin payloads are extracted before the OpenJDK launch check, so a launcher failure does not discard the compiler bundle.\n\n" +
+                            runtimeDetails(),
+                        "runtime_install_failed"
+                    )
+                }
+                return@withContext runRuntimeSmokeTest()
+            }
             if (command == "runtime-doctor") {
                 require(args.isEmpty()) { "Usage: runtime-doctor" }
                 val basic = buildString {
@@ -981,7 +1110,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun categoryForCommand(command: String): String? = when (command) {
-        "runtime-doctor", "runtime-repair" -> "developer"
+        "runtime-doctor", "runtime-smoke-test", "runtime-repair" -> "developer"
         "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace", "bpftool",
         "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
         "aapt2", "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
@@ -996,7 +1125,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val COMMANDS = listOf("runtime-doctor", "runtime-repair", "remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("runtime-doctor", "runtime-smoke-test", "runtime-repair", "remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin")
