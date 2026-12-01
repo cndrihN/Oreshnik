@@ -21,7 +21,8 @@ data class McpOAuthMetadata(
     val registrationEndpoint: String?,
     val scopesSupported: List<String>,
     val codeChallengeMethods: List<String>,
-    val userInfoEndpoint: String? = null
+    val userInfoEndpoint: String? = null,
+    val revocationEndpoint: String? = null
 )
 
 data class McpOAuthAuthorization(
@@ -148,6 +149,32 @@ class McpOAuthClient(
         )
     }
 
+    /** Best-effort RFC 7009 revocation. Returns false when the server does not advertise revocation. */
+    fun revoke(current: McpOAuthTokenSet, resource: String): Boolean {
+        val endpoint = discover(resource).revocationEndpoint ?: return false
+        val clientId = current.clientId ?: return false
+        val tokens = listOfNotNull(current.refreshToken, current.accessToken).distinct()
+        for (value in tokens) {
+            val values = linkedMapOf(
+                "token" to value,
+                "client_id" to clientId,
+                "token_type_hint" to if (value == current.refreshToken) "refresh_token" else "access_token"
+            )
+            current.clientSecret?.let { values["client_secret"] = it }
+            val body = values.entries.joinToString("&") { encode(it.key) + "=" + encode(it.value) }
+            val request = Request.Builder().url(endpoint)
+                .header("Accept", "application/json")
+                .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) {
+                    throw IllegalStateException("OAuth token revocation failed (HTTP " + response.code + ").")
+                }
+            }
+        }
+        return true
+    }
+
     fun refresh(
         current: McpOAuthTokenSet,
         resource: String
@@ -268,7 +295,8 @@ class McpOAuthClient(
             registrationEndpoint = auth.optString("registration_endpoint").takeIf { isHttpsUrl(it) },
             scopesSupported = scopes,
             codeChallengeMethods = methods,
-            userInfoEndpoint = auth.optString("userinfo_endpoint").takeIf { isHttpsUrl(it) }
+            userInfoEndpoint = auth.optString("userinfo_endpoint").takeIf { isHttpsUrl(it) },
+            revocationEndpoint = auth.optString("revocation_endpoint").takeIf { isHttpsUrl(it) }
         )
     }
 
@@ -291,7 +319,8 @@ class McpOAuthClient(
                 .put("registrationEndpoint", m.registrationEndpoint ?: JSONObject.NULL)
                 .put("scopesSupported", JSONArray(m.scopesSupported))
                 .put("codeChallengeMethods", JSONArray(m.codeChallengeMethods))
-                .put("userInfoEndpoint", m.userInfoEndpoint ?: JSONObject.NULL))
+                .put("userInfoEndpoint", m.userInfoEndpoint ?: JSONObject.NULL)
+                .put("revocationEndpoint", m.revocationEndpoint ?: JSONObject.NULL))
             .toString()
     }
 
@@ -313,7 +342,8 @@ class McpOAuthClient(
                 registrationEndpoint = m.optString("registrationEndpoint").takeIf { it.isNotBlank() && it != "null" },
                 scopesSupported = strings(m.optJSONArray("scopesSupported")),
                 codeChallengeMethods = strings(m.optJSONArray("codeChallengeMethods")),
-                userInfoEndpoint = m.optString("userInfoEndpoint").takeIf { isHttpsUrl(it) }
+                userInfoEndpoint = m.optString("userInfoEndpoint").takeIf { isHttpsUrl(it) },
+                revocationEndpoint = m.optString("revocationEndpoint").takeIf { isHttpsUrl(it) }
             ),
             clientId = o.getString("clientId"),
             clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
