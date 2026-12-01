@@ -4301,7 +4301,8 @@ class MainActivity : AppCompatActivity() {
         val saveButton = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
             text = "Connect account"
             isAllCaps = false
-            setOnClickListener {
+        }
+        saveButton.setOnClickListener {
                 val alias = aliasField.text?.toString()?.trim().orEmpty()
                 if (alias.isBlank()) { toast("Enter an account name."); return@setOnClickListener }
                 val mode = authMode.selectedItemPosition
@@ -4378,7 +4379,6 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-            }
         }
         form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(48)))
     }
