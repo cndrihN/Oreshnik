@@ -157,21 +157,50 @@ object AttachmentUtils {
         }
     }
 
-    /** Evenly spaced frames from a video as data: URLs. Chat Completions has no video input, so frames are sent as images. */
-    fun videoFrameDataUrls(path: String, count: Int = 8, maxSide: Int = 768): List<String> {
+    /** Reads video duration in milliseconds without retaining decoder resources. */
+    fun videoDurationMs(path: String): Long {
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(path)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+        } catch (error: Exception) {
+            AppFileLogger.warn("Attachment", "Video duration lookup failed (${error.javaClass.simpleName}).")
+            0L
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
+
+    /**
+     * Samples evenly spaced frames only inside the user-selected interval. Frame bitmaps are recycled
+     * immediately after JPEG encoding; no frame or Base64 cache file is created on disk.
+     */
+    fun videoFrameDataUrls(
+        path: String,
+        count: Int = 8,
+        maxSide: Int = 768,
+        startMs: Long = 0L,
+        endMs: Long = -1L
+    ): List<String> {
         val retriever = MediaMetadataRetriever()
         val frames = linkedSetOf<String>()
         return try {
             retriever.setDataSource(path)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            if (durationMs <= 0L) return emptyList()
+            val start = startMs.coerceIn(0L, durationMs)
+            val requestedEnd = if (endMs < 0L) durationMs else endMs
+            val end = requestedEnd.coerceIn(start, durationMs)
+            if (end <= start) return emptyList()
             val sampleCount = count.coerceIn(2, 12)
             for (i in 0 until sampleCount) {
-                val timeUs = if (durationMs <= 0L) 0L else (durationMs * 1000L * i) / (sampleCount - 1)
+                val timeMs = start + ((end - start) * i) / (sampleCount - 1)
+                val timeUs = timeMs * 1000L
                 var frame: Bitmap? = null
                 var scaled: Bitmap? = null
                 try {
                     frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
-                    val output = scale(frame!!, maxSide)
+                    val output = scale(frame, maxSide)
                     if (output !== frame) scaled = output
                     frames.add(toDataUrl(output, 75))
                 } finally {
