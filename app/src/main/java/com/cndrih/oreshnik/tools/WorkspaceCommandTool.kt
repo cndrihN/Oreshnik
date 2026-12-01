@@ -60,7 +60,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             command == "remote-tool" -> isCategoryEnabled("network") && resolve("ssh") != null
             command in EMBEDDED_PYTHON_COMMANDS -> true
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
-            command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
+            command in HEADLESS_BUNDLE_COMMANDS -> isHeadlessToolAvailable(command)
             command == "grep" || command == "file" -> true
             else -> resolve(command) != null
         }
@@ -82,6 +82,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun runtimeStatus(): String {
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
         val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "grep · built-in", "file inspection · built-in")
+        if (PROCESS_INSPECTION_COMMANDS.all { isCommandCategoryEnabled(it) }) {
+            bundled += "proc-maps/proc-smaps/proc-status · built-in read-only handlers"
+        }
+        if (isCategoryEnabled("network") && resolve("ssh") != null) {
+            bundled += "remote-tool · in-app SSH bridge"
+        }
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
         if (File(runtimeRoot, "composer/composer.phar").isFile) bundled += "Composer 2.11.3 · bundled"
         if ("node" in available) bundled += "Node.js · bundled"
@@ -98,16 +104,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (goTools.isNotEmpty()) bundled += "Go security/recon · " + goTools.joinToString(", ")
         val pythonTools = listOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
         if (pythonTools.isNotEmpty()) bundled += "Python security tools · " + pythonTools.joinToString(", ")
-        if (File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) bundled += "OpenJDK 21 · Android/Bionic"
-        if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) bundled += "Kotlin CLI 2.4.21 · compiler and runner"
+        if (javaLauncherFile().isFile && javaLauncherFile().canExecute()) bundled += "OpenJDK 21 · Android/Bionic"
+        if (resolve("kotlinc") != null && resolve("kotlin") != null) bundled += "Kotlin CLI 2.4.21 · OpenJDK-backed compiler and runner"
         if ("jadx" in available && "apktool" in available) bundled += "JADX 1.5.7 + Apktool 3.0.3 · Java CLI ready"
         val extras = listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { it in available }
         if (extras.isNotEmpty()) bundled += "Bionic CLI · " + extras.joinToString(", ")
         return bundled.distinct().joinToString(" · ")
     }
 
-    fun runtimeDetails(): String = runtimeCommands().entries.joinToString("\n") { entry ->
-        entry.key + ": " + (entry.value?.absolutePath ?: "not a standalone executable")
+    fun runtimeDetails(): String = COMMANDS.joinToString("\n") { command ->
+        command + ": " + runtimeCommandDetail(command)
     } + "\nPython: bundled CPython 3.13 (Chaquopy)" +
         "\nRadare2: " + (if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) "6.2.6 with r2ghidra/r2dec plugins" else "not installed") +
         "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
@@ -116,22 +122,46 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nGo scanners: " + listOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf").filter { isHeadlessToolAvailable(it) }.joinToString(", ") +
         "\nPython scanners: " + listOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }.joinToString(", ") +
         "\nSecurity target scope: " + authorizedSecurityTargets().joinToString(", ").ifBlank { "not configured" } +
-        "\nJava: " + (if (File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "OpenJDK 21 Android/Bionic (APK-extracted launcher)" else "not installed") +
-        "\nKotlin CLI: " + (if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) "2.4.21 compiler and runner (standalone distribution)" else "not installed") +
-        "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
+        "\nJava: " + (if (resolve("java") != null) "OpenJDK 21 Android/Bionic launcher in nativeLibraryDir" else "not ready; see java launcher diagnostics above") +
+        "\nKotlin CLI: " + (if (resolve("kotlinc") != null && resolve("kotlin") != null) "2.4.21 compiler and runner (OpenJDK-backed)" else "not ready; requires Kotlin compiler files and the executable OpenJDK launcher") +
+        "\nJADX/Apktool: " + (if (resolve("jadx") != null && resolve("apktool") != null) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed or Java launcher unavailable") +
         "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
         "\nComposer: " + (if (File(runtimeRoot, "composer/composer.phar").isFile) "bundled Composer 2.11.3 PHAR" else "not bundled") +
         "\nNode.js/npm: " + (if (File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so").isFile) "Node.js 26.13.1 for Android ARM by Towartz (ARM64; APK-extracted)" else "not bundled for this ABI") +
-        "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
-        "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
+        "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile && resolve("ssh") != null) "OpenSSH Android client binaries" else "not bundled") +
+        "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile && resolve("curl") != null) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
         "\nSMB2/3: " + (if (File(runtimeRoot, "network/bin/smb2-ls").isFile && File(runtimeRoot, "network/bin/smb2-cp").isFile) "libsmb2 CLI (smb2-ls/smb2-cp)" else "not bundled") +
         "\nAdditional Bionic utilities: " + listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { File(app.applicationInfo.nativeLibraryDir, "libexec_net_" + it + ".so").canExecute() }.joinToString(", ") +
         "\nThird-party runtime credits: Towartz (GPL-3.0 with additional terms), OpenSSH (BSD-style), curl (curl license), libsmb2 (LGPL-2.1; smb2-cp GPL-3.0), npm CLI (Artistic-2.0), PHPAndro (BSD-2-Clause), Composer (MIT)" +
-        "\nApp runtime folder: " + runtimeRoot.absolutePath
+        "\nApp runtime data folder: " + runtimeRoot.absolutePath +
+        "\nNative executable folder: " + app.applicationInfo.nativeLibraryDir
 
+    private fun runtimeCommandDetail(command: String): String = when {
+        command == "remote-tool" -> resolve("ssh")?.let { "in-app SSH bridge; uses " + it.absolutePath + " (network category)" }
+            ?: "in-app SSH bridge; bundled SSH client is not installed for this ABI"
+        command in PROCESS_INSPECTION_COMMANDS -> "built-in read-only /proc handler; no standalone executable (Android access restrictions apply)"
+        command == "grep" -> "built-in project text search; no standalone executable"
+        command == "file" -> "built-in file signature inspection; no standalone executable"
+        command in JAVA_LAUNCHER_COMMANDS -> {
+            val launcher = javaLauncherFile()
+            val resolved = resolve(command)
+            when {
+                resolved != null -> "OpenJDK-backed command wrapper via " + launcher.absolutePath
+                !launcher.isFile -> "OpenJDK launcher missing from APK native libraries: " + launcher.absolutePath
+                !launcher.canExecute() -> "OpenJDK launcher lacks executable permission: " + launcher.absolutePath + "; it must be APK-extracted, not launched from filesDir"
+                command in setOf("kotlinc", "kotlin") && !File(kotlinHome, "lib/kotlin-compiler.jar").isFile ->
+                    "Kotlin compiler distribution is not installed: " + kotlinHome.absolutePath
+                else -> "Java runtime or required tool files are not ready; launcher=" + launcher.absolutePath
+            }
+        }
+        else -> resolve(command)?.absolutePath ?: "not installed for this device ABI"
+    }
+
+    private fun javaLauncherFile(): File =
+        File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
         var log: File? = null
@@ -139,8 +169,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             workspaceAccess.syncFromSelected()
             val action = request.arguments["action"].orEmpty().ifBlank { "run" }
             if (action == "capabilities") {
-                WorkspaceRuntimeInstaller(app).installBundled()
-                return@withContext ToolResult(true, capabilityReport())
+                val install = runCatching { WorkspaceRuntimeInstaller(app).installBundled() }
+                val report = buildString {
+                    install.onSuccess { appendLine(it) }
+                    install.onFailure { error ->
+                        AppFileLogger.error("RuntimeInstaller", "Capability refresh completed with runtime warnings", error)
+                        appendLine("Runtime installation warning: " + (error.message ?: error.javaClass.simpleName))
+                    }
+                    appendLine()
+                    append(capabilityReport())
+                }
+                return@withContext ToolResult(true, report)
             }
             if (action == "pipeline") return@withContext executePipeline(request)
             require(action == "run") { "Supported actions: capabilities, run, pipeline" }
@@ -158,7 +197,20 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             require(project.isDirectory) { "Project directory does not exist: " + relative }
 
             if (command in BUNDLED_RUNTIME_COMMANDS) {
-                WorkspaceRuntimeInstaller(app).installBundled()
+                val installFailure = runCatching { WorkspaceRuntimeInstaller(app).installBundled() }.exceptionOrNull()
+                if (installFailure != null) {
+                    AppFileLogger.error("RuntimeInstaller", "Bundled runtime setup reported a warning while preparing $command", installFailure)
+                    if (command in JAVA_LAUNCHER_COMMANDS) {
+                        return@withContext ToolResult(
+                            false,
+                            "The OpenJDK runtime could not be prepared for $command. The Java launcher must be extracted by Android into the app's nativeLibraryDir; launching a copy from filesDir is not supported because that location may be mounted noexec.\n" +
+                                "Launcher: " + javaLauncherFile().absolutePath + "\n" +
+                                "Installer: " + (installFailure.message ?: installFailure.javaClass.simpleName) + "\n\n" +
+                                runtimeDetails(),
+                            "java_runtime_install_failed"
+                        )
+                    }
+                }
             }
             val rawArgs = request.arguments["args"].orEmpty()
             val args = if (rawArgs.trimStart().startsWith("[")) {
@@ -208,7 +260,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
-            val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
+            val javaExecutable = javaLauncherFile()
             val executable = if (command in JAVA_LAUNCHER_COMMANDS) {
                 javaExecutable.takeIf { it.isFile && it.canExecute() }
             } else resolve(command)
@@ -243,9 +295,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             log = File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log")
             val path = listOf(
                 File(runtimeRoot, "python/bin").path, File(runtimeRoot, "php/bin").path,
-                javaHome.resolve("bin").path, File(app.applicationInfo.nativeLibraryDir).path,
+                File(app.applicationInfo.nativeLibraryDir).path,
                 File(runtimeRoot, "composer/bin").path, File(runtimeRoot, "network/bin").path,
-                File(kotlinHome, "bin").path,
                 File(app.filesDir, "radare2/bin").path, File(runtimeRoot, "security-tools/bin").path, File(runtimeRoot, "security-tools/rizin/bin").path,
                 File(project, "node_modules/.bin").path, File(project, "vendor/bin").path,
                 System.getenv("PATH").orEmpty()
@@ -264,6 +315,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         environment()["RZ_PREFIX"] = File(runtimeRoot, "security-tools/rizin").absolutePath
                     }
                     environment()["LD_LIBRARY_PATH"] = listOf(
+                        app.applicationInfo.nativeLibraryDir,
                         javaHome.resolve("lib").path, javaHome.resolve("lib/server").path, javaHome.resolve("lib/jli").path,
                         File(runtimeRoot, "lib").path, File(runtimeRoot, "lib64").path, File(runtimeRoot, "network/lib").path, File(runtimeRoot, "security-tools/rizin/lib").path, File(runtimeRoot, "security-tools/rizin/lib64").path,
                         File(app.filesDir, "radare2/lib").path, File(app.filesDir, "libs").path,
@@ -315,7 +367,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             throw cancelled
         } catch (error: Exception) {
             AppFileLogger.error("WorkspaceCommand", "Command execution failed", error)
-            ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
+            if (request.arguments["command"].orEmpty().trim().lowercase() in JAVA_LAUNCHER_COMMANDS &&
+                error is java.io.IOException && (error.message.orEmpty().contains("permission denied", true) ||
+                    error.message.orEmpty().contains("eacces", true))) {
+                val launcher = javaLauncherFile()
+                ToolResult(
+                    false,
+                    "Android denied execution of the packaged OpenJDK launcher at " + launcher.absolutePath + ". " +
+                        "This usually means the APK native library was not extracted as an executable file or the device mounted its native library directory noexec. " +
+                        "Oreshnik does not execute Java from filesDir. Reinstall a build packaged with android:extractNativeLibs=true and the ABI-matched libjava_exec.so, then use Settings > Extract / repair bundled tools. " +
+                        "Original error: " + (error.message ?: error.javaClass.simpleName),
+                    "java_launcher_exec_denied"
+                )
+            } else {
+                ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
+            }
         } finally {
             active.compareAndSet(process, null)
             log?.delete()
@@ -720,7 +786,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             else -> listOf("$command/bin/$command", "bin/$command")
         }
         if (command in JAVA_LAUNCHER_COMMANDS) {
-            val java = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
+            val java = javaLauncherFile()
             val toolReady = when (command) {
                 "kotlinc", "kotlin" -> File(kotlinHome, "lib/kotlin-compiler.jar").isFile
             "jadx" -> File(runtimeRoot, "decompilers/jadx/lib").isDirectory &&
@@ -836,10 +902,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace", "bpftool",
         "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
         "aapt2", "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
-        "ngrep", "ncat", "socat", "dig", "dog", "curl", "wget", "openssl", "stunnel", "ssh", "sftp", "scp", "ftp", "smb2-ls", "smb2-cp", "darkhttpd" -> "network"
+        "ngrep", "ncat", "socat", "dig", "dog", "curl", "wget", "openssl", "stunnel", "ssh", "sftp", "scp", "ftp", "smb2-ls", "smb2-cp", "darkhttpd", "remote-tool" -> "network"
         "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
         "frida-server" -> "apk_reverse"
-        "remote-tool" -> "security_audit"
         "nuclei", "sqlmap", "nikto", "gobuster", "ffuf", "dirsearch", "httpx", "wafw00f", "subfinder", "commix", "xsstrike" -> "security_audit"
         "sqlite3", "rsync", "cpio", "dua", "dust", "eza", "xcp", "find", "fd", "fuser", "xz", "zstd", "funzip", "tar", "zip", "unzip", "7zz" -> "storage"
         "java" -> "developer"
@@ -860,7 +925,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
             "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
         )
-        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
+        private val BUNDLED_RUNTIME_COMMANDS = setOf("kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
         private const val MAX_OUTPUT = 64000
     }
 }
