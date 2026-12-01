@@ -46,10 +46,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
             .bufferedReader().use { it.readText().trim() }
         require(decompilerManifest.isNotBlank()) { "OpenJDK runtime manifest is empty." }
 
-        // Bring up the Java runtime first so a missing optional compiler or Smali archive
-        // cannot prevent Java/JADX/Apktool from being installed.
-        installDecompilerBundle(decompilerManifest, onProgress)
-
+        // Extract Java-dependent command payloads before the OpenJDK smoke test. If
+        // Android denies the launcher, the compiler/JARs remain installed and diagnosable.
         if (command in setOf("smali", "baksmali", "dexdump")) {
             require(Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
                 app.assets.list("")?.contains("security-tools.zip") == true) {
@@ -63,6 +61,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
             installKotlinBundle("ORESHNIK-KOTLIN-CLI-2.4.21", onProgress)
         }
+
+        installDecompilerBundle(decompilerManifest, onProgress)
         val launcher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
         require(launcher.isFile && launcher.canExecute()) {
             "OpenJDK 21 launcher is not executable in Android's extracted native library directory: " +
