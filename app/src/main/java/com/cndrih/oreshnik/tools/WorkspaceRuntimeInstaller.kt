@@ -361,7 +361,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     Integer.toOctalString(launcherMode and 0x1ff) + ")"
             }
             val javaSmokeLog = File(app.cacheDir, "oreshnik-java-smoke-test.txt")
-            val javaSmoke = ProcessBuilder(javaLauncher.absolutePath, "-version")
+            val javaSmoke = ProcessBuilder(javaHomeLauncher.absolutePath, "-version")
                 .directory(javaHome)
                 .redirectErrorStream(true)
                 .redirectOutput(javaSmokeLog)
