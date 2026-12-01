@@ -104,7 +104,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (goTools.isNotEmpty()) bundled += "Go security/recon · " + goTools.joinToString(", ")
         val pythonTools = listOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
         if (pythonTools.isNotEmpty()) bundled += "Python security tools · " + pythonTools.joinToString(", ")
-        if (javaLauncherFile().isFile && javaLauncherFile().canExecute()) bundled += "OpenJDK 21 · Android/Bionic"
+        if (isJavaRuntimeVerified()) bundled += "OpenJDK 21 · Android/Bionic (smoke-tested)"
         if (resolve("kotlinc") != null && resolve("kotlin") != null) bundled += "Kotlin CLI 2.4.21 · OpenJDK-backed compiler and runner"
         if ("jadx" in available && "apktool" in available) bundled += "JADX 1.5.7 + Apktool 3.0.3 · Java CLI ready"
         val extras = listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { it in available }
@@ -142,9 +142,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun runtimeCommandDetail(command: String): String = when {
         command == "remote-tool" -> if (isCommandRuntimeReady("ssh")) "in-app SSH bridge; uses " + resolve("ssh")!!.absolutePath + " (network category)"
             else "in-app SSH bridge; SSH runtime files are not installed for this ABI"
-        command in PROCESS_INSPECTION_COMMANDS -> "built-in read-only /proc handler; no standalone executable (Android access restrictions apply)"
-        command == "grep" -> "built-in project text search; no standalone executable"
-        command == "file" -> "built-in file signature inspection; no standalone executable"
+        command == "proc-maps" -> "built-in read-only /proc/<pid>/maps inspection"
+        command == "proc-smaps" -> "built-in read-only /proc/<pid>/smaps_rollup inspection"
+        command == "proc-status" -> "built-in read-only /proc/<pid>/status inspection"
+        command == "grep" -> "built-in project text search"
+        command == "file" -> "built-in file signature inspection"
         command in JAVA_LAUNCHER_COMMANDS -> {
             val launcher = javaLauncherFile()
             val resolved = resolve(command)
@@ -152,6 +154,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 resolved != null -> "OpenJDK-backed command wrapper via " + launcher.absolutePath
                 !launcher.isFile -> "OpenJDK launcher missing from APK native libraries: " + launcher.absolutePath
                 !launcher.canExecute() -> "OpenJDK launcher lacks executable permission: " + launcher.absolutePath + "; it must be APK-extracted, not launched from filesDir"
+                !isJavaRuntimeVerified() -> "OpenJDK launcher is present, but the on-device Java 21 smoke test has not passed for this installed runtime bundle"
                 command in setOf("kotlinc", "kotlin") && !File(kotlinHome, "lib/kotlin-compiler.jar").isFile ->
                     "Kotlin compiler distribution is not installed: " + kotlinHome.absolutePath
                 else -> "Java runtime or required tool files are not ready; launcher=" + launcher.absolutePath
@@ -162,6 +165,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     private fun javaLauncherFile(): File =
         File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
+
+    private fun isJavaRuntimeVerified(): Boolean {
+        val expectedManifest = runCatching {
+            app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: return false
+        val marker = File(runtimeRoot, ".decompilers-installed")
+        return marker.isFile && runCatching { marker.readText() == expectedManifest }.getOrDefault(false) &&
+            javaLauncherFile().isFile && javaLauncherFile().canExecute()
+    }
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
         var log: File? = null
@@ -818,9 +830,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         if (command in JAVA_LAUNCHER_COMMANDS) {
             val java = javaLauncherFile()
-            val toolReady = when (command) {
-                "kotlinc", "kotlin" -> File(kotlinHome, "lib/kotlin-compiler.jar").isFile
-            "jadx" -> File(runtimeRoot, "decompilers/jadx/lib").isDirectory &&
+            val toolReady = isJavaRuntimeVerified() && when (command) {
+                "kotlinc", "kotlin" -> File(kotlinHome, "lib/kotlin-compiler.jar").isFile &&
+                    File(kotlinHome, "bin/kotlinc").isFile && File(kotlinHome, "bin/kotlin").isFile
+                "jadx" -> File(runtimeRoot, "decompilers/jadx/lib").isDirectory &&
                     File(runtimeRoot, "decompilers/jadx/lib").listFiles()?.any { it.extension == "jar" } == true
                 "apktool" -> File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile
                 "smali" -> File(runtimeRoot, "security-tools/reverse/smali.jar").isFile
