@@ -4414,8 +4414,8 @@ class MainActivity : AppCompatActivity() {
         MaterialAlertDialogBuilder(this)
             .setTitle(if (forceReauthorize) "Sign in again" else "Add permissions")
             .setMessage(
-                "Enter the complete set of OAuth scopes this account should have. Existing scopes are " +
-                    "included when you sign in again. Only request permissions needed for the tools you plan to use."
+                "Enter additional OAuth scopes this account needs. Existing scopes are " +
+                    "retained during reauthorization. Only request permissions needed for the tools you plan to use."
             )
             .setView(scopeInput)
             .setNegativeButton("Cancel", null)
