@@ -4784,7 +4784,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.text_primary))
             setHintTextColor(getColor(R.color.text_secondary))
             background = null
-            singleLine = true
+            isSingleLine = true
             maxLines = 1
             imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
