@@ -91,6 +91,8 @@ import com.cndrih.oreshnik.tools.ToolRegistry
 import com.cndrih.oreshnik.tools.ToolRequest
 import com.cndrih.oreshnik.tools.DeviceInfoTool
 import com.cndrih.oreshnik.tools.LocalTimeTool
+import com.cndrih.oreshnik.tools.DeviceLocationTool
+import com.cndrih.oreshnik.tools.CalendarReadTool
 import com.cndrih.oreshnik.network.OpenAiCompatibleClient
 import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.google.android.material.appbar.MaterialToolbar
@@ -309,6 +311,8 @@ class MainActivity : AppCompatActivity() {
         toolRegistry = ToolRegistry(permissionStore).apply {
             register(DeviceInfoTool(this@MainActivity))
             register(LocalTimeTool())
+            register(DeviceLocationTool(applicationContext))
+            register(CalendarReadTool(applicationContext))
             register(DeviceUseTool(applicationContext, rootAccessManager))
             register(TrafficCaptureTool(trafficCaptureManager))
             register(BrowserUseTool())
@@ -3860,7 +3864,14 @@ class MainActivity : AppCompatActivity() {
         val remoteBindings = linkedMapOf<String, McpToolBinding>()
         val localBindings = linkedMapOf<String, String>()
         val allowedIds = agentProfileStore.active().toolIds
-        toolRegistry.list().filter { it.id in allowedIds && permissionStore.isGranted(it.id) }.forEach { descriptor ->
+        toolRegistry.list().filter { descriptor ->
+            descriptor.id in allowedIds && permissionStore.isGranted(descriptor.id) &&
+                when (descriptor.id) {
+                    "location_context" -> localConnectorMode("location") != "never"
+                    "calendar_read" -> localConnectorMode("calendar") != "never"
+                    else -> true
+                }
+        }.forEach { descriptor ->
             val name = descriptor.id
             val properties = JSONObject()
             when (descriptor.id) {
@@ -3880,6 +3891,13 @@ class MainActivity : AppCompatActivity() {
                     listOf("x", "y", "x1", "y1", "x2", "y2", "duration_ms").forEach {
                         properties.put(it, JSONObject().put("type", "number"))
                     }
+                }
+                "location_context" -> Unit
+                "calendar_read" -> {
+                    properties.put("days_ahead", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 30)
+                        .put("description", "How many days ahead to read, from 1 to 30. Defaults to 7."))
+                    properties.put("max_events", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 50)
+                        .put("description", "Maximum number of upcoming events to return, from 1 to 50. Defaults to 25."))
                 }
                 "traffic_capture" -> {
                     properties.put("action", JSONObject()
@@ -3931,6 +3949,7 @@ class MainActivity : AppCompatActivity() {
             localBindings[name] = descriptor.id
         }
         var remoteToolBudget = 64
+        var omittedRemoteTools = 0
         mcpStore.list().filter { it.enabled }.forEach { profile ->
             val knownAccounts = mcpAccountStore.list(profile.id)
             val chatSelection = mcpConversationAccountStore.selected(sessionStore.activeId(), profile.id)
@@ -3939,7 +3958,10 @@ class MainActivity : AppCompatActivity() {
             }
             val remoteNames = connectedAccounts.flatMap { mcpDiscoveredTools[it.id].orEmpty().map { tool -> tool.name } }.distinct()
             remoteNames.forEach remoteLoop@ { remoteName ->
-                if (remoteToolBudget <= 0) return@remoteLoop
+                if (remoteToolBudget <= 0) {
+                    omittedRemoteTools++
+                    return@remoteLoop
+                }
                 val accountTools = connectedAccounts.mapNotNull { account ->
                     val tool = mcpDiscoveredTools[account.id].orEmpty().firstOrNull { it.name == remoteName }
                     if (tool == null || mcpToolPolicyStore.access(account.id, remoteName) == McpToolPolicyStore.BLOCKED) {
@@ -3949,9 +3971,17 @@ class MainActivity : AppCompatActivity() {
                 if (accountTools.isEmpty()) return@remoteLoop
                 val defaultId = accountTools.firstOrNull { it.first.isDefault }?.first?.id ?: accountTools.first().first.id
                 val representative = accountTools.first().second
-                val safeName = (profile.name + "_" + remoteName)
-                    .replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
-                if (safeName.isBlank() || remoteBindings.containsKey(safeName) || localBindings.containsKey(safeName)) return@remoteLoop
+                val nameSuffix = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest((profile.id + "\u0000" + remoteName).toByteArray(Charsets.UTF_8))
+                    .take(5).joinToString("") { byte -> "%02x".format(byte) }
+                val namePrefix = (profile.name + "_" + remoteName)
+                    .replace(Regex("[^A-Za-z0-9_-]"), "_").take(53).ifBlank { "mcp" }
+                val safeName = "${namePrefix}_$nameSuffix"
+                if (remoteBindings.containsKey(safeName) || localBindings.containsKey(safeName)) {
+                    omittedRemoteTools++
+                    AppFileLogger.warn("McpTools", "Skipped a remote tool because its generated function name collided: ${profile.id}/$remoteName")
+                    return@remoteLoop
+                }
                 val schema = sanitizeMcpSchema(representative.inputSchema)
                 if (!schema.has("type")) schema.put("type", "object")
                 var accountParameter = ""
@@ -3974,6 +4004,9 @@ class MainActivity : AppCompatActivity() {
                 )
                 remoteToolBudget--
             }
+        }
+        if (omittedRemoteTools > 0) {
+            AppFileLogger.warn("McpTools", "Omitted $omittedRemoteTools remote MCP tools because the model tool budget is 64. Connect fewer servers or disable unused connectors to expose the remaining tools.")
         }
         if (prefs.webSearchEnabled) {
             val web = WebSearch.toolDefinitions()
@@ -4006,12 +4039,33 @@ class MainActivity : AppCompatActivity() {
     internal suspend fun approveLocalTool(toolId: String, args: Map<String, String> = emptyMap()): Boolean {
         val descriptor = toolRegistry.find(toolId)?.descriptor ?: return false
         if (!permissionStore.isGranted(toolId)) return false
-        if (permissionStore.isUnrestricted()) return true
-        if (!permissionStore.asksForEveryCall() && toolId !in setOf("device_use")) return true
+
+        val localConnectorKey = when (toolId) {
+            "location_context" -> "location"
+            "calendar_read" -> "calendar"
+            else -> null
+        }
+        val localConnectorMode = localConnectorKey?.let(::localConnectorMode)
+        if (localConnectorMode == "never") {
+            AppFileLogger.warn("ToolApproval", "Blocked local connector access because its consent mode is Never: $toolId")
+            return false
+        }
+
+        // A connector-specific ASK setting is independent of global unrestricted mode.
+        // A global ask-every-call prompt also satisfies this request, avoiding duplicate dialogs.
+        val connectorNeedsPrompt = localConnectorMode == "ask"
+        val globalNeedsPrompt = !permissionStore.isUnrestricted() &&
+            (permissionStore.asksForEveryCall() || toolId == "device_use")
+        if (!connectorNeedsPrompt && !globalNeedsPrompt) return true
+
         notifyActionNeeded("Device action needs approval", "Open Oreshnik to review the requested device interaction.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
             val actionDetail = when {
+                toolId == "location_context" ->
+                    "Read the device's approximate current location once (latitude, longitude, accuracy and sample time). It is not continuously tracked or saved."
+                toolId == "calendar_read" ->
+                    "Read upcoming calendar event titles, start/end times and optional event locations. Event descriptions and attendees are not read; no calendar data is changed."
                 toolId == "device_use" && args["action"] == "launch_app" ->
                     "Launch the installed Android application: ${args["app_name"].orEmpty()}. This opens the app; any subsequent in-app changes still require screen inspection and appropriate user confirmation."
                 toolId == "device_use" && args["action"] == "screenshot" ->
@@ -4026,7 +4080,7 @@ class MainActivity : AppCompatActivity() {
             }
             val message = "The model wants to use ${descriptor.name}.\n\n$actionDetail\n\nContinue?"
             val dialog = MaterialAlertDialogBuilder(this)
-                .setTitle("Local tool permission")
+                .setTitle(if (localConnectorKey != null) "Approve local data access?" else "Local tool permission")
                 .setMessage(message)
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
                 .setPositiveButton("Continue") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(true) }
@@ -4068,8 +4122,13 @@ class MainActivity : AppCompatActivity() {
             Regex("(^|[^a-z0-9])" + Regex.escape(marker) + "([^a-z0-9]|$)")
                 .containsMatchIn(riskTarget)
         }
-        if (access == McpToolPolicyStore.ALWAYS_ALLOW && !highRisk) {
-            AppFileLogger.info("ToolApproval", "Always-allow policy accepted ${binding.profile.name}/${account.alias}/${binding.tool.name}")
+        if (!McpToolPolicyStore.requiresConfirmation(
+                access = access,
+                askEveryCall = permissionStore.asksForEveryCall(),
+                unrestricted = permissionStore.isUnrestricted(),
+                highRisk = highRisk
+            )) {
+            AppFileLogger.info("ToolApproval", "MCP policy accepted ${binding.profile.name}/${account.alias}/${binding.tool.name}")
             return true
         }
         notifyActionNeeded("Remote tool call needs approval", "Open Oreshnik to review a request to send data to a connected server.")
@@ -4168,7 +4227,7 @@ class MainActivity : AppCompatActivity() {
         val prompt = dialogField("System instructions", existing?.systemPrompt ?: prefs.systemPrompt, multiline = true)
         val model = dialogField("Model override (blank uses default)", existing?.model.orEmpty())
         val skills = dialogField("Skill IDs (comma-separated)", existing?.skillIds?.joinToString(",").orEmpty())
-        val tools = dialogField("Allowed tool IDs (comma-separated)", existing?.toolIds?.joinToString(",") ?: "device_info,local_time,workspace_files")
+        val tools = dialogField("Allowed tool IDs (comma-separated)", existing?.toolIds?.joinToString(",") ?: "device_info,local_time,workspace_files,location_context,calendar_read")
         val effort = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("inherit", "none", "minimal", "low", "medium", "high", "xhigh"))
