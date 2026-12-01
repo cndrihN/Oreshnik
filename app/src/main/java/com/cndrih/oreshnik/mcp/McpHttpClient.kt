@@ -91,7 +91,11 @@ class McpHttpClient(
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         http.newCall(request).awaitResponse().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}")
+            if (!response.isSuccessful) {
+                val details = readBoundedBody(response).replace(Regex("[\\\\u0000-\\\\u0008\\\\u000B\\\\u000C\\\\u000E-\\\\u001F]"), " ").take(300)
+                throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
+                    if (details.isNotBlank()) ": " + details else "")
+            }
             val raw = readBoundedBody(response)
             require(raw.isNotBlank()) { "MCP server returned an empty tool result." }
             val result = parseRpcResponse(raw)
@@ -357,7 +361,9 @@ class McpHttpClient(
                 .build()
             http.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}")
+                    val details = readBoundedBody(response).replace(Regex("[\\\\u0000-\\\\u0008\\\\u000B\\\\u000C\\\\u000E-\\\\u001F]"), " ").take(300)
+                    throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
+                        if (details.isNotBlank()) ": " + details else "")
                 }
                 response.header("Mcp-Session-Id")?.let { sessionId = it }
                 if (!expectJson || response.code == 202) return null
