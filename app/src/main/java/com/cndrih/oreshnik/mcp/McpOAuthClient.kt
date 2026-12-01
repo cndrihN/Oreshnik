@@ -179,12 +179,25 @@ class McpOAuthClient(
         val origin = parsed.scheme + "://" + parsed.rawAuthority
         val path = parsed.rawPath.orEmpty().trim('/')
         var metadataUrl: String? = null
-        // A 401 challenge is authoritative when it contains resource_metadata.
-        val probe = Request.Builder().url(resource).get().build()
+        // Probe the protected MCP endpoint with initialize so an HTTP 401 can
+        // advertise the RFC 9728 resource_metadata URL even when GET is unsupported.
+        val probePayload = JSONObject()
+            .put("jsonrpc", "2.0")
+            .put("id", "oauth-discovery")
+            .put("method", "initialize")
+            .put("params", JSONObject()
+                .put("protocolVersion", "2025-03-26")
+                .put("capabilities", JSONObject())
+                .put("clientInfo", JSONObject().put("name", "Oreshnik").put("version", "0.1.1")))
+        val probe = Request.Builder().url(resource)
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", "2025-03-26")
+            .post(probePayload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
         runCatching {
             http.newCall(probe).execute().use { response ->
-                val header = response.header("WWW-Authenticate").orEmpty()
-                val match = Regex("resource_metadata\\s*=\\s*\"?([^\", ]+)", RegexOption.IGNORE_CASE).find(header)
+                val header = response.headers.values("WWW-Authenticate").joinToString(",")
+                val match = Regex("resource_metadata\\\\s*=\\\\s*\\\\"?([^\\\\", ]+)", RegexOption.IGNORE_CASE).find(header)
                 metadataUrl = match?.groupValues?.getOrNull(1)
             }
         }
