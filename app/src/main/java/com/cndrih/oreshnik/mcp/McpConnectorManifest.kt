@@ -47,5 +47,12 @@ data class McpAccount(
 
 /** Credentials are intentionally excluded from account metadata and model schemas. */
 data class McpOAuthTokenSet(
-    val accessToken: String, val refreshToken: String?, val expiresAtEpochMs: Long?, val scopes: List<String>
+    val accessToken: String,
+    val refreshToken: String?,
+    val expiresAtEpochMs: Long?,
+    val scopes: List<String>,
+    val clientId: String? = null,
+    val clientSecret: String? = null,
+    val tokenEndpoint: String? = null,
+    val authorizationServer: String? = null
 ) { init { require(accessToken.isNotBlank()) } }
