@@ -201,14 +201,11 @@ jobs:
             chmod 755 "$DEST/$tool"
           done
           cp /tmp/oreshnik-libsmb2/COPYING "$LICENSES/LIBSMB2-COPYING"
-          if ! curl -fsSL --retry 3 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 90 https://www.gnu.org/licenses/gpl-3.0.txt -o "$LICENSES/GPL-3.0.txt"; then
-            echo "GNU license host unavailable; using the versioned SPDX GPL-3.0 license text mirror."
-            curl -fsSL --retry 5 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 \
-              https://raw.githubusercontent.com/spdx/license-list-data/v3.29.0/text/GPL-3.0-only.txt \
-              -o "$LICENSES/GPL-3.0.txt"
+          if [[ -f /usr/share/common-licenses/GPL-3 ]]; then
+            cp /usr/share/common-licenses/GPL-3 "$LICENSES/GPL-3.0.txt"
+          else
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 https://raw.githubusercontent.com/spdx/license-list-data/main/text/GPL-3.0-only.txt -o "$LICENSES/GPL-3.0.txt"
           fi
-          grep -q "GNU GENERAL PUBLIC LICENSE" "$LICENSES/GPL-3.0.txt"
-          grep -q "Version 3" "$LICENSES/GPL-3.0.txt"
           cp /tmp/oreshnik-libsmb2/utils/smb2-ls.c "$LICENSES/LIBSMB2-smb2-ls-source-notice.c"
           cp /tmp/oreshnik-libsmb2/LICENCE-LGPL-2.1.txt "$LICENSES/LIBSMB2-LGPL-2.1.txt" 2>/dev/null || true
 

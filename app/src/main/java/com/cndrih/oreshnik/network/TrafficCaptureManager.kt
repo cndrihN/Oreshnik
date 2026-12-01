@@ -82,7 +82,7 @@ class TrafficCaptureManager(
     suspend fun enable(): String {
         require(root.enabled) { "Enable Device Root (SU) in Settings before starting traffic inspection." }
         return try {
-            val output = root.executeCancellable(START_SCRIPT, 45000)
+            val output = root.executeScriptCancellable(START_SCRIPT, 45000)
             val tcpdumpAvailable = output.contains("DEEP_CAPTURE=ON")
             val bootCount = currentBootCount()
             prefs.edit()
@@ -100,7 +100,7 @@ class TrafficCaptureManager(
             output
         } catch (error: Exception) {
             AppFileLogger.error("TrafficCapture", "Failed to start root traffic inspection; attempting rollback.", error)
-            runCatching { root.executeCancellable(STOP_SCRIPT, 20000) }
+            runCatching { root.executeScriptCancellable(STOP_SCRIPT, 20000) }
                 .onFailure { cleanupError -> AppFileLogger.error("TrafficCapture", "Capture rollback failed", cleanupError) }
             throw error
         }
@@ -109,7 +109,7 @@ class TrafficCaptureManager(
     suspend fun disable(): String {
         require(root.enabled) { "Re-enable Device Root (SU) to stop tcpdump and remove Oreshnik's iptables rules." }
         return try {
-            val output = root.executeCancellable(STOP_SCRIPT, 45000)
+            val output = root.executeScriptCancellable(STOP_SCRIPT, 45000)
             prefs.edit().putBoolean(KEY_ENABLED, false).remove(KEY_STARTED_AT).apply()
             notifications.cancel(NOTIFICATION_ID)
             AppFileLogger.info("TrafficCapture", "User stopped traffic inspection; bounded packet snapshots retained until next start/reboot for AI review.")
@@ -137,7 +137,7 @@ class TrafficCaptureManager(
         }
         require(root.enabled) { "Device Root (SU) is no longer enabled; enable it to read traffic capture results." }
         return try {
-            val raw = root.executeCancellable(READ_SCRIPT, 45000, sensitiveOutput = true)
+            val raw = root.executeScriptCancellable(READ_SCRIPT, 45000, sensitiveOutput = true)
             val start = prefs.getLong(KEY_STARTED_AT, 0L)
             val active = isEnabled()
             val deep = hasDeepCapture()
