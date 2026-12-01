@@ -212,6 +212,13 @@ class MainActivity : AppCompatActivity() {
         val defaultAccountId: String,
         val accountParameter: String = ""
     )
+    internal data class MediaModelCandidate(
+        val providerId: String,
+        val providerName: String,
+        val model: String,
+        val client: OpenAiCompatibleClient
+    )
+    private val audioModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
     internal val mcpToolBindings = mutableMapOf<String, McpToolBinding>()
     internal var browserPanel: BrowserUsePanel? = null
     internal lateinit var rootAccessManager: RootAccessManager
@@ -3045,8 +3052,130 @@ class MainActivity : AppCompatActivity() {
 
     internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 
-    /** Helpers for routing visual attachments through working image-capable models. */
-    /** Return the first data URL from an already-built chat request without copying its payload. */
+    /** Discover eligible media models from the active provider first, then every saved provider profile. */
+    internal suspend fun discoverMediaModelCandidates(
+        capability: String,
+        preferredModel: String
+    ): List<MediaModelCandidate> = withContext(Dispatchers.IO) {
+        val activeProviderId = providerProfileStore.activeId()
+        val profiles = providerProfileStore.list().sortedBy { if (it.id == activeProviderId) 0 else 1 }
+        buildList {
+            for (profile in profiles) {
+                val providerKey = vault.read(profile.id)
+                val client = OpenAiCompatibleClient(prefs, profile.baseUrl) { providerKey }
+                // Prefer configured models, but also inspect this provider's actual model catalogue.
+                val configured = buildList {
+                    if (profile.id == activeProviderId) add(preferredModel)
+                    add(profile.model)
+                    addAll(profile.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
+                }.filter { it.isNotBlank() }
+                val discovered = runCatching { client.listModels() }.getOrDefault(emptyList())
+                val supported = (configured + discovered).distinct().filter { model ->
+                    if (!com.cndrih.oreshnik.network.ModelCapabilities.isGenerativeChatModel(model)) return@filter false
+                    when (capability) {
+                        "vision" -> if (prefs.visionMode == "on") true
+                            else com.cndrih.oreshnik.network.ModelCapabilities.detectVision(model)
+                        "audio" -> if (prefs.audioMode == "on") true
+                            else com.cndrih.oreshnik.network.ModelCapabilities.detectAudio(model)
+                        else -> false
+                    }
+                }.take(10)
+                supported.forEach { model ->
+                    add(MediaModelCandidate(profile.id, profile.name, model, client))
+                }
+            }
+        }
+    }
+
+    private fun rotateMediaCandidates(
+        candidates: List<MediaModelCandidate>,
+        rotation: java.util.concurrent.atomic.AtomicInteger
+    ): List<MediaModelCandidate> {
+        val unique = candidates.distinctBy { it.providerId to it.model }
+        if (unique.size <= 1) return unique
+        val start = Math.floorMod(rotation.getAndIncrement(), unique.size)
+        return unique.drop(start) + unique.take(start)
+    }
+
+    /**
+     * Probe a provider group concurrently, but do not move to another provider until every model
+     * on the current provider has failed or timed out. The first real successful response is fastest.
+     */
+    private suspend fun probeFastestMediaCandidates(
+        candidates: List<MediaModelCandidate>,
+        rotation: java.util.concurrent.atomic.AtomicInteger,
+        probe: suspend (MediaModelCandidate) -> Boolean
+    ): List<MediaModelCandidate> {
+        if (candidates.isEmpty()) return emptyList()
+        val providerGroups = candidates.distinctBy { it.providerId to it.model }.groupBy { it.providerId }
+        val groups = providerGroups.values.map { rotateMediaCandidates(it, rotation) }
+        for (groupIndex in groups.indices) {
+            currentCoroutineContext().ensureActive()
+            val group = groups[groupIndex]
+            val fastest = kotlinx.coroutines.supervisorScope {
+                val fastestRef = java.util.concurrent.atomic.AtomicReference<MediaModelCandidate?>(null)
+                val completed = java.util.concurrent.atomic.AtomicInteger(0)
+                val jobs = group.map { candidate ->
+                    launch(Dispatchers.IO) {
+                        try {
+                            val works = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                                probe(candidate)
+                            } ?: false
+                            if (works) fastestRef.compareAndSet(null, candidate)
+                        } catch (cancelled: CancellationException) {
+                            throw cancelled
+                        } catch (error: Exception) {
+                            AppFileLogger.warn(
+                                "MediaAnalysis",
+                                "${candidate.providerName} ${candidate.model} ${error.javaClass.simpleName} during media probe."
+                            )
+                        } finally {
+                            completed.incrementAndGet()
+                        }
+                    }
+                }
+                try {
+                    while (completed.get() < group.size && fastestRef.get() == null) {
+                        kotlinx.coroutines.delay(35L)
+                    }
+                    fastestRef.get()
+                } finally {
+                    jobs.forEach { it.cancel() }
+                    jobs.forEach { it.join() }
+                }
+            }
+            if (fastest != null) {
+                val fallbacksOnProvider = group.filterNot { it == fastest }
+                val otherProviders = groups.drop(groupIndex + 1).flatten()
+                return listOf(fastest) + fallbacksOnProvider + otherProviders
+            }
+        }
+        return emptyList()
+    }
+
+    internal suspend fun probeFastestVisionCandidates(
+        candidates: List<MediaModelCandidate>,
+        sampleFrame: String
+    ): List<MediaModelCandidate> {
+        if (sampleFrame.isBlank()) return emptyList()
+        return probeFastestMediaCandidates(candidates, visionModelRotation) { candidate ->
+            candidate.client.testVisionModel(candidate.model, sampleFrame)
+        }
+    }
+
+    internal suspend fun probeFastestAudioCandidates(
+        candidates: List<MediaModelCandidate>,
+        sampleAudio: String,
+        format: String
+    ): List<MediaModelCandidate> {
+        if (sampleAudio.isBlank()) return emptyList()
+        return probeFastestMediaCandidates(candidates, audioModelRotation) { candidate ->
+            candidate.client.testAudioModel(candidate.model, sampleAudio, format)
+        }
+    }
+
+    /** Return the first image data URL from a request without copying the payload. */
+    internal fun firstImageDataUrl(runtimeMessages: JSONArray): String? {
     internal fun firstImageDataUrl(runtimeMessages: JSONArray): String? {
         for (messageIndex in 0 until runtimeMessages.length()) {
             val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
