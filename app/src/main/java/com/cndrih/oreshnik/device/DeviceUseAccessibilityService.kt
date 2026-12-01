@@ -60,6 +60,7 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                     .firstOrNull() ?: return "No launchable installed app matched '$requested'."
                 target.third.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                 startActivity(target.third)
+                kotlinx.coroutines.delay(450L)
                 "Launched ${target.second} (${target.first}). Read the new screen before interacting with it."
             }
             "back" -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "Back action completed." else "Android rejected the Back action."
