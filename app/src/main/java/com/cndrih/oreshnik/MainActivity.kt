@@ -100,6 +100,7 @@ import com.cndrih.oreshnik.voice.VoiceModeController
 import com.cndrih.oreshnik.notifications.TaskNotificationCenter
 import android.os.Build
 
+private const val MCP_OAUTH_REDIRECT_URI = "com.cndrih.oreshnik://oauth/callback"
 private const val ACTION_OPEN_CHAT = "com.cndrih.oreshnik.OPEN_CHAT"
 private const val EXTRA_OPEN_SESSION = "open_session"
 
@@ -302,6 +303,12 @@ class MainActivity : AppCompatActivity() {
                     applicationContext,
                     currentRuntimeBuildVersion()
                 )
+                // Restore live MCP sessions for accounts that were connected before the app closed.
+                mcpStore.list().filter { it.enabled }.forEach { profile ->
+                    mcpAccountStore.list(profile.id)
+                        .filter { it.status == McpAccount.Status.CONNECTED }
+                        .forEach { account -> connectMcp(profile, account) }
+                }
             }
         }
     }
@@ -4519,6 +4526,7 @@ class MainActivity : AppCompatActivity() {
             mcpAccountStore.list(profile.id).forEach { account ->
                 mcpSessions.remove(account.id)
                 mcpDiscoveredTools.remove(account.id)
+                mcpAccountStore.clearSession(account.id)
                 mcpCredentialVault.deleteAccount(account.id)
                 mcpToolPolicyStore.clearServer(account.id)
                 mcpConversationAccountStore.removeAccount(account.id)
