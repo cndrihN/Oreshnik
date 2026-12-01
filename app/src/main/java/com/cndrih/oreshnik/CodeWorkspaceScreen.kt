@@ -286,6 +286,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
         codeSurface.addView(scroll, FrameLayout.LayoutParams(-1, -1))
         root.addView(codeSurface, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        var dialogRef: androidx.appcompat.app.AlertDialog? = null
         val utilityActions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -328,7 +329,6 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
         })
         root.addView(utilityActions, LinearLayout.LayoutParams(-1, -2))
 
-        var dialogRef: androidx.appcompat.app.AlertDialog? = null
         val reviewButton = MaterialButton(this).apply {
             text = "Review changes"
             isAllCaps = false
@@ -391,6 +391,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
         val dialogWidth = (resources.displayMetrics.widthPixels - dp(40)).coerceAtMost(dp(720)).coerceAtLeast(dp(240))
         val dialogHeight = (resources.displayMetrics.heightPixels * 0.78f).toInt()
             .coerceAtMost(dp(760))
+        root.minimumHeight = (dialogHeight - dp(24)).coerceAtLeast(dp(280))
         dialog.window?.setLayout(dialogWidth, dialogHeight)
         dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
