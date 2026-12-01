@@ -648,9 +648,9 @@ jobs:
                       continue
                   archive.write(path, path.as_posix())
           PY
-          test -s AI-CN-updated-source.zip
-          unzip -tq AI-CN-updated-source.zip
-          ls -lh AI-CN-updated-source.zip
+          test -s Oreshnik-updated-source.zip
+          unzip -tq Oreshnik-updated-source.zip
+          ls -lh Oreshnik-updated-source.zip
       - name: Upload updated source ZIP
         continue-on-error: true
         if: github.event_name != 'pull_request'
