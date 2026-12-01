@@ -38,5 +38,13 @@
         </activity>
         <activity android:name=".MainActivity" android:exported="false" android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|layoutDirection"/>
+        <activity android:name=".mcp.McpOAuthCallbackActivity" android:exported="true" android:launchMode="singleTop" android:noHistory="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW"/>
+                <category android:name="android.intent.category.DEFAULT"/>
+                <category android:name="android.intent.category.BROWSABLE"/>
+                <data android:scheme="com.cndrih.oreshnik" android:host="oauth" android:path="/callback"/>
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

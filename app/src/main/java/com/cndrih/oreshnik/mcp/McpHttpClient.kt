@@ -20,7 +20,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 data class McpRemoteTool(
     val name: String,
     val description: String,
-    val inputSchema: JSONObject
+    val inputSchema: JSONObject,
+    val annotations: JSONObject = JSONObject()
 )
 
 data class McpConnectionResult(
@@ -45,10 +46,21 @@ data class McpToolCallOutcome(
  */
 class McpHttpClient(
     private val bearerToken: String = "",
+    private val customHeaders: Map<String, String> = emptyMap(),
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
+    init {
+        val reserved = setOf("authorization", "host", "content-length", "connection",
+            "accept", "content-type", "mcp-protocol-version", "mcp-session-id")
+        customHeaders.forEach { (name, value) ->
+            require(name.isNotBlank() && name.none { it <= ' ' || it == ':' }) { "Invalid custom HTTP header name." }
+            require(name.lowercase() !in reserved) { "This HTTP header is reserved and cannot be overridden." }
+            require(value.none { it == '\r' || it == '\n' }) { "HTTP header values cannot contain new lines." }
+        }
+    }
+
     suspend fun callTool(
         profile: McpServerProfile,
         sessionId: String?,
@@ -61,6 +73,9 @@ class McpHttpClient(
         require(profile.transport == "streamable_http") { "Only Streamable HTTP is supported." }
         require(profile.endpoint.startsWith("https://")) { "MCP endpoints must use HTTPS." }
         require(toolName.isNotBlank()) { "Tool name cannot be blank." }
+        require(sessionId == null || sessionId.length in 1..MAX_SESSION_ID_CHARS) {
+            "MCP session identifier exceeds the safety limit."
+        }
         validateArguments(arguments, inputSchema)
 
         val payload = JSONObject()
@@ -73,12 +88,17 @@ class McpHttpClient(
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", profile.protocolVersion)
             .apply { if (bearerToken.isNotBlank()) header("Authorization", "Bearer $bearerToken") }
+            .apply { customHeaders.forEach { (name, value) -> header(name, value) } }
             .apply { sessionId?.let { header("Mcp-Session-Id", it) } }
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
         http.newCall(request).awaitResponse().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}")
-            val raw = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val details = readBoundedBody(response).filter { it == '\n' || it == '\t' || it >= ' ' }.take(300)
+                throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
+                    if (details.isNotBlank()) ": " + details else "")
+            }
+            val raw = readBoundedBody(response)
             require(raw.isNotBlank()) { "MCP server returned an empty tool result." }
             val result = parseRpcResponse(raw)
             result.optJSONObject("error")?.let {
@@ -108,10 +128,9 @@ class McpHttpClient(
             )
         } catch (error: IllegalStateException) {
             val message = error.message.orEmpty()
-            val expiredSession = sessionId != null &&
-                (message.contains("MCP HTTP 404") || message.contains("MCP HTTP 410") ||
-                 message.contains("session not found", ignoreCase = true) ||
-                 message.contains("session expired", ignoreCase = true))
+            // Do not replay a potentially side-effecting tool call just because it returned
+            // HTTP 404/410. Retry only when the server explicitly identifies a stale session.
+            val expiredSession = shouldRenewExpiredSession(sessionId, message)
             if (!expiredSession) {
                 AppFileLogger.error("MCP", "Remote tool call failed for ${profile.name}/$toolName", error)
                 throw error
@@ -128,12 +147,23 @@ class McpHttpClient(
         return McpToolCallOutcome(result, refreshed.sessionId, refreshed.tools, refreshed.protocolVersion)
     }
 
+    internal fun shouldRenewExpiredSession(sessionId: String?, message: String): Boolean {
+        if (sessionId.isNullOrBlank()) return false
+        return message.contains("session not found", ignoreCase = true) ||
+            message.contains("session expired", ignoreCase = true) ||
+            message.contains("invalid session", ignoreCase = true)
+    }
+
     internal fun validateArguments(arguments: JSONObject, schema: JSONObject) {
-        validateValue(arguments, schema, "$")
+        require(arguments.toString().toByteArray(Charsets.UTF_8).size <= MAX_ARGUMENT_BYTES) {
+            "MCP tool arguments exceed the 64 KB safety limit."
+        }
+        validateValue(arguments, schema, "$", 0)
     }
 
     /** Validate the JSON Schema subset commonly emitted by MCP tool definitions. */
-    private fun validateValue(value: Any?, schema: JSONObject, path: String) {
+    private fun validateValue(value: Any?, schema: JSONObject, path: String, depth: Int) {
+        require(depth <= MAX_SCHEMA_DEPTH) { "MCP tool schema nesting exceeds the safety limit at $path." }
         val declaredType = schema.opt("type")
         val types = when (declaredType) {
             is String -> listOf(declaredType)
@@ -158,6 +188,7 @@ class McpHttpClient(
 
         when (value) {
             is JSONObject -> {
+                require(value.length() <= MAX_OBJECT_PROPERTIES) { "$path contains too many properties." }
                 val required = schema.optJSONArray("required") ?: JSONArray()
                 for (i in 0 until required.length()) {
                     val key = required.optString(i)
@@ -169,12 +200,12 @@ class McpHttpClient(
                     val key = keys.next()
                     val childSchema = properties.optJSONObject(key)
                     if (childSchema != null) {
-                        validateValue(value.opt(key), childSchema, childPath(path, key))
+                        validateValue(value.opt(key), childSchema, childPath(path, key), depth + 1)
                     } else if (schema.opt("additionalProperties") == false) {
                         throw IllegalArgumentException("Unexpected argument: ${childPath(path, key)}")
                     } else {
                         val additionalSchema = schema.optJSONObject("additionalProperties")
-                        if (additionalSchema != null) validateValue(value.opt(key), additionalSchema, childPath(path, key))
+                        if (additionalSchema != null) validateValue(value.opt(key), additionalSchema, childPath(path, key), depth + 1)
                     }
                 }
             }
@@ -182,17 +213,27 @@ class McpHttpClient(
                 val min = schema.optInt("minItems", -1)
                 val max = schema.optInt("maxItems", -1)
                 if (min >= 0) require(value.length() >= min) { "$path must contain at least $min items" }
+                require(value.length() <= MAX_ARRAY_ITEMS) { "$path contains too many items." }
                 if (max >= 0) require(value.length() <= max) { "$path must contain at most $max items" }
                 schema.optJSONObject("items")?.let { itemSchema ->
-                    for (i in 0 until value.length()) validateValue(value.opt(i), itemSchema, "$path[$i]")
+                    for (i in 0 until value.length()) validateValue(value.opt(i), itemSchema, "$path[$i]", depth + 1)
                 }
             }
             is String -> {
+                require(value.length <= MAX_STRING_LENGTH) { "$path is longer than the 32768 character safety limit." }
                 val min = schema.optInt("minLength", -1)
                 val max = schema.optInt("maxLength", -1)
                 if (min >= 0) require(value.length >= min) { "$path is shorter than $min characters" }
                 if (max >= 0) require(value.length <= max) { "$path is longer than $max characters" }
                 schema.optString("pattern").takeIf { it.isNotBlank() }?.let { pattern ->
+                    require(value.length <= MAX_PATTERN_INPUT_LENGTH) {
+                        "$path is too long for safe pattern validation."
+                    }
+                    require(pattern.length <= MAX_PATTERN_LENGTH && !pattern.contains("(?") &&
+                        !pattern.contains("|") && !Regex("""\\[1-9]""").containsMatchIn(pattern) &&
+                        !pattern.contains("(") && !pattern.contains(")")) {
+                        "The server supplied a pattern outside the supported safe subset for $path."
+                    }
                     val matches = runCatching { Regex(pattern).containsMatchIn(value) }.getOrElse {
                         throw IllegalArgumentException("The server supplied an invalid pattern for $path")
                     }
@@ -228,12 +269,17 @@ class McpHttpClient(
         return left == right || (left === JSONObject.NULL && right == null) || (right === JSONObject.NULL && left == null)
     }
 
+    internal fun readBoundedBody(response: Response): String =
+        McpHttpResponseReader.read(response, MAX_RESPONSE_BYTES, "MCP response")
+
     /**
-     * Parse either a plain JSON-RPC response or an SSE response. SSE events can
-     * contain multiple data lines; ignore comments/heartbeats and choose the last
-     * complete JSON-RPC message in the response body.
+     * Parse a bounded plain JSON-RPC response or SSE event stream. Ignore comments
+     * and heartbeats and choose the last complete JSON-RPC message in the body.
      */
-    private fun parseRpcResponse(raw: String): JSONObject {
+    internal fun parseRpcResponse(raw: String): JSONObject {
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_RESPONSE_BYTES) {
+            "MCP response exceeds the 512 KB safety limit."
+        }
         val trimmed = raw.trim()
         if (trimmed.startsWith("{")) return JSONObject(trimmed)
         val candidates = mutableListOf<String>()
@@ -292,16 +338,25 @@ class McpHttpClient(
                 .header("Accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", negotiatedProtocolVersion)
                 .apply { if (bearerToken.isNotBlank()) header("Authorization", "Bearer $bearerToken") }
+                .apply { customHeaders.forEach { (name, value) -> header(name, value) } }
                 .apply { sessionId?.let { header("Mcp-Session-Id", it) } }
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
             http.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
-                    throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}")
+                    val details = readBoundedBody(response).filter { it == '\n' || it == '\t' || it >= ' ' }.take(300)
+                    throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
+                        if (details.isNotBlank()) ": " + details else "")
                 }
-                response.header("Mcp-Session-Id")?.let { sessionId = it }
+                response.header("Mcp-Session-Id")?.let { newSessionId ->
+                    require(newSessionId.isNotBlank() && newSessionId.length <= MAX_SESSION_ID_CHARS &&
+                        newSessionId.none { it.code < 0x20 || it.code == 0x7f }) {
+                        "MCP server returned a session identifier outside the safety limit."
+                    }
+                    sessionId = newSessionId
+                }
                 if (!expectJson || response.code == 202) return null
-                val raw = response.body?.string().orEmpty()
+                val raw = readBoundedBody(response)
                 if (raw.isBlank()) return null
                 return parseRpcResponse(raw)
             }
@@ -330,8 +385,9 @@ class McpHttpClient(
         val discovered = linkedMapOf<String, McpRemoteTool>()
         var cursor: String? = null
         var pageCount = 0
+        var totalSchemaBytes = 0
         do {
-            check(++pageCount <= 100) { "MCP server exceeded the 100-page tools/list safety limit." }
+            check(++pageCount <= MAX_TOOL_PAGES) { "MCP server exceeded the $MAX_TOOL_PAGES-page tools/list safety limit." }
             val params = JSONObject()
             cursor?.let { params.put("cursor", it) }
             val listResponse = post(JSONObject()
@@ -349,22 +405,52 @@ class McpHttpClient(
             for (index in 0 until toolArray.length()) {
                 val item = toolArray.getJSONObject(index)
                 val name = item.optString("name").trim()
-                require(name.isNotEmpty()) { "MCP server advertised a tool with an empty name." }
+                require(name.isNotEmpty() && name.length <= 128) { "MCP server advertised a tool name outside the 1-128 character limit." }
                 require(!discovered.containsKey(name)) { "MCP server advertised duplicate tool name '$name'." }
+                check(discovered.size < MAX_DISCOVERED_TOOLS) {
+                    "MCP server exceeded the $MAX_DISCOVERED_TOOLS-tool discovery safety limit."
+                }
+                val schema = item.optJSONObject("inputSchema") ?: JSONObject()
+                val schemaBytes = schema.toString().toByteArray(Charsets.UTF_8).size
+                require(schemaBytes <= MAX_SCHEMA_BYTES) { "MCP tool '$name' has a schema larger than 32 KB." }
+                totalSchemaBytes += schemaBytes
+                require(totalSchemaBytes <= MAX_TOTAL_SCHEMA_BYTES) {
+                    "MCP server exceeded the 512 KB total tool-schema safety limit."
+                }
                 discovered[name] = McpRemoteTool(
                     name = name,
-                    description = item.optString("description"),
-                    inputSchema = item.optJSONObject("inputSchema") ?: JSONObject()
+                    description = item.optString("description").take(2_000),
+                    inputSchema = schema,
+                    annotations = item.optJSONObject("annotations") ?: JSONObject()
                 )
             }
             cursor = listResult.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
+            require(cursor == null || cursor.length <= MAX_CURSOR_CHARS) {
+                "MCP server returned an oversized tools/list cursor."
+            }
         } while (cursor != null)
         val tools = discovered.values.toList()
         return McpConnectionResult(
-            serverName = initResult.optJSONObject("serverInfo")?.optString("name").orEmpty(),
+            serverName = initResult.optJSONObject("serverInfo")?.optString("name").orEmpty().take(128),
             protocolVersion = negotiatedProtocolVersion,
             tools = tools,
             sessionId = sessionId
         )
+    }
+    private companion object {
+        const val MAX_RESPONSE_BYTES = 512 * 1024
+        const val MAX_ARGUMENT_BYTES = 64 * 1024
+        const val MAX_SCHEMA_BYTES = 32 * 1024
+        const val MAX_TOTAL_SCHEMA_BYTES = 512 * 1024
+        const val MAX_DISCOVERED_TOOLS = 256
+        const val MAX_TOOL_PAGES = 32
+        const val MAX_SCHEMA_DEPTH = 16
+        const val MAX_OBJECT_PROPERTIES = 256
+        const val MAX_ARRAY_ITEMS = 256
+        const val MAX_STRING_LENGTH = 32_768
+        const val MAX_PATTERN_INPUT_LENGTH = 4_096
+        const val MAX_PATTERN_LENGTH = 128
+        const val MAX_SESSION_ID_CHARS = 2_048
+        const val MAX_CURSOR_CHARS = 1_024
     }
 }

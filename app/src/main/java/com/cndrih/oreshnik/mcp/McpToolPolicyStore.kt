@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Base64
 
 /**
- * Per-connector remote-tool access policy.
+ * Per-account remote-tool access policy.
  * ASK is the safe default; BLOCKED is filtered from model tool definitions and rechecked at execution.
  */
 class McpToolPolicyStore(context: Context) {
@@ -19,8 +19,13 @@ class McpToolPolicyStore(context: Context) {
     fun defaultAccess(serverId: String): String =
         normalize(prefs.getString(defaultKey(serverId), NEEDS_APPROVAL))
 
-    fun access(serverId: String, toolName: String): String =
-        normalize(prefs.getString(toolKey(serverId, toolName), null) ?: defaultAccess(serverId))
+    fun access(serverId: String, toolName: String): String {
+        // Never infer safety from a remote tool's name. Newly discovered and unknown tools
+        // always require approval unless the user explicitly configured an account policy.
+        val explicit = prefs.getString(toolKey(serverId, toolName), null)
+        if (explicit != null) return normalize(explicit)
+        return normalize(prefs.getString(defaultKey(serverId), NEEDS_APPROVAL))
+    }
 
     fun setDefaultAccess(serverId: String, access: String) {
         prefs.edit().putString(defaultKey(serverId), normalize(access)).apply()
@@ -37,6 +42,24 @@ class McpToolPolicyStore(context: Context) {
         val editor = prefs.edit().putString(defaultKey(serverId), normalize(access))
         prefs.all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
         editor.apply()
+    }
+
+    /** Copy legacy connector-wide choices to its first account during one-time migration. */
+    fun copyPolicies(fromServerId: String, toAccountId: String) {
+        if (fromServerId == toAccountId) return
+        val marker = "migrated_policy_" + serverToken(toAccountId)
+        if (prefs.getBoolean(marker, false)) return
+        val editor = prefs.edit()
+        prefs.getString(defaultKey(fromServerId), null)?.let { editor.putString(defaultKey(toAccountId), normalize(it)) }
+        val oldPrefix = toolPrefix(fromServerId)
+        val newPrefix = toolPrefix(toAccountId)
+        prefs.all.forEach { (key, value) ->
+            if (key.startsWith(oldPrefix) && value is String) {
+                val encodedTool = key.removePrefix(oldPrefix)
+                editor.putString(newPrefix + encodedTool, normalize(value))
+            }
+        }
+        editor.putBoolean(marker, true).apply()
     }
 
     fun clearServer(serverId: String) {
