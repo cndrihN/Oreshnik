@@ -101,6 +101,13 @@ class McpOAuthClient(
             "resource" to profile.endpoint
         )
         if (selectedScopes.isNotEmpty()) query["scope"] = selectedScopes.joinToString(" ")
+        // Make the account chooser explicit for Google accounts. Request offline consent so
+        // a Google Workspace MCP account can refresh access after the short-lived access token expires.
+        if (metadata.authorizationEndpoint.contains("accounts.google.com", ignoreCase = true) ||
+            metadata.authorizationServer.contains("accounts.google.com", ignoreCase = true)) {
+            query["access_type"] = "offline"
+            query["prompt"] = "consent select_account"
+        }
         return McpOAuthAuthorization(
             authorizationUrl = appendQuery(metadata.authorizationEndpoint, query),
             state = state,
