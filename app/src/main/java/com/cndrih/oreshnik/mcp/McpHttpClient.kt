@@ -73,6 +73,9 @@ class McpHttpClient(
         require(profile.transport == "streamable_http") { "Only Streamable HTTP is supported." }
         require(profile.endpoint.startsWith("https://")) { "MCP endpoints must use HTTPS." }
         require(toolName.isNotBlank()) { "Tool name cannot be blank." }
+        require(sessionId == null || sessionId.length in 1..MAX_SESSION_ID_CHARS) {
+            "MCP session identifier exceeds the safety limit."
+        }
         validateArguments(arguments, inputSchema)
 
         val payload = JSONObject()
@@ -345,7 +348,12 @@ class McpHttpClient(
                     throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
                         if (details.isNotBlank()) ": " + details else "")
                 }
-                response.header("Mcp-Session-Id")?.let { sessionId = it }
+                response.header("Mcp-Session-Id")?.let { newSessionId ->
+                    require(newSessionId.isNotBlank() && newSessionId.length <= MAX_SESSION_ID_CHARS) {
+                        "MCP server returned a session identifier outside the safety limit."
+                    }
+                    sessionId = newSessionId
+                }
                 if (!expectJson || response.code == 202) return null
                 val raw = readBoundedBody(response)
                 if (raw.isBlank()) return null
@@ -416,10 +424,13 @@ class McpHttpClient(
                 )
             }
             cursor = listResult.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
+            require(cursor == null || cursor.length <= MAX_CURSOR_CHARS) {
+                "MCP server returned an oversized tools/list cursor."
+            }
         } while (cursor != null)
         val tools = discovered.values.toList()
         return McpConnectionResult(
-            serverName = initResult.optJSONObject("serverInfo")?.optString("name").orEmpty(),
+            serverName = initResult.optJSONObject("serverInfo")?.optString("name").orEmpty().take(128),
             protocolVersion = negotiatedProtocolVersion,
             tools = tools,
             sessionId = sessionId
@@ -438,5 +449,7 @@ class McpHttpClient(
         const val MAX_STRING_LENGTH = 32_768
         const val MAX_PATTERN_INPUT_LENGTH = 4_096
         const val MAX_PATTERN_LENGTH = 128
+        const val MAX_SESSION_ID_CHARS = 2_048
+        const val MAX_CURSOR_CHARS = 1_024
     }
 }
