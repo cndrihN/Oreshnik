@@ -57,10 +57,20 @@ jobs:
       - name: Run MCP instrumentation tests on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
-          api-level: 35
+          api-level: 34
+          target: google_apis
           arch: x86_64
           profile: pixel_2
-          script: gradle --no-daemon connectedDebugAndroidTest
+          force-avd-creation: true
+          emulator-options: -no-window -no-audio -no-boot-anim -gpu swiftshader_indirect -no-snapshot -wipe-data
+          disable-animations: true
+          cores: 2
+          ram-size: 2048M
+          heap-size: 512M
+          script: |
+            adb devices
+            adb shell getprop sys.boot_completed
+            gradle --no-daemon connectedDebugAndroidTest
 
       - name: Upload debug APK
         if: success()
