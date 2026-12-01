@@ -4951,7 +4951,7 @@ class MainActivity : AppCompatActivity() {
             onClick = {
                 showLocalConnectorAccess(
                     "location", "Location",
-                    "Oreshnik can use your location for local recommendations and context. Location data is only used when a task needs it.",
+                    "Oreshnik can read your approximate location once for the current AI request. It is not continuously tracked or stored; each read requires approval while Ask each time is selected.",
                     locationPermissions, requestConnectorLocationPermission
                 )
             }
@@ -4966,7 +4966,7 @@ class MainActivity : AppCompatActivity() {
             onClick = {
                 showLocalConnectorAccess(
                     "calendar", "Calendar",
-                    "Allow Oreshnik to read your calendar for scheduling and event context. Android permission is also required.",
+                    "Oreshnik can read upcoming event titles, times and optional locations for the current AI request. It does not read event descriptions or attendees and never edits your calendar.",
                     calendarPermissions, requestConnectorCalendarPermission
                 )
             }
@@ -6114,8 +6114,8 @@ class MainActivity : AppCompatActivity() {
                 mode == 3 -> "Connect without sign-in"
                 isGoogleWorkspaceConnector(profile) -> "Continue with Google"
                 githubDeviceFlow -> "Continue to GitHub"
-                profile.id == "default-dropbox" -> "Continue to Dropbox"
-                profile.id == "default-figma" -> "Continue to Figma"
+                isDropboxConnector(profile) -> "Continue to Dropbox"
+                isFigmaConnector(profile) -> "Continue to Figma"
                 else -> "Continue to provider"
             }
         }
@@ -7384,7 +7384,7 @@ class MainActivity : AppCompatActivity() {
         val approvalPolicy = panel("Tool approval policy", chips = listOf(permissionStore.approvalModeLabel()))
         approvalPolicy.note("Choose how Oreshnik handles in-app approval prompts. Android permissions, VPN consent, Accessibility activation, Android superuser (SU) authorization, category switches and individual tool switches remain independently controlled.")
         approvalPolicy.row("Approval mode", permissionStore.approvalModeDescription(), chip = permissionStore.approvalModeLabel(), onClick = {
-            val choices = arrayOf("Confirm sensitive actions (recommended)", "Ask before every tool call", "Allow all enabled tools without prompts")
+            val choices = arrayOf("Confirm sensitive actions (recommended)", "Ask before every tool call", "Allow ordinary enabled tools without prompts")
             MaterialAlertDialogBuilder(this)
                 .setTitle("Tool approval policy")
                 .setSingleChoiceItems(choices, permissionStore.approvalModeIndex()) { dialog, selected ->
@@ -7392,7 +7392,7 @@ class MainActivity : AppCompatActivity() {
                         dialog.dismiss()
                         MaterialAlertDialogBuilder(this)
                             .setTitle("Allow all enabled tools?")
-                            .setMessage("This skips Oreshnik's in-app confirmation dialogs for enabled local tools, Device Use and connected MCP tools. A model may run any action permitted by enabled tools and categories without another prompt. Android still controls app permissions, VPN consent, Accessibility and root/SU authorization. Only enable this on a device and with providers you trust.")
+                            .setMessage("This skips Oreshnik's in-app confirmation dialogs for enabled ordinary local tools, Device Use and ordinary connected MCP tools. Sensitive MCP actions classified as destructive or open-world still require a fresh confirmation, and blocked connector tools remain unavailable. Android still controls app permissions, VPN consent, Accessibility and root/SU authorization. Only enable this on a device and with providers you trust.")
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Enable unrestricted mode") { _, _ ->
                                 permissionStore.setApprovalMode(ToolPermissionStore.MODE_ALLOW_ALL)
