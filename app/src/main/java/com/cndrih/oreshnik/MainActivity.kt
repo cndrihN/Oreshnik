@@ -4481,11 +4481,8 @@ class MainActivity : AppCompatActivity() {
         val accounts = mcpAccountStore.list(profile.id)
         val default = accounts.firstOrNull { it.isDefault } ?: accounts.firstOrNull()
         val menu = buildList<Pair<String, () -> Unit>> {
-            add("Open connector" to { connectorDetails(profile) })
-            if (default != null) {
-                add(if (mcpDiscoveredTools.containsKey(default.id)) "Disconnect" to {
-                    disconnectConnector(profile, default)
-                } else "Connect" to { connectMcp(profile, default) })
+            if (default != null && mcpDiscoveredTools.containsKey(default.id)) {
+                add("Disconnect" to { disconnectConnector(profile, default) })
             }
             add("Remove" to { removeConnector(profile) })
         }
@@ -7232,7 +7229,7 @@ class MainActivity : AppCompatActivity() {
         val anyIcon = items.any { menuIconFor(it.first) != null }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         items.forEach { (label, action) ->
-            val tint = getColor(if (label == "Delete") R.color.danger_red else R.color.text_primary)
+            val tint = getColor(if (label.equals("Delete", true) || label.equals("Remove", true) || label.equals("Disconnect", true)) R.color.danger_red else R.color.text_primary)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
@@ -7280,7 +7277,9 @@ class MainActivity : AppCompatActivity() {
             normalized.contains("archive") -> R.drawable.ic_archive
             normalized.contains("outline") -> R.drawable.ic_list
             normalized.contains("change project") || normalized.contains("projects") -> R.drawable.ic_projects
-            normalized.contains("remove from project") || normalized == "remove" || normalized.startsWith("remove ") -> R.drawable.ic_folder_remove
+            normalized.contains("disconnect") -> R.drawable.ic_link_off
+            normalized.contains("remove from project") -> R.drawable.ic_folder_remove
+            normalized == "remove" || normalized.startsWith("remove ") -> R.drawable.ic_delete
             normalized.contains("add to home") -> R.drawable.ic_home
             normalized == "open" || normalized.contains("go to chat") || normalized.contains("conversation") -> R.drawable.ic_chat
             normalized.startsWith("save") || normalized.startsWith("export") -> R.drawable.ic_save
