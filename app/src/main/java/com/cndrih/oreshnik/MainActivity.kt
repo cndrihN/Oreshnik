@@ -4473,11 +4473,31 @@ class MainActivity : AppCompatActivity() {
         resetBody()
         configureConnectorToolbar("Connectors", back = { settings() }, showAdd = true)
         body.addView(TextView(this).apply {
-            text = "Connect services and control how their remote tools can access data."
-            textSize = 13.5f
+            text = "Connect your accounts and choose what each service can do."
+            textSize = 14f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(2), dp(2), dp(2), dp(14))
+            setPadding(dp(4), dp(2), dp(4), dp(14))
         })
+
+        fun localIcon(drawable: Int): FrameLayout = FrameLayout(this).apply {
+            background = roundedBg(getColor(R.color.icon_circle), 12)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(drawable)
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+        }
+        fun statusText(value: String): TextView = TextView(this).apply {
+            text = value
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(if (value == "Settings" || value == "Connect") R.color.text_secondary else R.color.accent_blue))
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        fun chevron(): ImageView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(6) }
+        }
 
         val discoverySwitch = SwitchMaterial(this).apply {
             isChecked = mcpToolPolicyStore.discoveryEnabled()
@@ -4485,12 +4505,15 @@ class MainActivity : AppCompatActivity() {
                 mcpToolPolicyStore.setDiscoveryEnabled(enabled)
             }
         }
-        val discovery = panel("Connector discovery")
+        val discovery = panel(bottom = 22)
         discovery.row(
             "Connector discovery",
-            "Browse available integrations in the built-in connector directory.",
+            "Find available services in the connector directory.",
             trailing = listOf(discoverySwitch),
-            divided = false
+            divided = false,
+            leading = localIcon(R.drawable.ic_connectors),
+            titleSize = 16f,
+            subSize = 13.5f
         )
 
         val locationPermissions = arrayOf(
@@ -4507,67 +4530,84 @@ class MainActivity : AppCompatActivity() {
         val calendarGranted = calendarPermissions.all {
             checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
-        fun settingsButton(action: () -> Unit): MaterialButton =
-            MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                text = "Settings"
-                isAllCaps = false
-                textSize = 12f
-                minWidth = 0
-                minimumWidth = 0
-                setPadding(dp(6), 0, dp(6), 0)
-                layoutParams = LinearLayout.LayoutParams(dp(88), dp(40))
-                setOnClickListener { action() }
-            }
+        val locationLabel = if (!locationGranted) "Settings" else when (localConnectorMode("location")) {
+            "never" -> "Never"
+            "always" -> "Always"
+            else -> "Ask each time"
+        }
+        val calendarLabel = if (!calendarGranted) "Settings" else when (localConnectorMode("calendar")) {
+            "never" -> "Never"
+            "always" -> "Always"
+            else -> "Ask each time"
+        }
 
-        val onDevice = panel("On this device")
+        val onDevice = panel("On this device", bottom = 22)
         onDevice.row(
             "Location",
-            if (locationGranted) "Location permission is enabled for this device."
-            else "To allow access to your location, enable the permission in Android settings.",
-            chip = if (locationGranted) "Allowed" else "Off",
-            trailing = listOf(settingsButton {
-                requestConnectorPermissions(locationPermissions, requestConnectorLocationPermission)
-            })
+            "Use your location for nearby recommendations and local context.",
+            trailing = listOf(statusText(locationLabel), chevron()),
+            divided = false,
+            leading = localIcon(R.drawable.ic_pin),
+            titleSize = 16f,
+            subSize = 13.5f,
+            onClick = {
+                showLocalConnectorAccess(
+                    "location", "Location",
+                    "Oreshnik can use your location for local recommendations and context. Location data is only used when a task needs it.",
+                    locationPermissions, requestConnectorLocationPermission
+                )
+            }
         )
         onDevice.row(
             "Calendar",
-            if (calendarGranted) "Calendar read and write permissions are enabled."
-            else "To allow calendar access, enable read and write permissions in Android settings.",
-            chip = if (calendarGranted) "Allowed" else "Off",
-            trailing = listOf(settingsButton {
-                requestConnectorPermissions(calendarPermissions, requestConnectorCalendarPermission)
-            })
+            "Read calendar events when a task needs your schedule.",
+            trailing = listOf(statusText(calendarLabel), chevron()),
+            leading = localIcon(R.drawable.ic_clock),
+            titleSize = 16f,
+            subSize = 13.5f,
+            onClick = {
+                showLocalConnectorAccess(
+                    "calendar", "Calendar",
+                    "Allow Oreshnik to read your calendar for scheduling and event context. Android permission is also required.",
+                    calendarPermissions, requestConnectorCalendarPermission
+                )
+            }
         )
 
         val profiles = mcpStore.list()
-        val services = panel("Your connectors", chips = listOf("${profiles.size} saved"))
+        val services = panel("Your connectors", chips = listOf("${profiles.size} saved"), bottom = 22)
         if (profiles.isEmpty()) {
-            services.note("No connectors have been added yet. Use + to browse or add a custom MCP server.")
+            services.note("No connectors yet. Browse the directory or add a custom MCP server.")
         }
         profiles.forEach { profile ->
             val info = DefaultMcpCatalog.infoFor(profile.id)
             val accounts = mcpAccountStore.list(profile.id)
-            val connectedCount = accounts.count { mcpDiscoveredTools.containsKey(it.id) }
-            val status = when {
-                connectedCount > 0 -> "${connectedCount} connected"
-                accounts.isEmpty() -> "Add account"
-                else -> "${accounts.size} account(s)"
-            }
-            val menu = buildList<Pair<String, () -> Unit>> {
-                add("Open connector" to { connectorDetails(profile) })
-                add("Add account" to { addConnectorAccount(profile) })
-                accounts.firstOrNull { it.isDefault }?.let { default ->
-                    add("Connect default account" to { connectMcp(profile, default) })
-                }
-                add("Remove connector" to { removeConnector(profile) })
-            }
+            val connectedAccount = accounts.firstOrNull { mcpDiscoveredTools.containsKey(it.id) }
+            val toolCount = connectedAccount?.let { mcpDiscoveredTools[it.id]?.size } ?: 0
+            val status = if (connectedAccount != null) toolCount.toString() else "Connect"
             services.row(
                 profile.name,
-                (info?.category ?: "Custom connector") + " · " + accounts.size + " account(s)",
-                chip = status,
-                trailing = listOf(overflowButton(menu))
-            ) { connectorDetails(profile) }
+                info?.category ?: "Custom connector",
+                trailing = listOf(statusText(status), iconButton(R.drawable.ic_more, "More options") {
+                    showConnectorOverflow(it, profile)
+                }),
+                leading = connectorLogo(profile),
+                titleSize = 16f,
+                subSize = 13.5f,
+                onClick = { connectorDetails(profile) }
+            )
         }
+        val custom = panel(bottom = 8)
+        custom.row(
+            "Add custom connector",
+            "Connect a trusted HTTPS MCP server.",
+            trailing = listOf(chevron()),
+            leading = localIcon(R.drawable.ic_plus),
+            titleSize = 16f,
+            subSize = 13.5f,
+            divided = false,
+            onClick = { addCustomConnector() }
+        )
     }
 
     internal fun requestConnectorPermissions(permissions: Array<String>, requestCode: Int) {
