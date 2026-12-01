@@ -68,7 +68,8 @@ class McpOAuthClient(
         require(metadata.codeChallengeMethods.contains("S256")) {
             "The authorization server does not advertise PKCE S256; refusing an insecure OAuth flow."
         }
-        val selectedScopes = (requestedScopes.ifEmpty { metadata.scopesSupported }).distinct()
+        // Never request every scope advertised by a provider by default; least privilege wins.
+        val selectedScopes = requestedScopes.filter { it.isNotBlank() }.distinct()
         val clientId = when (registration) {
             McpConnectorManifest.Registration.DYNAMIC -> registerClient(metadata, redirectUri, selectedScopes)
             McpConnectorManifest.Registration.CIMD -> {
@@ -200,6 +201,12 @@ class McpOAuthClient(
         }
         val resourceDocument = resourceJson
             ?: throw IllegalStateException("The MCP server did not publish OAuth protected-resource metadata. Add a bearer token or use provider-specific authentication.")
+        val advertisedResource = resourceDocument.optString("resource")
+        if (advertisedResource.isNotBlank()) {
+            require(canonicalResource(advertisedResource) == canonicalResource(resource)) {
+                "The protected-resource metadata identifies a different MCP resource; refusing cross-resource authorization."
+            }
+        }
         val servers = resourceDocument.optJSONArray("authorization_servers") ?: JSONArray()
         val issuer = (0 until servers.length()).map { servers.optString(it) }
             .firstOrNull { isHttpsUrl(it) }
@@ -218,6 +225,10 @@ class McpOAuthClient(
             if (authDocument != null) break
         }
         val auth = authDocument ?: error("Unable to discover OAuth authorization-server metadata for " + issuer)
+        val metadataIssuer = auth.optString("issuer")
+        require(metadataIssuer.isNotBlank() && canonicalResource(metadataIssuer) == canonicalResource(issuer)) {
+            "The OAuth authorization-server metadata issuer does not match the advertised issuer."
+        }
         val authorization = auth.optString("authorization_endpoint")
         val token = auth.optString("token_endpoint")
         require(isHttpsUrl(authorization) && isHttpsUrl(token)) {
@@ -371,6 +382,15 @@ class McpOAuthClient(
 
     private fun isHttpsUrl(value: String): Boolean =
         runCatching { URI(value).let { it.scheme == "https" && !it.host.isNullOrBlank() } }.getOrDefault(false)
+
+    private fun canonicalResource(value: String): String = runCatching {
+        URI(value).let { uri ->
+            require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank())
+            val port = if (uri.port == 443) -1 else uri.port
+            URI("https", uri.userInfo, uri.host.lowercase(), port,
+                uri.path, uri.query, null).toASCIIString()
+        }
+    }.getOrDefault(value)
 
     private fun randomUrlSafe(byteCount: Int): String {
         val bytes = ByteArray(byteCount)
