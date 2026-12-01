@@ -4307,7 +4307,12 @@ class MainActivity : AppCompatActivity() {
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
         val scopesField = form.input("OAuth scopes (space-separated, optional)", "")
-        form.note("OAuth uses the provider's authorization server and PKCE S256. Register this redirect URI with a BYO client when required: com.cndrih.oreshnik://oauth/callback. This app-private callback is not a verified HTTPS App Link.")
+        val authHelp = when (profile.id) {
+            "default-github" -> "GitHub Device Flow requires a GitHub OAuth App with Device Flow enabled and your client ID. It does not use the redirect URI. You can also paste a fine-grained token."
+            "default-gmail", "default-gdrive" -> "Google Workspace MCP requires an OAuth client marked Use this client for an AI-powered agent. Generic OAuth uses Oreshnik's app-private callback; this is not a verified HTTPS App Link, so confirm your Google client supports this mobile redirect before using it."
+            else -> "OAuth uses the provider's authorization server and PKCE S256. Register this redirect URI with a BYO client when required: com.cndrih.oreshnik://oauth/callback. This app-private callback is not a verified HTTPS App Link."
+        }
+        form.note(authHelp)
         val tokenDescription = TextView(this).apply {
             text = "Credentials are encrypted on this device and never included in model tool definitions."
             textSize = 12.5f
