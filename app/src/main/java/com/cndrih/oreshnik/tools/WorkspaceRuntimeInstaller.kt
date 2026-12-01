@@ -71,152 +71,272 @@ class WorkspaceRuntimeInstaller(context: Context) {
         return "OpenJDK 21 is installed and its APK-extracted launcher is ready for $command."
     }
 
-    fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
-        AppFileLogger.info("RuntimeInstaller", "Starting bundled runtime validation and extraction")
-        val abi = Build.SUPPORTED_ABIS.firstOrNull { candidate ->
-            runCatching { app.assets.list("runtimes/$candidate")?.isNotEmpty() == true }.getOrDefault(false)
-        } ?: return "No native runtime bundle for ABI " + Build.SUPPORTED_ABIS.joinToString() + ". Python/pip/grep remain available."
+    /**
+     * Install only the runtime family needed by a command. A Java/JADX failure must never
+     * gate Node, PHP, Composer, network tools, Radare2 or the standalone security bundle.
+     */
+    fun installRuntimeForCommand(
+        command: String,
+        onProgress: ((String, Int, Int, Long) -> Unit)? = null
+    ): String {
+        val abi = resolveRuntimeAbi()
+        cleanupAbortedRuntimeDebris()
         val assetPath = "runtimes/$abi"
-        val manifest = runCatching {
-            app.assets.open("$assetPath/manifest.txt").bufferedReader().use { it.readText().trim() }
-        }.getOrElse { throw IOException("Bundled runtime manifest is missing for $abi", it) }
-        require(manifest.isNotBlank()) { "Bundled runtime manifest is empty" }
-
-        val hasRadare2Assets = app.assets.list("$assetPath/radare2")?.contains("r2.tar.gz") == true
-        val hasKotlinAssets = app.assets.list("kotlin")?.contains("kotlin-compiler.zip") == true
-        val kotlinManifest = "ORESHNIK-KOTLIN-CLI-2.4.21"
-        val kotlinMarker = File(root, ".kotlin-cli-installed")
-        val kotlinHome = File(root, "kotlin/kotlinc")
-        val kotlinReady = !hasKotlinAssets || (
-            kotlinMarker.isFile && kotlinMarker.readText() == kotlinManifest &&
-                File(kotlinHome, "lib/kotlin-compiler.jar").isFile &&
-                File(kotlinHome, "bin/kotlinc").isFile &&
-                File(kotlinHome, "bin/kotlin").isFile
-        )
-        val hasSecurityToolsAsset = android.os.Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" && app.assets.list("")?.contains("security-tools.zip") == true
-        val securityToolsMarker = File(root, ".security-tools-installed")
-        val securityToolsRoot = File(root, "security-tools")
-        val securityToolsManifest = "ORESHNIK-HEADLESS-TOOLS-2026-11-29-v2"
-        val nativeLibraryDirectory = File(app.applicationInfo.nativeLibraryDir)
-        val securityNativeExecutables = listOf("frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf")
-        val securityToolsReady = !hasSecurityToolsAsset || (
-            securityToolsMarker.isFile && securityToolsMarker.readText() == securityToolsManifest &&
-                File(securityToolsRoot, "rizin/bin/rizin").isFile &&
-                File(nativeLibraryDirectory, "libexec_sec_rizin.so").canExecute() &&
-                securityNativeExecutables.all { File(securityToolsRoot, "bin/$it").isFile &&
-                    File(nativeLibraryDirectory, "libexec_sec_$it.so").canExecute() } &&
-                File(securityToolsRoot, "reverse/smali.jar").isFile &&
-                File(securityToolsRoot, "reverse/baksmali.jar").isFile &&
-                File(securityToolsRoot, "python/sqlmap/sqlmap.py").isFile &&
-                File(securityToolsRoot, "python/dirsearch/dirsearch.py").isFile
-        )
-        val radare2Manifest = if (hasRadare2Assets) app.assets.open("$assetPath/radare2/manifest.txt").bufferedReader().use { it.readText().trim() } else "not-bundled"
-        val installManifest = manifest + "\nradare2=" + radare2Manifest
-        val decompilerBundlePresent = app.assets.list("decompilers")?.contains("decompilers.zip") == true
-        val decompilerManifest = if (decompilerBundlePresent) {
-            app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
-        } else "not-bundled"
-        val decompilerMarker = File(root, ".decompilers-installed")
-        val decompilerRoot = File(root, "decompilers")
-        val decompilerReady = !decompilerBundlePresent || (
-            decompilerMarker.isFile && decompilerMarker.readText() == decompilerManifest &&
-                File(decompilerRoot, "jadx/bin/jadx").isFile &&
-                File(decompilerRoot, "apktool/apktool_3.0.3.jar").isFile &&
-                File(nativeLibraryDirectory, "libjava_exec.so").canExecute() &&
-                File(decompilerRoot, "$javaRuntimeDirectoryName/bin/java").isFile &&
-                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/server/libjvm.so").isFile &&
-                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/libc++_shared.so").isFile &&
-                File(decompilerRoot, "$javaRuntimeDirectoryName/lib/modules").isFile
-        )
-        val marker = File(root, ".bundled-runtime-$abi")
-        val radare2Marker = File(root, ".radare2-installed")
-        val phpIni = File(root, "php/php.ini")
-        val composerPhar = File(root, "composer/composer.phar")
-        val hasNodeAsset = app.assets.list("$assetPath/node")?.isNotEmpty() == true
-        val hasNetworkAssets = app.assets.list("$assetPath/network/bin")?.isNotEmpty() == true
-        val networkBin = File(root, "network/bin")
-        val networkTools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
-        val networkReady = !hasNetworkAssets || networkTools.all {
-            File(networkBin, it).isFile && File(nativeLibraryDirectory, "libexec_net_$it.so").canExecute()
+        return when {
+            command in setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin") ->
+                installJavaRuntime(command, onProgress)
+            command in setOf("r2", "radare2") -> installRadare2Bundle(assetPath, onProgress)
+            command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax",
+                "binsider", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
+                "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "smali", "baksmali", "dexdump") ->
+                installSecurityBundle(onProgress)
+            command in setOf("node", "npm", "npx") -> {
+                installRuntimeDirectory(assetPath, "node", ".node-installed",
+                    listOf("lib/node_modules/npm/bin/npm-cli.js", "lib/node_modules/npm/bin/npx-cli.js"),
+                    onProgress)
+                val launcher = File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so")
+                require(launcher.isFile && launcher.canExecute()) {
+                    "Node.js APK-native launcher is not executable for this ABI: \${launcher.absolutePath}. Reinstall the ABI-matched APK; filesDir executables are blocked by Android SELinux."
+                }
+                "Node.js/npm runtime data is installed; execution uses the APK-extracted native launcher."
+            }
+            command == "php" -> {
+                installRuntimeDirectory(assetPath, "php", ".php-installed", listOf("php.ini"), onProgress)
+                require(File(app.applicationInfo.nativeLibraryDir, "libphp.so").isFile &&
+                    File(app.applicationInfo.nativeLibraryDir, "libnative-lib.so").isFile) {
+                    "Embedded PHP native libraries are missing from the APK for this ABI."
+                }
+                "Embedded PHP runtime data is installed."
+            }
+            command == "composer" -> {
+                installRuntimeForCommand("php", onProgress)
+                installRuntimeDirectory(assetPath, "composer", ".composer-installed",
+                    listOf("composer.phar"), onProgress)
+                "Composer PHAR and its embedded PHP runtime are installed."
+            }
+            command in setOf("ssh", "sftp", "scp", "curl", "ftp", "smb2-ls", "smb2-cp") ->
+                installNetworkBundle(assetPath, onProgress)
+            else -> "No additional app-private runtime data is required for $command."
         }
-        val nodeBinary = File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so")
-        val nodeReady = !hasNodeAsset || (nodeBinary.isFile && nodeBinary.canExecute() &&
-            File(root, "node/lib/node_modules/npm/bin/npm-cli.js").isFile)
-        val r2Binary = File(nativeLibraryDirectory, "libexec_r2.so")
-        val radare2Ready = !hasRadare2Assets || (radare2Marker.isFile && radare2Marker.readText() == radare2Manifest &&
-            r2Binary.isFile && r2Binary.canExecute() && File(app.filesDir, "libs/libc++_shared.so").isFile &&
-            File(app.filesDir, "r2work/radare2/plugins").isDirectory)
-        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady) {
-            onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
-            AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
-            return "Bundled runtimes already installed for $abi: $manifest"
+    }
+
+    /**
+     * Manual full extraction is deliberately best-effort: each runtime is committed or rolled
+     * back independently. A failure in one optional bundle is reported but does not abort the
+     * remaining installations.
+     */
+    fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
+        val abi = resolveRuntimeAbi()
+        val assetPath = "runtimes/$abi"
+        val runtimeManifest = readRuntimeManifest(assetPath)
+        cleanupAbortedRuntimeDebris()
+
+        val succeeded = mutableListOf<String>()
+        val failed = mutableListOf<String>()
+        fun attempt(label: String, action: () -> String) {
+            try {
+                succeeded += "$label: \${action()}"
+            } catch (error: Exception) {
+                failed += "$label: \${error.message ?: error.javaClass.simpleName}"
+                AppFileLogger.error("RuntimeInstaller", "Independent $label installation failed; other bundles will continue", error)
+            }
         }
 
-        val staging = File(app.cacheDir, "runtime-assets-$abi").apply { deleteRecursively(); mkdirs() }
+        if (app.assets.list("$assetPath/node").orEmpty().isNotEmpty()) attempt("Node.js") {
+            installRuntimeForCommand("node", onProgress)
+        }
+        if (app.assets.list("$assetPath/php").orEmpty().isNotEmpty()) attempt("PHP") {
+            installRuntimeForCommand("php", onProgress)
+        }
+        if (app.assets.list("$assetPath/composer").orEmpty().isNotEmpty()) attempt("Composer") {
+            installRuntimeForCommand("composer", onProgress)
+        }
+        if (app.assets.list("$assetPath/network").orEmpty().isNotEmpty()) attempt("Network tools") {
+            installNetworkBundle(assetPath, onProgress)
+        }
+        if (app.assets.list("$assetPath/radare2").orEmpty().isNotEmpty()) attempt("Radare2") {
+            installRadare2Bundle(assetPath, onProgress)
+        }
+        if (Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
+            app.assets.list("").orEmpty().contains("security-tools.zip")) attempt("Security/reverse-engineering tools") {
+            installSecurityBundle(onProgress)
+        }
+        if (app.assets.list("kotlin").orEmpty().contains("kotlin-compiler.zip")) attempt("Kotlin CLI data") {
+            installKotlinBundle("ORESHNIK-KOTLIN-CLI-2.4.21", onProgress)
+            "Kotlin compiler data extracted independently of Java execution."
+        }
+        if (app.assets.list("decompilers").orEmpty().contains("decompilers.zip")) attempt("OpenJDK/JADX/Apktool") {
+            val manifest = app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
+            installDecompilerBundle(manifest, onProgress)
+            "OpenJDK 21 and Java-backed tools verified."
+        }
+
+        val summary = buildString {
+            appendLine("Independent runtime installation for $abi ($runtimeManifest)")
+            succeeded.forEach { appendLine("PASS · $it") }
+            failed.forEach { appendLine("WARN · $it") }
+            appendLine("Stale incomplete managed runtime directories were cleaned only when required payloads were absent.")
+        }
+        return if (failed.isEmpty()) "OK: $summary" else "PARTIAL: $summary"
+    }
+
+    private fun resolveRuntimeAbi(): String =
+        Build.SUPPORTED_ABIS.firstOrNull { candidate ->
+            runCatching { app.assets.list("runtimes/$candidate")?.isNotEmpty() == true }.getOrDefault(false)
+        } ?: throw IOException("No bundled runtime data for supported ABI(s): \${Build.SUPPORTED_ABIS.joinToString()}. Python/grep built-ins remain available.")
+
+    private fun readRuntimeManifest(assetPath: String): String =
+        app.assets.open("$assetPath/manifest.txt").bufferedReader().use { it.readText().trim() }
+            .also { require(it.isNotBlank()) { "Bundled runtime manifest is empty for $assetPath." } }
+
+    private fun installRuntimeDirectory(
+        assetPath: String,
+        folder: String,
+        markerName: String,
+        requiredFiles: List<String>,
+        onProgress: ((String, Int, Int, Long) -> Unit)?
+    ) {
+        require(folder in setOf("node", "php", "composer", "network")) { "Unsupported managed runtime folder: $folder" }
+        val marker = File(root, markerName)
+        val version = readRuntimeManifest(assetPath) + ":" + folder
+        val destination = File(root, folder)
+        if (marker.isFile && marker.readText() == version &&
+            requiredFiles.all { File(destination, it).isFile } &&
+            (folder != "network" || File(destination, "lib").isDirectory)) return
+
+        val source = "$assetPath/$folder"
+        require(app.assets.list(source).orEmpty().isNotEmpty()) { "The APK does not contain the $folder runtime data for $assetPath." }
+        val staging = File(app.cacheDir, "runtime-$folder-stage").apply { deleteRecursively(); mkdirs() }
+        val backup = File(app.cacheDir, "runtime-$folder-backup")
         try {
-            val totalFiles = countAssetFiles(assetPath).coerceAtLeast(1)
+            val total = countAssetFiles(source).coerceAtLeast(1)
+            var completed = 0
             val startedAt = android.os.SystemClock.elapsedRealtime()
-            var extractedFiles = 0
-            copyAssetTree(assetPath, staging) { relative ->
-                extractedFiles++
+            copyAssetTree(source, staging) { relative ->
+                completed++
                 val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
-                val eta = (totalFiles - extractedFiles).coerceAtLeast(0) * (elapsed / extractedFiles.coerceAtLeast(1))
-                onProgress?.invoke(relative, extractedFiles, totalFiles, eta)
+                val remaining = (total - completed).coerceAtLeast(0)
+                onProgress?.invoke("$folder: $relative", completed, total,
+                    remaining * (elapsed / completed.coerceAtLeast(1)))
             }
-            listOf("node", "php", "composer", "network", "radare2").forEach { folder ->
-                val staged = File(staging, folder)
-                if (staged.exists()) {
-                    val destination = File(root, folder)
-                    if (destination.exists()) destination.deleteRecursively()
-                    if (!staged.renameTo(destination)) {
-                        staged.copyRecursively(destination, overwrite = true)
-                        staged.deleteRecursively()
-                    }
+            require(requiredFiles.all { File(staging, it).isFile }) {
+                "The $folder runtime bundle is incomplete: " +
+                    requiredFiles.filterNot { File(staging, it).isFile }.joinToString()
+            }
+            if (folder == "network") {
+                val bin = File(staging, "bin")
+                require(bin.isDirectory && File(staging, "lib").isDirectory) {
+                    "Network runtime must include both bin/ and lib/."
+                }
+                bin.listFiles()?.filter { it.isFile }?.forEach {
+                    it.setReadable(true, false)
+                    it.setExecutable(true, false)
                 }
             }
-            if (hasNodeAsset) {
-                val executable = File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so")
-                require(executable.isFile && executable.canExecute()) {
-                    "Android did not extract the bundled Node.js executable with execute permission"
-                }
-                require(File(root, "node/lib/node_modules/npm/bin/npm-cli.js").isFile) { "Bundled npm package is incomplete" }
-                require(File(root, "node/lib/node_modules/npm/bin/npx-cli.js").isFile) { "Bundled npx package is incomplete" }
+
+            backup.deleteRecursively()
+            val hadPrevious = destination.exists()
+            if (hadPrevious) require(destination.renameTo(backup)) {
+                "Could not preserve the previous $folder runtime while installing its replacement."
             }
-            if (hasNetworkAssets) {
-                require(networkBin.isDirectory) { "Bundled network tools folder is missing" }
-                networkBin.listFiles()?.filter { it.isFile }?.forEach { binary ->
-                    binary.setReadable(true, false)
-                    binary.setExecutable(true, false)
+            try {
+                if (!staging.renameTo(destination)) {
+                    staging.copyRecursively(destination, overwrite = true)
+                    staging.deleteRecursively()
                 }
-                val missingNetworkTools = networkTools.filterNot { File(networkBin, it).isFile && File(networkBin, it).canExecute() }
-                require(missingNetworkTools.isEmpty()) { "Bundled network tools are incomplete: " + missingNetworkTools.joinToString() }
+                require(requiredFiles.all { File(destination, it).isFile }) {
+                    "Installed $folder runtime failed post-install verification."
+                }
+                if (folder == "network") require(File(destination, "lib").isDirectory) {
+                    "Installed network runtime is missing its shared-library directory."
+                }
+                marker.writeText(version)
+                backup.deleteRecursively()
+            } catch (error: Exception) {
+                destination.deleteRecursively()
+                if (hadPrevious && backup.exists() && !backup.renameTo(destination)) {
+                    backup.copyRecursively(destination, overwrite = true)
+                }
+                marker.delete()
+                throw error
             }
-            if (hasRadare2Assets) installRadare2(File(root, "radare2"), radare2Manifest, onProgress)
-            if (hasSecurityToolsAsset) installSecurityTools(securityToolsManifest, onProgress)
-            // Install Kotlin data before Java's on-device smoke test. A device-specific launcher
-            // denial must not prevent the compiler distribution itself from being extracted.
-            if (hasKotlinAssets) installKotlinBundle(kotlinManifest, onProgress)
-            if (decompilerBundlePresent) installDecompilerBundle(decompilerManifest, onProgress)
-            require(phpIni.isFile) { "Bundled PHP configuration is missing" }
-            require(composerPhar.isFile) { "Bundled Composer PHAR is missing" }
-            val temp = File(root, "php/tmp").apply { mkdirs() }
-            val modifiedIni = phpIni.readText()
-                .replace(Regex("(?m)^date\\.timezone\\s*=.*$"), "date.timezone=UTC")
-                .replace(Regex("(?m)^upload_tmp_dir\\s*=.*$"), "upload_tmp_dir = \"" + temp.absolutePath + "\"")
-                .replace(Regex("(?m)^session\\.save_path\\s*=.*$"), "session.save_path = \"" + temp.absolutePath + "\"")
-                .replace(Regex("(?m)^sys_temp_dir\\s*=.*$"), "sys_temp_dir = \"" + temp.absolutePath + "\"")
-            phpIni.writeText(modifiedIni)
-            marker.writeText(installManifest)
-            AppFileLogger.info("RuntimeInstaller", "Installed APK-bundled runtimes for $abi: $installManifest")
-            return "Installed APK-bundled runtimes for $abi: $installManifest"
-        } catch (error: Exception) {
-            AppFileLogger.error("RuntimeInstaller", "Bundled runtime installation failed for $abi", error)
-            throw IOException("Bundled runtime installation failed: " + (error.message ?: error.javaClass.simpleName), error)
+        } finally {
+            staging.deleteRecursively()
+            backup.deleteRecursively()
+        }
+    }
+
+    private fun installNetworkBundle(
+        assetPath: String,
+        onProgress: ((String, Int, Int, Long) -> Unit)?
+    ): String {
+        val tools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
+        installRuntimeDirectory(assetPath, "network", ".network-installed",
+            tools.map { "bin/$it" }, onProgress)
+        val nativeDir = File(app.applicationInfo.nativeLibraryDir)
+        val missing = tools.filterNot { File(nativeDir, "libexec_net_$it.so").isFile && File(nativeDir, "libexec_net_$it.so").canExecute() }
+        require(missing.isEmpty()) {
+            "Network APK-native launchers are unavailable for this ABI: \${missing.joinToString()}. Reinstall the matching APK; app_data_file executables cannot bypass SELinux."
+        }
+        return "SSH/SFTP/SCP, curl and SMB2/3 data extracted and verified."
+    }
+
+    private fun installSecurityBundle(onProgress: ((String, Int, Int, Long) -> Unit)?): String {
+        val manifest = "ORESHNIK-HEADLESS-TOOLS-2026-11-29-v2"
+        installSecurityTools(manifest, onProgress)
+        val nativeDir = File(app.applicationInfo.nativeLibraryDir)
+        val requiredNative = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf")
+        val missing = requiredNative.filterNot { File(nativeDir, "libexec_sec_$it.so").isFile && File(nativeDir, "libexec_sec_$it.so").canExecute() }
+        require(missing.isEmpty()) {
+            "Security APK-native launchers are missing/not executable: \${missing.joinToString()}. Reinstall the APK matching this device ABI."
+        }
+        return "Headless security and reverse-engineering data extracted; native launchers verified."
+    }
+
+    private fun installRadare2Bundle(
+        assetPath: String,
+        onProgress: ((String, Int, Int, Long) -> Unit)?
+    ): String {
+        val source = "$assetPath/radare2"
+        require(app.assets.list(source).orEmpty().contains("r2.tar.gz") &&
+            app.assets.list(source).orEmpty().contains("r2dir.tar.gz") &&
+            app.assets.list(source).orEmpty().contains("manifest.txt")) {
+            "Radare2 bundle is not packaged for this ABI."
+        }
+        val manifest = app.assets.open("$source/manifest.txt").bufferedReader().use { it.readText().trim() }
+        val staging = File(app.cacheDir, "runtime-radare2-assets").apply { deleteRecursively(); mkdirs() }
+        try {
+            copyAssetTree(source, staging) { name -> onProgress?.invoke("Radare2 bundle: $name", 0, 1, 0L) }
+            installRadare2(staging, manifest, onProgress)
+            return "Radare2 and plugin data extracted and verified."
         } finally {
             staging.deleteRecursively()
         }
     }
 
+    private fun cleanupAbortedRuntimeDebris() {
+        val managed = listOf(
+            "node" to listOf("lib/node_modules/npm/bin/npm-cli.js", "lib/node_modules/npm/bin/npx-cli.js"),
+            "php" to listOf("php.ini"),
+            "composer" to listOf("composer.phar"),
+            "network" to listOf("bin/ssh", "bin/curl", "lib")
+        )
+        managed.forEach { (folder, required) ->
+            val directory = File(root, folder)
+            if (directory.exists() && required.any { !File(directory, it).exists() }) {
+                directory.deleteRecursively()
+                File(root, ".$folder-installed").delete()
+            }
+        }
+        listOf(
+            "runtime-assets-\${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
+            "runtime-node-stage", "runtime-node-backup", "runtime-php-stage", "runtime-php-backup",
+            "runtime-composer-stage", "runtime-composer-backup", "runtime-network-stage", "runtime-network-backup",
+            "runtime-radare2-assets"
+        ).forEach { File(app.cacheDir, it).deleteRecursively() }
+        val emptyHome = File(app.filesDir, "runtime-home")
+        if (emptyHome.isDirectory && emptyHome.listFiles().isNullOrEmpty()) emptyHome.delete()
+    }
 
     /** Save the bundled decompiler ZIP through Android's Storage Access Framework. */
     fun exportDecompilerArchive(destination: Uri) {
