@@ -248,14 +248,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     appendLine("Native library directory: ${app.applicationInfo.nativeLibraryDir}")
                     appendLine("Native library directory readable/executable: ${File(app.applicationInfo.nativeLibraryDir).canRead()}/${File(app.applicationInfo.nativeLibraryDir).canExecute()}")
                     appendLine("SELinux (app-visible): " + runCatching { File("/sys/fs/selinux/enforce").readText().trim() }.getOrDefault("not readable"))
-                    appendLine("Mounts containing noexec: " + runCatching { File("/proc/mounts").readLines().filter { it.contains("noexec") }.take(20).joinToString("\\n") }.getOrDefault("not readable"))
+                    appendLine("Mounts containing noexec: " + runCatching { File("/proc/mounts").readLines().filter { it.contains("noexec") }.take(20).joinToString("\n") }.getOrDefault("not readable"))
                     appendLine()
                     append(runtimeDetails())
                 }
                 val rootReport = if (rootAccessManager?.enabled == true) {
                     runCatching { rootAccessManager.inspectRuntimeDirectory(runtimeRoot) }
-                        .fold({ "\\nRoot/SELinux/mount diagnostics:\\n" + it }, { "\\nRoot diagnostics failed: " + (it.message ?: it.javaClass.simpleName) })
-                } else "\\nRoot diagnostics: disabled (ordinary app diagnostics only)"
+                        .fold({ "\nRoot/SELinux/mount diagnostics:\n" + it }, { "\nRoot diagnostics failed: " + (it.message ?: it.javaClass.simpleName) })
+                } else "\nRoot diagnostics: disabled (ordinary app diagnostics only)"
                 return@withContext ToolResult(true, basic + rootReport)
             }
             if (command == "runtime-repair") {
@@ -264,7 +264,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ?: return@withContext ToolResult(false, "Root access manager is unavailable.", "root_unavailable")
                 require(manager.enabled) { "Enable Device Root (SU) in Oreshnik settings before requesting runtime-repair." }
                 val result = manager.repairRuntimeDirectory(runtimeRoot, android.os.Process.myUid(), android.system.Os.getegid())
-                return@withContext ToolResult(true, result + "\\nRe-run runtime-doctor and retry the affected command.")
+                return@withContext ToolResult(true, result + "\nRe-run runtime-doctor and retry the affected command.")
             }
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
