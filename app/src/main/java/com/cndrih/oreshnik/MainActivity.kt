@@ -110,7 +110,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.selects.onAwait
 import java.util.UUID
 import java.io.File
 import android.Manifest
@@ -3045,30 +3044,31 @@ class MainActivity : AppCompatActivity() {
         if (candidates.isEmpty() || sampleFrame.isBlank()) return emptyList()
         val rotated = rotateVisionModels(candidates)
         return kotlinx.coroutines.supervisorScope {
-            val fastestResult = CompletableDeferred<String?>()
-            val allFinished = CompletableDeferred<Unit>()
             val fastestModel = java.util.concurrent.atomic.AtomicReference<String?>(null)
             val completed = java.util.concurrent.atomic.AtomicInteger(0)
             val probes = rotated.map { model ->
                 launch(Dispatchers.IO) {
                     try {
-                        if (api.testVisionModel(model, sampleFrame) && fastestModel.compareAndSet(null, model)) {
-                            fastestResult.complete(model)
-                        }
+                        val works = kotlinx.coroutines.withTimeoutOrNull(20_000L) {
+                            api.testVisionModel(model, sampleFrame)
+                        } ?: false
+                        if (works) fastestModel.compareAndSet(null, model)
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
                         AppFileLogger.warn("MediaAnalysis", "Visual model probe failed for $model (${error.javaClass.simpleName}).")
                     } finally {
-                        if (completed.incrementAndGet() == rotated.size) allFinished.complete(Unit)
+                        completed.incrementAndGet()
                     }
                 }
             }
             try {
-                val fastest = kotlinx.coroutines.selects.select<String?> {
-                    fastestResult.onAwait { it }
-                    allFinished.onAwait { fastestModel.get() }
+                // The first successful response is the lowest-latency working model.
+                // A bounded probe prevents a dead visual endpoint delaying the selected text model indefinitely.
+                while (completed.get() < rotated.size && fastestModel.get() == null) {
+                    kotlinx.coroutines.delay(40L)
                 }
+                val fastest = fastestModel.get()
                 if (fastest.isNullOrBlank()) emptyList()
                 else listOf(fastest) + rotated.filter { it != fastest }
             } finally {
