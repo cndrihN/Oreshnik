@@ -3084,7 +3084,7 @@ class MainActivity : AppCompatActivity() {
         profiles.map { profile ->
             async(Dispatchers.IO) {
                 val providerKey = vault.read(profile.id)
-                val client = OpenAiCompatibleClient(prefs, profile.baseUrl) { providerKey }
+                val client = OpenAiCompatibleClient(prefs, { providerKey }, profile.baseUrl)
                 val configured = buildList {
                     if (profile.id == activeProviderId) add(preferredModel)
                     add(profile.model)
