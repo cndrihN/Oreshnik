@@ -45,6 +45,7 @@ import com.cndrih.oreshnik.tools.WorkspaceCommandTool
 import com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -4397,8 +4398,28 @@ class MainActivity : AppCompatActivity() {
         header.addView(View(this), LinearLayout.LayoutParams(dp(40), dp(40)))
         root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        root.addView(list, LinearLayout.LayoutParams(-1, -2))
         content(list, dialog)
+        val maxSheetContentHeight = minOf(
+            (resources.displayMetrics.heightPixels * 0.66f).toInt(),
+            dp(560)
+        )
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                    maxSheetContentHeight
+                } else minOf(MeasureSpec.getSize(heightMeasureSpec), maxSheetContentHeight)
+                super.onMeasure(
+                    widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST)
+                )
+            }
+        }.apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(list, ViewGroup.LayoutParams(-1, -2))
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, -2))
         dialog.setContentView(root)
         dialog.setOnShowListener {
             dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
