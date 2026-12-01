@@ -106,6 +106,9 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
@@ -3073,20 +3076,22 @@ class MainActivity : AppCompatActivity() {
     internal suspend fun discoverMediaModelCandidates(
         capability: String,
         preferredModel: String
-    ): List<MediaModelCandidate> = withContext(Dispatchers.IO) {
+    ): List<MediaModelCandidate> = coroutineScope {
         val activeProviderId = providerProfileStore.activeId()
+        // Start saved-provider model discovery together, but keep the selected provider first in the
+        // returned list. Each /models request has its own short timeout.
         val profiles = providerProfileStore.list().sortedBy { if (it.id == activeProviderId) 0 else 1 }
-        buildList {
-            for (profile in profiles) {
+        profiles.map { profile ->
+            async(Dispatchers.IO) {
                 val providerKey = vault.read(profile.id)
                 val client = OpenAiCompatibleClient(prefs, profile.baseUrl) { providerKey }
-                // Prefer configured models, but also inspect this provider's actual model catalogue.
                 val configured = buildList {
                     if (profile.id == activeProviderId) add(preferredModel)
                     add(profile.model)
                     addAll(profile.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
                 }.filter { it.isNotBlank() }
-                val discovered = runCatching { client.listModels() }.getOrDefault(emptyList())
+                // Configured model IDs remain candidates even when this endpoint does not expose /models.
+                val discovered = runCatching { client.listModels(timeoutSeconds = 8L) }.getOrDefault(emptyList())
                 val supported = (configured + discovered).distinct().filter { model ->
                     if (!com.cndrih.oreshnik.network.ModelCapabilities.isGenerativeChatModel(model)) return@filter false
                     when (capability) {
@@ -3097,11 +3102,11 @@ class MainActivity : AppCompatActivity() {
                         else -> false
                     }
                 }.take(10)
-                supported.forEach { model ->
-                    add(MediaModelCandidate(profile.id, profile.name, model, client))
+                supported.map { model ->
+                    MediaModelCandidate(profile.id, profile.name, model, client)
                 }
             }
-        }
+        }.awaitAll().flatten()
     }
 
     private fun rotateMediaCandidates(
