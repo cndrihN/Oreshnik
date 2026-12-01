@@ -4583,14 +4583,10 @@ class MainActivity : AppCompatActivity() {
             subSize = 13.5f
         )
 
-        val locationPermissions = arrayOf(
-            android.Manifest.permission.ACCESS_COARSE_LOCATION,
-            android.Manifest.permission.ACCESS_FINE_LOCATION
-        )
-        val calendarPermissions = arrayOf(
-            android.Manifest.permission.READ_CALENDAR,
-            android.Manifest.permission.WRITE_CALENDAR
-        )
+        // These screens expose read-only device context; do not request precise location
+        // or calendar-write access for recommendations and schedule lookup.
+        val locationPermissions = arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        val calendarPermissions = arrayOf(android.Manifest.permission.READ_CALENDAR)
         val locationGranted = locationPermissions.any {
             checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
