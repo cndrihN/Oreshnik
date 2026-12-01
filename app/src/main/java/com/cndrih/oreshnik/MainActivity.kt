@@ -1005,7 +1005,8 @@ class MainActivity : AppCompatActivity() {
 
     internal fun shell() {
         appDrawer = androidx.drawerlayout.widget.DrawerLayout(this).apply {
-            setBackgroundColor(getColor(R.color.app_background))
+            // Keep the area outside the drawer aligned with the existing system-bar theme colors.
+            setBackgroundColor(getColor(R.color.md3_background))
             setScrimColor(0x66000000)
         }
         val content = LinearLayout(this).apply {
@@ -1263,6 +1264,17 @@ class MainActivity : AppCompatActivity() {
             gravity = androidx.core.view.GravityCompat.START
         }
         appDrawer.addView(drawer, drawerParams)
+
+        // Draw only the drawer surface behind the system bars. The existing content and drawer
+        // inset listeners retain their current padding, keeping every label, icon and footer
+        // action at the same visual position.
+        androidx.core.view.WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = android.graphics.Color.TRANSPARENT
+        window.navigationBarColor = android.graphics.Color.TRANSPARENT
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            window.isStatusBarContrastEnforced = false
+            window.isNavigationBarContrastEnforced = false
+        }
         setContentView(appDrawer)
         androidx.core.view.WindowCompat.getInsetsController(window, window.decorView).apply {
             isAppearanceLightStatusBars = !isNightMode()
@@ -7729,7 +7741,7 @@ class MainActivity : AppCompatActivity() {
                 addMessageContent(
                     column,
                     m.content.ifBlank { if (isUser) "" else "No response." },
-                    getColor(R.color.text_primary),
+                    getColor(if (isUser) R.color.user_message_text else R.color.text_primary),
                     serif = !isUser,
                     artifactKeyPrefix = if (isUser) null else "${if (incognito) "incognito" else sessionStore.activeId()}:${m.createdAt}"
                 )
