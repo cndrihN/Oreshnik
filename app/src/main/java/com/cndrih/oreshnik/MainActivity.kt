@@ -3294,17 +3294,22 @@ class MainActivity : AppCompatActivity() {
             AppFileLogger.warn("ToolApproval", "Blocked remote tool call for ${binding.profile.name}/${binding.tool.name}")
             return false
         }
-        if (access == McpToolPolicyStore.ALWAYS_ALLOW) {
+        val riskName = binding.tool.name.lowercase()
+        val highRisk = listOf("send", "forward", "delete", "trash", "remove", "create_filter", "merge", "force", "publish", "invite")
+            .any { marker -> riskName.contains(marker) }
+        if (access == McpToolPolicyStore.ALWAYS_ALLOW && !highRisk) {
             AppFileLogger.info("ToolApproval", "Always-allow policy accepted ${binding.profile.name}/${binding.tool.name}")
             return true
         }
+        // High-impact actions always require a fresh, visible confirmation, even if
+        // a connector-wide or per-tool Always allow policy was previously selected.
         // NEEDS_APPROVAL always prompts, regardless of the global local-tool approval setting.
         notifyActionNeeded("Remote tool call needs approval", "Open Oreshnik to review a request to send data to a connected server.")
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
             val dialog = MaterialAlertDialogBuilder(this)
-                .setTitle("Approve agent tool call?")
-                .setMessage("Server: ${binding.profile.name}\nTool: ${binding.tool.name}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the remote server only if you approve.")
+                .setTitle(if (highRisk) "Confirm sensitive connector action" else "Approve agent tool call?")
+                .setMessage("Server: ${binding.profile.name}\nTool: ${binding.tool.name}\nRisk: ${if (highRisk) "Sensitive action · always confirm" else "Approval required"}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the remote server only if you approve.")
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
                 .setPositiveButton("Approve") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(true) }
                 .create()
@@ -4120,6 +4125,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    internal fun connectorConnectionError(profile: McpServerProfile, error: Throwable): String {
+        val detail = error.message.orEmpty()
+        val status = Regex("MCP HTTP (\\d{3})").find(detail)?.groupValues?.getOrNull(1)
+        val provider = DefaultMcpCatalog.infoFor(profile.id)
+        val explanation = when (status) {
+            "401" -> "${profile.name} rejected the credentials. Reconnect with a valid credential for this account."
+            "403" -> "${profile.name} denied access. Check the account's permissions and granted scopes."
+            "404" -> "The ${profile.name} MCP endpoint was not found. Check the server URL and provider documentation."
+            "429" -> "${profile.name} rate-limited the connection. Wait briefly before trying again."
+            else -> when {
+                detail.contains("timeout", true) -> "The ${profile.name} server did not respond before the connection timed out."
+                detail.contains("SSL", true) || detail.contains("certificate", true) -> "A secure connection to ${profile.name} could not be verified. Check the device date, network and server certificate."
+                detail.contains("HTTPS", true) -> "The ${profile.name} connector requires a valid HTTPS endpoint."
+                else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
+            }
+        }
+        val docs = provider?.docsUrl?.let { "\\n\\nDocumentation: $it" }.orEmpty()
+        return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\\n\\nDetails: ${it.take(500)}" } ?: "") + docs
+    }
+
     internal fun connectMcp(profile: McpServerProfile) {
         val saved = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
         if (!saved.endpoint.startsWith("https://")) {
@@ -4146,8 +4171,7 @@ class MainActivity : AppCompatActivity() {
                 if (!saved.enabled) mcpStore.save(saved)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Connector connection failed")
-                    .setMessage((error.message ?: "Unknown connection error") +
-                        "\n\nCheck the HTTPS endpoint and bearer token. Google connectors currently use a bearer token supplied by the user; interactive OAuth sign-in is not configured in this build.")
+                    .setMessage(connectorConnectionError(saved, error))
                     .setPositiveButton("Edit connector") { _, _ -> addCustomConnector(saved) }
                     .setNegativeButton("Close", null)
                     .show()
