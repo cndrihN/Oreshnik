@@ -4533,22 +4533,13 @@ class MainActivity : AppCompatActivity() {
 
     internal fun removeConnectorAccount(profile: McpServerProfile, account: McpAccount) {
         confirm("Remove ${account.alias} and delete its encrypted credentials and account-specific tool policies?", "Remove account") {
-            mcpSessions.remove(account.id)
-            mcpDiscoveredTools.remove(account.id)
-            mcpAccountStore.clearSession(account.id)
-            mcpCredentialVault.deleteAccount(account.id)
-            mcpToolPolicyStore.clearServer(account.id)
-            mcpConversationAccountStore.removeAccount(account.id)
-            mcpAccountStore.remove(account.id)
-            val anyConnected = mcpAccountStore.list(profile.id).any { mcpDiscoveredTools.containsKey(it.id) }
-            mcpStore.save(profile.copy(enabled = anyConnected))
-            connectorDetails(profile)
-        }
-    }
-
-    internal fun removeConnector(profile: McpServerProfile) {
-        confirm("Remove ${profile.name} and delete all of its saved account credentials from this device?", "Remove") {
-            mcpAccountStore.list(profile.id).forEach { account ->
+            val tokenSet = mcpCredentialVault.readTokenSet(account.id)
+            lifecycleScope.launch {
+                if (tokenSet != null) {
+                    withContext(Dispatchers.IO) {
+                        runCatching { McpOAuthClient().revoke(tokenSet, profile.endpoint) }
+                    }.onFailure { AppFileLogger.warn("McpOAuth", "Remote revocation unavailable for a removed account.") }
+                }
                 mcpSessions.remove(account.id)
                 mcpDiscoveredTools.remove(account.id)
                 mcpAccountStore.clearSession(account.id)
@@ -4556,11 +4547,39 @@ class MainActivity : AppCompatActivity() {
                 mcpToolPolicyStore.clearServer(account.id)
                 mcpConversationAccountStore.removeAccount(account.id)
                 mcpAccountStore.remove(account.id)
+                val anyConnected = mcpAccountStore.list(profile.id).any { mcpDiscoveredTools.containsKey(it.id) }
+                mcpStore.save(profile.copy(enabled = anyConnected))
+                connectorDetails(profile)
             }
-            mcpCredentialVault.delete(profile.id)
-            mcpToolPolicyStore.clearServer(profile.id)
-            mcpStore.delete(profile.id)
-            connectors()
+        }
+    }
+
+    internal fun removeConnector(profile: McpServerProfile) {
+        confirm("Remove ${profile.name} and delete all of its saved account credentials from this device?", "Remove") {
+            val accounts = mcpAccountStore.list(profile.id)
+            val tokenSets = accounts.mapNotNull { account ->
+                mcpCredentialVault.readTokenSet(account.id)?.let { account to it }
+            }
+            lifecycleScope.launch {
+                tokenSets.forEach { (account, tokens) ->
+                    withContext(Dispatchers.IO) {
+                        runCatching { McpOAuthClient().revoke(tokens, profile.endpoint) }
+                    }.onFailure { AppFileLogger.warn("McpOAuth", "Remote revocation unavailable for a removed account.") }
+                }
+                accounts.forEach { account ->
+                    mcpSessions.remove(account.id)
+                    mcpDiscoveredTools.remove(account.id)
+                    mcpAccountStore.clearSession(account.id)
+                    mcpCredentialVault.deleteAccount(account.id)
+                    mcpToolPolicyStore.clearServer(account.id)
+                    mcpConversationAccountStore.removeAccount(account.id)
+                    mcpAccountStore.remove(account.id)
+                }
+                mcpCredentialVault.delete(profile.id)
+                mcpToolPolicyStore.clearServer(profile.id)
+                mcpStore.delete(profile.id)
+                connectors()
+            }
         }
     }
 
