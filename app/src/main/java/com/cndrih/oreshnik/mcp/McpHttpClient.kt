@@ -260,7 +260,7 @@ class McpHttpClient(
      * complete JSON-RPC message in the response body.
      */
     /** Read at most MAX_RESPONSE_BYTES, including for servers that omit Content-Length. */
-    private fun readBoundedBody(response: Response): String {
+    internal fun readBoundedBody(response: Response): String {
         val body = response.body ?: return ""
         val contentLength = body.contentLength()
         if (contentLength > MAX_RESPONSE_BYTES) {
