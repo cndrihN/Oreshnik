@@ -141,9 +141,18 @@ class RootAccessManager(context: Context) {
             test "$(id -u)" = 0 || { echo 'SU did not grant UID 0'; exit 41; }
             chown -R $expectedUid:$expectedGid -- $quoted || exit $?
             chmod -R u+rwX -- $quoted || exit $?
+            # Restore execute permission only within known runtime bin folders. APK-native
+            # executables are outside this tree and must be re-extracted, not chmodded here.
+            for bin in $quoted/network/bin $quoted/security-tools/bin $quoted/security-tools/rizin/bin $quoted/kotlin/kotlinc/bin $quoted/python/bin $quoted/php/bin $quoted/composer/bin $quoted/radare2/bin; do
+                [ -d "$bin" ] || continue
+                for executable in "$bin"/*; do
+                    [ -f "$executable" ] || continue
+                    chmod u+x "$executable" || exit $?
+                done
+            done
             if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
             stat -c 'uid=%u gid=%g mode=%a path=%n' $quoted
-            echo 'Runtime directory ownership and owner permissions repaired; SELinux mode unchanged.'
+            echo 'Runtime directory ownership, owner permissions and known runtime launcher bits repaired; SELinux mode unchanged. APK-native executables were not modified.'
         """.trimIndent()
         return executeCancellable(command, 60000)
     }
