@@ -5333,8 +5333,7 @@ class MainActivity : AppCompatActivity() {
             bearerContainer.visibility = if (mode == 1) View.VISIBLE else View.GONE
             headerNameContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
             headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
-            val needsOAuthClient = (mode == 0 && !isGoogleWorkspaceConnector(profile)) ||
-                mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
+            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
             clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
             clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 7 && githubDeviceFlow)) View.VISIBLE else View.GONE
             scopesContainer.visibility = if (mode == 0 || mode >= 4) View.VISIBLE else View.GONE
@@ -5919,13 +5918,18 @@ class MainActivity : AppCompatActivity() {
                 } catch (authError: Exception) {
                     // initialize is safe to retry: a 401 happens before a session is established.
                     if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
-                    val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
-                    val refreshed = refreshMcpTokens(currentTokens, connecting.endpoint)
-                    mcpCredentialVault.saveTokenSet(account.id, refreshed)
-                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
-                        scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                    val refreshedToken = if (account.authMode == "google_workspace") {
+                        acquireGoogleWorkspaceAccessToken(account)
+                    } else {
+                        val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
+                        val refreshed = refreshMcpTokens(currentTokens, connecting.endpoint)
+                        mcpCredentialVault.saveTokenSet(account.id, refreshed)
+                        mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
+                            scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                        refreshed.accessToken
+                    }
                     withContext(Dispatchers.IO) {
-                        McpHttpClient(refreshed.accessToken, mcpAccountHeaders(account)).discover(connecting)
+                        McpHttpClient(refreshedToken, mcpAccountHeaders(account)).discover(connecting)
                     }
                 }
             }
@@ -5982,6 +5986,13 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
         if (account.authMode == "none" || account.authMode == "header") return ""
+        if (account.authMode == "google_workspace") {
+            val bearer = mcpCredentialVault.readAccountBearer(account.id)
+            val expiresSoon = account.accessTokenExpiresAtEpochMs?.let {
+                it <= System.currentTimeMillis() + 60_000L
+            } ?: bearer.isBlank()
+            return if (expiresSoon) acquireGoogleWorkspaceAccessToken(account) else bearer
+        }
         val stored = mcpCredentialVault.readTokenSet(account.id)
         if (stored != null) {
             val expiresSoon = stored.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
@@ -6027,14 +6038,18 @@ class MainActivity : AppCompatActivity() {
             } catch (authError: Exception) {
                 // A 401 is rejected before a tool can execute, so one refresh-and-retry is safe.
                 if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
-                val current = mcpCredentialVault.readTokenSet(accountId)
-                    ?: throw authError
-                val refreshed = refreshMcpTokens(current, profile.endpoint)
-                mcpCredentialVault.saveTokenSet(accountId, refreshed)
-                mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
-                    scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                val refreshedToken = if (account.authMode == "google_workspace") {
+                    acquireGoogleWorkspaceAccessToken(account)
+                } else {
+                    val current = mcpCredentialVault.readTokenSet(accountId) ?: throw authError
+                    val refreshed = refreshMcpTokens(current, profile.endpoint)
+                    mcpCredentialVault.saveTokenSet(accountId, refreshed)
+                    mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
+                        scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                    refreshed.accessToken
+                }
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(refreshed.accessToken, mcpAccountHeaders(account))
+                    McpHttpClient(refreshedToken, mcpAccountHeaders(account))
                         .callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
                 }
             }
