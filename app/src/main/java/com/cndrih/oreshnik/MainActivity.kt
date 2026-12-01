@@ -4368,113 +4368,8 @@ class MainActivity : AppCompatActivity() {
                     val scopes = scopesField.text?.toString()?.trim().orEmpty()
                         .split(Regex("\\s+")).filter { it.isNotBlank() }
                     saveButton.isEnabled = false
-                    lifecycleScope.launch {
-                        val client = McpGitHubDeviceAuthClient()
-                        val codeResult = runCatching {
-                            withContext(Dispatchers.IO) { client.requestCode(clientId, scopes) }
-                        }
-                        codeResult.onFailure { error ->
-                            mcpAccountStore.remove(account.id)
-                            saveButton.isEnabled = true
-                            MaterialAlertDialogBuilder(this@MainActivity)
-                                .setTitle("GitHub sign-in unavailable")
-                                .setMessage(error.message ?: "Could not start GitHub Device Flow.")
-                                .setPositiveButton("Close", null)
-                                .show()
-                        }
-                        codeResult.onSuccess { device ->
-                            var pollingJob: Job? = null
-                            var completed = false
-                            val dialog = MaterialAlertDialogBuilder(this@MainActivity)
-                                .setTitle("Connect GitHub")
-                                .setMessage(
-                                    "Enter this one-time code on GitHub:\n\n" + device.userCode +
-                                        "\n\nVerification page: " + device.verificationUri +
-                                        "\n\nKeep Oreshnik open while it checks for approval."
-                                )
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Open GitHub", null)
-                                .setNeutralButton("Copy code", null)
-                                .create()
-                            dialog.setOnDismissListener {
-                                if (!completed) {
-                                    pollingJob?.cancel()
-                                    saveButton.isEnabled = true
-                                    mcpAccountStore.remove(account.id)
-                                }
-                            }
-                            dialog.setOnShowListener {
-                                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
-                                    runCatching { launchOAuthBrowser(device.verificationUri) }
-                                        .onFailure { toast("Open github.com/login/device and enter the code shown here.") }
-                                }
-                                dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
-                                    (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
-                                        ClipData.newPlainText("GitHub device code", device.userCode)
-                                    )
-                                    toast("GitHub code copied.")
-                                }
-                            }
-                            dialog.show()
-                            pollingJob = lifecycleScope.launch {
-                                val deadline = System.currentTimeMillis() + device.expiresInSeconds * 1_000L
-                                var intervalSeconds = device.intervalSeconds
-                                var authorized = false
-                                while (System.currentTimeMillis() < deadline) {
-                                    delay(intervalSeconds * 1_000L)
-                                    currentCoroutineContext().ensureActive()
-                                    val pollResult = runCatching {
-                                        withContext(Dispatchers.IO) { client.poll(clientId, device) }
-                                    }
-                                    currentCoroutineContext().ensureActive()
-                                    if (pollResult.isFailure) {
-                                        dialog.dismiss()
-                                        MaterialAlertDialogBuilder(this@MainActivity)
-                                            .setTitle("GitHub sign-in failed")
-                                            .setMessage(pollResult.exceptionOrNull()?.message ?: "GitHub authorization could not be checked.")
-                                            .setPositiveButton("Close", null)
-                                            .show()
-                                        break
-                                    }
-                                    when (val status = pollResult.getOrThrow()) {
-                                        is GitHubDevicePoll.Pending -> intervalSeconds = maxOf(intervalSeconds, status.intervalSeconds)
-                                        is GitHubDevicePoll.Failed -> {
-                                            dialog.dismiss()
-                                            MaterialAlertDialogBuilder(this@MainActivity)
-                                                .setTitle("GitHub sign-in failed")
-                                                .setMessage(status.error)
-                                                .setPositiveButton("Close", null)
-                                                .show()
-                                            break
-                                        }
-                                        is GitHubDevicePoll.Authorized -> {
-                                            mcpCredentialVault.saveTokenSet(account.id, status.tokens)
-                                            mcpAccountStore.save(account.copy(authMode = "github_device"))
-                                            mcpAccountStore.updateStatus(
-                                                account.id, McpAccount.Status.DISCONNECTED,
-                                                identity = status.login, scopes = status.tokens.scopes,
-                                                expiresAtEpochMs = status.tokens.expiresAtEpochMs
-                                            )
-                                            mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
-                                            completed = true
-                                            authorized = true
-                                            dialog.dismiss()
-                                            val savedAccount = mcpAccountStore.list(profile.id).first { it.id == account.id }
-                                            connectMcp(profile, savedAccount)
-                                            break
-                                        }
-                                    }
-                                }
-                                if (!authorized && System.currentTimeMillis() >= deadline) {
-                                    dialog.dismiss()
-                                    MaterialAlertDialogBuilder(this@MainActivity)
-                                        .setTitle("GitHub code expired")
-                                        .setMessage("The device code expired before approval. Start GitHub sign-in again.")
-                                        .setPositiveButton("Close", null)
-                                        .show()
-                                }
-                            }
-                        }
+                    startGitHubDeviceFlow(profile, account, clientId, scopes, removeAccountIfCancelled = true) {
+                        saveButton.isEnabled = true
                     }
                 } else {
                     val registration = when (mode) {
@@ -4527,6 +4422,130 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun startGitHubDeviceFlow(
+        profile: McpServerProfile,
+        account: McpAccount,
+        clientId: String,
+        scopes: List<String>,
+        removeAccountIfCancelled: Boolean = false,
+        onFinished: () -> Unit = {}
+    ) {
+        lifecycleScope.launch {
+            val client = McpGitHubDeviceAuthClient()
+            val codeResult = runCatching {
+                withContext(Dispatchers.IO) { client.requestCode(clientId, scopes) }
+            }
+            if (codeResult.isFailure) {
+                onFinished()
+                if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
+                else mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("GitHub sign-in unavailable")
+                    .setMessage(codeResult.exceptionOrNull()?.message ?: "Could not start GitHub Device Flow.")
+                    .setPositiveButton("Close", null)
+                    .show()
+                return@launch
+            }
+            val device = codeResult.getOrThrow()
+            var pollingJob: Job? = null
+            var completed = false
+            val dialog = MaterialAlertDialogBuilder(this@MainActivity)
+                .setTitle("Connect GitHub")
+                .setMessage(
+                    "Enter this one-time code on GitHub:\n\n" + device.userCode +
+                        "\n\nVerification page: " + device.verificationUri +
+                        "\n\nKeep Oreshnik open while it checks for approval."
+                )
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open GitHub", null)
+                .setNeutralButton("Copy code", null)
+                .create()
+            dialog.setOnDismissListener {
+                if (!completed) {
+                    pollingJob?.cancel()
+                    onFinished()
+                    if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
+                }
+            }
+            dialog.setOnShowListener {
+                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                    runCatching { launchOAuthBrowser(device.verificationUri) }
+                        .onFailure { toast("Open github.com/login/device and enter the code shown here.") }
+                }
+                dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
+                    (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
+                        ClipData.newPlainText("GitHub device code", device.userCode)
+                    )
+                    toast("GitHub code copied.")
+                }
+            }
+            dialog.show()
+            pollingJob = lifecycleScope.launch {
+                val deadline = System.currentTimeMillis() + device.expiresInSeconds * 1_000L
+                var intervalSeconds = device.intervalSeconds
+                var authorized = false
+                while (System.currentTimeMillis() < deadline) {
+                    delay(intervalSeconds * 1_000L)
+                    currentCoroutineContext().ensureActive()
+                    val pollResult = runCatching {
+                        withContext(Dispatchers.IO) { client.poll(clientId, device) }
+                    }
+                    currentCoroutineContext().ensureActive()
+                    if (pollResult.isFailure) {
+                        val detail = pollResult.exceptionOrNull()?.message ?: "GitHub authorization could not be checked."
+                        mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                        dialog.dismiss()
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("GitHub sign-in failed")
+                            .setMessage(detail)
+                            .setPositiveButton("Close", null)
+                            .show()
+                        break
+                    }
+                    when (val status = pollResult.getOrThrow()) {
+                        is GitHubDevicePoll.Pending -> intervalSeconds = maxOf(intervalSeconds, status.intervalSeconds)
+                        is GitHubDevicePoll.Failed -> {
+                            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                            dialog.dismiss()
+                            MaterialAlertDialogBuilder(this@MainActivity)
+                                .setTitle("GitHub sign-in failed")
+                                .setMessage(status.error)
+                                .setPositiveButton("Close", null)
+                                .show()
+                            break
+                        }
+                        is GitHubDevicePoll.Authorized -> {
+                            mcpCredentialVault.saveTokenSet(account.id, status.tokens)
+                            mcpAccountStore.save(account.copy(authMode = "github_device"))
+                            mcpAccountStore.updateStatus(
+                                account.id, McpAccount.Status.DISCONNECTED,
+                                identity = status.login, scopes = status.tokens.scopes,
+                                expiresAtEpochMs = status.tokens.expiresAtEpochMs
+                            )
+                            mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
+                            completed = true
+                            authorized = true
+                            onFinished()
+                            dialog.dismiss()
+                            val savedAccount = mcpAccountStore.list(profile.id).first { it.id == account.id }
+                            connectMcp(profile, savedAccount)
+                            break
+                        }
+                    }
+                }
+                if (!authorized && System.currentTimeMillis() >= deadline) {
+                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                    dialog.dismiss()
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("GitHub code expired")
+                        .setMessage("The device code expired before approval. Start GitHub sign-in again.")
+                        .setPositiveButton("Close", null)
+                        .show()
+                }
+            }
+        }
+    }
+
     internal fun requestAdditionalScopes(
         profile: McpServerProfile,
         account: McpAccount,
@@ -4556,6 +4575,15 @@ class MainActivity : AppCompatActivity() {
                 val entered = scopeInput.text?.toString().orEmpty()
                     .split(Regex("\\s+")).filter { it.isNotBlank() }
                 val scopes = (existing.scopes + entered).distinct()
+                if (existing.authorizationServer == "https://github.com") {
+                    val clientId = existing.clientId
+                    if (clientId.isNullOrBlank()) {
+                        toast("The saved GitHub account is missing its OAuth client ID. Add a new GitHub account.")
+                    } else {
+                        startGitHubDeviceFlow(profile, account, clientId, scopes)
+                    }
+                    return@setPositiveButton
+                }
                 if (scopes.isEmpty()) {
                     toast("Enter at least one permission scope.")
                     return@setPositiveButton
