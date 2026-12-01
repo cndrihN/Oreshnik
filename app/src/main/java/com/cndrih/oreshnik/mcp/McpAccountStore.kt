@@ -19,7 +19,9 @@ class McpAccountStore(context: Context) {
                     .getOrDefault(McpAccount.Status.DISCONNECTED),
                 grantedScopes = o.optJSONArray("scopes").toStringList(),
                 accessTokenExpiresAtEpochMs = if (o.has("expiresAt") && !o.isNull("expiresAt")) o.optLong("expiresAt") else null,
-                isDefault = o.optBoolean("isDefault", false)
+                isDefault = o.optBoolean("isDefault", false),
+                authMode = o.optString("authMode", "bearer"),
+                headerName = o.optString("headerName").takeIf { it.isNotBlank() && it != "null" }
             )
         }.filter { connectorId == null || it.connectorId == connectorId }
     }.getOrDefault(emptyList())
@@ -100,7 +102,8 @@ class McpAccountStore(context: Context) {
         accounts.forEach { a -> array.put(JSONObject().put("id", a.id).put("connectorId", a.connectorId)
             .put("alias", a.alias).put("identity", a.identity ?: JSONObject.NULL)
             .put("status", a.status.name).put("scopes", JSONArray(a.grantedScopes))
-            .put("expiresAt", a.accessTokenExpiresAtEpochMs ?: JSONObject.NULL).put("isDefault", a.isDefault)) }
+            .put("expiresAt", a.accessTokenExpiresAtEpochMs ?: JSONObject.NULL).put("isDefault", a.isDefault)
+            .put("authMode", a.authMode).put("headerName", a.headerName ?: JSONObject.NULL)) }
         prefs.edit().putString(KEY_ACCOUNTS, array.toString()).apply()
     }
 
