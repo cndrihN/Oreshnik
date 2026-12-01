@@ -278,8 +278,11 @@ class WorkspaceRuntimeInstaller(context: Context) {
         requestedCommand: String? = null
     ): String {
         val tools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
+        val requestedPayload = requestedCommand?.let { if (it == "ftp") "curl" else it }
+        val requiredPayloads = (if (requestedPayload == null) tools else listOf(requestedPayload))
+            .map { "bin/$it" }
         installRuntimeDirectory(assetPath, "network", ".network-installed",
-            tools.map { "bin/$it" }, onProgress)
+            requiredPayloads, onProgress)
         val nativeDir = File(app.applicationInfo.nativeLibraryDir)
         val checks = if (requestedCommand == null) tools else listOf(requestedCommand)
         val missing = checks.filterNot { command ->
