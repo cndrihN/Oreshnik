@@ -343,6 +343,7 @@ jobs:
           test -s "$JAVA_ROOT/lib/modules"
           grep -q 'java.desktop' "$JAVA_ROOT/release"
           readelf -h "$JAVA_ROOT/bin/java" | grep -q 'AArch64'
+          readelf -h "$JAVA_ROOT/bin/java" | grep -Eq 'Type:.*DYN'
           readelf -h "$JAVA_ROOT/lib/server/libjvm.so" | grep -q 'AArch64'
           chmod 755 "$JAVA_ROOT/bin/java"
           # Android denies execve from writable app-private filesDir on many modern builds.
@@ -352,6 +353,7 @@ jobs:
           cp "$JAVA_ROOT/bin/java" app/src/main/jniLibs/arm64-v8a/libjava_exec.so
           chmod 755 app/src/main/jniLibs/arm64-v8a/libjava_exec.so
           readelf -h app/src/main/jniLibs/arm64-v8a/libjava_exec.so | grep -q 'AArch64'
+          readelf -h app/src/main/jniLibs/arm64-v8a/libjava_exec.so | grep -Eq 'Type:.*DYN'
           mkdir -p "$BUNDLE/java-21-openjdk"
           # Resolve runtime symlinks before ZIP packaging; the Android ZIP extractor installs regular files only.
           cp -RL "$JAVA_ROOT/." "$BUNDLE/java-21-openjdk/"
@@ -377,12 +379,14 @@ jobs:
           test -s "$JAVA_X64_ROOT/lib/modules"
           grep -q 'java.desktop' "$JAVA_X64_ROOT/release"
           readelf -h "$JAVA_X64_ROOT/bin/java" | grep -q 'X86-64'
+          readelf -h "$JAVA_X64_ROOT/bin/java" | grep -Eq 'Type:.*DYN'
           readelf -h "$JAVA_X64_ROOT/lib/server/libjvm.so" | grep -q 'X86-64'
           chmod 755 "$JAVA_X64_ROOT/bin/java"
           mkdir -p app/src/main/jniLibs/x86_64
           cp "$JAVA_X64_ROOT/bin/java" app/src/main/jniLibs/x86_64/libjava_exec.so
           chmod 755 app/src/main/jniLibs/x86_64/libjava_exec.so
           readelf -h app/src/main/jniLibs/x86_64/libjava_exec.so | grep -q 'X86-64'
+          readelf -h app/src/main/jniLibs/x86_64/libjava_exec.so | grep -Eq 'Type:.*DYN'
           mkdir -p "$BUNDLE/java-21-openjdk-x86_64"
           cp -RL "$JAVA_X64_ROOT/." "$BUNDLE/java-21-openjdk-x86_64/"
           if ! readelf -d "$JAVA_X64_LAUNCHER" | grep -Fq "libc++_shared.so"; then
