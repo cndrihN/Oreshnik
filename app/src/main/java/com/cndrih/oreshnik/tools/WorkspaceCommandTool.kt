@@ -57,12 +57,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun availableCommands(): List<String> = COMMANDS.filter { command ->
         isCommandCategoryEnabled(command) && when {
             command in PROCESS_INSPECTION_COMMANDS -> true
-            command == "remote-tool" -> isCategoryEnabled("network") && resolve("ssh") != null
+            command == "remote-tool" -> isCategoryEnabled("network") && isCommandRuntimeReady("ssh")
             command in EMBEDDED_PYTHON_COMMANDS -> true
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
             command in HEADLESS_BUNDLE_COMMANDS -> isHeadlessToolAvailable(command)
             command == "grep" || command == "file" -> true
-            else -> resolve(command) != null
+            else -> isCommandRuntimeReady(command)
         }
     }
 
@@ -85,7 +85,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (PROCESS_INSPECTION_COMMANDS.all { isCommandCategoryEnabled(it) }) {
             bundled += "proc-maps/proc-smaps/proc-status · built-in read-only handlers"
         }
-        if (isCategoryEnabled("network") && resolve("ssh") != null) {
+        if (isCategoryEnabled("network") && isCommandRuntimeReady("ssh")) {
             bundled += "remote-tool · in-app SSH bridge"
         }
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
@@ -140,8 +140,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nNative executable folder: " + app.applicationInfo.nativeLibraryDir
 
     private fun runtimeCommandDetail(command: String): String = when {
-        command == "remote-tool" -> resolve("ssh")?.let { "in-app SSH bridge; uses " + it.absolutePath + " (network category)" }
-            ?: "in-app SSH bridge; bundled SSH client is not installed for this ABI"
+        command == "remote-tool" -> if (isCommandRuntimeReady("ssh")) "in-app SSH bridge; uses " + resolve("ssh")!!.absolutePath + " (network category)"
+            else "in-app SSH bridge; SSH runtime files are not installed for this ABI"
         command in PROCESS_INSPECTION_COMMANDS -> "built-in read-only /proc handler; no standalone executable (Android access restrictions apply)"
         command == "grep" -> "built-in project text search; no standalone executable"
         command == "file" -> "built-in file signature inspection; no standalone executable"
@@ -157,7 +157,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 else -> "Java runtime or required tool files are not ready; launcher=" + launcher.absolutePath
             }
         }
-        else -> resolve(command)?.absolutePath ?: "not installed for this device ABI"
+        else -> if (isCommandRuntimeReady(command)) resolve(command)!!.absolutePath else "not installed for this device ABI"
     }
 
     private fun javaLauncherFile(): File =
@@ -210,7 +210,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         "java_runtime_install_failed"
                     )
                 }
-            } else if (command in BUNDLED_RUNTIME_COMMANDS) {
+            } else if (command in BUNDLED_RUNTIME_COMMANDS && !isCommandRuntimeReady(command)) {
                 val installFailure = runCatching { runtimeInstaller.installBundled() }.exceptionOrNull()
                 if (installFailure != null) {
                     // Optional runtimes are isolated: a broken Java/JADX install must not stop
@@ -235,8 +235,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (command == "frida-server") {
                 val manager = rootAccessManager
                     ?: return@withContext ToolResult(false, "Root access manager is unavailable.", "root_unavailable")
-                val server = File(runtimeRoot, "security-tools/bin/frida-server").canonicalPath
-                require(File(server).isFile) { "Frida server binary is not installed." }
+                val server = File(app.applicationInfo.nativeLibraryDir, "libexec_sec_frida-server.so").canonicalPath
+                require(File(server).isFile && File(server).canExecute()) {
+                    "Frida server executable is not installed in Android's extracted native library directory."
+                }
                 val quoted = "'" + server.replace("'", "'\\''") + "'"
                 val output = manager.executeCancellable("chmod 755 $quoted && ($quoted >/dev/null 2>&1 </dev/null & echo $!)")
                 AppFileLogger.info("Frida", "Started Android ARM64 Frida server through enabled root access")
@@ -603,7 +605,30 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             return File(dir, relative).isFile
         }
-        return resolve(command)?.let { it.isFile && it.canExecute() } == true
+        return isCommandRuntimeReady(command)
+    }
+
+    /**
+     * The executable itself is APK-extracted under nativeLibraryDir. Some commands also need
+     * data/JARs copied to filesDir; checking only the .so would advertise a half-installed tool.
+     */
+    private fun isCommandRuntimeReady(command: String): Boolean {
+        val executable = resolve(command) ?: return false
+        if (!executable.isFile || !executable.canExecute()) return false
+        return when (command) {
+            "ssh", "sftp", "scp" -> File(runtimeRoot, "network/bin/$command").isFile &&
+                File(runtimeRoot, "network/lib").isDirectory
+            "curl", "ftp" -> File(runtimeRoot, "network/bin/curl").isFile &&
+                File(runtimeRoot, "network/lib").isDirectory
+            "smb2-ls", "smb2-cp" -> File(runtimeRoot, "network/bin/$command").isFile
+            "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" ->
+                File(runtimeRoot, "security-tools/rizin/bin/rizin").isFile
+            "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf" ->
+                File(runtimeRoot, "security-tools/bin/$command").isFile
+            "r2", "radare2" -> File(runtimeRoot, "radare2/bin/r2").isFile &&
+                File(app.filesDir, "r2work/radare2/plugins").isDirectory
+            else -> true
+        }
     }
 
     private fun authorizedSecurityTargets(): List<String> = app
@@ -835,7 +860,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             .asSequence().map { File(it, command) }.firstOrNull { it.isFile && it.canExecute() }
     }
 
-    private fun runtimeCommands(): Map<String, File?> = COMMANDS.associateWith { resolve(it) }
+    private fun runtimeCommands(): Map<String, File?> = COMMANDS.associateWith { command ->
+        resolve(command)?.takeIf { isCommandRuntimeReady(command) }
+    }
 
 
     private suspend fun executePipeline(request: ToolRequest): ToolResult {
