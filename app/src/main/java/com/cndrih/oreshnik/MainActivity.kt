@@ -2365,7 +2365,8 @@ class MainActivity : AppCompatActivity() {
             AttachmentUtils.decodeSampled(attachment.thumb, 1280)
         } else null) ?: AttachmentUtils.videoPreviewBitmap(attachment.path, 1280)
         val previewPoster = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER
+            // Fill the entire dialog-width preview surface instead of leaving a narrow portrait thumbnail.
+            scaleType = ImageView.ScaleType.CENTER_CROP
             setBackgroundColor(android.graphics.Color.BLACK)
             setImageBitmap(posterBitmap)
         }
