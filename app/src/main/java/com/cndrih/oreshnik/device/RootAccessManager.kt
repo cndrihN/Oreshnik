@@ -128,8 +128,9 @@ class RootAccessManager(context: Context) {
 
     /**
      * Restore ownership and owner access only beneath Oreshnik's private runtime directory.
-     * Executable bits are preserved (X applies to directories and already-executable files).
-     * SELinux remains enforcing; restorecon is best-effort and limited to this directory.
+     * Re-enable execute only for files directly inside known runtime bin folders; APK-extracted
+     * native executables are deliberately untouched and must be repaired by APK reinstall.
+     * SELinux remains enforcing; restorecon is limited to this private directory.
      */
     suspend fun repairRuntimeDirectory(target: java.io.File, expectedUid: Int, expectedGid: Int): String {
         require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
