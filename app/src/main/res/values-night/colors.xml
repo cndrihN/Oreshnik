@@ -13,7 +13,7 @@
     <color name="md3_on_tertiary">#141413</color>
     <color name="md3_error">#FFB4AB</color>
     <color name="md3_on_error">#690005</color>
-    <color name="md3_background">#141413</color>
+    <color name="md3_background">#000000</color>
     <color name="md3_on_background">#F0EEE8</color>
     <color name="md3_surface">#141413</color>
     <color name="dialog_background">#202020</color>
