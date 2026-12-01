@@ -42,21 +42,44 @@ class McpCredentialVault(context: Context) {
             .put("refreshToken", tokens.refreshToken ?: JSONObject.NULL)
             .put("expiresAt", tokens.expiresAtEpochMs ?: JSONObject.NULL)
             .put("scopes", JSONArray(tokens.scopes))
-        save("account:$accountId", payload.toString())
+            .put("clientId", tokens.clientId ?: JSONObject.NULL)
+            .put("clientSecret", tokens.clientSecret ?: JSONObject.NULL)
+            .put("tokenEndpoint", tokens.tokenEndpoint ?: JSONObject.NULL)
+            .put("authorizationServer", tokens.authorizationServer ?: JSONObject.NULL)
+        save("oauth_account:$accountId", payload.toString())
     }
 
     fun readTokenSet(accountId: String): McpOAuthTokenSet? = runCatching {
-        val payload = JSONObject(read("account:$accountId").takeIf { it.isNotBlank() } ?: return null)
+        val payload = JSONObject(read("oauth_account:$accountId").takeIf { it.isNotBlank() } ?: return null)
         val scopes = payload.optJSONArray("scopes") ?: JSONArray()
         McpOAuthTokenSet(
             accessToken = payload.getString("accessToken"),
             refreshToken = payload.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
             expiresAtEpochMs = if (payload.has("expiresAt") && !payload.isNull("expiresAt")) payload.optLong("expiresAt") else null,
-            scopes = (0 until scopes.length()).map { scopes.optString(it) }
+            scopes = (0 until scopes.length()).map { scopes.optString(it) },
+            clientId = payload.optString("clientId").takeIf { it.isNotBlank() && it != "null" },
+            clientSecret = payload.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
+            tokenEndpoint = payload.optString("tokenEndpoint").takeIf { it.isNotBlank() && it != "null" },
+            authorizationServer = payload.optString("authorizationServer").takeIf { it.isNotBlank() && it != "null" }
         )
     }.getOrNull()
 
-    fun deleteAccount(accountId: String) { delete("account:$accountId") }
+    fun saveAccountBearer(accountId: String, value: String) = save("account_bearer:$accountId", value)
+
+    fun readAccountBearer(accountId: String): String = read("account_bearer:$accountId")
+
+    fun savePendingOAuth(accountId: String, value: String) = save("oauth_pending:$accountId", value)
+
+    fun readPendingOAuth(accountId: String): String = read("oauth_pending:$accountId")
+
+    fun clearPendingOAuth(accountId: String) = delete("oauth_pending:$accountId")
+
+    fun deleteAccount(accountId: String) {
+        delete("account:$accountId")
+        delete("account_bearer:$accountId")
+        delete("oauth_account:$accountId")
+        delete("oauth_pending:$accountId")
+    }
 
     fun delete(serverId: String) { prefs.edit().remove(serverId).apply() }
 
