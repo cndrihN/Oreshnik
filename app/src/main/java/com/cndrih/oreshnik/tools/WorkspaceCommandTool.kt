@@ -263,7 +263,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 val manager = rootAccessManager
                     ?: return@withContext ToolResult(false, "Root access manager is unavailable.", "root_unavailable")
                 require(manager.enabled) { "Enable Device Root (SU) in Oreshnik settings before requesting runtime-repair." }
-                val result = manager.repairRuntimeDirectory(runtimeRoot, android.os.Process.myUid(), android.os.Process.myUid())
+                val result = manager.repairRuntimeDirectory(runtimeRoot, android.os.Process.myUid(), android.system.Os.getegid())
                 return@withContext ToolResult(true, result + "\\nRe-run runtime-doctor and retry the affected command.")
             }
             if (command in PROCESS_INSPECTION_COMMANDS) {
