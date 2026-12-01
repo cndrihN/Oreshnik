@@ -64,6 +64,9 @@ class DeviceUseTool(
         if (backend !in setOf("auto", "accessibility", "root")) {
             return ToolResult(false, "backend must be auto, accessibility or root.", "INVALID_BACKEND")
         }
+        if (backend == "accessibility" && service == null) {
+            return ToolResult(false, "Enable Oreshnik under Android Settings > Accessibility first. The requested Accessibility-only action was not routed through root.", "ACCESSIBILITY_DISABLED")
+        }
 
         if (action in setOf("list_files", "read_file")) {
             if (!root.enabled) return ToolResult(false, "Shared-storage file access requires Device Root (SU) to be enabled.", "ROOT_REQUIRED")
@@ -109,6 +112,25 @@ class DeviceUseTool(
 
         return runCatching {
             when (action) {
+                "launch_app" -> {
+                    val requested = request.arguments["app_name"]?.trim().orEmpty()
+                    require(requested.isNotBlank()) { "launch_app requires app_name." }
+                    val target = app.packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+                        .mapNotNull { info ->
+                            val label = runCatching { app.packageManager.getApplicationLabel(info).toString() }.getOrDefault("")
+                            val launch = app.packageManager.getLaunchIntentForPackage(info.packageName)
+                            if (launch != null && (label.equals(requested, true) ||
+                                    info.packageName.equals(requested, true) ||
+                                    info.packageName.endsWith(".$requested", true) ||
+                                    label.contains(requested, true))) info.packageName to label else null
+                        }
+                        .sortedWith(compareBy<Pair<String, String>> {
+                            if (it.second.equals(requested, true) || it.first.equals(requested, true)) 0 else 1
+                        }.thenBy { it.first })
+                        .firstOrNull() ?: error("No launchable installed app matched '$requested'.")
+                    ToolResult(true, root.executeCancellable("monkey -p ${shellQuote(target.first)} -c android.intent.category.LAUNCHER 1") +
+                        "\nLaunched ${target.second} (${target.first}).")
+                }
                 "read_tree", "find_node" -> ToolResult(true, readTreeViaRoot(request.arguments))
                 "back" -> ToolResult(true, root.executeCancellable("input keyevent 4"))
                 "tap" -> {
