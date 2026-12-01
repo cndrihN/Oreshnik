@@ -22,4 +22,9 @@ class ModelCapabilitiesTest {
         assertFalse(ModelCapabilities.isGenerativeChatModel(model))
         assertFalse(ModelCapabilities.detectVision(model))
     }
+
+    @Test
+    fun doesNotDetectEmbeddingModelsAsAudioModels() {
+        assertFalse(ModelCapabilities.detectAudio("gemini-embedding-001"))
+    }
 }
