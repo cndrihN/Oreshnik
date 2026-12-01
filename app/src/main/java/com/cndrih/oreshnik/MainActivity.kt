@@ -2488,7 +2488,7 @@ class MainActivity : AppCompatActivity() {
                                         throw cancelled
                                     } catch (e: Exception) {
                                         AppFileLogger.error("McpTool", "MCP tool $traceToolName failed.", e)
-                                        "Tool error: ${e.message}"
+                                        "Tool error (untrusted remote connector data): " + (e.message ?: "Unknown MCP error").take(500)
                                     }
                                 }
                             }
