@@ -274,6 +274,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         environment()["RZ_PREFIX"] = File(runtimeRoot, "security-tools/rizin").absolutePath
                     }
                     environment()["LD_LIBRARY_PATH"] = listOf(
+                        File(app.applicationInfo.nativeLibraryDir).path,
                         javaHome.resolve("lib").path, javaHome.resolve("lib/server").path, javaHome.resolve("lib/jli").path,
                         File(runtimeRoot, "lib").path, File(runtimeRoot, "lib64").path, File(runtimeRoot, "network/lib").path, File(runtimeRoot, "security-tools/rizin/lib").path, File(runtimeRoot, "security-tools/rizin/lib64").path,
                         File(app.filesDir, "radare2/lib").path, File(app.filesDir, "libs").path,
