@@ -2,7 +2,11 @@ package com.cndrih.oreshnik
 
 
 import android.os.Bundle
+import android.animation.ValueAnimator
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.view.animation.LinearInterpolator
 import android.widget.ImageView
 import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
@@ -1622,7 +1626,7 @@ class MainActivity : AppCompatActivity() {
     internal fun roundedPanel(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(getColor(R.color.button_surface))
+            setColor(getColor(R.color.sheet_card_background))
             cornerRadius = dp(20).toFloat()
         }
     }
@@ -1862,7 +1866,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.CENTER
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(getColor(R.color.button_surface))
+                    setColor(getColor(R.color.sheet_card_background))
                     cornerRadius = dp(20).toFloat()
                 }
                 isClickable = true
@@ -2200,7 +2204,10 @@ class MainActivity : AppCompatActivity() {
                     File(path).delete()
                     toast("The camera file was empty or exceeded the 40 MB attachment limit")
                 } else {
-                    pendingAttachments.add(att)
+                    val reviewed = if (video) suspendCancellableCoroutine<Attachment?> { continuation ->
+                        showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
+                    } else att
+                    if (reviewed != null) pendingAttachments.add(reviewed)
                     chat()
                 }
             }
@@ -2215,10 +2222,164 @@ class MainActivity : AppCompatActivity() {
             for (uri in uris.take(8)) {
                 if (pendingAttachments.size >= 8) { failed++; continue }
                 val att = withContext(Dispatchers.IO) { AttachmentUtils.copyFromUri(this@MainActivity, uri) }
-                if (att != null) pendingAttachments.add(att) else failed++
+                if (att == null) {
+                    failed++
+                    continue
+                }
+                if (att.kind == "video") {
+                    val reviewed = suspendCancellableCoroutine<Attachment?> { continuation ->
+                        showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
+                    }
+                    if (reviewed != null) pendingAttachments.add(reviewed)
+                } else {
+                    pendingAttachments.add(att)
+                }
             }
             if (failed > 0) toast("$failed file(s) couldn't be attached (unreadable, over 40 MB, or more than 8 attachments)")
             chat()
+        }
+    }
+
+    /** Preview a video with playback controls and let the user choose the exact analysis interval. */
+    internal fun showVideoRangeDialog(attachment: Attachment, onSelected: (Attachment?) -> Unit) {
+        val durationMs = AttachmentUtils.videoDurationMs(attachment.path)
+        if (durationMs <= 0L) {
+            deleteAttachmentFiles(attachment)
+            toast("This video could not be opened or its duration could not be read")
+            onSelected(null)
+            return
+        }
+        val maxDuration = durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        var startMs = attachment.videoStartMs.coerceIn(0L, durationMs)
+        var endMs = (if (attachment.videoEndMs < 0L) durationMs else attachment.videoEndMs).coerceIn(0L, durationMs)
+        if (endMs <= startMs) {
+            startMs = 0L
+            endMs = durationMs
+        }
+
+        fun stamp(value: Long): String {
+            val seconds = (value / 1000L).coerceAtLeast(0L)
+            return if (seconds >= 3600L) {
+                String.format(java.util.Locale.US, "%d:%02d:%02d", seconds / 3600L, (seconds / 60L) % 60L, seconds % 60L)
+            } else String.format(java.util.Locale.US, "%d:%02d", seconds / 60L, seconds % 60L)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val preview = android.widget.VideoView(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+        }
+        val controller = android.widget.MediaController(this)
+        controller.setAnchorView(preview)
+        preview.setMediaController(controller)
+        content.addView(preview, LinearLayout.LayoutParams(-1, dp(204)))
+        content.addView(TextView(this).apply {
+            text = "Choose which part of this video the AI should inspect. The preview is playable; only frames inside this range are sent for analysis."
+            textSize = 12.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(10), 0, dp(4))
+        })
+        val startValue = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        }
+        val startBar = android.widget.SeekBar(this).apply {
+            max = maxDuration
+            progress = startMs.toInt()
+        }
+        val endValue = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        }
+        val endBar = android.widget.SeekBar(this).apply {
+            max = maxDuration
+            progress = endMs.toInt()
+        }
+        fun renderRange() {
+            startValue.text = "Start: " + stamp(startMs)
+            endValue.text = "End: " + stamp(endMs) + "  ·  " + stamp(endMs - startMs) + " selected"
+        }
+        startBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                startMs = progress.toLong().coerceAtMost((endMs - 1L).coerceAtLeast(0L))
+                renderRange()
+            }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+        })
+        endBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                endMs = progress.toLong().coerceAtLeast((startMs + 1L).coerceAtMost(durationMs))
+                renderRange()
+            }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+        })
+        content.addView(startValue)
+        content.addView(startBar, LinearLayout.LayoutParams(-1, -2))
+        content.addView(endValue)
+        content.addView(endBar, LinearLayout.LayoutParams(-1, -2))
+        content.addView(TextView(this).apply {
+            text = "Frames are sampled chronologically from the selected interval. The original video stays attached to this conversation; temporary decoded frames are released after analysis."
+            textSize = 11.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        renderRange()
+
+        var completed = false
+        fun complete(result: Attachment?) {
+            if (completed) return
+            completed = true
+            runCatching { preview.stopPlayback() }
+            if (result == null) deleteAttachmentFiles(attachment)
+            onSelected(result)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Preview video")
+            .setView(content)
+            .setNegativeButton("Remove", null)
+            .setPositiveButton("Attach selected range", null)
+            .create()
+        dialog.setOnCancelListener { complete(null) }
+        dialog.setOnDismissListener {
+            runCatching { preview.stopPlayback() }
+            if (!completed) complete(null)
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
+                complete(null)
+                dialog.dismiss()
+            }
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                if (endMs <= startMs) {
+                    toast("Choose an end time after the start time")
+                    return@setOnClickListener
+                }
+                complete(attachment.copy(videoStartMs = startMs, videoEndMs = endMs))
+                dialog.dismiss()
+            }
+        }
+        preview.setOnPreparedListener {
+            it.isLooping = false
+            preview.start()
+        }
+        dialog.show()
+        preview.setVideoPath(attachment.path)
+    }
+
+    /** Remove only private attachment files created for a cancelled selection. */
+    internal fun deleteAttachmentFiles(attachment: Attachment) {
+        val directory = runCatching { AttachmentUtils.dir(this).canonicalPath }.getOrNull() ?: return
+        listOf(attachment.path, attachment.thumb).filter { it.isNotBlank() }.forEach { path ->
+            runCatching {
+                val file = File(path)
+                file.canonicalPath
+                if (file.isFile && file.parentFile?.canonicalPath == directory) file.delete()
+            }
         }
     }
 
@@ -2343,8 +2504,30 @@ class MainActivity : AppCompatActivity() {
                     history[it].role == "user" && extrasStore.get("user", history[it].createdAt).attachments.isNotEmpty()
                 }.takeLast(3).toSet()
                 val mediaModel = if (activeAgent.model.isNotBlank()) activeAgent.model else prefs.model
-                val visionOk = com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
+                val needsVisualWork = history.any { item ->
+                    item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any { it.kind == "image" || it.kind == "video" }
+                } || ("device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use"))
+                // Keep the chosen provider and final-answer model unchanged. In automatic mode, look for a
+                // vision-capable companion exposed by this same provider when the selected model is text-only.
+                val visionModel = when {
+                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel) -> mediaModel
+                    prefs.visionMode == "off" || !needsVisualWork -> ""
+                    else -> withContext(Dispatchers.IO) {
+                        runCatching {
+                            val namespace = mediaModel.substringBefore('/')
+                            api.listModels()
+                                .filter { it != mediaModel && com.cndrih.oreshnik.network.ModelCapabilities.detectVision(it) }
+                                .sortedWith(compareByDescending<String> { it.substringBefore('/') == namespace }
+                                    .thenByDescending { it.contains("vision", true) || it.contains("-vl", true) || it.contains("vl-") })
+                                .firstOrNull()
+                        }.getOrNull().orEmpty()
+                    }
+                }
+                val visionOk = visionModel.isNotBlank()
                 val audioOk = com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
+                if (visionModel.isNotBlank() && visionModel != mediaModel) {
+                    step("note", "Using $visionModel from the selected provider for image/video analysis; keeping $mediaModel for the answer")
+                }
                 if (attachments.any { it.kind != "file" }) step("note", "Preparing your attached media")
                 withContext(Dispatchers.IO) {
                     var previous: JSONObject? = null
@@ -2367,6 +2550,10 @@ class MainActivity : AppCompatActivity() {
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
+                    if (visionOk) {
+                        val analyzed = analyzeVisionMessages(runtimeMessages, visionModel)
+                        if (analyzed > 0) step("note", "Analyzed $analyzed visual attachment(s) with $visionModel; temporary frame/image data was released")
+                    }
                     val toolDefs = buildAgentToolDefinitions()
                     trace("model", "Model request", "Round $rounds · ${toolDefs.first.length()} available tool(s)")
                     step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
@@ -2656,6 +2843,95 @@ class MainActivity : AppCompatActivity() {
 
     internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 
+    /**
+     * Analyze image parts with the selected provider's vision-capable model, then replace Base64 payloads
+     * in the conversation with text. This lets a text-only selected model reason over the description
+     * without changing the user's active provider/model or retaining large frame strings in the chat context.
+     */
+    internal suspend fun analyzeVisionMessages(runtimeMessages: JSONArray, visionModel: String): Int {
+        if (visionModel.isBlank()) return 0
+        var analyzedCount = 0
+        for (index in 0 until runtimeMessages.length()) {
+            currentCoroutineContext().ensureActive()
+            val message = runtimeMessages.optJSONObject(index) ?: continue
+            if (message.optString("role") != "user") continue
+            val sourceParts = message.opt("content") as? JSONArray ?: continue
+            val analysisParts = JSONArray()
+            val retainedAudioParts = JSONArray()
+            val text = StringBuilder()
+            var imageCount = 0
+            for (partIndex in 0 until sourceParts.length()) {
+                val part = sourceParts.optJSONObject(partIndex) ?: continue
+                when (part.optString("type")) {
+                    "text" -> {
+                        val value = part.optString("text")
+                        if (value.isNotBlank()) {
+                            if (text.isNotEmpty()) text.append("\n\n")
+                            text.append(value)
+                        }
+                    }
+                    "image_url" -> {
+                        analysisParts.put(JSONObject(part.toString()))
+                        imageCount++
+                    }
+                    "input_audio" -> retainedAudioParts.put(JSONObject(part.toString()))
+                }
+            }
+            // Do not rewrite audio-only requests. The selected model's own audio capability decides their route.
+            if (imageCount == 0) continue
+
+            val promptParts = JSONArray().put(JSONObject().put("type", "text").put("text",
+                text.toString() + "\n\nAnalyze the attached visual content. For video frames, preserve chronological order and call out changes across the selected interval."))
+            for (i in 0 until analysisParts.length()) promptParts.put(analysisParts.getJSONObject(i))
+            val analysisPayload = JSONArray()
+                .put(JSONObject().put("role", "system").put("content",
+                    "You are the visual-analysis model for Oreshnik. Inspect all supplied images or ordered video frames carefully. Describe observable entities, text, actions, scene changes and temporal order. Do not guess details that are not visible. Return a concise but useful factual description for another assistant to use."))
+                .put(JSONObject().put("role", "user").put("content", promptParts))
+
+            val description = try {
+                api.completeWithTools(analysisPayload, JSONArray(), visionModel, "none")
+                    .optString("content").trim()
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppFileLogger.warn("MediaAnalysis", "Companion vision model failed (" + error.javaClass.simpleName + ").")
+                ""
+            } finally {
+                // Explicitly overwrite Base64 references in the original history message and analysis request.
+                for (partIndex in 0 until sourceParts.length()) {
+                    val part = sourceParts.optJSONObject(partIndex) ?: continue
+                    if (part.optString("type") == "image_url") {
+                        sourceParts.put(partIndex, JSONObject().put("type", "text").put("text", "[visual frame released after analysis]"))
+                    }
+                }
+                for (partIndex in 0 until analysisParts.length()) {
+                    analysisParts.put(partIndex, JSONObject().put("type", "text").put("text", "[visual frame released after analysis]"))
+                }
+                for (partIndex in 1 until promptParts.length()) {
+                    promptParts.put(partIndex, JSONObject().put("type", "text").put("text", "[visual frame released after analysis]"))
+                }
+            }
+
+            val safeDescription = description.ifBlank {
+                "The selected provider's vision model ($visionModel) could not analyze the attached visual content. The raw image/video frames were discarded from the request context."
+            }
+            val result = buildString {
+                if (text.isNotBlank()) append(text.toString()).append("\n\n")
+                append("[Visual analysis from $visionModel on the currently selected provider]\n")
+                append(safeDescription)
+            }
+            if (retainedAudioParts.length() > 0) {
+                val residual = JSONArray().put(JSONObject().put("type", "text").put("text", result))
+                for (audioIndex in 0 until retainedAudioParts.length()) residual.put(retainedAudioParts.getJSONObject(audioIndex))
+                message.put("content", residual)
+            } else {
+                message.put("content", result)
+            }
+            analyzedCount++
+        }
+        return analyzedCount
+    }
+
     /** Build the OpenAI-compatible `content` for a history message, adding vision parts for attachments. */
     internal fun modelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any {
         if (item.role != "user") return item.content
@@ -2688,7 +2964,7 @@ class MainActivity : AppCompatActivity() {
                     if (!includeMedia) text.append("\n\n[Earlier video attached: ${att.name}]")
                     else if (!vision) text.append("\n\n[Video \"${att.name}\" is attached, but the selected model does not accept images. Turn on Image input in Settings if it does.]")
                     else {
-                        val frames = AttachmentUtils.videoFrameDataUrls(att.path)
+                        val frames = AttachmentUtils.videoFrameDataUrls(att.path, startMs = att.videoStartMs, endMs = att.videoEndMs)
                         if (frames.isEmpty()) text.append("\n\n[Video ${att.name} could not be read]")
                         else {
                                                         text.append("\n\n[Video \"${att.name}\": ${frames.size} distinct keyframes sampled chronologically are attached as images in order. Analyze this as a timeline: describe actions, changes, important events and before/after relationships. This is frame-based analysis only; full-motion video and audio are not sent.]")
@@ -2911,7 +3187,7 @@ class MainActivity : AppCompatActivity() {
         showSheet(dialog, root)
     }
 
-    /** Clock row above an assistant reply. Tap to open the Summary sheet with the progress timeline. */
+    /** Animated clock row above an assistant reply. Tap to open the Summary sheet with the progress timeline. */
     internal fun thinkingRow(extras: MessageExtras, live: Boolean): View {
         val secondary = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
         val row = LinearLayout(this).apply {
@@ -2921,10 +3197,11 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
         }
-        row.addView(ImageView(this).apply {
+        val clockIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_clock)
             imageTintList = secondary
-        }, LinearLayout.LayoutParams(dp(20), dp(20)))
+        }
+        row.addView(clockIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
         val label = TextView(this).apply {
             textSize = 14f
             maxLines = 1
@@ -2942,6 +3219,57 @@ class MainActivity : AppCompatActivity() {
             setImageResource(R.drawable.ic_chevron_right)
             imageTintList = secondary
         }, LinearLayout.LayoutParams(dp(20), dp(20)))
+
+        // Keep both motion effects scoped to the live row. Detaching the row pauses them,
+        // and the finished (non-live) history row remains completely still.
+        val clockAnimator = if (live) ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 1_600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { clockIcon.rotation = it.animatedValue as Float }
+        } else null
+        val shimmerColors = intArrayOf(
+            getColor(R.color.text_secondary),
+            getColor(R.color.accent_blue),
+            getColor(R.color.text_secondary)
+        )
+        val shimmerAnimator = if (live) ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1_450L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { animation ->
+                val textWidth = label.paint.measureText(label.text?.toString().orEmpty())
+                    .coerceAtLeast(dp(80).toFloat())
+                val highlightWidth = (textWidth * 0.42f).coerceAtLeast(dp(30).toFloat())
+                val startX = -highlightWidth +
+                    (textWidth + highlightWidth * 2f) * animation.animatedFraction
+                label.paint.shader = LinearGradient(
+                    startX, 0f, startX + highlightWidth, 0f,
+                    shimmerColors, floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+                label.invalidate()
+            }
+        } else null
+
+        row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                clockAnimator?.start()
+                shimmerAnimator?.start()
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                clockAnimator?.cancel()
+                shimmerAnimator?.cancel()
+                clockIcon.rotation = 0f
+                label.paint.shader = null
+                label.invalidate()
+            }
+        })
+        if (row.isAttachedToWindow) {
+            clockAnimator?.start()
+            shimmerAnimator?.start()
+        }
+
         if (live) liveStepLabel = label
         row.setOnClickListener { showThinkingSheet(if (live) null else extras.steps, live) }
         return row
@@ -3240,9 +3568,11 @@ class MainActivity : AppCompatActivity() {
             when (descriptor.id) {
                 "device_use" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
-                        "read_tree", "find_node", "click_node", "long_click_node", "set_node_text", "list_files", "read_file",
+                        "launch_app", "read_tree", "find_node", "click_node", "long_click_node", "set_node_text", "list_files", "read_file",
                         "tap", "swipe", "scroll", "back", "type_text", "screenshot"
                     ))))
+                    properties.put("app_name", JSONObject().put("type", "string")
+                        .put("description", "Visible installed app name or exact package name to launch, for example WhatsApp. The app must be launchable on this device."))
                     properties.put("backend", JSONObject().put("type", "string").put("enum", JSONArray(listOf("auto", "accessibility", "root")))
                         .put("description", "auto prefers Accessibility and falls back to root only when enabled; accessibility/root forces one backend."))
                     properties.put("selector", JSONObject().put("type", "string").put("description", "Visible text, content description, or resource/view ID to find or act on."))
@@ -3384,6 +3714,8 @@ class MainActivity : AppCompatActivity() {
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
             val actionDetail = when {
+                toolId == "device_use" && args["action"] == "launch_app" ->
+                    "Launch the installed Android application: ${args["app_name"].orEmpty()}. This opens the app; any subsequent in-app changes still require screen inspection and appropriate user confirmation."
                 toolId == "device_use" && args["action"] == "screenshot" ->
                     "Capture the current screen and send it to the selected provider's vision model for this request only. The image is deleted from temporary memory after analysis."
                 toolId == "device_use" && args["action"] == "read_file" ->
@@ -6895,7 +7227,11 @@ class MainActivity : AppCompatActivity() {
 
     internal fun styleBottomNav() {
         bottomTabs.forEach { (id, views) ->
-            views.box.background = if (id == selectedTab) roundedBg(getColor(R.color.nav_pill_selected), 40) else null
+            val selected = id == selectedTab
+            val tint = getColor(if (selected) R.color.accent_blue else R.color.text_primary)
+            views.box.background = if (selected) roundedBg(getColor(R.color.nav_pill_selected), 40) else null
+            views.icon.imageTintList = android.content.res.ColorStateList.valueOf(tint)
+            views.label.setTextColor(tint)
         }
     }
 

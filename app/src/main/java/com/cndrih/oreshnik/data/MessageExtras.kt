@@ -5,7 +5,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** A file the user attached to a message (photo, camera shot, video clip or document). Stored in app-private storage. */
-data class Attachment(val path: String, val kind: String, val name: String, val thumb: String = "")
+data class Attachment(val path: String, val kind: String, val name: String, val thumb: String = "", val videoStartMs: Long = 0L, val videoEndMs: Long = -1L)
 
 /**
  * Per-message extras that do not fit the plain role/content chat history:
@@ -74,7 +74,8 @@ class MessageExtrasStore(context: Context) {
         .put("seconds", e.seconds)
         .put("attachments", JSONArray().also { arr ->
             e.attachments.forEach {
-                arr.put(JSONObject().put("path", it.path).put("kind", it.kind).put("name", it.name).put("thumb", it.thumb))
+                arr.put(JSONObject().put("path", it.path).put("kind", it.kind).put("name", it.name).put("thumb", it.thumb)
+                    .put("videoStartMs", it.videoStartMs).put("videoEndMs", it.videoEndMs))
             }
         })
 
@@ -82,7 +83,7 @@ class MessageExtrasStore(context: Context) {
         val steps = o.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
         val atts = o.optJSONArray("attachments")?.let { a ->
             (0 until a.length()).mapNotNull { i ->
-                a.optJSONObject(i)?.let { Attachment(it.optString("path"), it.optString("kind"), it.optString("name"), it.optString("thumb")) }
+                a.optJSONObject(i)?.let { Attachment(it.optString("path"), it.optString("kind"), it.optString("name"), it.optString("thumb"), it.optLong("videoStartMs", 0L), it.optLong("videoEndMs", -1L)) }
             }
         }.orEmpty()
         return MessageExtras(steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0))

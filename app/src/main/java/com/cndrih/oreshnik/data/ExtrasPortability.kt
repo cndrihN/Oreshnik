@@ -23,7 +23,8 @@ object ExtrasPortability {
         val files = JSONArray()
         e.attachments.forEach { a ->
             attachments.put(JSONObject().put("kind", a.kind).put("name", a.name)
-                .put("file", File(a.path).name).put("thumb", if (a.thumb.isBlank()) "" else File(a.thumb).name))
+                .put("file", File(a.path).name).put("thumb", if (a.thumb.isBlank()) "" else File(a.thumb).name)
+                .put("videoStartMs", a.videoStartMs).put("videoEndMs", a.videoEndMs))
             embed(a.path, files, budget)
             if (a.thumb.isNotBlank()) embed(a.thumb, files, budget)
         }
@@ -69,7 +70,9 @@ object ExtrasPortability {
                 Attachment(
                     path = if (file.isBlank()) "" else File(dir, file).absolutePath,
                     kind = o.optString("kind"), name = o.optString("name"),
-                    thumb = if (thumb.isBlank()) "" else File(dir, thumb).absolutePath
+                    thumb = if (thumb.isBlank()) "" else File(dir, thumb).absolutePath,
+                    videoStartMs = o.optLong("videoStartMs", 0L),
+                    videoEndMs = o.optLong("videoEndMs", -1L)
                 )
             }
         }.orEmpty()

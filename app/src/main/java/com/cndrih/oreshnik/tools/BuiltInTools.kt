@@ -50,10 +50,18 @@ class DeviceUseTool(
     private val root: com.cndrih.oreshnik.device.RootAccessManager
 ) : AgentTool {
     private val app = context.applicationContext
+
+    init {
+        // Remove request-only files left behind if Android killed the process before a finally block ran.
+        app.cacheDir.listFiles()?.filter {
+            it.isFile && (it.name.startsWith("oreshnik-root-screen-") || it.name.startsWith("oreshnik-user-image-"))
+        }?.forEach { runCatching { it.delete() } }
+    }
+
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "Inspect the foreground accessibility tree, find visible controls by text/content description/view ID, click or long-press nodes, scroll, enter text, press Back, use screen-pixel gestures, or capture a live screenshot for the selected vision model. Uses the user-enabled Accessibility service first and optional enabled SU root fallback when requested or when Accessibility is unavailable.",
+        "Launch an installed Android app by visible name or package (launch_app). After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -63,6 +71,9 @@ class DeviceUseTool(
         val service = com.cndrih.oreshnik.device.DeviceUseAccessibilityService.current
         if (backend !in setOf("auto", "accessibility", "root")) {
             return ToolResult(false, "backend must be auto, accessibility or root.", "INVALID_BACKEND")
+        }
+        if (backend == "accessibility" && service == null) {
+            return ToolResult(false, "Enable Oreshnik under Android Settings > Accessibility first. The requested Accessibility-only action was not routed through root.", "ACCESSIBILITY_DISABLED")
         }
 
         if (action in setOf("list_files", "read_file")) {
@@ -99,7 +110,8 @@ class DeviceUseTool(
             return runCatching {
                 val output = service.executeAction(request.arguments)
                 val failed = output.startsWith("Unsupported") || output.startsWith("No active") ||
-                    output.startsWith("No visible") || output.contains("rejected") || output.contains("unavailable")
+                    output.startsWith("No visible") || output.startsWith("No launchable") ||
+                    output.contains("requires app_name") || output.contains("rejected") || output.contains("unavailable")
                 ToolResult(!failed, output, if (failed) "ACCESSIBILITY_ACTION_FAILED" else null)
             }.getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
         }
@@ -109,6 +121,26 @@ class DeviceUseTool(
 
         return runCatching {
             when (action) {
+                "launch_app" -> {
+                    val requested = request.arguments["app_name"]?.trim().orEmpty()
+                    require(requested.isNotBlank()) { "launch_app requires app_name." }
+                    val target = app.packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+                        .mapNotNull { info ->
+                            val label = runCatching { app.packageManager.getApplicationLabel(info).toString() }.getOrDefault("")
+                            val launch = app.packageManager.getLaunchIntentForPackage(info.packageName)
+                            if (launch != null && (label.equals(requested, true) ||
+                                    info.packageName.equals(requested, true) ||
+                                    info.packageName.endsWith(".$requested", true) ||
+                                    label.contains(requested, true))) info.packageName to label else null
+                        }
+                        .sortedWith(compareBy<Pair<String, String>> {
+                            if (it.second.equals(requested, true) || it.first.equals(requested, true)) 0 else 1
+                        }.thenBy { it.first })
+                        .firstOrNull() ?: error("No launchable installed app matched '$requested'.")
+                    val launchOutput = root.executeCancellable("monkey -p ${shellQuote(target.first)} -c android.intent.category.LAUNCHER 1")
+                    kotlinx.coroutines.delay(450L)
+                    ToolResult(true, launchOutput + "\nLaunched ${target.second} (${target.first}).")
+                }
                 "read_tree", "find_node" -> ToolResult(true, readTreeViaRoot(request.arguments))
                 "back" -> ToolResult(true, root.executeCancellable("input keyevent 4"))
                 "tap" -> {
