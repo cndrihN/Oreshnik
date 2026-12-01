@@ -17,6 +17,7 @@ import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import android.content.Intent
+import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.provider.Settings
@@ -1988,7 +1989,7 @@ class MainActivity : AppCompatActivity() {
         })
         networkCopy.addView(TextView(this).apply {
             text = "Route AI traffic through your configured server"
-            textSize = subSize
+            textSize = 12f
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_secondary))
@@ -5771,13 +5772,18 @@ class MainActivity : AppCompatActivity() {
         val current = if (toolName == null) mcpToolPolicyStore.defaultAccess(accountId)
             else mcpToolPolicyStore.access(accountId, toolName)
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
+        data class ToolAccessChoice(val value: String, val title: String, val description: String, val icon: Int)
         val choices = listOf(
-            Triple(McpToolPolicyStore.ALWAYS_ALLOW, "Always allow", "Run without asking each time.", R.drawable.ic_check),
-            Triple(McpToolPolicyStore.NEEDS_APPROVAL, "Needs approval", "Ask before every use of this tool.", R.drawable.ic_lock),
-            Triple(McpToolPolicyStore.BLOCKED, "Blocked", "Do not make this tool available to the model.", R.drawable.ic_close)
+            ToolAccessChoice(McpToolPolicyStore.ALWAYS_ALLOW, "Always allow", "Run without asking each time.", R.drawable.ic_check),
+            ToolAccessChoice(McpToolPolicyStore.NEEDS_APPROVAL, "Needs approval", "Ask before every use of this tool.", R.drawable.ic_lock),
+            ToolAccessChoice(McpToolPolicyStore.BLOCKED, "Blocked", "Do not make this tool available to the model.", R.drawable.ic_close)
         )
         connectorSheet(if (toolName == null) "Set all tools" else toolName, account?.alias ?: profile.name) { list, dialog ->
-            choices.forEach { (value, title, description, icon) ->
+            choices.forEach { choice ->
+                val value = choice.value
+                val title = choice.title
+                val description = choice.description
+                val icon = choice.icon
                 addConnectorSheetOption(
                     list, title, description, icon,
                     selected = current == value,
