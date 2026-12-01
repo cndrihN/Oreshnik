@@ -346,16 +346,30 @@ class WorkspaceRuntimeInstaller(context: Context) {
         recoveryTargets.forEach { (folder, backupName, required) ->
             val destination = File(root, folder)
             val backup = File(app.cacheDir, backupName)
-            if (backup.exists()) {
-                val destinationIsValid = required.all { File(destination, it).isFile }
-                if (!destinationIsValid) {
-                    destination.deleteRecursively()
-                    if (!backup.renameTo(destination)) {
-                        backup.copyRecursively(destination, overwrite = true)
-                    }
-                } else {
-                    backup.deleteRecursively()
+            val destinationIsValid = required.all { File(destination, it).isFile }
+            if (!destinationIsValid && backup.exists()) {
+                destination.deleteRecursively()
+                if (!backup.renameTo(destination)) {
+                    backup.copyRecursively(destination, overwrite = true)
                 }
+            } else if (destinationIsValid) {
+                backup.deleteRecursively()
+            }
+        }
+        val radare2Targets = listOf(
+            Triple(File(app.filesDir, "radare2"), File(app.cacheDir, "radare2-install-backup"), listOf("bin/r2")),
+            Triple(File(app.filesDir, "r2work/radare2"), File(app.cacheDir, "radare2-plugin-backup"), listOf("plugins")),
+            Triple(File(app.filesDir, "libs"), File(app.cacheDir, "radare2-libs-backup"), listOf("libc++_shared.so"))
+        )
+        radare2Targets.forEach { (destination, backup, required) ->
+            val destinationIsValid = required.all { File(destination, it).exists() }
+            if (!destinationIsValid && backup.exists()) {
+                destination.deleteRecursively()
+                if (!backup.renameTo(destination)) backup.copyRecursively(destination, overwrite = true)
+            } else if (destinationIsValid) {
+                backup.deleteRecursively()
+            } else if (destination.exists()) {
+                destination.deleteRecursively()
             }
         }
         listOf(
@@ -436,18 +450,25 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val javaLauncher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
         val javaVm = File(javaHome, "lib/server/libjvm.so")
         val javaSharedCpp = File(javaHome, "lib/libc++_shared.so")
-        if (archiveUri == null && marker.isFile && marker.readText() == manifest &&
+        val backup = File(app.cacheDir, "oreshnik-decompilers-backup")
+        val installedIsValid = marker.isFile && runCatching { marker.readText() == manifest }.getOrDefault(false) &&
             jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
-            javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile) {
-            return
+            javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile
+        if (backup.exists()) {
+            if (!installedIsValid) {
+                destination.deleteRecursively()
+                if (!backup.renameTo(destination)) backup.copyRecursively(destination, overwrite = true)
+            } else {
+                backup.deleteRecursively()
+            }
         }
+        if (archiveUri == null && installedIsValid) return
 
         val archive = File(app.cacheDir, "oreshnik-decompilers.zip")
         val staging = File(app.cacheDir, "oreshnik-decompilers-extract").apply {
             deleteRecursively()
             mkdirs()
         }
-        val backup = File(app.cacheDir, "oreshnik-decompilers-backup")
         try {
             val archiveInput = if (archiveUri == null) {
                 app.assets.open("decompilers/decompilers.zip")
