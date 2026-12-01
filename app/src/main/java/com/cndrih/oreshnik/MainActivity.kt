@@ -2854,9 +2854,9 @@ class MainActivity : AppCompatActivity() {
             if (message.optString("role") != "user") continue
             val sourceParts = message.opt("content") as? JSONArray ?: continue
             val analysisParts = JSONArray()
+            val retainedAudioParts = JSONArray()
             val text = StringBuilder()
             var imageCount = 0
-            var audioCount = 0
             for (partIndex in 0 until sourceParts.length()) {
                 val part = sourceParts.optJSONObject(partIndex) ?: continue
                 when (part.optString("type")) {
@@ -2871,17 +2871,12 @@ class MainActivity : AppCompatActivity() {
                         analysisParts.put(JSONObject(part.toString()))
                         imageCount++
                     }
-                    "input_audio" -> audioCount++
+                    "input_audio" -> retainedAudioParts.put(JSONObject(part.toString()))
                 }
             }
-            if (imageCount == 0) {
-                if (audioCount > 0) {
-                    if (text.isNotEmpty()) text.append("\n\n")
-                    text.append("[Audio input is attached, but this request has no audio-capable companion model configured.]")
-                    message.put("content", text.toString())
-                }
-                continue
-            }
+            // Do not rewrite audio-only requests. The selected model's own audio capability decides their route.
+            if (imageCount == 0) continue
+
             val promptParts = JSONArray().put(JSONObject().put("type", "text").put("text",
                 text.toString() + "\n\nAnalyze the attached visual content. For video frames, preserve chronological order and call out changes across the selected interval."))
             for (i in 0 until analysisParts.length()) promptParts.put(analysisParts.getJSONObject(i))
@@ -2889,15 +2884,31 @@ class MainActivity : AppCompatActivity() {
                 .put(JSONObject().put("role", "system").put("content",
                     "You are the visual-analysis model for Oreshnik. Inspect all supplied images or ordered video frames carefully. Describe observable entities, text, actions, scene changes and temporal order. Do not guess details that are not visible. Return a concise but useful factual description for another assistant to use."))
                 .put(JSONObject().put("role", "user").put("content", promptParts))
+
             val description = try {
                 api.completeWithTools(analysisPayload, JSONArray(), visionModel, "none")
                     .optString("content").trim()
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
-                AppFileLogger.warn("MediaAnalysis", "Companion vision model failed (\${error.javaClass.simpleName}).")
+                AppFileLogger.warn("MediaAnalysis", "Companion vision model failed (" + error.javaClass.simpleName + ").")
                 ""
+            } finally {
+                // Explicitly overwrite Base64 references in the original history message and analysis request.
+                for (partIndex in 0 until sourceParts.length()) {
+                    val part = sourceParts.optJSONObject(partIndex) ?: continue
+                    if (part.optString("type") == "image_url") {
+                        sourceParts.put(partIndex, JSONObject().put("type", "text").put("text", "[visual frame released after analysis]"))
+                    }
+                }
+                for (partIndex in 0 until analysisParts.length()) {
+                    analysisParts.put(partIndex, JSONObject().put("type", "text").put("text", "[visual frame released after analysis]"))
+                }
+                for (partIndex in 1 until promptParts.length()) {
+                    promptParts.put(partIndex, JSONObject().put("type", "text").put("text", "[visual frame released after analysis]"))
+                }
             }
+
             val safeDescription = description.ifBlank {
                 "The selected provider's vision model ($visionModel) could not analyze the attached visual content. The raw image/video frames were discarded from the request context."
             }
@@ -2906,7 +2917,13 @@ class MainActivity : AppCompatActivity() {
                 append("[Visual analysis from $visionModel on the currently selected provider]\n")
                 append(safeDescription)
             }
-            message.put("content", result)
+            if (retainedAudioParts.length() > 0) {
+                val residual = JSONArray().put(JSONObject().put("type", "text").put("text", result))
+                for (audioIndex in 0 until retainedAudioParts.length()) residual.put(retainedAudioParts.getJSONObject(audioIndex))
+                message.put("content", residual)
+            } else {
+                message.put("content", result)
+            }
             analyzedCount++
         }
         return analyzedCount
