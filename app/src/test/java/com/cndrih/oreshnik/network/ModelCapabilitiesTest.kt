@@ -15,4 +15,18 @@ class ModelCapabilitiesTest {
     fun keepsTextOnlyNemotronModelOutOfVisionRoute() {
         assertFalse(ModelCapabilities.detectVision("nvidia/nemotron-3-ultra-550b-a55b"))
     }
+
+    @Test
+    fun rejectsEmbeddingAndRetrieverModelsForGenerativeMedia() {
+        val model = "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1"
+        assertFalse(ModelCapabilities.isGenerativeChatModel(model))
+        assertFalse(ModelCapabilities.detectVision(model))
+    }
 }
+
+    @Test
+    fun rejectsEmbeddingAndRetrieverModelsForGenerativeMedia() {
+        val model = "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1"
+        assertFalse(ModelCapabilities.isGenerativeChatModel(model))
+        assertFalse(ModelCapabilities.detectVision(model))
+    }
