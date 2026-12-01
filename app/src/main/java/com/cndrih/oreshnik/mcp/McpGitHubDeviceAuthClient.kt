@@ -63,7 +63,7 @@ class McpGitHubDeviceAuthClient(
         )
         when (val error = json.optString("error")) {
             "authorization_pending" -> return GitHubDevicePoll.Pending(code.intervalSeconds)
-            "slow_down" -> return GitHubDevicePoll.Pending((json.optInt("interval", code.intervalSeconds) + 5).coerceAtMost(60))
+            "slow_down" -> return GitHubDevicePoll.Pending(json.optInt("interval", code.intervalSeconds + 5).coerceIn(1, 60))
             "access_denied" -> return GitHubDevicePoll.Failed("You denied GitHub access.")
             "expired_token", "token_expired" -> return GitHubDevicePoll.Failed("The GitHub device code expired. Start sign-in again.")
             "device_flow_disabled" -> return GitHubDevicePoll.Failed("Enable Device Flow in your GitHub OAuth App settings.")
