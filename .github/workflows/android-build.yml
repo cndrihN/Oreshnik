@@ -366,6 +366,13 @@ jobs:
           cp "$ARM64_LIBCXX" "$BUNDLE/java-21-openjdk/lib/libc++_shared.so"
           readelf -h "$BUNDLE/java-21-openjdk/lib/libc++_shared.so" | grep -q "AArch64"
           test -s "$BUNDLE/java-21-openjdk/lib/libc++_shared.so"
+          # Resolve the launcher's DT_NEEDED entry before Java starts. Android's app
+          # linker namespace reliably exposes nativeLibraryDir to child processes.
+          # Keep another copy in JAVA_HOME for tools that load libraries after startup.
+          cp "$ARM64_LIBCXX" app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          chmod 755 app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          readelf -h app/src/main/jniLibs/arm64-v8a/libc++_shared.so | grep -q "AArch64"
+          test -s app/src/main/jniLibs/arm64-v8a/libc++_shared.so
           printf 'OpenJDK 21 Android ARM64 (HostCraft source-built headless JRE)\nSHA256=%s\n' "c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f" > "$BUNDLE/java-21-openjdk/ANDROID-BUILD-INFO.txt"
 
           # Also package the matching x86_64 JRE for emulator and x86_64 devices.
@@ -396,6 +403,10 @@ jobs:
           cp "$X86_64_LIBCXX" "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so"
           readelf -h "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so" | grep -q "X86-64"
           test -s "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so"
+          cp "$X86_64_LIBCXX" app/src/main/jniLibs/x86_64/libc++_shared.so
+          chmod 755 app/src/main/jniLibs/x86_64/libc++_shared.so
+          readelf -h app/src/main/jniLibs/x86_64/libc++_shared.so | grep -q "X86-64"
+          test -s app/src/main/jniLibs/x86_64/libc++_shared.so
           printf 'OpenJDK 21 Android x86_64 (HostCraft source-built headless JRE)\nSHA256=%s\n' "461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267" > "$BUNDLE/java-21-openjdk-x86_64/ANDROID-BUILD-INFO.txt"
 
           cat > "$BUNDLE/README.txt" <<'EOF'
