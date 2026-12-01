@@ -3093,16 +3093,19 @@ class MainActivity : AppCompatActivity() {
                 }.filter { it.isNotBlank() }
                 // Configured model IDs remain candidates even when this endpoint does not expose /models.
                 val discovered = runCatching { client.listModels(timeoutSeconds = 8L) }.getOrDefault(emptyList())
-                val supported = (configured + discovered).distinct().filter { model ->
-                    if (!com.cndrih.oreshnik.network.ModelCapabilities.isGenerativeChatModel(model)) return@filter false
+                val generative = (configured + discovered).distinct()
+                    .filter { com.cndrih.oreshnik.network.ModelCapabilities.isGenerativeChatModel(it) }
+                val explicitlyCapable = generative.filter { model ->
                     when (capability) {
-                        "vision" -> if (prefs.visionMode == "on") true
-                            else com.cndrih.oreshnik.network.ModelCapabilities.detectVision(model)
-                        "audio" -> if (prefs.audioMode == "on") true
-                            else com.cndrih.oreshnik.network.ModelCapabilities.detectAudio(model)
+                        "vision" -> com.cndrih.oreshnik.network.ModelCapabilities.detectVision(model)
+                        "audio" -> com.cndrih.oreshnik.network.ModelCapabilities.detectAudio(model)
                         else -> false
                     }
-                }.take(10)
+                }
+                // Model IDs are inconsistent across providers. Add a small generic candidate tail so
+                // real request probes can discover multimodal support even when the name has no hint.
+                val unlabelledFallbacks = generative.filterNot { it in explicitlyCapable }.take(3)
+                val supported = (explicitlyCapable + unlabelledFallbacks).distinct().take(10)
                 supported.map { model ->
                     MediaModelCandidate(profile.id, profile.name, model, client)
                 }
