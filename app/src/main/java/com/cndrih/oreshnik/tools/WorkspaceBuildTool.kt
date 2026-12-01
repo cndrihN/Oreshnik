@@ -109,8 +109,11 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             }
             Os.symlink(nativeJava.absolutePath, javaHomeLauncher.absolutePath)
             val aliasLib = File(javaHomeAlias, "lib")
-            if (aliasLib.exists() || runCatching { Os.readlink(aliasLib.absolutePath) }.isSuccess) {
-                runCatching { java.nio.file.Files.deleteIfExists(aliasLib.toPath()) }
+            val aliasLibIsLink = runCatching { Os.readlink(aliasLib.absolutePath) }.isSuccess
+            if (aliasLibIsLink) {
+                java.nio.file.Files.deleteIfExists(aliasLib.toPath())
+            } else if (aliasLib.exists()) {
+                require(aliasLib.deleteRecursively()) { "Could not replace the previous temporary JAVA_HOME/lib alias." }
             }
             Os.symlink(File(javaHomeData, "lib").absolutePath, aliasLib.absolutePath)
 
