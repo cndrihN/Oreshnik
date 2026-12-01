@@ -4349,6 +4349,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun connectorLogo(profile: McpServerProfile, size: Int = 40): FrameLayout {
+        val info = mcpMarketplaceMetadataStore.get(profile.id)
         val iconRes = when (profile.id) {
             "default-gdrive" -> R.drawable.ic_connector_google_drive
             "default-gmail" -> R.drawable.ic_connector_gmail
@@ -4363,19 +4364,24 @@ class MainActivity : AppCompatActivity() {
             "default-gdrive", "default-gmail", "default-dropbox",
             "default-figma", "default-linkedin"
         )
-        return FrameLayout(this).apply {
+        val image = ImageView(this).apply {
+            setImageResource(iconRes)
+            if (!brandAsset) imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = profile.name
+            tag = profile.id
+        }
+        val logo = FrameLayout(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(getColor(R.color.sheet_card_background))
                 cornerRadius = dp(12).toFloat()
             }
-            addView(ImageView(this@MainActivity).apply {
-                setImageResource(iconRes)
-                if (!brandAsset) imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = profile.name
-            }, FrameLayout.LayoutParams(dp(26), dp(26), android.view.Gravity.CENTER))
+            addView(image, FrameLayout.LayoutParams(dp(26), dp(26), android.view.Gravity.CENTER))
             layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
         }
+        val host = FaviconLoader.hostOf(info?.iconUrl ?: info?.websiteUrl ?: profile.endpoint)
+        if (!brandAsset && host != null) FaviconLoader.load(host, image)
+        return logo
     }
 
     private fun connectorSheet(
@@ -4679,7 +4685,7 @@ class MainActivity : AppCompatActivity() {
             services.note("No connectors yet. Browse the directory or add a custom MCP server.")
         }
         profiles.forEach { profile ->
-            val info = DefaultMcpCatalog.infoFor(profile.id)
+            val info = mcpMarketplaceMetadataStore.get(profile.id)
             val accounts = mcpAccountStore.list(profile.id)
             val connectedAccount = accounts.firstOrNull { mcpDiscoveredTools.containsKey(it.id) }
             val toolCount = connectedAccount?.let { mcpDiscoveredTools[it.id]?.size } ?: 0
@@ -4842,7 +4848,7 @@ class MainActivity : AppCompatActivity() {
         resetBody()
         configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint)
         val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
-        val info = DefaultMcpCatalog.infoFor(current.id)
+        val info = mcpMarketplaceMetadataStore.get(current.id)
         val accounts = mcpAccountStore.list(current.id)
         val chatAccountId = mcpConversationAccountStore.selected(sessionStore.activeId(), current.id)
         val activeAccount = accounts.firstOrNull { it.id == chatAccountId }
@@ -4877,13 +4883,13 @@ class MainActivity : AppCompatActivity() {
         body.addView(providerHeader, LinearLayout.LayoutParams(-1, -2))
 
         val details = panel("Details", bottom = 18)
-        details.row("Author", info?.author ?: "Custom provider", divided = false, titleSize = 16f, subSize = 13f)
+        details.row("Registry publisher", info?.publisher ?: "Custom provider", divided = false, titleSize = 16f, subSize = 13f)
         details.row("Categories", info?.category ?: "Custom integration", titleSize = 16f, subSize = 13f)
         val signInLabel = when {
             connectedAccount != null -> connectedAccount.identity?.let { "Connected as $it" } ?: "Connected"
             activeAccount?.status == McpAccount.Status.NEEDS_REAUTH -> "Sign in required"
             activeAccount?.status == McpAccount.Status.ERROR -> "Sign-in error"
-            else -> info?.signIn ?: "Provider sign-in or token required"
+            else -> if (info != null) "Provider authorization" else "Provider sign-in or token required"
         }
         details.row("Sign-in", signInLabel, titleSize = 16f, subSize = 13f)
         details.row(
@@ -4899,7 +4905,7 @@ class MainActivity : AppCompatActivity() {
             subSize = 13f
         )
         if (info != null) {
-            details.note(info.note ?: "Sign in on the provider's website. Oreshnik stores OAuth tokens encrypted on this device.")
+            details.note("Discovered from the official MCP Registry. Review the publisher and website before connecting. If the server supports OAuth, Oreshnik opens its authorization page; provider passwords are never collected in Oreshnik.")
             fun addProviderLink(label: String, url: String?) {
                 if (url.isNullOrBlank()) return
                 details.row(
@@ -4913,9 +4919,8 @@ class MainActivity : AppCompatActivity() {
                     subSize = 12.5f
                 )
             }
-            addProviderLink("Documentation", info.docsUrl)
-            addProviderLink("Support", info.supportUrl)
-            addProviderLink("Privacy policy", info.privacyUrl)
+            addProviderLink("Website / documentation", info.websiteUrl)
+            addProviderLink("Source repository", info.repositoryUrl)
         } else {
             details.note("Authentication opens the provider's authorization website when OAuth is supported. Passwords are never collected by Oreshnik.")
         }
@@ -5317,7 +5322,7 @@ class MainActivity : AppCompatActivity() {
         }
         resetBody()
         configureConnectorToolbar("Add account", back = { connectorDetails(profile) })
-        val info = DefaultMcpCatalog.infoFor(profile.id)
+        val info = mcpMarketplaceMetadataStore.get(profile.id)
         body.addView(LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -5977,7 +5982,7 @@ class MainActivity : AppCompatActivity() {
     internal fun connectorConnectionError(profile: McpServerProfile, error: Throwable): String {
         val detail = error.message.orEmpty()
         val status = Regex("MCP HTTP (\\d{3})").find(detail)?.groupValues?.getOrNull(1)
-        val provider = DefaultMcpCatalog.infoFor(profile.id)
+        val provider = mcpMarketplaceMetadataStore.get(profile.id)
         val explanation = when (status) {
             "401" -> "${profile.name} rejected the credentials. Reconnect or sign in again for this account."
             "403" -> "${profile.name} denied access. Check the account's permissions and granted scopes."
@@ -5990,7 +5995,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
             }
         }
-        val docs = provider?.docsUrl?.let { "\n\nDocumentation: " + it }.orEmpty()
+        val docs = (provider?.websiteUrl ?: provider?.repositoryUrl)?.let { "\n\nProvider details: " + it }.orEmpty()
         return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\n\nDetails: " + it.take(500) } ?: "") + docs
     }
 
