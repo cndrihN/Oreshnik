@@ -57,6 +57,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun availableCommands(): List<String> = COMMANDS.filter { command ->
         isCommandCategoryEnabled(command) && when {
             command in PROCESS_INSPECTION_COMMANDS -> true
+            command == "runtime-doctor" -> true
+            command == "runtime-repair" -> rootAccessManager != null
             command == "remote-tool" -> isCategoryEnabled("network") && isCommandRuntimeReady("ssh")
             command in EMBEDDED_PYTHON_COMMANDS -> true
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
@@ -236,6 +238,34 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 (0 until array.length()).map { array.getString(it) }
             } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
+            if (command == "runtime-doctor") {
+                require(args.isEmpty()) { "Usage: runtime-doctor" }
+                val basic = buildString {
+                    appendLine("Oreshnik runtime diagnostics")
+                    appendLine("App UID/GID: ${android.os.Process.myUid()}/${android.os.Process.myUid()}")
+                    appendLine("Runtime directory: ${runtimeRoot.absolutePath}")
+                    appendLine("Runtime directory readable/writable/executable: ${runtimeRoot.canRead()}/${runtimeRoot.canWrite()}/${runtimeRoot.canExecute()}")
+                    appendLine("Native library directory: ${app.applicationInfo.nativeLibraryDir}")
+                    appendLine("Native library directory readable/executable: ${File(app.applicationInfo.nativeLibraryDir).canRead()}/${File(app.applicationInfo.nativeLibraryDir).canExecute()}")
+                    appendLine("SELinux (app-visible): " + runCatching { File("/sys/fs/selinux/enforce").readText().trim() }.getOrDefault("not readable"))
+                    appendLine("Mounts containing noexec: " + runCatching { File("/proc/mounts").readLines().filter { it.contains("noexec") }.take(20).joinToString("\\n") }.getOrDefault("not readable"))
+                    appendLine()
+                    append(runtimeDetails())
+                }
+                val rootReport = if (rootAccessManager?.enabled == true) {
+                    runCatching { rootAccessManager.inspectRuntimeDirectory(runtimeRoot) }
+                        .fold({ "\\nRoot/SELinux/mount diagnostics:\\n" + it }, { "\\nRoot diagnostics failed: " + (it.message ?: it.javaClass.simpleName) })
+                } else "\\nRoot diagnostics: disabled (ordinary app diagnostics only)"
+                return@withContext ToolResult(true, basic + rootReport)
+            }
+            if (command == "runtime-repair") {
+                require(args.isEmpty()) { "Usage: runtime-repair (repairs only Oreshnik's private runtimes directory)" }
+                val manager = rootAccessManager
+                    ?: return@withContext ToolResult(false, "Root access manager is unavailable.", "root_unavailable")
+                require(manager.enabled) { "Enable Device Root (SU) in Oreshnik settings before requesting runtime-repair." }
+                val result = manager.repairRuntimeDirectory(runtimeRoot, android.os.Process.myUid(), android.os.Process.myUid())
+                return@withContext ToolResult(true, result + "\\nRe-run runtime-doctor and retry the affected command.")
+            }
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
             }
@@ -945,6 +975,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun categoryForCommand(command: String): String? = when (command) {
+        "runtime-doctor", "runtime-repair" -> "developer"
         "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace", "bpftool",
         "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
         "aapt2", "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
@@ -959,7 +990,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("runtime-doctor", "runtime-repair", "remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin")
