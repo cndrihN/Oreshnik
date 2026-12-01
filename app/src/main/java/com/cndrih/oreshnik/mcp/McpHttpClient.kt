@@ -362,12 +362,15 @@ class McpHttpClient(
             for (index in 0 until toolArray.length()) {
                 val item = toolArray.getJSONObject(index)
                 val name = item.optString("name").trim()
-                require(name.isNotEmpty()) { "MCP server advertised a tool with an empty name." }
+                require(name.isNotEmpty() && name.length <= 128) { "MCP server advertised a tool name outside the 1-128 character limit." }
                 require(!discovered.containsKey(name)) { "MCP server advertised duplicate tool name '$name'." }
+                check(discovered.size < 1_000) { "MCP server exceeded the 1,000-tool discovery safety limit." }
+                val schema = item.optJSONObject("inputSchema") ?: JSONObject()
+                require(schema.toString().length <= 32_768) { "MCP tool '$name' has a schema larger than 32 KB." }
                 discovered[name] = McpRemoteTool(
                     name = name,
-                    description = item.optString("description"),
-                    inputSchema = item.optJSONObject("inputSchema") ?: JSONObject()
+                    description = item.optString("description").take(2_000),
+                    inputSchema = schema
                 )
             }
             cursor = listResult.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
