@@ -108,7 +108,7 @@ class RootAccessManager(context: Context) {
                 process.inputStream.bufferedReader().useLines { lines ->
                     lines.forEach { line ->
                         synchronized(output) {
-                            if (output.length < 32000) output.append(line).append('\\n')
+                            if (output.length < 32000) output.append(line).append(System.lineSeparator())
                         }
                     }
                 }
