@@ -41,7 +41,8 @@
     <color name="surface_card">#141413</color>
     <color name="text_primary">#F0EEE8</color>
     <color name="text_secondary">#A9A79F</color>
-    <color name="user_message">#414A0E</color>
+    <color name="user_message">#9CC2FF</color>
+    <color name="user_message_text">#08264F</color>
     <color name="drawer_header">#141413</color>
     <color name="drawer_header_subtitle">#A9A79F</color>
     <color name="composer_stroke">#333332</color>
