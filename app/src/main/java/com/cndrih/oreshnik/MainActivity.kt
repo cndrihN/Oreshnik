@@ -2348,10 +2348,27 @@ class MainActivity : AppCompatActivity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), dp(8))
+            // Keep the video surface close to the dialog edges; the dialog itself is widened below.
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        val posterBitmap = if (attachment.thumb.isNotBlank()) {
+            AttachmentUtils.decodeSampled(attachment.thumb, 1280)
+        } else null
+        val previewPoster = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setBackgroundColor(android.graphics.Color.BLACK)
+            setImageBitmap(posterBitmap ?: AttachmentUtils.videoPreviewBitmap(attachment.path, 1280))
         }
         val preview = android.widget.VideoView(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
+            visibility = View.GONE
+            isFocusable = true
+        }
+        val previewFrame = FrameLayout(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            clipToOutline = true
+            addView(previewPoster, FrameLayout.LayoutParams(-1, -1))
+            addView(preview, FrameLayout.LayoutParams(-1, -1))
         }
         val previewHandler = Handler(Looper.getMainLooper())
         var previewPrepared = false
@@ -2361,9 +2378,9 @@ class MainActivity : AppCompatActivity() {
             if (previewPrepared) preview.seekTo(positionMs.toInt().coerceIn(0, maxDuration))
         }
         val controller = android.widget.MediaController(this)
-        controller.setAnchorView(preview)
+        controller.setAnchorView(previewFrame)
         preview.setMediaController(controller)
-        content.addView(preview, LinearLayout.LayoutParams(-1, dp(204)))
+        content.addView(previewFrame, LinearLayout.LayoutParams(-1, dp(260)))
         content.addView(TextView(this).apply {
             text = "Choose which part of this video the AI should inspect. The preview is playable; only frames inside this range are sent for analysis."
             textSize = 12.5f
@@ -2461,9 +2478,13 @@ class MainActivity : AppCompatActivity() {
             previewRangeMonitor?.let { previewHandler.removeCallbacks(it) }
             previewHandler.removeCallbacksAndMessages(null)
             runCatching { preview.stopPlayback() }
+            previewPoster.setImageDrawable(null)
+            if (posterBitmap != null && !posterBitmap.isRecycled) posterBitmap.recycle()
             if (!completed) complete(null)
         }
         dialog.setOnShowListener {
+            val availableWidth = (resources.displayMetrics.widthPixels - dp(24)).coerceAtLeast(dp(280))
+            dialog.window?.setLayout(availableWidth, android.view.WindowManager.LayoutParams.WRAP_CONTENT)
             dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
                 complete(null)
                 dialog.dismiss()
@@ -2477,8 +2498,18 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
         }
+        preview.setOnErrorListener { _, what, extra ->
+            previewPrepared = false
+            preview.visibility = View.GONE
+            previewPoster.visibility = View.VISIBLE
+            AppFileLogger.warn("VideoPreview", "VideoView playback failed (what=$what, extra=$extra); retaining decoded frame preview.")
+            toast("The video player could not decode this file. A frame preview is still available.")
+            true
+        }
         preview.setOnPreparedListener { player ->
             previewPrepared = true
+            previewPoster.visibility = View.GONE
+            preview.visibility = View.VISIBLE
             player.isLooping = false
             // Use VideoView's listener so its internal playback state remains in sync.
             preview.setOnCompletionListener {
