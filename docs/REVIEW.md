@@ -1,4 +1,4 @@
-# AI-CN review notes
+# Oreshnik review notes
 
 ## How it was checked
 No Kotlin compiler, Gradle or network was available, so nothing was compiled or run on a device. The review was static:
