@@ -51,6 +51,14 @@ jobs:
       - name: Assemble debug APK and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest
 
+      - name: Run MCP instrumentation tests on Android emulator
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          arch: x86_64
+          profile: pixel_2
+          script: gradle --no-daemon connectedDebugAndroidTest
+
       - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v4
