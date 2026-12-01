@@ -3180,8 +3180,8 @@ class MainActivity : AppCompatActivity() {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
                     val availableCommands = workspaceCommandTool.availableCommands()
                     properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
-                        .put("description", "Only installed commands in currently enabled Settings categories are listed. Available now: " +
-                            availableCommands.joinToString(", ").take(1800) + ". Call action=capabilities for full status."))
+                        .put("description", "REQUIRED: always include command. For action=run, set it to the exact command to execute. For action=capabilities or action=pipeline, set command to runtime-doctor (ignored by those actions). Only installed commands in enabled Settings categories are listed. Available now: " +
+                            availableCommands.joinToString(", ").take(1650) + ". Call action=capabilities for full status."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
                     properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
                     properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
@@ -3213,7 +3213,7 @@ class MainActivity : AppCompatActivity() {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
                             "workspace_files" -> JSONArray().put("action")
-                            "workspace_command" -> JSONArray()
+                            "workspace_command" -> JSONArray().put("action").put("command")
                             else -> JSONArray()
                         })
                         .put("additionalProperties", false))))
