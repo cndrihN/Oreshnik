@@ -3,7 +3,6 @@ package com.cndrih.oreshnik.mcp
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -374,7 +373,7 @@ class McpOAuthClient(
             .build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("OAuth client registration failed (HTTP " + response.code + ").")
-            val registered = JSONObject(response.body?.string().orEmpty())
+            val registered = JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth registration response"))
             return registered.optString("client_id").takeIf { it.isNotBlank() }
                 ?: error("OAuth registration response did not contain a client_id.")
         }
@@ -387,7 +386,7 @@ class McpOAuthClient(
             .get().build()
         return http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
-            val json = JSONObject(response.body?.string().orEmpty())
+            val json = JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth identity response"))
             val verifiedEmail = if (json.optBoolean("email_verified", false)) {
                 json.optString("email").takeIf { it.isNotBlank() && it != "null" }
             } else null
