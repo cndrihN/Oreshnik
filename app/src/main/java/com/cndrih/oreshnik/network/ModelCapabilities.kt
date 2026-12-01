@@ -36,7 +36,7 @@ object ModelCapabilities {
 
     fun detectAudio(model: String): Boolean {
         val id = model.lowercase()
-        if (id.isBlank() || textOnlyOverrides.any { id.contains(it) }) return false
+        if (!isGenerativeChatModel(id) || textOnlyOverrides.any { id.contains(it) }) return false
         return audioHints.any { id.contains(it) }
     }
 
