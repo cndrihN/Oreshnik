@@ -5047,6 +5047,164 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isGoogleWorkspaceConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-gmail" || profile.id == "default-gdrive"
+
+    private fun googleWorkspaceAuthorizationRequest(
+        scopes: List<String>,
+        forceAccountChoice: Boolean
+    ): AuthorizationRequest {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(scopes.filter { it.isNotBlank() }.distinct().map { Scope(it) })
+        if (forceAccountChoice) {
+            request.setPrompt(
+                AuthorizationRequest.Prompt.SELECT_ACCOUNT or AuthorizationRequest.Prompt.CONSENT
+            )
+        }
+        return request.build()
+    }
+
+    private fun startGoogleWorkspaceSignIn(
+        profile: McpServerProfile,
+        account: McpAccount,
+        scopes: List<String>,
+        removeAccountIfCancelled: Boolean = true
+    ) {
+        pendingGoogleMcpProfile = profile
+        pendingGoogleMcpAccount = account
+        pendingGoogleMcpScopes = scopes
+        removeGoogleMcpAccountOnCancel = removeAccountIfCancelled
+        val request = googleWorkspaceAuthorizationRequest(scopes, forceAccountChoice = true)
+        MaterialAlertDialogBuilder(this)
+            .setTitle("Continue with Google")
+            .setMessage(
+                "Oreshnik will open Google's account chooser and request the selected Gmail or Drive permissions. " +
+                    "Your Google password and consent stay with Google."
+            )
+            .setNegativeButton("Cancel") { _, _ ->
+                failGoogleWorkspaceSignIn("Google sign-in was cancelled.", removeAccount = removeAccountIfCancelled)
+            }
+            .setPositiveButton("Continue") { _, _ ->
+                lifecycleScope.launch {
+                    runCatching {
+                        val task = withContext(Dispatchers.Main) {
+                            Identity.getAuthorizationClient(this@MainActivity).authorize(request)
+                        }
+                        withContext(Dispatchers.IO) { Tasks.await(task) }
+                    }.onSuccess { result ->
+                        if (result.hasResolution()) {
+                            val resolution = result.pendingIntent
+                            if (resolution == null) {
+                                failGoogleWorkspaceSignIn("Google requires an account approval step but did not return a sign-in action.")
+                            } else {
+                                runCatching {
+                                    startIntentSenderForResult(
+                                        resolution.intentSender,
+                                        requestGoogleWorkspaceAuthorization,
+                                        null, 0, 0, 0
+                                    )
+                                }.onFailure {
+                                    failGoogleWorkspaceSignIn("Unable to open Google's account approval: ${it.message}")
+                                }
+                            }
+                        } else {
+                            completeGoogleWorkspaceSignIn(result)
+                        }
+                    }.onFailure { error ->
+                        failGoogleWorkspaceSignIn(
+                            "Google sign-in could not start: ${error.message ?: error.javaClass.simpleName}"
+                        )
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun completeGoogleWorkspaceSignIn(result: AuthorizationResult) {
+        val profile = pendingGoogleMcpProfile
+        val account = pendingGoogleMcpAccount
+        if (profile == null || account == null) {
+            toast("Google sign-in state expired. Start connecting the account again.")
+            clearPendingGoogleWorkspaceSignIn()
+            return
+        }
+        val token = result.accessToken.orEmpty()
+        if (token.isBlank()) {
+            failGoogleWorkspaceSignIn("Google did not return an access token.")
+            return
+        }
+        val grantedScopes = result.grantedScopes.takeIf { it.isNotEmpty() } ?: pendingGoogleMcpScopes
+        val expiresInSeconds = result.tokenResponseParams?.getLong("expires_in", 3600L)
+            ?.coerceIn(60L, 86_400L) ?: 3600L
+        val expiresAt = System.currentTimeMillis() + expiresInSeconds * 1000L
+        val connectedAccount = account.copy(
+            status = McpAccount.Status.DISCONNECTED,
+            authMode = "google_workspace",
+            grantedScopes = grantedScopes,
+            accessTokenExpiresAtEpochMs = expiresAt
+        )
+        runCatching {
+            mcpCredentialVault.saveAccountBearer(account.id, token)
+            mcpAccountStore.save(connectedAccount)
+            mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
+        }.onFailure {
+            mcpCredentialVault.deleteAccount(account.id)
+            failGoogleWorkspaceSignIn("Could not securely save the Google authorization: ${it.message}")
+            return
+        }
+        clearPendingGoogleWorkspaceSignIn()
+        toast("Google account authorized. Connecting to ${profile.name}…")
+        connectMcp(profile, connectedAccount)
+    }
+
+    private fun failGoogleWorkspaceSignIn(message: String, removeAccount: Boolean = removeGoogleMcpAccountOnCancel) {
+        val account = pendingGoogleMcpAccount
+        val profile = pendingGoogleMcpProfile
+        if (account != null) {
+            if (removeAccount) {
+                mcpCredentialVault.deleteAccount(account.id)
+                mcpAccountStore.remove(account.id)
+            } else {
+                mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR)
+            }
+        }
+        clearPendingGoogleWorkspaceSignIn()
+        toast(message)
+        if (!removeAccount && profile != null && !isFinishing) connectorDetails(profile)
+    }
+
+    private fun clearPendingGoogleWorkspaceSignIn() {
+        pendingGoogleMcpProfile = null
+        pendingGoogleMcpAccount = null
+        pendingGoogleMcpScopes = emptyList()
+        removeGoogleMcpAccountOnCancel = true
+    }
+
+    private suspend fun acquireGoogleWorkspaceAccessToken(account: McpAccount): String {
+        val scopes = account.grantedScopes.filter { it.isNotBlank() }
+        require(scopes.isNotEmpty()) { "Google account permissions are missing. Sign in again from Connectors." }
+        val request = googleWorkspaceAuthorizationRequest(scopes, forceAccountChoice = false)
+        val task = withContext(Dispatchers.Main) {
+            Identity.getAuthorizationClient(this@MainActivity).authorize(request)
+        }
+        val result = withContext(Dispatchers.IO) { Tasks.await(task) }
+        if (result.hasResolution()) {
+            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+            throw IllegalStateException("Google needs you to approve these permissions again. Open Connectors and choose Sign in again.")
+        }
+        val token = result.accessToken.orEmpty()
+        require(token.isNotBlank()) { "Google did not return a fresh access token. Sign in again from Connectors." }
+        val granted = result.grantedScopes.takeIf { it.isNotEmpty() } ?: scopes
+        val expiresInSeconds = result.tokenResponseParams?.getLong("expires_in", 3600L)
+            ?.coerceIn(60L, 86_400L) ?: 3600L
+        mcpCredentialVault.saveAccountBearer(account.id, token)
+        mcpAccountStore.save(account.copy(
+            grantedScopes = granted,
+            accessTokenExpiresAtEpochMs = System.currentTimeMillis() + expiresInSeconds * 1000L
+        ))
+        return token
+    }
+
     internal fun addConnectorAccount(profile: McpServerProfile) {
         resetBody()
         configureConnectorToolbar("Add account", back = { connectorDetails(profile) })
