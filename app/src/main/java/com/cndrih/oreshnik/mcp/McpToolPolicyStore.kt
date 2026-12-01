@@ -39,6 +39,22 @@ class McpToolPolicyStore(context: Context) {
         editor.apply()
     }
 
+    /** Copy legacy connector-wide choices to its first account during one-time migration. */
+    fun copyPolicies(fromServerId: String, toAccountId: String) {
+        if (fromServerId == toAccountId) return
+        val editor = prefs.edit()
+        prefs.getString(defaultKey(fromServerId), null)?.let { editor.putString(defaultKey(toAccountId), normalize(it)) }
+        val oldPrefix = toolPrefix(fromServerId)
+        val newPrefix = toolPrefix(toAccountId)
+        prefs.all.forEach { (key, value) ->
+            if (key.startsWith(oldPrefix) && value is String) {
+                val encodedTool = key.removePrefix(oldPrefix)
+                editor.putString(newPrefix + encodedTool, normalize(value))
+            }
+        }
+        editor.apply()
+    }
+
     fun clearServer(serverId: String) {
         val prefix = toolPrefix(serverId)
         val editor = prefs.edit().remove(defaultKey(serverId))
