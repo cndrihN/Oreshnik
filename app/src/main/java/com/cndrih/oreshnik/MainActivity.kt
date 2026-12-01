@@ -5249,7 +5249,7 @@ class MainActivity : AppCompatActivity() {
         val accountNumber = mcpAccountStore.list(profile.id).size + 1
         val aliasField = form.input("Account name", if (accountNumber == 1) profile.name else "${profile.name} account $accountNumber")
         val authOptions = mutableListOf(
-            "Sign in on provider website (OAuth 2.1)",
+            if (isGoogleWorkspaceConnector(profile)) "Sign in with Google account" else "Sign in on provider website (OAuth 2.1)",
             "Bearer token (advanced)",
             "Custom HTTP header (advanced)",
             "No authentication",
@@ -5285,8 +5285,8 @@ class MainActivity : AppCompatActivity() {
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
         val defaultGoogleScopes = when (profile.id) {
-            "default-gmail" -> "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
-            "default-gdrive" -> "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+            "default-gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            "default-gdrive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
             else -> ""
         }
         val scopesField = form.input("OAuth scopes (space-separated)", defaultGoogleScopes)
@@ -5333,14 +5333,14 @@ class MainActivity : AppCompatActivity() {
             bearerContainer.visibility = if (mode == 1) View.VISIBLE else View.GONE
             headerNameContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
             headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
-            val needsOAuthClient = mode == 0 && profile.id in setOf("default-gmail", "default-gdrive") ||
+            val needsOAuthClient = (mode == 0 && !isGoogleWorkspaceConnector(profile)) ||
                 mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
             clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
             clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 7 && githubDeviceFlow)) View.VISIBLE else View.GONE
             scopesContainer.visibility = if (mode == 0 || mode >= 4) View.VISIBLE else View.GONE
             authHelp.text = when {
-                profile.id in setOf("default-gmail", "default-gdrive") && (mode == 0 || mode == 4) ->
-                    "Google sign-in opens Google's own authorization page. Create or use a Google Cloud OAuth client marked 'Use this client for an AI-powered agent', then enter its client ID and secret here. The account password and consent stay on Google. Register Oreshnik's exact redirect URI with that OAuth client."
+                isGoogleWorkspaceConnector(profile) && mode == 0 ->
+                    "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
                 profile.id == "default-github" && (mode == 0 || mode == 7) ->
                     "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
                 profile.id == "default-dropbox" && mode == 0 ->
@@ -5362,7 +5362,7 @@ class MainActivity : AppCompatActivity() {
                 mode == 1 -> "Connect with token"
                 mode == 2 -> "Connect with header"
                 mode == 3 -> "Connect without sign-in"
-                profile.id == "default-gmail" || profile.id == "default-gdrive" -> "Continue to Google"
+                isGoogleWorkspaceConnector(profile) -> "Continue with Google"
                 profile.id == "default-github" -> "Continue to GitHub"
                 profile.id == "default-dropbox" -> "Continue to Dropbox"
                 profile.id == "default-figma" -> "Continue to Figma"
@@ -5450,6 +5450,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 else -> {
+                    if (mode == 0 && isGoogleWorkspaceConnector(profile)) {
+                        val scopes = scopesField.text?.toString()?.trim().orEmpty()
+                            .split(Regex("\\s+")).filter { it.isNotBlank() }
+                        if (scopes.isEmpty()) {
+                            mcpAccountStore.remove(account.id)
+                            toast("Select at least one Google Workspace permission.")
+                            return@setOnClickListener
+                        }
+                        saveButton.isEnabled = false
+                        startGoogleWorkspaceSignIn(profile, account, scopes, removeAccountIfCancelled = true)
+                        return@setOnClickListener
+                    }
                     val registration = when (mode) {
                         0 -> if (profile.id in setOf("default-gmail", "default-gdrive")) {
                             McpConnectorManifest.Registration.BYO_CLIENT
@@ -5468,12 +5480,6 @@ class MainActivity : AppCompatActivity() {
                         registration == McpConnectorManifest.Registration.CIMD) && clientId.isNullOrBlank()) {
                         mcpAccountStore.remove(account.id)
                         toast("Enter the OAuth client ID or Client ID Metadata Document URL.")
-                        return@setOnClickListener
-                    }
-                    if (profile.id in setOf("default-gmail", "default-gdrive") &&
-                        registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
-                        mcpAccountStore.remove(account.id)
-                        toast("Google Workspace MCP requires the OAuth client secret. Create an AI-agent client in Google Cloud and enter both values.")
                         return@setOnClickListener
                     }
                     saveButton.isEnabled = false
