@@ -4463,7 +4463,9 @@ class MainActivity : AppCompatActivity() {
             addConnectorSheetOption(list, "Ask each time", "Ask for approval when a task needs this information.", selected = current == "ask") {
                 setLocalConnectorMode(key, "ask")
                 dialog.dismiss()
-                connectors()
+                val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), requestCode)
+                else connectors()
             }
             addConnectorSheetOption(list, "Always", "Allow access without asking each time. Android permission is still required.", selected = current == "always") {
                 setLocalConnectorMode(key, "always")
@@ -4551,15 +4553,15 @@ class MainActivity : AppCompatActivity() {
         val calendarGranted = calendarPermissions.all {
             checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
-        val locationLabel = if (!locationGranted) "Settings" else when (localConnectorMode("location")) {
+        val locationLabel = when (localConnectorMode("location")) {
             "never" -> "Never"
-            "always" -> "Always"
-            else -> "Ask each time"
+            "always" -> if (locationGranted) "Always" else "Settings"
+            else -> if (locationGranted) "Ask each time" else "Settings"
         }
-        val calendarLabel = if (!calendarGranted) "Settings" else when (localConnectorMode("calendar")) {
+        val calendarLabel = when (localConnectorMode("calendar")) {
             "never" -> "Never"
-            "always" -> "Always"
-            else -> "Ask each time"
+            "always" -> if (calendarGranted) "Always" else "Settings"
+            else -> if (calendarGranted) "Ask each time" else "Settings"
         }
 
         val onDevice = panel("On this device", bottom = 22)
