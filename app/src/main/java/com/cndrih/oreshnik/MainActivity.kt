@@ -4746,14 +4746,91 @@ class MainActivity : AppCompatActivity() {
         val info = DefaultMcpCatalog.infoFor(current.id)
         val accounts = mcpAccountStore.list(current.id)
         val chatAccountId = mcpConversationAccountStore.selected(sessionStore.activeId(), current.id)
-        val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"))
-        if (accounts.isEmpty()) accountPanel.note("No accounts have been added. Add a bearer token or sign in with OAuth 2.1.")
+        val activeAccount = accounts.firstOrNull { it.id == chatAccountId }
+            ?: accounts.firstOrNull { it.isDefault }
+            ?: accounts.firstOrNull()
+        val connectedAccount = accounts.firstOrNull { mcpDiscoveredTools.containsKey(it.id) }
+        val connectedTools = connectedAccount?.let { mcpDiscoveredTools[it.id] }.orEmpty()
+
+        val providerHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(18))
+        }
+        providerHeader.addView(connectorLogo(current, 52), LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+            marginEnd = dp(14)
+        })
+        val providerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        providerText.addView(TextView(this).apply {
+            text = current.name
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        })
+        providerText.addView(TextView(this).apply {
+            text = info?.description ?: "Connect a trusted remote MCP server to Oreshnik."
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        providerHeader.addView(providerText, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(providerHeader, LinearLayout.LayoutParams(-1, -2))
+
+        val details = panel("Details", bottom = 18)
+        details.row("Author", info?.author ?: "Custom provider", divided = false, titleSize = 16f, subSize = 13f)
+        details.row("Categories", info?.category ?: "Custom integration", titleSize = 16f, subSize = 13f)
+        val signInLabel = when {
+            connectedAccount != null -> connectedAccount.identity?.let { "Connected as $it" } ?: "Connected"
+            activeAccount?.status == McpAccount.Status.NEEDS_REAUTH -> "Sign in required"
+            activeAccount?.status == McpAccount.Status.ERROR -> "Sign-in error"
+            else -> info?.signIn ?: "Provider sign-in or token required"
+        }
+        details.row("Sign-in", signInLabel, titleSize = 16f, subSize = 13f)
+        details.row(
+            "Connector URL",
+            current.endpoint.ifBlank { "Not configured" },
+            trailing = listOf(iconButton(R.drawable.ic_copy, "Copy connector URL") {
+                (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
+                    ClipData.newPlainText("MCP endpoint", current.endpoint)
+                )
+                toast("Connector URL copied")
+            }),
+            titleSize = 16f,
+            subSize = 13f
+        )
+        if (info != null) {
+            details.note(info.note ?: "Sign in on the provider's website. Oreshnik stores OAuth tokens encrypted on this device.")
+            fun addProviderLink(label: String, url: String?) {
+                if (url.isNullOrBlank()) return
+                details.row(
+                    label,
+                    url,
+                    trailing = listOf(iconButton(R.drawable.ic_share, "Open $label") {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            .onFailure { toast("Unable to open $label.") }
+                    }),
+                    titleSize = 16f,
+                    subSize = 12.5f
+                )
+            }
+            addProviderLink("Documentation", info.docsUrl)
+            addProviderLink("Support", info.supportUrl)
+            addProviderLink("Privacy policy", info.privacyUrl)
+        } else {
+            details.note("Authentication opens the provider's authorization website when OAuth is supported. Passwords are never collected by Oreshnik.")
+        }
+
+        val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"), bottom = 18)
+        if (accounts.isEmpty()) {
+            accountPanel.note("Sign in with your provider account to connect. The provider's website handles the password and consent screen.")
+        }
         accounts.forEach { account ->
             val tools = mcpDiscoveredTools[account.id]
-            val connected = tools != null
+            val isConnected = tools != null
             val selectedForChat = chatAccountId == account.id
-            val statusText = when {
-                connected -> "Connected · ${tools?.size ?: 0} tools"
+            val status = when {
+                isConnected -> "Connected · ${tools?.size ?: 0} tools"
                 account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 account.status == McpAccount.Status.ERROR -> "Connection error"
                 else -> "Not connected"
@@ -4772,106 +4849,123 @@ class MainActivity : AppCompatActivity() {
                     add("Add permissions" to { requestAdditionalScopes(current, account) })
                     add("Sign in again" to { requestAdditionalScopes(current, account, forceReauthorize = true) })
                 }
-                else add("Use automatic account selection" to {
-                    mcpConversationAccountStore.select(sessionStore.activeId(), current.id, null)
-                    connectorDetails(current)
-                })
-                if (connected) add("Disconnect" to { disconnectConnector(current, account) })
+                if (isConnected) add("Disconnect" to { disconnectConnector(current, account) })
                 else add("Connect" to { connectMcp(current, account) })
                 add("Remove account" to { removeConnectorAccount(current, account) })
             }
-            val meta = account.identity?.takeIf { it.isNotBlank() }?.let { "Connected as " + it + " · " }.orEmpty()
+            val rowStatus = when {
+                account.isDefault -> "Default"
+                selectedForChat -> "This chat"
+                isConnected -> "Connected"
+                else -> "Not connected"
+            }
             accountPanel.row(
                 account.alias,
-                meta + statusText,
-                chip = when {
-                    account.isDefault -> "Default"
-                    selectedForChat -> "This chat"
-                    connected -> "Connected"
-                    else -> account.status.name.lowercase().replace('_', ' ')
-                },
+                (account.identity?.takeIf { it.isNotBlank() }?.let { "Connected as $it · " }.orEmpty()) + status,
+                chip = rowStatus,
                 trailing = listOf(overflowButton(menu)),
+                leading = connectorLogo(current, 40),
+                titleSize = 16f,
+                subSize = 13f,
                 onClick = {
-                    if (connected) showAccountToolAccess(current, account)
+                    if (isConnected) showAccountToolAccess(current, account)
                     else connectMcp(current, account)
                 }
             )
         }
-        accountPanel.row("Add account", "Connect another identity for this service.", onClick = {
-            addConnectorAccount(current)
-        })
+        accountPanel.row(
+            "Add account",
+            "Sign in with another identity for this service.",
+            trailing = listOf(iconButton(R.drawable.ic_plus, "Add account") { addConnectorAccount(current) }),
+            leading = FrameLayout(this).apply {
+                background = roundedBg(getColor(R.color.icon_circle), 12)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_plus)
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+            },
+            titleSize = 16f,
+            subSize = 13f,
+            onClick = { addConnectorAccount(current) }
+        )
         accountPanel.row(
             "Account for this chat",
-            accounts.firstOrNull { it.id == chatAccountId }?.alias ?: "Automatic · use the default connected account",
-            chip = if (chatAccountId == null) "Automatic" else "Selected",
+            accounts.firstOrNull { it.id == chatAccountId }?.alias ?: "Automatic · use default connected account",
+            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Choose account for this chat") {
+                chooseConversationAccount(current, accounts)
+            }),
+            titleSize = 16f,
+            subSize = 13f,
             onClick = { chooseConversationAccount(current, accounts) }
         )
 
-        val details = panel("Connector details")
-        details.row("Developer", info?.author ?: "Custom connector", divided = false)
-        details.row("Category", info?.category ?: "Custom", divided = true)
-        val defaultAccount = mcpAccountStore.defaultFor(current.id)
-        val signInLabel = when (defaultAccount?.authMode) {
-            "oauth" -> "OAuth account · tokens encrypted"
-            "header" -> "Custom HTTP header · value encrypted"
-            "none" -> "No authentication"
-            else -> if (defaultAccount?.let { mcpCredentialVault.readAccountBearer(it.id).isNotBlank() } == true)
-                "Bearer token · encrypted" else info?.signIn ?: "Add a bearer token or OAuth account"
-        }
-        details.row("Sign-in", signInLabel)
-        details.row("MCP server URL", current.endpoint.ifBlank { "Not configured" })
-        if (info != null) {
-            details.note(info.note ?: "Use the provider's documentation to configure this connector.")
-            details.row("Documentation", info.docsUrl, trailing = listOf(iconButton(R.drawable.ic_share, "Open documentation") {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.docsUrl))) }
-                    .onFailure { toast("Unable to open provider documentation.") }
-            }))
-        } else {
-            details.note("This connector uses a trusted HTTPS MCP endpoint. Authentication is stored separately for each account.")
-        }
-
-        val activeAccount = accounts.firstOrNull { it.id == chatAccountId }
-            ?: accounts.firstOrNull { it.isDefault }
-            ?: accounts.firstOrNull()
-        val remoteTools = activeAccount?.let { mcpDiscoveredTools[it.id] }.orEmpty()
-        val access = panel("Tool access", chips = listOf(if (activeAccount == null) "Needs account" else mcpToolPolicyStore.summary(activeAccount.id, remoteTools.map { it.name })))
-        if (activeAccount != null) {
-            access.row(
-                "Set all tools",
-                "Set the default access for every current and future tool on this account.",
-                chip = mcpToolPolicyStore.summary(activeAccount.id, remoteTools.map { it.name }),
-                onClick = { showMcpToolAccessPicker(current, activeAccount.id, null) }
-            )
-        } else access.note("Add an account before configuring remote tool access.")
-
-        val toolsPanel = panel("Available tools", chips = listOf(if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "${remoteTools.size} discovered" else "Not discovered"))
-        if (remoteTools.isEmpty()) {
-            toolsPanel.note("Connect an account to discover its tools. Blocked tools are never offered to the model.")
-        } else {
-            remoteTools.forEach { tool ->
-                toolsPanel.row(
-                    tool.name,
-                    tool.description.ifBlank { "No description provided by the connector." },
-                    chip = mcpToolPolicyStore.label(mcpToolPolicyStore.access(activeAccount!!.id, tool.name)),
-                    onClick = { showMcpToolAccessPicker(current, activeAccount.id, tool.name) }
-                )
-            }
-        }
-
-        val connection = panel("Connection")
-        connection.row(
-            "Connect default account",
-            if (current.endpoint.isBlank()) "Add an HTTPS server URL before connecting."
-            else if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected · ${remoteTools.size} tools discovered."
-            else "Negotiate an MCP session and load the selected account's tools.",
-            chip = if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected" else "Connect",
+        val activeTools = activeAccount?.let { mcpDiscoveredTools[it.id] }.orEmpty()
+        val toolPanel = panel("Tools", chips = listOf(if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "${activeTools.size}" else "Not connected"), bottom = 18)
+        toolPanel.row(
+            "Available tools",
+            if (activeTools.isNotEmpty()) "Review the tools this provider makes available to Oreshnik."
+            else "Connect an account to discover this provider's tools.",
+            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "View tools") {
+                if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) showAccountToolAccess(current, activeAccount)
+                else if (activeAccount != null) connectMcp(current, activeAccount) else addConnectorAccount(current)
+            }),
+            leading = FrameLayout(this).apply {
+                background = roundedBg(getColor(R.color.icon_circle), 12)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_list)
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+            },
+            titleSize = 16f,
+            subSize = 13f,
+            divided = false,
             onClick = {
-                val account = activeAccount ?: run { addConnectorAccount(current); return@row }
-                if (!current.endpoint.startsWith("https://")) addCustomConnector(current) else connectMcp(current, account)
+                if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) showAccountToolAccess(current, activeAccount)
+                else if (activeAccount != null) connectMcp(current, activeAccount) else addConnectorAccount(current)
             }
         )
-        connection.row("Edit connector", "Change its name or HTTPS endpoint.", onClick = { addCustomConnector(current) })
-        connection.row("Remove connector", "Remove all accounts and credentials for this service from this device.", onClick = { removeConnector(current) })
+        if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) {
+            toolPanel.row(
+                "Set all tools",
+                "Choose how every current and future tool is allowed to run.",
+                chip = mcpToolPolicyStore.summary(activeAccount.id, activeTools.map { it.name }),
+                leading = FrameLayout(this).apply {
+                    background = roundedBg(getColor(R.color.icon_circle), 12)
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_settings)
+                        imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                    }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+                },
+                titleSize = 16f,
+                subSize = 13f,
+                onClick = { showMcpToolAccessPicker(current, activeAccount.id, null) }
+            )
+        }
+
+        val actionButton = MaterialButton(this).apply {
+            text = if (connectedAccount != null) "Disconnect" else if (activeAccount != null) "Connect" else "Sign in"
+            isAllCaps = false
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            cornerRadius = dp(28)
+            insetTop = 0
+            insetBottom = 0
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                getColor(if (connectedAccount != null) R.color.composer_button else R.color.send_button)
+            )
+            setTextColor(getColor(if (connectedAccount != null) R.color.text_primary else R.color.send_button_text))
+            setOnClickListener {
+                when {
+                    connectedAccount != null -> disconnectConnector(current, connectedAccount)
+                    activeAccount != null -> connectMcp(current, activeAccount)
+                    else -> addConnectorAccount(current)
+                }
+            }
+        }
+        body.addView(actionButton, LinearLayout.LayoutParams(-1, dp(50)).apply {
+            bottomMargin = dp(18)
+            topMargin = dp(2)
+        })
     }
 
     internal fun chooseConversationAccount(profile: McpServerProfile, accounts: List<McpAccount>) {
