@@ -595,6 +595,21 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Use Activity Result APIs in a future UI migration")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestGoogleWorkspaceAuthorization) {
+            if (resultCode == RESULT_OK && data != null) {
+                runCatching {
+                    Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)
+                }.onSuccess { result ->
+                    if (result != null) completeGoogleWorkspaceSignIn(result)
+                    else failGoogleWorkspaceSignIn("Google did not return an authorization result.")
+                }.onFailure { error ->
+                    failGoogleWorkspaceSignIn("Google account authorization failed: ${error.message ?: error.javaClass.simpleName}")
+                }
+            } else {
+                failGoogleWorkspaceSignIn("Google account authorization was cancelled.")
+            }
+            return
+        }
         if (requestCode == requestVpnPermission) {
             if (resultCode == RESULT_OK) {
                 val repository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
