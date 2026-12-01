@@ -450,6 +450,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     appendLine("Runtime directory readable/writable/executable: ${runtimeRoot.canRead()}/${runtimeRoot.canWrite()}/${runtimeRoot.canExecute()}")
                     appendLine("Native library directory: ${app.applicationInfo.nativeLibraryDir}")
                     appendLine("Native library directory readable/executable: ${File(app.applicationInfo.nativeLibraryDir).canRead()}/${File(app.applicationInfo.nativeLibraryDir).canExecute()}")
+                    appendLine("OpenJDK executable entrypoint: ${javaLauncherFile().absolutePath}")
+                    appendLine("JRE bin/java under filesDir is runtime data only and is never executed directly.")
+                    appendLine("SELinux app_data_file entrypoint access is not assumed; native ELF launchers must be APK-extracted into nativeLibraryDir.")
                     appendLine("SELinux (app-visible): " + runCatching { File("/sys/fs/selinux/enforce").readText().trim() }.getOrDefault("not readable"))
                     appendLine("Mounts containing noexec: " + runCatching { File("/proc/mounts").readLines().filter { it.contains("noexec") }.take(20).joinToString("\n") }.getOrDefault("not readable"))
                     appendLine()
@@ -473,7 +476,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ?: return@withContext ToolResult(false, "Root access manager is unavailable.", "root_unavailable")
                 require(manager.enabled) { "Enable Device Root (SU) in Oreshnik settings before requesting runtime-repair." }
                 val result = manager.repairRuntimeDirectory(runtimeRoot, android.os.Process.myUid(), android.system.Os.getegid())
-                return@withContext ToolResult(true, result + "\nRe-run runtime-doctor and retry the affected command.")
+                return@withContext ToolResult(
+                    true,
+                    result + "\nRe-run runtime-doctor and retry the affected command. " +
+                        "This repairs ownership/data permissions only; it cannot grant SELinux app_data_file entrypoint permission or bypass a noexec mount. Native ELF programs must still launch from APK-extracted nativeLibraryDir."
+                )
             }
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
