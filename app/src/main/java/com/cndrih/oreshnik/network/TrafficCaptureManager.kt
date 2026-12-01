@@ -43,6 +43,7 @@ class TrafficCaptureManager(
             prefs.edit().putBoolean(KEY_ENABLED, false)
                 .putBoolean(KEY_HAS_CAPTURE, false)
                 .putBoolean(KEY_HAS_TCPDUMP, false)
+                .putBoolean(KEY_HAS_HEADER_CAPTURE, false)
                 .remove(KEY_STARTED_AT)
                 .remove(KEY_BOOT_COUNT)
                 .apply()
@@ -59,6 +60,7 @@ class TrafficCaptureManager(
             prefs.edit().putBoolean(KEY_ENABLED, false)
                 .putBoolean(KEY_HAS_CAPTURE, false)
                 .putBoolean(KEY_HAS_TCPDUMP, false)
+                .putBoolean(KEY_HAS_HEADER_CAPTURE, false)
                 .remove(KEY_STARTED_AT)
                 .remove(KEY_BOOT_COUNT)
                 .apply()
@@ -68,6 +70,8 @@ class TrafficCaptureManager(
     }
 
     fun hasDeepCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_TCPDUMP, false)
+
+    fun hasHeaderCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_HEADER_CAPTURE, false)
 
     private fun currentBootCount(): Int = runCatching {
         Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
@@ -84,18 +88,20 @@ class TrafficCaptureManager(
         return try {
             val output = root.executeScriptCancellable(START_SCRIPT, 45000)
             val tcpdumpAvailable = output.contains("DEEP_CAPTURE=ON")
+            val headerCaptureAvailable = output.contains("HEADER_CAPTURE=ON")
             val bootCount = currentBootCount()
             prefs.edit()
                 .putBoolean(KEY_ENABLED, true)
                 .putBoolean(KEY_HAS_CAPTURE, true)
                 .putBoolean(KEY_HAS_TCPDUMP, tcpdumpAvailable)
+                .putBoolean(KEY_HAS_HEADER_CAPTURE, headerCaptureAvailable)
                 .putLong(KEY_STARTED_AT, System.currentTimeMillis())
                 .putInt(KEY_BOOT_COUNT, bootCount)
                 .apply()
-            showCaptureNotification(tcpdumpAvailable)
+            showCaptureNotification(tcpdumpAvailable, headerCaptureAvailable)
             AppFileLogger.info(
                 "TrafficCapture",
-                "User enabled traffic inspection; tcpdump=${if (tcpdumpAvailable) "available" else "unavailable"}, interfaces=any, direction=INPUT/OUTPUT/FORWARD."
+                "User enabled traffic inspection; tcpdump=${if (tcpdumpAvailable) "available" else "unavailable"}, iptablesHeaders=${if (headerCaptureAvailable) "available" else "unavailable"}, interfaces=any, direction=INPUT/OUTPUT/FORWARD."
             )
             output
         } catch (error: Exception) {
@@ -147,10 +153,19 @@ class TrafficCaptureManager(
                 appendLine("Capture state: ${if (active) "active" else "stopped; recent snapshot"}")
                 appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
-                appendLine("App attribution: use package-to-UID inventory, UID-tagged iptables logs, live socket/process ownership and conntrack tuples where Android exposes them.")
-                appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate UID logs with local/remote IP:port and timestamps; report uncertainty when multiple apps share a destination.")
+                appendLine(if (hasHeaderCapture()) {
+                    "App attribution: use package-to-UID inventory, UID-tagged iptables logs, live socket/process ownership and conntrack tuples where Android exposes them."
+                } else {
+                    "App attribution: this kernel does not expose Oreshnik's prefixed iptables LOG capture; use tcpdump tuples and live socket/process ownership where available. Per-packet UID attribution is unavailable."
+                })
+                appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate available UID logs with local/remote IP:port and timestamps; report uncertainty when multiple apps share a destination.")
                 appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface. Hotspot client identities may not be available on every OEM build.")
-                appendLine("Packet decoding: ${if (deep) "tcpdump packet snapshot available (root-only rotating ring capped at 8 MiB, snap length 16 KiB)" else "iptables header logs only; tcpdump was not present when capture started"}")
+                appendLine("Packet decoding: " + when {
+                    deep && hasHeaderCapture() -> "tcpdump packet snapshot plus iptables header logs (root-only rotating ring capped at 8 MiB, snap length 16 KiB)"
+                    deep -> "tcpdump packet snapshot available; this kernel does not support Oreshnik's prefixed iptables LOG rules"
+                    hasHeaderCapture() -> "iptables header logs only; tcpdump was not present when capture started"
+                    else -> "No packet capture snapshot or prefixed iptables header logs were available"
+                })
                 appendLine("Decoded when visible: DNS queries/responses, destination IPs, ports, protocols, TCP flags, TLS/SSL ClientHello SNI/ALPN/version and certificate-handshake metadata, plus plaintext HTTP methods/URLs/headers/body snippets.")
                 appendLine("Encryption: TLS/SSL application data, HTTPS headers/bodies, HTTP/2 over TLS, QUIC/HTTP3 and other encrypted payloads remain ciphertext. No CA is silently installed; no certificate pinning or encryption is bypassed.")
                 appendLine("Credential handling: Authorization, Proxy-Authorization, Cookie, Set-Cookie, bearer tokens, API keys and common JSON/form password/token fields are redacted before model delivery. Plaintext bodies can still contain personal information.")
@@ -186,7 +201,7 @@ class TrafficCaptureManager(
         return safe
     }
 
-    private fun showCaptureNotification(tcpdumpAvailable: Boolean) {
+    private fun showCaptureNotification(tcpdumpAvailable: Boolean, headerCaptureAvailable: Boolean) {
         if (Build.VERSION.SDK_INT >= 26) {
             notifications.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Traffic capture", NotificationManager.IMPORTANCE_LOW)
@@ -200,8 +215,12 @@ class TrafficCaptureManager(
             .setSmallIcon(R.drawable.ic_remix_logo)
             .setContentTitle("Oreshnik traffic inspection is active")
             .setContentText(
-                if (tcpdumpAvailable) "Packet snapshots + headers · TLS payloads remain encrypted"
-                else "Packet headers and counters only · install tcpdump for protocol decoding"
+                when {
+                    tcpdumpAvailable && headerCaptureAvailable -> "Packet snapshots + headers · TLS payloads remain encrypted"
+                    tcpdumpAvailable -> "Packet snapshots active · kernel UID/header logging unavailable"
+                    headerCaptureAvailable -> "Packet headers and counters only · install tcpdump for protocol decoding"
+                    else -> "Capture unavailable · this device lacks supported capture backends"
+                }
             )
             .setOngoing(true)
             .setContentIntent(openIntent)
@@ -215,6 +234,7 @@ class TrafficCaptureManager(
         private const val KEY_ENABLED = "enabled"
         private const val KEY_HAS_CAPTURE = "has_capture"
         private const val KEY_HAS_TCPDUMP = "has_tcpdump"
+        private const val KEY_HAS_HEADER_CAPTURE = "has_header_capture"
         private const val KEY_STARTED_AT = "started_at"
         private const val KEY_BOOT_COUNT = "boot_count"
         private const val CHANNEL_ID = "oreshnik_traffic_capture"
@@ -228,17 +248,36 @@ class TrafficCaptureManager(
         private val START_SCRIPT = """
             set -e
             FOUND=0
+            HEADER_FAMILIES=0
+
+            add_capture_log_rules() {
+              IPT_BIN="${'$'}1"
+              ICMP_PROTO="${'$'}2"
+              "${'$'}IPT_BIN" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6 2>/dev/null ||
+                "${'$'}IPT_BIN" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6 2>/dev/null || return 1
+              "${'$'}IPT_BIN" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6 2>/dev/null ||
+                "${'$'}IPT_BIN" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6 2>/dev/null || return 1
+              "${'$'}IPT_BIN" -A $CHAIN -p "${'$'}ICMP_PROTO" -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6 2>/dev/null ||
+                "${'$'}IPT_BIN" -A $CHAIN -p "${'$'}ICMP_PROTO" -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6 2>/dev/null || return 1
+              return 0
+            }
+
             for IPT in iptables ip6tables; do
               command -v "${'$'}IPT" >/dev/null 2>&1 || continue
               FOUND=1
               "${'$'}IPT" -N $CHAIN 2>/dev/null || "${'$'}IPT" -F $CHAIN
               "${'$'}IPT" -F $CHAIN
-              "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6 2>/dev/null || \
-                "${'$'}IPT" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6
-              "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6 2>/dev/null || \
-                "${'$'}IPT" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6
-              "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6 2>/dev/null || \
-                "${'$'}IPT" -A $CHAIN -p icmp -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6
+              if [ "${'$'}IPT" = "ip6tables" ]; then ICMP_PROTO=icmpv6; else ICMP_PROTO=icmp; fi
+
+              # Some OEM legacy iptables builds omit the LOG prefix option or LOG extension.
+              # Treat that as a per-family capability gap instead of aborting all capture.
+              if add_capture_log_rules "${'$'}IPT" "${'$'}ICMP_PROTO"; then
+                HEADER_FAMILIES=$((HEADER_FAMILIES + 1))
+              else
+                "${'$'}IPT" -F $CHAIN
+                echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (LOG prefix unsupported)"
+              fi
+
               "${'$'}IPT" -A $CHAIN -j RETURN
               "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN
               "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN
@@ -250,19 +289,31 @@ class TrafficCaptureManager(
             chmod 700 $CAPTURE_DIR
             umask 077
             rm -f $CAPTURE_BASE* $PID_FILE "$CAPTURE_DIR/tcpdump.log"
+            TCPDUMP_OK=0
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
               nohup "${'$'}TCPDUMP" -i any -n -s 16384 -C 4 -W 2 -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
               echo $! > $PID_FILE
               sleep 1
               if kill -0 "$(cat $PID_FILE)" 2>/dev/null; then
+                TCPDUMP_OK=1
                 echo "DEEP_CAPTURE=ON"
               else
                 rm -f $PID_FILE
                 echo "DEEP_CAPTURE=OFF (tcpdump failed to start)"
               fi
             else
-              echo "DEEP_CAPTURE=OFF (tcpdump not installed; iptables metadata capture remains active)"
+              echo "DEEP_CAPTURE=OFF (tcpdump not installed)"
+            fi
+
+            if [ "${'$'}HEADER_FAMILIES" -gt 0 ]; then
+              echo "HEADER_CAPTURE=ON"
+            else
+              echo "HEADER_CAPTURE=OFF (kernel LOG prefix option unavailable)"
+            fi
+            if [ "${'$'}HEADER_FAMILIES" -eq 0 ] && [ "${'$'}TCPDUMP_OK" -eq 0 ]; then
+              echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
+              exit 1
             fi
             echo "Oreshnik capture attached to available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
         """.trimIndent()
