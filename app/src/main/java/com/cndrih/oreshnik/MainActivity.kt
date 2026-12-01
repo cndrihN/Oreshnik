@@ -132,6 +132,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var mcpCredentialVault: McpCredentialVault
     internal lateinit var mcpToolPolicyStore: McpToolPolicyStore
     internal val connectorAddMenuItemId = 62001
+    internal val connectorShareMenuItemId = 62002
     internal val requestConnectorLocationPermission = 6124
     internal val requestConnectorCalendarPermission = 6125
     internal lateinit var permissionStore: ToolPermissionStore
@@ -922,6 +923,7 @@ class MainActivity : AppCompatActivity() {
         topBar.menu.findItem(R.id.action_chat_artifacts)?.isVisible = false
         topBar.menu.findItem(R.id.action_filter)?.isVisible = false
         topBar.menu.findItem(connectorAddMenuItemId)?.isVisible = false
+        topBar.menu.findItem(connectorShareMenuItemId)?.isVisible = false
         topBar.isTitleCentered = true
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_menu)
         topBar.setNavigationOnClickListener { appDrawer.openDrawer(androidx.core.view.GravityCompat.START) }
@@ -985,6 +987,14 @@ class MainActivity : AppCompatActivity() {
                     R.id.action_filter -> showArtifactFilter(findViewById<View>(R.id.action_filter) ?: this)
                     R.id.action_project_more -> showMenu(findViewById<View>(R.id.action_project_more) ?: this, topMoreItems, topMoreTitle)
                     connectorAddMenuItemId -> showConnectorAddMenu()
+                    connectorShareMenuItemId -> {
+                        val url = mcpStore.list().firstOrNull { it.name == topBar.title.toString() }?.endpoint.orEmpty()
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, url)
+                        }
+                        if (url.isNotBlank()) startActivity(Intent.createChooser(send, "Share connector"))
+                    }
                     else -> startNewSession(chatProjectId)
                 }
                 true
@@ -4236,19 +4246,30 @@ class MainActivity : AppCompatActivity() {
             }.show()
     }
 
-    internal fun configureConnectorToolbar(title: String, back: () -> Unit, showAdd: Boolean = false) {
+    internal fun configureConnectorToolbar(
+        title: String,
+        back: () -> Unit,
+        showAdd: Boolean = false,
+        shareUrl: String? = null
+    ) {
         setScreenTitle(title)
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
         topBar.setNavigationOnClickListener { back() }
-        val item = topBar.menu.findItem(connectorAddMenuItemId)
+        val addItem = topBar.menu.findItem(connectorAddMenuItemId)
         if (showAdd) {
-            val add = item ?: topBar.menu.add(android.view.Menu.NONE, connectorAddMenuItemId, android.view.Menu.NONE, "Add connector")
+            val add = addItem ?: topBar.menu.add(android.view.Menu.NONE, connectorAddMenuItemId, android.view.Menu.NONE, "Add connector")
             add.setIcon(R.drawable.ic_plus)
             add.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
             add.isVisible = true
-        } else {
-            item?.isVisible = false
-        }
+        } else addItem?.isVisible = false
+
+        val shareItem = topBar.menu.findItem(connectorShareMenuItemId)
+        if (!shareUrl.isNullOrBlank()) {
+            val share = shareItem ?: topBar.menu.add(android.view.Menu.NONE, connectorShareMenuItemId, android.view.Menu.NONE, "Share connector")
+            share.setIcon(R.drawable.ic_share)
+            share.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            share.isVisible = true
+        } else shareItem?.isVisible = false
     }
 
     internal fun showConnectorAddMenu() {
@@ -4741,7 +4762,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun connectorDetails(profile: McpServerProfile) {
         resetBody()
-        configureConnectorToolbar(profile.name, back = { connectors() })
+        configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint)
         val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
         val info = DefaultMcpCatalog.infoFor(current.id)
         val accounts = mcpAccountStore.list(current.id)
