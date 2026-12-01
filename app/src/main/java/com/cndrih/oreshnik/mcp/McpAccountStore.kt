@@ -14,7 +14,8 @@ class McpAccountStore(context: Context) {
             val o = array.getJSONObject(i)
             McpAccount(
                 id = o.getString("id"), connectorId = o.getString("connectorId"),
-                alias = o.getString("alias"), identity = o.optString("identity").takeIf { it.isNotBlank() },
+                alias = o.getString("alias").trim(), identity = o.optString("identity")
+                    .takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) },
                 status = runCatching { McpAccount.Status.valueOf(o.optString("status", "DISCONNECTED")) }
                     .getOrDefault(McpAccount.Status.DISCONNECTED),
                 grantedScopes = o.optJSONArray("scopes").toStringList(),
@@ -26,12 +27,38 @@ class McpAccountStore(context: Context) {
         }.filter { connectorId == null || it.connectorId == connectorId }
     }.getOrDefault(emptyList())
 
+    /**
+     * Returns a display alias that is unique within this connector. Existing account labels are retained;
+     * a repeated preferred label receives a stable numeric suffix rather than blocking OAuth sign-in.
+     */
+    @Synchronized fun uniqueAlias(connectorId: String, preferred: String): String {
+        val base = preferred.trim().ifBlank { "Account" }.take(80)
+        val used = list(connectorId).map { it.alias.trim().lowercase() }.toSet()
+        if (base.lowercase() !in used) return base
+        var suffix = 2
+        while (true) {
+            val tail = " ($suffix)"
+            val candidate = base.take((80 - tail.length).coerceAtLeast(1)) + tail
+            if (candidate.lowercase() !in used) return candidate
+            suffix++
+        }
+    }
+
     @Synchronized fun save(account: McpAccount) {
-        require(account.alias.length <= 80) { "Account aliases must be 80 characters or fewer." }
+        val alias = account.alias.trim()
+        require(alias.isNotBlank()) { "Account name is required." }
+        require(alias.length <= 80) { "Account aliases must be 80 characters or fewer." }
+        val current = list().firstOrNull { it.id == account.id }
         val existing = list().filterNot { it.id == account.id }
-        require(existing.none {
-            it.connectorId == account.connectorId && it.alias.equals(account.alias, ignoreCase = true)
-        }) { "An account with this alias already exists for the connector." }
+        val aliasChanged = current == null || current.connectorId != account.connectorId ||
+            !current.alias.equals(alias, ignoreCase = true)
+        // Old releases could already have duplicate labels. Permit status/token updates to an unchanged
+        // saved account; enforce uniqueness for new accounts and actual alias changes.
+        if (aliasChanged) {
+            require(existing.none {
+                it.connectorId == account.connectorId && it.alias.equals(alias, ignoreCase = true)
+            }) { "An account with this alias already exists for the connector." }
+        }
         val hasDefault = existing.any { it.connectorId == account.connectorId && it.isDefault }
         val makeDefault = account.isDefault || !hasDefault
         val all = existing.toMutableList()
@@ -40,7 +67,8 @@ class McpAccountStore(context: Context) {
                 if (all[i].connectorId == account.connectorId) all[i] = all[i].copy(isDefault = false)
             }
         }
-        all += account.copy(isDefault = makeDefault)
+        val identity = account.identity?.trim()?.takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) }
+        all += account.copy(alias = alias, identity = identity, isDefault = makeDefault)
         persist(all)
     }
 
