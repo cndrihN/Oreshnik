@@ -5,7 +5,7 @@ set -euo pipefail
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be owner/repository}"
 
 # Rename legacy APK assets in-place through GitHub's release-asset API.
-# This changes asset filenames only; APK binaries and their checksums are preserved.
+# APK bytes and SHA-256 digest values are not modified.
 declare -A RENAMES=(
   ["AI-CN-debug.apk"]="Oreshnik-debug.apk"
   ["AI-CN-release.apk"]="Oreshnik-release.apk"
@@ -34,8 +34,8 @@ for release_row in "${RELEASE_ROWS[@]}"; do
     target_exists="$(gh api "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets?per_page=100" \
       | jq -r --arg target "$new_name" 'any(.[]; .name == $target)')"
     if [[ "$target_exists" == "true" ]]; then
-      echo "::warning::Release $release_tag already has $new_name; leaving duplicate legacy asset $old_name untouched."
-      continue
+      echo "::error::Release $release_tag contains both a legacy $old_name asset and its target $new_name. Resolve the duplicate before publishing."
+      exit 1
     fi
 
     gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/assets/$asset_id" \
@@ -46,14 +46,31 @@ for release_row in "${RELEASE_ROWS[@]}"; do
       --jq '.[] | [.id, .name] | @tsv'
   )
 
-  # SHA256SUMS stores filenames as well as digests. Keep the manifests in sync
-  # with renamed assets so sha256sum -c still works for historical releases.
-  release_tmp="$TEMP_ROOT/$release_id"
-  mkdir -p "$release_tmp"
-  if gh release download "$release_tag" --pattern SHA256SUMS --dir "$release_tmp" \
-      --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+  assets_json="$(gh api "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets?per_page=100")"
+  remaining_legacy="$(jq -r '.[] | select(.name | test("^(AI-CN|app)-(debug|release(-unsigned)?)[.]apk$")) | .name' <<< "$assets_json")"
+  if [[ -n "$remaining_legacy" ]]; then
+    echo "::error::Legacy APK asset names remain in release $release_tag: $remaining_legacy"
+    exit 1
+  fi
+
+  # SHA256SUMS stores filenames as well as digest values. Keep the manifest
+  # aligned with the renamed assets so sha256sum -c works on every old release.
+  has_checksums="$(jq -r 'any(.[]; .name == "SHA256SUMS")' <<< "$assets_json")"
+  if [[ "$has_checksums" == "true" ]]; then
+    release_tmp="$TEMP_ROOT/$release_id"
+    mkdir -p "$release_tmp"
+    if ! gh release download "$release_tag" --pattern SHA256SUMS --dir "$release_tmp" \
+        --repo "$GITHUB_REPOSITORY" >/dev/null; then
+      echo "::error::Could not download SHA256SUMS for release $release_tag"
+      exit 1
+    fi
     checksum_file="$release_tmp/SHA256SUMS"
-    if [[ -s "$checksum_file" ]] && grep -Eq 'AI-CN-(debug|release(-unsigned)?)[.]apk|app-(debug|release(-unsigned)?)[.]apk' "$checksum_file"; then
+    if [[ ! -s "$checksum_file" ]]; then
+      echo "::error::SHA256SUMS is missing or empty for release $release_tag"
+      exit 1
+    fi
+
+    if grep -Eq 'AI-CN-(debug|release(-unsigned)?)[.]apk|app-(debug|release(-unsigned)?)[.]apk' "$checksum_file"; then
       sed -i \
         -e 's/AI-CN-debug[.]apk/Oreshnik-debug.apk/g' \
         -e 's/AI-CN-release[.]apk/Oreshnik-release.apk/g' \
