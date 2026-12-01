@@ -58,7 +58,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         isCommandCategoryEnabled(command) && when {
             command in PROCESS_INSPECTION_COMMANDS -> true
             command == "runtime-doctor" -> true
-            command == "runtime-repair" -> rootAccessManager != null
+            command == "runtime-repair" -> rootAccessManager?.enabled == true
             command == "remote-tool" -> isCategoryEnabled("network") && isCommandRuntimeReady("ssh")
             command in EMBEDDED_PYTHON_COMMANDS -> true
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
@@ -242,7 +242,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 require(args.isEmpty()) { "Usage: runtime-doctor" }
                 val basic = buildString {
                     appendLine("Oreshnik runtime diagnostics")
-                    appendLine("App UID/GID: ${android.os.Process.myUid()}/${android.os.Process.myUid()}")
+                    appendLine("App UID/GID: ${android.os.Process.myUid()}/${android.system.Os.getegid()}")
                     appendLine("Runtime directory: ${runtimeRoot.absolutePath}")
                     appendLine("Runtime directory readable/writable/executable: ${runtimeRoot.canRead()}/${runtimeRoot.canWrite()}/${runtimeRoot.canExecute()}")
                     appendLine("Native library directory: ${app.applicationInfo.nativeLibraryDir}")
