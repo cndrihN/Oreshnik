@@ -19,6 +19,9 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
         workspaceAccess.syncFromSelected()
         val action = request.arguments["action"].orEmpty().lowercase()
         val path = request.arguments["path"].orEmpty()
+        require(action in setOf("list", "changes", "discard_changes") || path.isNotBlank()) {
+            "The path parameter is required for $action. Use a workspace-relative path; it must not be omitted or blank."
+        }
         val target = if (path.isBlank() && action in setOf("list", "changes", "apply_changes", "discard_changes")) root else resolve(path)
         when (action) {
             "list" -> {
