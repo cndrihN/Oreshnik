@@ -2,6 +2,10 @@ package com.cndrih.oreshnik
 
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.AuthorizationResult
@@ -59,7 +63,9 @@ import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.data.*
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
-import com.cndrih.oreshnik.mcp.DefaultMcpCatalog
+import com.cndrih.oreshnik.mcp.McpMarketplaceMetadataStore
+import com.cndrih.oreshnik.mcp.McpRegistryClient
+import com.cndrih.oreshnik.mcp.McpRegistryEntry
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpAccount
 import com.cndrih.oreshnik.mcp.McpOAuthClient
@@ -134,12 +140,14 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var memoryStore: com.cndrih.oreshnik.skills.AgentMemoryStore
     internal lateinit var agentProfileStore: AgentProfileStore
     internal lateinit var mcpStore: McpProfileStore
+    internal lateinit var mcpMarketplaceMetadataStore: McpMarketplaceMetadataStore
     internal lateinit var mcpAccountStore: com.cndrih.oreshnik.mcp.McpAccountStore
     internal lateinit var mcpConversationAccountStore: McpConversationAccountStore
     internal lateinit var mcpCredentialVault: McpCredentialVault
     internal lateinit var mcpToolPolicyStore: McpToolPolicyStore
     internal val connectorAddMenuItemId = 62001
     internal val connectorShareMenuItemId = 62002
+    internal val connectorMarketplaceFilterMenuItemId = 62003
     internal val requestConnectorLocationPermission = 6124
     internal val requestConnectorCalendarPermission = 6125
     private val requestGoogleWorkspaceAuthorization = 6126
@@ -147,6 +155,22 @@ class MainActivity : AppCompatActivity() {
     private var pendingGoogleMcpAccount: McpAccount? = null
     private var pendingGoogleMcpScopes: List<String> = emptyList()
     private var removeGoogleMcpAccountOnCancel = true
+
+    private val mcpRegistryClient = McpRegistryClient()
+    private val marketplaceSearchHandler = Handler(Looper.getMainLooper())
+    private var marketplaceSearchRunnable: Runnable? = null
+    private var marketplaceSearchText = ""
+    private var marketplaceSelectedCategory = "All"
+    private var marketplaceTypeFilter = "All"
+    private var marketplaceSort = "Default"
+    private var marketplaceEntries: List<McpRegistryEntry> = emptyList()
+    private var marketplaceNextCursor: String? = null
+    private var marketplaceLoading = false
+    private var marketplaceError: String? = null
+    private var marketplaceRequestGeneration = 0
+    private var marketplaceResultsView: LinearLayout? = null
+    private var marketplaceCountView: TextView? = null
+    private var marketplaceSearchInput: EditText? = null
     internal lateinit var permissionStore: ToolPermissionStore
     internal lateinit var toolRegistry: ToolRegistry
     internal lateinit var workspaceChangeSet: WorkspaceChangeSetStore
@@ -255,6 +279,7 @@ class MainActivity : AppCompatActivity() {
         agentProfileStore.active()
         mcpStore = McpProfileStore(this)
         mcpStore.seedDefaults()
+        mcpMarketplaceMetadataStore = McpMarketplaceMetadataStore(this)
         mcpAccountStore = com.cndrih.oreshnik.mcp.McpAccountStore(this)
         mcpAccountStore.migrateLegacyProfiles(mcpStore.list())
         mcpCredentialVault = McpCredentialVault(this)
