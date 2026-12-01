@@ -4,7 +4,10 @@ on:
   push:
     branches: [main]
     paths-ignore:
-      - 'AI-CN-debug.apk'
+      - 'Oreshnik-debug.apk'
+      - 'Oreshnik-release-unsigned.apk'
+      - 'Oreshnik-release.apk'
+      - 'AI-CN-debug.apk' # Legacy generated APK names
       - 'AI-CN-release.apk'
       - 'BUILD-INFO.txt'
       - 'SHA256SUMS'
@@ -583,8 +586,8 @@ jobs:
         if: github.event_name != 'pull_request'
         run: |
           set -euo pipefail
-          cp Oreshnik-debug.apk AI-CN-debug.apk
-          cp Oreshnik-release.apk AI-CN-release.apk
+          test -s Oreshnik-debug.apk
+          test -s Oreshnik-release.apk
           {
             echo "Application: Oreshnik"
             echo "Application ID: com.cndrih.oreshnik"
@@ -593,10 +596,16 @@ jobs:
             echo "Commit: $GITHUB_SHA"
             echo "Branch: $GITHUB_REF_NAME"
             echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-            echo "Release APK: signed with the Oreshnik release certificate."
+            echo "Debug APK: Oreshnik-debug.apk"
+            echo "Release APK: Oreshnik-release.apk (signed with the Oreshnik release certificate)."
           } > BUILD-INFO.txt
-          sha256sum AI-CN-debug.apk AI-CN-release.apk > SHA256SUMS
-          ls -lh AI-CN-debug.apk AI-CN-release.apk BUILD-INFO.txt SHA256SUMS
+          sha256sum Oreshnik-debug.apk Oreshnik-release.apk > SHA256SUMS
+          ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
+      - name: Normalize APK names on existing releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/normalize-release-apk-assets.sh
       - name: Publish versioned GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
@@ -608,8 +617,8 @@ jobs:
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: |
-            AI-CN-debug.apk
-            AI-CN-release.apk
+            Oreshnik-debug.apk
+            Oreshnik-release.apk
             BUILD-INFO.txt
             SHA256SUMS
       - name: Package updated source code
@@ -620,9 +629,9 @@ jobs:
           from zipfile import ZIP_DEFLATED, ZipFile
 
           root = Path(".")
-          output = root / "AI-CN-updated-source.zip"
+          output = root / "Oreshnik-updated-source.zip"
           excluded_names = {
-              "AI-CN-updated-source.zip",
+              "Oreshnik-updated-source.zip",
               "build.log",
           }
           excluded_parts = {".git", ".gradle", "build", ".idea"}
@@ -646,15 +655,15 @@ jobs:
         if: github.event_name != 'pull_request'
         uses: actions/upload-artifact@v4
         with:
-          name: ai-cn-updated-source
-          path: AI-CN-updated-source.zip
+          name: Oreshnik-updated-source
+          path: Oreshnik-updated-source.zip
           if-no-files-found: error
       - name: Upload root APK artifacts
         continue-on-error: true
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: ai-cn-apks
+          name: Oreshnik-apks
           path: |
             Oreshnik-debug.apk
             Oreshnik-release.apk
