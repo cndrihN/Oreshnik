@@ -30,13 +30,15 @@ class McpAccountStore(context: Context) {
         require(existing.none {
             it.connectorId == account.connectorId && it.alias.equals(account.alias, ignoreCase = true)
         }) { "An account with this alias already exists for the connector." }
+        val hasDefault = existing.any { it.connectorId == account.connectorId && it.isDefault }
+        val makeDefault = account.isDefault || !hasDefault
         val all = existing.toMutableList()
-        if (account.isDefault || all.none { it.connectorId == account.connectorId }) {
+        if (makeDefault) {
             for (i in all.indices) {
                 if (all[i].connectorId == account.connectorId) all[i] = all[i].copy(isDefault = false)
             }
         }
-        all += account.copy(isDefault = account.isDefault || all.none { it.connectorId == account.connectorId })
+        all += account.copy(isDefault = makeDefault)
         persist(all)
     }
 
