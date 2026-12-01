@@ -5262,6 +5262,12 @@ class MainActivity : AppCompatActivity() {
                         toast("Enter the OAuth client ID or Client ID Metadata Document URL.")
                         return@setOnClickListener
                     }
+                    if (profile.id in setOf("default-gmail", "default-gdrive") &&
+                        registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
+                        mcpAccountStore.remove(account.id)
+                        toast("Google Workspace MCP requires the OAuth client secret. Create an AI-agent client in Google Cloud and enter both values.")
+                        return@setOnClickListener
+                    }
                     saveButton.isEnabled = false
                     lifecycleScope.launch {
                         val client = McpOAuthClient()
