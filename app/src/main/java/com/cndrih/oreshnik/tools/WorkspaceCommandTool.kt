@@ -62,6 +62,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             command == "runtime-repair" -> rootAccessManager?.enabled == true
             command == "remote-tool" -> isCategoryEnabled("network") && isCommandRuntimeReady("ssh")
             command in EMBEDDED_PYTHON_COMMANDS -> true
+            command == "php" -> isEmbeddedPhpReady()
+            command == "composer" -> isEmbeddedPhpReady() && File(runtimeRoot, "composer/composer.phar").isFile
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
             command in HEADLESS_BUNDLE_COMMANDS -> isHeadlessToolAvailable(command)
             command == "grep" || command == "file" -> true
@@ -150,6 +152,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         command == "proc-status" -> "built-in read-only /proc/<pid>/status inspection"
         command == "grep" -> "built-in project text search"
         command == "file" -> "built-in file signature inspection"
+        command == "php" -> if (isEmbeddedPhpReady()) "embedded PHP 8.4 through PhpRunner; no filesDir executable is launched" else "embedded PHP runtime data is not installed"
+        command == "composer" -> if (isEmbeddedPhpReady() && File(runtimeRoot, "composer/composer.phar").isFile) "Composer PHAR through embedded PHP 8.4; no filesDir executable is launched" else "Composer PHAR or embedded PHP runtime is not installed"
         command in JAVA_LAUNCHER_COMMANDS -> {
             val launcher = javaLauncherFile()
             val resolved = resolve(command)
@@ -1053,27 +1057,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return runEmbeddedPython("python", project, listOf("-c", code), timeout)
     }
 
+    /**
+     * Returns only PackageManager-extracted native entrypoints or trusted system executables.
+     * Never exec a copied binary from filesDir/cacheDir: this device's SELinux policy denies
+     * app_data_file entrypoints even when the POSIX execute bit is set.
+     */
     private fun resolve(command: String): File? {
-        val relative = when (command) {
-            "java", "jadx", "apktool", "smali", "baksmali", "dexdump" -> emptyList()
-            "python", "python3", "pip", "pip3" -> listOf("python/bin/" + command, "python/bin/python3", "python/bin/python")
-            "php" -> listOf("php/bin/php", "php/php")
-            "composer" -> listOf("composer/bin/composer", "composer/composer")
-            "node", "npm", "npx" -> emptyList()
-            "r2", "radare2" -> listOf("radare2/bin/r2")
-            "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" -> listOf("security-tools/rizin/bin/rizin")
-            "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf" -> listOf("security-tools/bin/$command")
-            "ssh" -> listOf("network/bin/ssh")
-            "sftp" -> listOf("network/bin/sftp")
-            "ftp", "curl" -> listOf("network/bin/curl")
-            "smb2-ls" -> listOf("network/bin/smb2-ls")
-            "smb2-cp" -> listOf("network/bin/smb2-cp")
-            "scp" -> listOf("network/bin/scp")
-            "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim",
-            "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd",
-            "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool" -> listOf("network/bin/$command")
-            else -> listOf("$command/bin/$command", "bin/$command")
-        }
         if (command in JAVA_LAUNCHER_COMMANDS) {
             val java = javaLauncherFile()
             val toolReady = isJavaRuntimeVerified() && when (command) {
@@ -1088,6 +1077,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             return java.takeIf { toolReady && it.isFile && it.canExecute() }
         }
+
         val nativeExecutableName = when {
             command == "r2" || command == "radare2" -> "libexec_r2.so"
             command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider") -> "libexec_sec_rizin.so"
@@ -1114,11 +1104,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             return executable
         }
-        relative.map { File(runtimeRoot, it) }.firstOrNull { it.isFile && it.canExecute() }?.let { return it }
-        return System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
-            .asSequence().map { File(it, command) }.firstOrNull { it.isFile && it.canExecute() }
+
+        // Only fall back to Android's own executable search path. Never resolve an ELF from
+        // Oreshnik's writable filesDir/cacheDir, even if such a path happens to be in PATH.
+        val appPrivateRoots = listOf(app.filesDir, app.cacheDir).map { it.canonicalPath + File.separator }
+        return System.getenv("PATH").orEmpty().split(File.pathSeparator)
+            .asSequence().filter { it.isNotBlank() }
+            .map { File(it, command) }
+            .firstOrNull { candidate ->
+                candidate.isFile && candidate.canExecute() &&
+                    runCatching { appPrivateRoots.none { root -> candidate.canonicalPath.startsWith(root) } }.getOrDefault(false)
+            }
     }
 
+    private fun isEmbeddedPhpReady(): Boolean =
+        File(runtimeRoot, "php/php.ini").isFile && File(runtimeRoot, "php/bin/php").isFile
     private fun runtimeCommands(): Map<String, File?> = COMMANDS.associateWith { command ->
         resolve(command)?.takeIf { isCommandRuntimeReady(command) }
     }
