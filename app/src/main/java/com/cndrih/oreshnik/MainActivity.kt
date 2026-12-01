@@ -4627,27 +4627,54 @@ class MainActivity : AppCompatActivity() {
         resetBody()
         configureConnectorToolbar("Browse connectors", back = { connectors() })
         body.addView(TextView(this).apply {
-            text = "Choose a connector from the built-in directory. Authentication requirements vary by provider."
-            textSize = 13.5f
+            text = "Choose a service to connect. Sign-in takes place on the provider's own website."
+            textSize = 14f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(2), dp(2), dp(2), dp(14))
+            setPadding(dp(4), dp(2), dp(4), dp(14))
         })
         val directory = panel("Available connectors", chips = listOf("${DefaultMcpCatalog.entries.size} integrations"))
         DefaultMcpCatalog.entries.forEach { entry ->
             val existing = mcpStore.list().firstOrNull { it.id == entry.profile.id }
             directory.row(
                 entry.profile.name,
-                entry.info.category + " · " + entry.info.signIn,
-                chip = if (existing == null) "Add" else "Open"
-            ) {
-                val selected = existing ?: entry.profile.also { mcpStore.save(it) }
-                connectorDetails(selected)
-            }
+                entry.info.description.ifBlank { entry.info.category + " · " + entry.info.signIn },
+                trailing = listOf(statusText(if (existing == null) "Add" else "Open")),
+                leading = connectorLogo(entry.profile),
+                titleSize = 16f,
+                subSize = 13f,
+                onClick = {
+                    val selected = existing ?: entry.profile.also { mcpStore.save(it) }
+                    connectorDetails(selected)
+                }
+            )
         }
         val custom = panel("Custom connector")
-        custom.row("Add custom connector", "Connect to any trusted HTTPS MCP Streamable HTTP server.", onClick = {
-            addCustomConnector()
-        })
+        custom.row(
+            "Add custom connector",
+            "Connect to a trusted HTTPS MCP Streamable HTTP server.",
+            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Add custom connector") {
+                addCustomConnector()
+            }),
+            leading = FrameLayout(this).apply {
+                background = roundedBg(getColor(R.color.icon_circle), 12)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_plus)
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+            },
+            titleSize = 16f,
+            subSize = 13f,
+            divided = false,
+            onClick = { addCustomConnector() }
+        )
+    }
+
+    private fun statusText(value: String): TextView = TextView(this).apply {
+        text = value
+        textSize = 14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(getColor(if (value == "Add" || value == "Open" || value == "Connect") R.color.accent_blue else R.color.text_secondary))
+        gravity = android.view.Gravity.CENTER_VERTICAL
     }
 
     internal fun addCustomConnector(existing: McpServerProfile? = null) {
