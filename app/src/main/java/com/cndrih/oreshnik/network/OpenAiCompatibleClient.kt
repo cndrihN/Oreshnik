@@ -18,10 +18,14 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
-class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val apiKey: () -> String) {
+class OpenAiCompatibleClient(
+    private val prefs: AgentPreferences,
+    private val baseUrlOverride: String? = null,
+    private val apiKey: () -> String
+) {
     private val http = OkHttpClient.Builder().proxySelector(OreshnikProxySelector).proxyAuthenticator(OreshnikProxyAuthenticator).connectTimeout(25, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).readTimeout(0, TimeUnit.MILLISECONDS).build()
     private fun endpoint(path: String): String {
-        val base = prefs.baseUrl.trim().trimEnd('/')
+        val base = (baseUrlOverride ?: prefs.baseUrl).trim().trimEnd('/')
         require(base.startsWith("https://") || base.startsWith("http://")) { "Base URL must start with http:// or https://" }
         return if (base.endsWith("/v1")) "$base/$path" else "$base/v1/$path"
     }
@@ -106,6 +110,36 @@ class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val ap
             .put("model", model)
             .put("messages", JSONArray()
                 .put(JSONObject().put("role", "system").put("content", "You are checking whether image input works. Answer briefly and factually."))
+                .put(JSONObject().put("role", "user").put("content", content)))
+        val response = executeCompletion(payload)
+        return when (val answer = response.opt("content")) {
+            is String -> answer.isNotBlank()
+            is JSONArray -> (0 until answer.length()).any { index ->
+                answer.optJSONObject(index)?.optString("text").orEmpty().isNotBlank()
+            }
+            else -> false
+        }
+    }
+
+    /**
+     * Verify that a model actually accepts OpenAI-compatible input_audio content parts.
+     * The probe uses the selected video's real extracted audio, not a model-name guess.
+     */
+    suspend fun testAudioModel(model: String, sampleAudioBase64: String, format: String): Boolean {
+        require(model.isNotBlank()) { "An audio model must be selected before testing audio input." }
+        require(sampleAudioBase64.isNotBlank() && format in setOf("wav", "mp3")) {
+            "The audio capability check requires a WAV or MP3 payload."
+        }
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text",
+                "Listen to this audio and briefly report the language and one clearly audible word, sound or event."))
+            .put(JSONObject().put("type", "input_audio")
+                .put("input_audio", JSONObject().put("data", sampleAudioBase64).put("format", format)))
+        val payload = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content",
+                    "You are checking whether this model can receive and understand audio. Answer briefly and factually."))
                 .put(JSONObject().put("role", "user").put("content", content)))
         val response = executeCompletion(payload)
         return when (val answer = response.opt("content")) {
