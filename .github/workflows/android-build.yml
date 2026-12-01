@@ -9,6 +9,7 @@ on:
       - 'Oreshnik-release.apk'
       - 'AI-CN-debug.apk' # Legacy generated APK names
       - 'AI-CN-release.apk'
+      - 'AI-CN-release-unsigned.apk'
       - 'BUILD-INFO.txt'
       - 'SHA256SUMS'
   pull_request:
