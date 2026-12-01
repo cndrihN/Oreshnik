@@ -44,7 +44,7 @@ class McpAccountStore(context: Context) {
             val legacyId = "legacy-" + profile.id
             if (current.none { it.id == legacyId }) current += McpAccount(
                 id = legacyId, connectorId = profile.id, alias = profile.name,
-                status = if (profile.enabled) McpAccount.Status.CONNECTED else McpAccount.Status.DISCONNECTED,
+                status = McpAccount.Status.DISCONNECTED,
                 isDefault = true
             )
         }
