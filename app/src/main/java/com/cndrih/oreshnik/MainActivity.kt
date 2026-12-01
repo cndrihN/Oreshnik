@@ -360,7 +360,7 @@ class MainActivity : AppCompatActivity() {
             .create()
         dialog.setCanceledOnTouchOutside(false)
         dialog.setOnShowListener {
-            dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 prefs.rootAccessEnabled = rootSwitch.isChecked
                 prefs.firstRunSetupComplete = true
                 dialog.dismiss()
@@ -418,7 +418,7 @@ class MainActivity : AppCompatActivity() {
             .setCancelable(false).create()
         dialog.setCanceledOnTouchOutside(false)
         dialog.show()
-        dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+        dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
             // Dismiss only the progress window. The coroutine and extraction keep running.
             dialog.dismiss()
             toast("Workspace setup continues in the background. Check your notifications for progress.")
@@ -4399,6 +4399,7 @@ class MainActivity : AppCompatActivity() {
                             dialog.setOnDismissListener {
                                 if (!completed) {
                                     pollingJob?.cancel()
+                                    saveButton.isEnabled = true
                                     mcpAccountStore.remove(account.id)
                                 }
                             }
@@ -4419,11 +4420,13 @@ class MainActivity : AppCompatActivity() {
                                 val deadline = System.currentTimeMillis() + device.expiresInSeconds * 1_000L
                                 var intervalSeconds = device.intervalSeconds
                                 var authorized = false
-                                while (isActive && System.currentTimeMillis() < deadline) {
+                                while (System.currentTimeMillis() < deadline) {
                                     delay(intervalSeconds * 1_000L)
+                                    currentCoroutineContext().ensureActive()
                                     val pollResult = runCatching {
                                         withContext(Dispatchers.IO) { client.poll(clientId, device) }
                                     }
+                                    currentCoroutineContext().ensureActive()
                                     if (pollResult.isFailure) {
                                         dialog.dismiss()
                                         MaterialAlertDialogBuilder(this@MainActivity)
@@ -4462,7 +4465,7 @@ class MainActivity : AppCompatActivity() {
                                         }
                                     }
                                 }
-                                if (!authorized && isActive && System.currentTimeMillis() >= deadline) {
+                                if (!authorized && System.currentTimeMillis() >= deadline) {
                                     dialog.dismiss()
                                     MaterialAlertDialogBuilder(this@MainActivity)
                                         .setTitle("GitHub code expired")
