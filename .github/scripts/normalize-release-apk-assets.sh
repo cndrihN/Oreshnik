@@ -5,7 +5,7 @@ set -euo pipefail
 : "${GITHUB_REPOSITORY:?GITHUB_REPOSITORY must be owner/repository}"
 
 # Rename legacy APK assets in-place through GitHub's release-asset API.
-# This only changes asset filenames; release binaries and checksums are untouched.
+# This changes asset filenames only; APK binaries and their checksums are preserved.
 declare -A RENAMES=(
   ["AI-CN-debug.apk"]="Oreshnik-debug.apk"
   ["AI-CN-release.apk"]="Oreshnik-release.apk"
@@ -15,11 +15,17 @@ declare -A RENAMES=(
   ["app-release-unsigned.apk"]="Oreshnik-release-unsigned.apk"
 )
 
-mapfile -t RELEASE_IDS < <(
-  gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[].id'
+TEMP_ROOT="$(mktemp -d)"
+trap 'rm -rf "$TEMP_ROOT"' EXIT
+
+mapfile -t RELEASE_ROWS < <(
+  gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq '.[] | [.id, .tag_name] | @tsv'
 )
 
-for release_id in "${RELEASE_IDS[@]}"; do
+for release_row in "${RELEASE_ROWS[@]}"; do
+  IFS=$'\t' read -r release_id release_tag <<< "$release_row"
+  [[ -n "${release_id:-}" && -n "${release_tag:-}" ]] || continue
+
   while IFS=$'\t' read -r asset_id old_name; do
     [[ -n "${asset_id:-}" && -n "${old_name:-}" ]] || continue
     new_name="${RENAMES["$old_name"]:-}"
@@ -28,15 +34,40 @@ for release_id in "${RELEASE_IDS[@]}"; do
     target_exists="$(gh api "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets?per_page=100" \
       | jq -r --arg target "$new_name" 'any(.[]; .name == $target)')"
     if [[ "$target_exists" == "true" ]]; then
-      echo "::warning::Release $release_id already has $new_name; leaving duplicate legacy asset $old_name untouched."
+      echo "::warning::Release $release_tag already has $new_name; leaving duplicate legacy asset $old_name untouched."
       continue
     fi
 
     gh api --method PATCH "repos/${GITHUB_REPOSITORY}/releases/assets/$asset_id" \
       -f "name=$new_name" >/dev/null
-    echo "Renamed release $release_id asset $old_name -> $new_name"
+    echo "Renamed release $release_tag asset $old_name -> $new_name"
   done < <(
     gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets?per_page=100" \
       --jq '.[] | [.id, .name] | @tsv'
   )
+
+  # SHA256SUMS stores filenames as well as digests. Keep the manifests in sync
+  # with renamed assets so sha256sum -c still works for historical releases.
+  release_tmp="$TEMP_ROOT/$release_id"
+  mkdir -p "$release_tmp"
+  if gh release download "$release_tag" --pattern SHA256SUMS --dir "$release_tmp" \
+      --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+    checksum_file="$release_tmp/SHA256SUMS"
+    if [[ -s "$checksum_file" ]] && grep -Eq 'AI-CN-(debug|release(-unsigned)?)[.]apk|app-(debug|release(-unsigned)?)[.]apk' "$checksum_file"; then
+      sed -i \
+        -e 's/AI-CN-debug[.]apk/Oreshnik-debug.apk/g' \
+        -e 's/AI-CN-release[.]apk/Oreshnik-release.apk/g' \
+        -e 's/AI-CN-release-unsigned[.]apk/Oreshnik-release-unsigned.apk/g' \
+        -e 's/app-debug[.]apk/Oreshnik-debug.apk/g' \
+        -e 's/app-release[.]apk/Oreshnik-release.apk/g' \
+        -e 's/app-release-unsigned[.]apk/Oreshnik-release-unsigned.apk/g' \
+        "$checksum_file"
+      if grep -Eq 'AI-CN-(debug|release(-unsigned)?)[.]apk|app-(debug|release(-unsigned)?)[.]apk' "$checksum_file"; then
+        echo "::error::Legacy APK filenames remain in SHA256SUMS for $release_tag"
+        exit 1
+      fi
+      gh release upload "$release_tag" "$checksum_file" --repo "$GITHUB_REPOSITORY" --clobber
+      echo "Updated SHA256SUMS filenames for release $release_tag"
+    fi
+  fi
 done
