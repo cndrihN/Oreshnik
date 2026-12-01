@@ -96,7 +96,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     onProgress)
                 val launcher = File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so")
                 require(launcher.isFile && launcher.canExecute()) {
-                    "Node.js APK-native launcher is not executable for this ABI: \${launcher.absolutePath}. Reinstall the ABI-matched APK; filesDir executables are blocked by Android SELinux."
+                    "Node.js APK-native launcher is not executable for this ABI: ${launcher.absolutePath}. Reinstall the ABI-matched APK; filesDir executables are blocked by Android SELinux."
                 }
                 "Node.js/npm runtime data is installed; execution uses the APK-extracted native launcher."
             }
@@ -135,9 +135,9 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val failed = mutableListOf<String>()
         fun attempt(label: String, action: () -> String) {
             try {
-                succeeded += "$label: \${action()}"
+                succeeded += "$label: ${action()}"
             } catch (error: Exception) {
-                failed += "$label: \${error.message ?: error.javaClass.simpleName}"
+                failed += "$label: ${error.message ?: error.javaClass.simpleName}"
                 AppFileLogger.error("RuntimeInstaller", "Independent $label installation failed; other bundles will continue", error)
             }
         }
@@ -183,7 +183,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
     private fun resolveRuntimeAbi(): String =
         Build.SUPPORTED_ABIS.firstOrNull { candidate ->
             runCatching { app.assets.list("runtimes/$candidate")?.isNotEmpty() == true }.getOrDefault(false)
-        } ?: throw IOException("No bundled runtime data for supported ABI(s): \${Build.SUPPORTED_ABIS.joinToString()}. Python/grep built-ins remain available.")
+        } ?: throw IOException("No bundled runtime data for supported ABI(s): ${Build.SUPPORTED_ABIS.joinToString()}. Python/grep built-ins remain available.")
 
     private fun readRuntimeManifest(assetPath: String): String =
         app.assets.open("$assetPath/manifest.txt").bufferedReader().use { it.readText().trim() }
@@ -276,7 +276,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val nativeDir = File(app.applicationInfo.nativeLibraryDir)
         val missing = tools.filterNot { File(nativeDir, "libexec_net_$it.so").isFile && File(nativeDir, "libexec_net_$it.so").canExecute() }
         require(missing.isEmpty()) {
-            "Network APK-native launchers are unavailable for this ABI: \${missing.joinToString()}. Reinstall the matching APK; app_data_file executables cannot bypass SELinux."
+            "Network APK-native launchers are unavailable for this ABI: ${missing.joinToString()}. Reinstall the matching APK; app_data_file executables cannot bypass SELinux."
         }
         return "SSH/SFTP/SCP, curl and SMB2/3 data extracted and verified."
     }
@@ -288,7 +288,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val requiredNative = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf")
         val missing = requiredNative.filterNot { File(nativeDir, "libexec_sec_$it.so").isFile && File(nativeDir, "libexec_sec_$it.so").canExecute() }
         require(missing.isEmpty()) {
-            "Security APK-native launchers are missing/not executable: \${missing.joinToString()}. Reinstall the APK matching this device ABI."
+            "Security APK-native launchers are missing/not executable: ${missing.joinToString()}. Reinstall the APK matching this device ABI."
         }
         return "Headless security and reverse-engineering data extracted; native launchers verified."
     }
@@ -329,7 +329,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
         }
         listOf(
-            "runtime-assets-\${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
+            "runtime-assets-${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
             "runtime-node-stage", "runtime-node-backup", "runtime-php-stage", "runtime-php-backup",
             "runtime-composer-stage", "runtime-composer-backup", "runtime-network-stage", "runtime-network-backup",
             "runtime-radare2-assets"
