@@ -32,8 +32,14 @@ class OpenAiCompatibleClient(
     private fun request(url: String) = Request.Builder().url(url).apply {
         apiKey().takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
     }
-    fun listModels(): List<String> {
-        http.newCall(request(endpoint("models")).get().build()).execute().use { r ->
+    fun listModels(timeoutSeconds: Long = 25L): List<String> {
+        val timeout = timeoutSeconds.coerceIn(1L, 120L)
+        // Discovery needs a finite deadline so an unreachable saved provider cannot stall media routing.
+        val discoveryHttp = http.newBuilder()
+            .callTimeout(timeout, TimeUnit.SECONDS)
+            .readTimeout(timeout, TimeUnit.SECONDS)
+            .build()
+        discoveryHttp.newCall(request(endpoint("models")).get().build()).execute().use { r ->
             if (!r.isSuccessful) error("Model discovery failed (${r.code}): ${r.body?.string().orEmpty()}")
             val data = JSONObject(r.body?.string().orEmpty()).optJSONArray("data") ?: JSONArray()
             return (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id") }.filter { it.isNotBlank() }.sorted()
