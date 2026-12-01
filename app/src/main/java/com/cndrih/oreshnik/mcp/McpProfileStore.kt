@@ -25,16 +25,10 @@ class McpProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /**
-     * Adds the built-in connectors (GitHub, Gmail, Google Drive, LinkedIn, Composio, Dropbox, Figma) once.
-     * Existing ids are never overwritten, and a server the user deletes is not brought back.
+     * Retained for compatibility with startup code. The marketplace is remote and must not
+     * seed a hardcoded list of providers into a fresh installation.
      */
-    fun seedDefaults() {
-        if (prefs.getBoolean(KEY_SEEDED, false)) return
-        val existing = list()
-        val missing = DefaultMcpCatalog.entries.map { it.profile }.filter { d -> existing.none { it.id == d.id } }
-        persist(existing + missing)
-        prefs.edit().putBoolean(KEY_SEEDED, true).apply()
-    }
+    fun seedDefaults() = Unit
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
     fun saveSession(id: String, sessionId: String?) { prefs.edit().putString("session_$id", sessionId).apply() }
