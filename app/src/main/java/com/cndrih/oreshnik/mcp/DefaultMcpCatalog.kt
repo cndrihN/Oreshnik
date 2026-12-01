@@ -26,7 +26,7 @@ object DefaultMcpCatalog {
         entry("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1",
             McpConnectorInfo("Google", "Communication", "Required",
                 "https://developers.google.com/workspace/guides/configure-mcp-servers",
-                "Google MCP servers need an OAuth access token as the bearer token.")),
+                "Use the OAuth 2.1 account flow with a Google Cloud client configured for an AI-powered agent, or paste a valid access token as bearer authentication.")),
         entry("gdrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1",
             McpConnectorInfo("Google", "Storage", "Required",
                 "https://developers.google.com/workspace/drive/api/reference/mcp",
