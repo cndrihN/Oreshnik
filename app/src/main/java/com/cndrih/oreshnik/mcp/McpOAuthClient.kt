@@ -20,7 +20,8 @@ data class McpOAuthMetadata(
     val tokenEndpoint: String,
     val registrationEndpoint: String?,
     val scopesSupported: List<String>,
-    val codeChallengeMethods: List<String>
+    val codeChallengeMethods: List<String>,
+    val userInfoEndpoint: String? = null
 )
 
 data class McpOAuthAuthorization(
@@ -39,7 +40,8 @@ data class McpOAuthResult(
     val tokens: McpOAuthTokenSet,
     val clientId: String,
     val authorizationServer: String,
-    val tokenEndpoint: String
+    val tokenEndpoint: String,
+    val identity: String? = null
 )
 
 /**
@@ -133,11 +135,16 @@ class McpOAuthClient(
         )
         pending.clientSecret?.let { form["client_secret"] = it }
         val json = postForm(pending.metadata.tokenEndpoint, form)
+        val tokens = tokensFrom(json, pending.scopes)
+        val identity = pending.metadata.userInfoEndpoint?.let { endpoint ->
+            runCatching { fetchIdentity(endpoint, tokens.accessToken) }.getOrNull()
+        }
         return McpOAuthResult(
-            tokens = tokensFrom(json, pending.scopes),
+            tokens = tokens,
             clientId = pending.clientId,
             authorizationServer = pending.metadata.authorizationServer,
-            tokenEndpoint = pending.metadata.tokenEndpoint
+            tokenEndpoint = pending.metadata.tokenEndpoint,
+            identity = identity
         )
     }
 
@@ -247,7 +254,8 @@ class McpOAuthClient(
             tokenEndpoint = token,
             registrationEndpoint = auth.optString("registration_endpoint").takeIf { isHttpsUrl(it) },
             scopesSupported = scopes,
-            codeChallengeMethods = methods
+            codeChallengeMethods = methods,
+            userInfoEndpoint = auth.optString("userinfo_endpoint").takeIf { isHttpsUrl(it) }
         )
     }
 
@@ -269,7 +277,8 @@ class McpOAuthClient(
                 .put("tokenEndpoint", m.tokenEndpoint)
                 .put("registrationEndpoint", m.registrationEndpoint ?: JSONObject.NULL)
                 .put("scopesSupported", JSONArray(m.scopesSupported))
-                .put("codeChallengeMethods", JSONArray(m.codeChallengeMethods)))
+                .put("codeChallengeMethods", JSONArray(m.codeChallengeMethods))
+                .put("userInfoEndpoint", m.userInfoEndpoint ?: JSONObject.NULL))
             .toString()
     }
 
@@ -290,7 +299,8 @@ class McpOAuthClient(
                 tokenEndpoint = m.getString("tokenEndpoint"),
                 registrationEndpoint = m.optString("registrationEndpoint").takeIf { it.isNotBlank() && it != "null" },
                 scopesSupported = strings(m.optJSONArray("scopesSupported")),
-                codeChallengeMethods = strings(m.optJSONArray("codeChallengeMethods"))
+                codeChallengeMethods = strings(m.optJSONArray("codeChallengeMethods")),
+                userInfoEndpoint = m.optString("userInfoEndpoint").takeIf { isHttpsUrl(it) }
             ),
             clientId = o.getString("clientId"),
             clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
@@ -323,6 +333,19 @@ class McpOAuthClient(
             val registered = JSONObject(response.body?.string().orEmpty())
             return registered.optString("client_id").takeIf { it.isNotBlank() }
                 ?: error("OAuth registration response did not contain a client_id.")
+        }
+    }
+
+    private fun fetchIdentity(url: String, accessToken: String): String? {
+        val request = Request.Builder().url(url)
+            .header("Accept", "application/json")
+            .header("Authorization", "Bearer $accessToken")
+            .get().build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val json = JSONObject(response.body?.string().orEmpty())
+            return listOf("email", "preferred_username", "login", "name")
+                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() && it != "null" } }
         }
     }
 
