@@ -113,6 +113,28 @@ object AttachmentUtils {
         }
     }
 
+    /** First decoded video frame for an immediate non-black preview while VideoView prepares playback. */
+    fun videoPreviewBitmap(path: String, maxSide: Int = 1280): Bitmap? {
+        val retriever = MediaMetadataRetriever()
+        var frame: Bitmap? = null
+        return try {
+            retriever.setDataSource(path)
+            frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST)
+                ?: return null
+            val result = scale(frame, maxSide)
+            if (result !== frame) frame.recycle()
+            frame = null
+            result
+        } catch (error: Exception) {
+            AppFileLogger.warn("Attachment", "Video preview frame decode failed (${error.javaClass.simpleName}).")
+            null
+        } finally {
+            frame?.recycle()
+            runCatching { retriever.release() }
+        }
+    }
+
     private fun scale(src: Bitmap, maxSide: Int): Bitmap {
         val longest = maxOf(src.width, src.height)
         if (longest <= maxSide) return src
