@@ -4969,32 +4969,52 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun chooseConversationAccount(profile: McpServerProfile, accounts: List<McpAccount>) {
-        val choices = arrayOf("Automatic · default account") + accounts.map { it.alias }
         val selectedId = mcpConversationAccountStore.selected(sessionStore.activeId(), profile.id)
-        val selectedIndex = accounts.indexOfFirst { it.id == selectedId }.let { if (it < 0) 0 else it + 1 }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Account for this chat")
-            .setSingleChoiceItems(choices, selectedIndex) { dialog, choice ->
-                mcpConversationAccountStore.select(
-                    sessionStore.activeId(), profile.id,
-                    if (choice == 0) null else accounts.getOrNull(choice - 1)?.id
-                )
+        connectorSheet("Account for this chat", profile.name) { list, dialog ->
+            addConnectorSheetOption(list, "Automatic", "Use the default connected account.", R.drawable.ic_person, selected = selectedId == null) {
+                mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, null)
                 dialog.dismiss()
                 connectorDetails(profile)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            accounts.forEach { account ->
+                addConnectorSheetOption(
+                    list, account.alias,
+                    account.identity?.takeIf { it.isNotBlank() } ?: if (account.isDefault) "Default account" else "Use this account for this chat",
+                    R.drawable.ic_person, selected = selectedId == account.id
+                ) {
+                    mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
+                    dialog.dismiss()
+                    connectorDetails(profile)
+                }
+            }
+        }
     }
 
     internal fun showAccountToolAccess(profile: McpServerProfile, account: McpAccount) {
+        resetBody()
+        configureConnectorToolbar("Tools", back = { connectorDetails(profile) })
         val tools = mcpDiscoveredTools[account.id].orEmpty()
-        MaterialAlertDialogBuilder(this)
-            .setTitle(account.alias + " · " + tools.size + " tools")
-            .setItems(tools.map { it.name + " · " + mcpToolPolicyStore.label(mcpToolPolicyStore.access(account.id, it.name)) }.toTypedArray()) { _, index ->
-                tools.getOrNull(index)?.let { showMcpToolAccessPicker(profile, account.id, it.name) }
-            }
-            .setNegativeButton("Close", null)
-            .show()
+        body.addView(TextView(this).apply {
+            text = "${profile.name} · ${account.alias}"
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(4), dp(2), dp(4), dp(14))
+        })
+        val toolsPanel = panel(bottom = 12, chips = listOf("${tools.size} tools"))
+        if (tools.isEmpty()) toolsPanel.note("No tools were advertised by this provider.")
+        tools.forEach { tool ->
+            toolsPanel.row(
+                tool.name,
+                tool.description.ifBlank { "No description provided by the provider." },
+                chip = mcpToolPolicyStore.label(mcpToolPolicyStore.access(account.id, tool.name)),
+                trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Set permissions for ${tool.name}") {
+                    showMcpToolAccessPicker(profile, account.id, tool.name)
+                }),
+                titleSize = 16f,
+                subSize = 13f,
+                onClick = { showMcpToolAccessPicker(profile, account.id, tool.name) }
+            )
+        }
     }
 
     internal fun addConnectorAccount(profile: McpServerProfile) {
@@ -5392,37 +5412,35 @@ class MainActivity : AppCompatActivity() {
     internal fun showMcpToolAccessPicker(profile: McpServerProfile, accountId: String, toolName: String?) {
         val current = if (toolName == null) mcpToolPolicyStore.defaultAccess(accountId)
             else mcpToolPolicyStore.access(accountId, toolName)
-        val labels = arrayOf(
-            "Always allow · run without asking",
-            "Needs approval · ask before every use",
-            "Blocked · do not expose to the model"
-        )
-        val selected = when (current) {
-            McpToolPolicyStore.ALWAYS_ALLOW -> 0
-            McpToolPolicyStore.BLOCKED -> 2
-            else -> 1
-        }
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(if (toolName == null) "Set all tools" else toolName)
-            .setSingleChoiceItems(labels, selected) { dialog, choice ->
-                dialog.dismiss()
-                val next = when (choice) {
-                    0 -> McpToolPolicyStore.ALWAYS_ALLOW
-                    2 -> McpToolPolicyStore.BLOCKED
-                    else -> McpToolPolicyStore.NEEDS_APPROVAL
+        val choices = listOf(
+            Triple(McpToolPolicyStore.ALWAYS_ALLOW, "Always allow", "Run without asking each time.", R.drawable.ic_check),
+            Triple(McpToolPolicyStore.NEEDS_APPROVAL, "Needs approval", "Ask before every use of this tool.", R.drawable.ic_lock),
+            Triple(McpToolPolicyStore.BLOCKED, "Blocked", "Do not make this tool available to the model.", R.drawable.ic_close)
+        )
+        connectorSheet(if (toolName == null) "Set all tools" else toolName, account?.alias ?: profile.name) { list, dialog ->
+            choices.forEach { (value, title, description, icon) ->
+                addConnectorSheetOption(
+                    list, title, description, icon,
+                    selected = current == value,
+                    destructive = value == McpToolPolicyStore.BLOCKED
+                ) {
+                    dialog.dismiss()
+                    val applyChoice = {
+                        if (toolName == null) mcpToolPolicyStore.setAll(accountId, value)
+                        else mcpToolPolicyStore.setToolAccess(accountId, toolName, value)
+                        connectorDetails(profile)
+                    }
+                    if (value == McpToolPolicyStore.ALWAYS_ALLOW) {
+                        confirm(
+                            "Allow ${if (toolName == null) "all tools" else toolName} from ${profile.name} · ${account?.alias ?: "account"} to run without asking every time? Sensitive operations may still require confirmation.",
+                            "Always allow",
+                            applyChoice
+                        )
+                    } else applyChoice()
                 }
-                val applyChoice = {
-                    if (toolName == null) mcpToolPolicyStore.setAll(accountId, next)
-                    else mcpToolPolicyStore.setToolAccess(accountId, toolName, next)
-                    connectorDetails(profile)
-                }
-                if (next == McpToolPolicyStore.ALWAYS_ALLOW) {
-                    confirm("Allow ${if (toolName == null) "all tools" else toolName} from ${profile.name} · ${account?.alias ?: "account"} to run without an Oreshnik confirmation? Sensitive actions still require approval.", "Always allow", applyChoice)
-                } else applyChoice()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     internal fun showMcpToolAccessPicker(profile: McpServerProfile, toolName: String?) {
