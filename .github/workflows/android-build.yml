@@ -35,6 +35,11 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Normalize APK names on existing releases
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/normalize-release-apk-assets.sh
       - name: Set up Python 3.13 for Chaquopy
         uses: actions/setup-python@v5
         with:
@@ -602,11 +607,6 @@ jobs:
           } > BUILD-INFO.txt
           sha256sum Oreshnik-debug.apk Oreshnik-release.apk > SHA256SUMS
           ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
-      - name: Normalize APK names on existing releases
-        if: github.event_name != 'pull_request'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/normalize-release-apk-assets.sh
       - name: Publish versioned GitHub Release
         if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
