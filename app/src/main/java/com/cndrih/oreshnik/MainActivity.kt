@@ -3590,11 +3590,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
-                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
+                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline")))
+                        .put("description", "Use capabilities without a command; run MUST include command; pipeline MUST include steps."))
                     val availableCommands = workspaceCommandTool.availableCommands()
                     properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
-                        .put("description", "Only installed commands in currently enabled Settings categories are listed. Available now: " +
-                            availableCommands.joinToString(", ").take(1800) + ". Call action=capabilities for full status."))
+                        .put("description", "Required when action=run. Only installed commands in currently enabled Settings categories are listed. Available now: " +
+                            availableCommands.joinToString(", ").take(1800) + ". For capabilities or pipeline, omit command. Call action=capabilities for full status."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
                     properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
                     properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
@@ -3625,8 +3626,7 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files" -> JSONArray().put("action")
-                            "workspace_command" -> JSONArray()
+                            "workspace_files", "workspace_command" -> JSONArray().put("action")
                             else -> JSONArray()
                         })
                         .put("additionalProperties", false))))
