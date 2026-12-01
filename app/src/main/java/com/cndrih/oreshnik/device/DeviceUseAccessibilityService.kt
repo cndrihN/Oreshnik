@@ -95,7 +95,10 @@ class DeviceUseAccessibilityService : AccessibilityService() {
             "scroll" -> {
                 val root = rootInActiveWindow ?: return "No active window is available."
                 val node = findMatching(root, args["selector"].orEmpty()) ?: findScrollable(root)
-                    ?: return "No matching or scrollable element was found."
+                if (node == null) {
+                    root.recycle()
+                    return "No matching or scrollable element was found."
+                }
                 try {
                     val direction = args["direction"]?.lowercase()
                     val scrollAction = if (direction == "up" || direction == "backward") {
@@ -111,8 +114,14 @@ class DeviceUseAccessibilityService : AccessibilityService() {
             "find_node" -> {
                 val root = rootInActiveWindow ?: return "No active window is available."
                 val selector = args["selector"].orEmpty()
-                if (selector.isBlank()) return "find_node requires selector text, a content description, or a view ID."
-                val node = findMatching(root, selector) ?: return "No visible node matched: $selector"
+                if (selector.isBlank()) {
+                    root.recycle()
+                    return "find_node requires selector text, a content description, or a view ID."
+                }
+                val node = findMatching(root, selector) ?: run {
+                    root.recycle()
+                    return "No visible node matched: $selector"
+                }
                 try { describeNode(node) } finally {
                     node.recycle()
                     root.recycle()
@@ -121,8 +130,14 @@ class DeviceUseAccessibilityService : AccessibilityService() {
             "click_node", "long_click_node", "set_node_text" -> {
                 val root = rootInActiveWindow ?: return "No active window is available."
                 val selector = args["selector"].orEmpty()
-                if (selector.isBlank()) return "$action requires a node selector."
-                val node = findMatching(root, selector) ?: return "No visible node matched: $selector"
+                if (selector.isBlank()) {
+                    root.recycle()
+                    return "$action requires a node selector."
+                }
+                val node = findMatching(root, selector) ?: run {
+                    root.recycle()
+                    return "No visible node matched: $selector"
+                }
                 try {
                     when (action) {
                         "click_node" -> if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
