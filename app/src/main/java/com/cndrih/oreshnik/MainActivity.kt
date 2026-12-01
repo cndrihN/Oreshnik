@@ -4910,7 +4910,11 @@ class MainActivity : AppCompatActivity() {
                 if (!selectedForChat) add("Use for this chat" to {
                     mcpConversationAccountStore.select(sessionStore.activeId(), current.id, account.id)
                     toast("This chat will use ${account.alias}.")
-                    if (!mcpDiscoveredTools.containsKey(account.id)) connectMcp(current, account) else connectorDetails(current)
+                    if (!mcpDiscoveredTools.containsKey(account.id)) {
+                        if (account.authMode == "google_workspace" && account.status == McpAccount.Status.NEEDS_REAUTH)
+                            startGoogleWorkspaceSignIn(current, account, account.grantedScopes, removeAccountIfCancelled = false)
+                        else connectMcp(current, account)
+                    } else connectorDetails(current)
                 })
                 if (account.authMode == "google_workspace") {
                     add("Sign in again" to {
@@ -4932,10 +4936,10 @@ class MainActivity : AppCompatActivity() {
                 add("Remove account" to { removeConnectorAccount(current, account) })
             }
             val rowStatus = when {
+                account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 account.isDefault -> "Default"
                 selectedForChat -> "This chat"
                 isConnected -> "Connected"
-                account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 else -> "Not connected"
             }
             accountPanel.row(
@@ -4988,7 +4992,11 @@ class MainActivity : AppCompatActivity() {
             else "Connect an account to discover this provider's tools.",
             trailing = listOf(iconButton(R.drawable.ic_chevron_right, "View tools") {
                 if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) showAccountToolAccess(current, activeAccount)
-                else if (activeAccount != null) connectMcp(current, activeAccount) else addConnectorAccount(current)
+                else if (activeAccount != null) {
+                    if (activeAccount.authMode == "google_workspace" && activeAccount.status == McpAccount.Status.NEEDS_REAUTH)
+                        startGoogleWorkspaceSignIn(current, activeAccount, activeAccount.grantedScopes, removeAccountIfCancelled = false)
+                    else connectMcp(current, activeAccount)
+                } else addConnectorAccount(current)
             }),
             leading = FrameLayout(this).apply {
                 background = roundedBg(getColor(R.color.icon_circle), 12)
