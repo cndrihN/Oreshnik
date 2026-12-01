@@ -46,7 +46,10 @@ class McpAccountStore(context: Context) {
 
     @Synchronized fun setDefault(accountId: String) {
         val selected = list().firstOrNull { it.id == accountId } ?: return
-        persist(list().map { it.copy(isDefault = it.connectorId == selected.connectorId && it.id == accountId) })
+        persist(list().map { account ->
+            if (account.connectorId == selected.connectorId) account.copy(isDefault = account.id == accountId)
+            else account
+        })
     }
 
     @Synchronized fun updateStatus(accountId: String, status: McpAccount.Status, identity: String? = null,
