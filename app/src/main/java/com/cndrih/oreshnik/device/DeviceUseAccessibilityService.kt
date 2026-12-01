@@ -42,6 +42,26 @@ class DeviceUseAccessibilityService : AccessibilityService() {
     suspend fun executeAction(args: Map<String, String>): String {
         val action = args["action"]?.lowercase().orEmpty()
         return when (action) {
+            "launch_app" -> {
+                val requested = args["app_name"]?.trim().orEmpty()
+                if (requested.isBlank()) return "launch_app requires app_name."
+                val target = packageManager.getInstalledApplications(android.content.pm.PackageManager.GET_META_DATA)
+                    .mapNotNull { info ->
+                        val label = runCatching { packageManager.getApplicationLabel(info).toString() }.getOrDefault("")
+                        val launch = packageManager.getLaunchIntentForPackage(info.packageName)
+                        if (launch != null && (label.equals(requested, true) ||
+                                info.packageName.equals(requested, true) ||
+                                info.packageName.endsWith(".$requested", true) ||
+                                label.contains(requested, true))) Triple(info.packageName, label, launch) else null
+                    }
+                    .sortedWith(compareBy<Triple<String, String, android.content.Intent>> {
+                        if (it.second.equals(requested, true) || it.first.equals(requested, true)) 0 else 1
+                    }.thenBy { it.first })
+                    .firstOrNull() ?: return "No launchable installed app matched '$requested'."
+                target.third.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                startActivity(target.third)
+                "Launched ${target.second} (${target.first}). Read the new screen before interacting with it."
+            }
             "back" -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "Back action completed." else "Android rejected the Back action."
             "tap" -> {
                 val x = args["x"]?.toFloatOrNull() ?: return "The tap action requires x and y screen-pixel coordinates."
