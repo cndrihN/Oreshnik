@@ -25,15 +25,44 @@ class McpAccountStore(context: Context) {
     }.getOrDefault(emptyList())
 
     @Synchronized fun save(account: McpAccount) {
-        val all = list().filterNot { it.id == account.id }.toMutableList()
-        if (account.isDefault) for (i in all.indices) {
-            if (all[i].connectorId == account.connectorId && all[i].isDefault) all[i] = all[i].copy(isDefault = false)
+        require(account.alias.length <= 80) { "Account aliases must be 80 characters or fewer." }
+        val existing = list().filterNot { it.id == account.id }
+        require(existing.none {
+            it.connectorId == account.connectorId && it.alias.equals(account.alias, ignoreCase = true)
+        }) { "An account with this alias already exists for the connector." }
+        val all = existing.toMutableList()
+        if (account.isDefault || all.none { it.connectorId == account.connectorId }) {
+            for (i in all.indices) {
+                if (all[i].connectorId == account.connectorId) all[i] = all[i].copy(isDefault = false)
+            }
         }
-        all += account
+        all += account.copy(isDefault = account.isDefault || all.none { it.connectorId == account.connectorId })
         persist(all)
     }
 
-    @Synchronized fun remove(accountId: String) = persist(list().filterNot { it.id == accountId })
+    @Synchronized fun setDefault(accountId: String) {
+        val selected = list().firstOrNull { it.id == accountId } ?: return
+        persist(list().map { it.copy(isDefault = it.connectorId == selected.connectorId && it.id == accountId) })
+    }
+
+    @Synchronized fun updateStatus(accountId: String, status: McpAccount.Status, identity: String? = null,
+                                   scopes: List<String>? = null, expiresAtEpochMs: Long? = null) {
+        val account = list().firstOrNull { it.id == accountId } ?: return
+        save(account.copy(status = status, identity = identity ?: account.identity,
+            grantedScopes = scopes ?: account.grantedScopes,
+            accessTokenExpiresAtEpochMs = expiresAtEpochMs ?: account.accessTokenExpiresAtEpochMs))
+    }
+
+    @Synchronized fun remove(accountId: String) {
+        val current = list()
+        val removed = current.firstOrNull { it.id == accountId } ?: return
+        val remaining = current.filterNot { it.id == accountId }.toMutableList()
+        if (removed.isDefault) remaining.firstOrNull { it.connectorId == removed.connectorId }?.let { next ->
+            val index = remaining.indexOfFirst { it.id == next.id }
+            remaining[index] = next.copy(isDefault = true)
+        }
+        persist(remaining)
+    }
 
     @Synchronized fun defaultFor(connectorId: String): McpAccount? =
         list(connectorId).firstOrNull { it.isDefault } ?: list(connectorId).firstOrNull()
@@ -45,7 +74,7 @@ class McpAccountStore(context: Context) {
             if (current.none { it.id == legacyId }) current += McpAccount(
                 id = legacyId, connectorId = profile.id, alias = profile.name,
                 status = McpAccount.Status.DISCONNECTED,
-                isDefault = true
+                isDefault = current.none { it.connectorId == profile.id }
             )
         }
         persist(current)
