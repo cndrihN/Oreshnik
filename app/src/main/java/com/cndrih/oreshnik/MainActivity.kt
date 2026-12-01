@@ -4045,15 +4045,15 @@ class MainActivity : AppCompatActivity() {
             "calendar_read" -> "calendar"
             else -> null
         }
-        val localConnectorMode = localConnectorKey?.let(::localConnectorMode)
-        if (localConnectorMode == "never") {
+        val connectorAccessMode = localConnectorKey?.let { key -> localConnectorMode(key) }
+        if (connectorAccessMode == "never") {
             AppFileLogger.warn("ToolApproval", "Blocked local connector access because its consent mode is Never: $toolId")
             return false
         }
 
         // A connector-specific ASK setting is independent of global unrestricted mode.
         // A global ask-every-call prompt also satisfies this request, avoiding duplicate dialogs.
-        val connectorNeedsPrompt = localConnectorMode == "ask"
+        val connectorNeedsPrompt = connectorAccessMode == "ask"
         val globalNeedsPrompt = !permissionStore.isUnrestricted() &&
             (permissionStore.asksForEveryCall() || toolId == "device_use")
         if (!connectorNeedsPrompt && !globalNeedsPrompt) return true
@@ -5774,6 +5774,28 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun connectorHost(profile: McpServerProfile): String =
+        runCatching { java.net.URI(profile.endpoint).host?.lowercase().orEmpty() }.getOrDefault("")
+
+    /** Provider-specific auth is selected from the endpoint as well as legacy built-in IDs. */
+    private fun isGitHubMcpConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-github" || connectorHost(profile) == "api.githubcopilot.com"
+
+    private fun isDropboxConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-dropbox" || connectorHost(profile).endsWith("dropbox.com") ||
+            profile.name.contains("dropbox", ignoreCase = true)
+
+    private fun isFigmaConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-figma" || connectorHost(profile).endsWith("figma.com") ||
+            profile.name.contains("figma", ignoreCase = true)
+
+    private fun isComposioConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-composio" || connectorHost(profile).contains("composio") ||
+            profile.name.contains("composio", ignoreCase = true)
+
+    private fun isLinkedInConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-linkedin" || profile.name.contains("linkedin", ignoreCase = true)
+
     private fun googleWorkspaceConnectorKind(profile: McpServerProfile): String? {
         if (profile.id == "default-gmail") return "gmail"
         if (profile.id == "default-gdrive") return "drive"
@@ -5986,17 +6008,17 @@ class MainActivity : AppCompatActivity() {
             "OAuth · dynamic registration",
             "OAuth · client ID metadata URL"
         )
-        val githubDeviceFlow = profile.id == "default-github" &&
+        val githubDeviceFlow = isGitHubMcpConnector(profile) &&
             profile.endpoint.startsWith("https://api.githubcopilot.com/")
         if (githubDeviceFlow) authOptions += "GitHub Device Flow"
         val authMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
             setSelection(when {
-                profile.id in setOf("default-gmail", "default-gdrive") -> 0
+                isGoogleWorkspaceConnector(profile) -> 0
                 githubDeviceFlow -> 7
-                profile.id in setOf("default-dropbox", "default-figma") -> 0
-                profile.id == "default-composio" -> 1
-                profile.id == "default-linkedin" -> 1
+                isDropboxConnector(profile) || isFigmaConnector(profile) -> 0
+                isComposioConnector(profile) -> 1
+                isLinkedInConnector(profile) -> 1
                 else -> 0
             })
         }
@@ -6069,15 +6091,15 @@ class MainActivity : AppCompatActivity() {
             authHelp.text = when {
                 isGoogleWorkspaceConnector(profile) && mode == 0 ->
                     "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
-                profile.id == "default-github" && (mode == 0 || mode == 7) ->
+                githubDeviceFlow && (mode == 0 || mode == 7) ->
                     "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
-                profile.id == "default-dropbox" && mode == 0 ->
+                isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
-                profile.id == "default-figma" && mode == 0 ->
+                isFigmaConnector(profile) && mode == 0 ->
                     "Continue with Figma OAuth. Figma currently allows only clients in its supported MCP catalog; new MCP clients must request access from Figma."
-                profile.id == "default-composio" && mode == 1 ->
+                isComposioConnector(profile) && mode == 1 ->
                     "Composio's hosted MCP endpoint uses a Composio API key. Paste that key as the bearer token; authorize individual connected apps in your Composio account."
-                profile.id == "default-linkedin" ->
+                isLinkedInConnector(profile) ->
                     "LinkedIn does not currently publish a public hosted MCP endpoint. Edit this connector with the HTTPS endpoint of a trusted LinkedIn MCP provider."
                 mode == 1 -> "Paste a provider-issued access token. Oreshnik never asks for the provider account password."
                 mode == 2 -> "Use a provider-issued non-Authorization HTTP header. The value is encrypted on this device."
@@ -6091,7 +6113,7 @@ class MainActivity : AppCompatActivity() {
                 mode == 2 -> "Connect with header"
                 mode == 3 -> "Connect without sign-in"
                 isGoogleWorkspaceConnector(profile) -> "Continue with Google"
-                profile.id == "default-github" -> "Continue to GitHub"
+                githubDeviceFlow -> "Continue to GitHub"
                 profile.id == "default-dropbox" -> "Continue to Dropbox"
                 profile.id == "default-figma" -> "Continue to Figma"
                 else -> "Continue to provider"
@@ -6191,7 +6213,7 @@ class MainActivity : AppCompatActivity() {
                         return@setOnClickListener
                     }
                     val registration = when (mode) {
-                        0 -> if (profile.id in setOf("default-gmail", "default-gdrive")) {
+                        0 -> if (isGoogleWorkspaceConnector(profile)) {
                             McpConnectorManifest.Registration.BYO_CLIENT
                         } else {
                             McpConnectorManifest.Registration.DYNAMIC
