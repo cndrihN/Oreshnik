@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/android-build.yml'
       - '.github/scripts/bundle-radare2.sh'
+      - '.github/scripts/normalize-release-apk-assets.sh'
       - '.github/workflows/validate-android-workflow.yml'
 
 permissions:
