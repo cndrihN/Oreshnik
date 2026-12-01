@@ -145,10 +145,190 @@ class RootAccessManager(context: Context) {
             # Restore execute permission only within known runtime bin folders. APK-native
             # executables are outside this tree and must be re-extracted, not chmodded here.
             for bin in $quoted/network/bin $quoted/security-tools/bin $quoted/security-tools/rizin/bin $quoted/kotlin/kotlinc/bin $quoted/python/bin $quoted/php/bin $quoted/composer/bin $quoted/radare2/bin; do
-                [ -d "$bin" ] || continue
-                for executable in "$bin"/*; do
-                    [ -f "$executable" ] || continue
-                    chmod u+x "$executable" || exit $?
+                [ -d "${'
+            if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
+            stat -c 'uid=%u gid=%g mode=%a path=%n' $quoted
+            echo 'Runtime directory ownership, owner permissions and known runtime launcher bits repaired; SELinux mode unchanged. APK-native executables were not modified.'
+        """.trimIndent()
+        return executeCancellable(command, 60000)
+    }
+
+    fun execute(command: String, timeoutMs: Long = 30000): String {
+        try {
+            require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+            require(command.isNotBlank()) { "Command is empty." }
+            require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.take(300).forEach { line ->
+                            synchronized(output) {
+                                if (output.length < 32000) output.append(line).append('\n')
+                            }
+                        }
+                    }
+                }.onFailure {
+                    AppFileLogger.warn("RootAccess", "Could not read blocking root command output.", it)
+                }
+            }.apply { isDaemon = true; start() }
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                reader.join(1000)
+                error("Root command timed out after ${timeoutMs}ms.")
+            }
+            reader.join(1500)
+            val result = synchronized(output) { output.toString().trim() }
+            if (process.exitValue() != 0) {
+                error("su exited with code ${process.exitValue()}: ${result.take(3000)}")
+            }
+            return result.ifBlank { "Command completed successfully (no output)." }
+        } catch (error: Exception) {
+            AppFileLogger.error("RootAccess", "Blocking root command failed.", error)
+            throw error
+        }
+    }
+}
+}bin" ] || continue
+                for executable in "${'
+            if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
+            stat -c 'uid=%u gid=%g mode=%a path=%n' $quoted
+            echo 'Runtime directory ownership, owner permissions and known runtime launcher bits repaired; SELinux mode unchanged. APK-native executables were not modified.'
+        """.trimIndent()
+        return executeCancellable(command, 60000)
+    }
+
+    fun execute(command: String, timeoutMs: Long = 30000): String {
+        try {
+            require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+            require(command.isNotBlank()) { "Command is empty." }
+            require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.take(300).forEach { line ->
+                            synchronized(output) {
+                                if (output.length < 32000) output.append(line).append('\n')
+                            }
+                        }
+                    }
+                }.onFailure {
+                    AppFileLogger.warn("RootAccess", "Could not read blocking root command output.", it)
+                }
+            }.apply { isDaemon = true; start() }
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                reader.join(1000)
+                error("Root command timed out after ${timeoutMs}ms.")
+            }
+            reader.join(1500)
+            val result = synchronized(output) { output.toString().trim() }
+            if (process.exitValue() != 0) {
+                error("su exited with code ${process.exitValue()}: ${result.take(3000)}")
+            }
+            return result.ifBlank { "Command completed successfully (no output)." }
+        } catch (error: Exception) {
+            AppFileLogger.error("RootAccess", "Blocking root command failed.", error)
+            throw error
+        }
+    }
+}
+}bin"/*; do
+                    [ -f "${'
+            if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
+            stat -c 'uid=%u gid=%g mode=%a path=%n' $quoted
+            echo 'Runtime directory ownership, owner permissions and known runtime launcher bits repaired; SELinux mode unchanged. APK-native executables were not modified.'
+        """.trimIndent()
+        return executeCancellable(command, 60000)
+    }
+
+    fun execute(command: String, timeoutMs: Long = 30000): String {
+        try {
+            require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+            require(command.isNotBlank()) { "Command is empty." }
+            require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.take(300).forEach { line ->
+                            synchronized(output) {
+                                if (output.length < 32000) output.append(line).append('\n')
+                            }
+                        }
+                    }
+                }.onFailure {
+                    AppFileLogger.warn("RootAccess", "Could not read blocking root command output.", it)
+                }
+            }.apply { isDaemon = true; start() }
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                reader.join(1000)
+                error("Root command timed out after ${timeoutMs}ms.")
+            }
+            reader.join(1500)
+            val result = synchronized(output) { output.toString().trim() }
+            if (process.exitValue() != 0) {
+                error("su exited with code ${process.exitValue()}: ${result.take(3000)}")
+            }
+            return result.ifBlank { "Command completed successfully (no output)." }
+        } catch (error: Exception) {
+            AppFileLogger.error("RootAccess", "Blocking root command failed.", error)
+            throw error
+        }
+    }
+}
+}executable" ] || continue
+                    chmod u+x "${'
+            if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
+            stat -c 'uid=%u gid=%g mode=%a path=%n' $quoted
+            echo 'Runtime directory ownership, owner permissions and known runtime launcher bits repaired; SELinux mode unchanged. APK-native executables were not modified.'
+        """.trimIndent()
+        return executeCancellable(command, 60000)
+    }
+
+    fun execute(command: String, timeoutMs: Long = 30000): String {
+        try {
+            require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+            require(command.isNotBlank()) { "Command is empty." }
+            require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            val output = StringBuilder()
+            val reader = Thread {
+                runCatching {
+                    process.inputStream.bufferedReader().useLines { lines ->
+                        lines.take(300).forEach { line ->
+                            synchronized(output) {
+                                if (output.length < 32000) output.append(line).append('\n')
+                            }
+                        }
+                    }
+                }.onFailure {
+                    AppFileLogger.warn("RootAccess", "Could not read blocking root command output.", it)
+                }
+            }.apply { isDaemon = true; start() }
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                reader.join(1000)
+                error("Root command timed out after ${timeoutMs}ms.")
+            }
+            reader.join(1500)
+            val result = synchronized(output) { output.toString().trim() }
+            if (process.exitValue() != 0) {
+                error("su exited with code ${process.exitValue()}: ${result.take(3000)}")
+            }
+            return result.ifBlank { "Command completed successfully (no output)." }
+        } catch (error: Exception) {
+            AppFileLogger.error("RootAccess", "Blocking root command failed.", error)
+            throw error
+        }
+    }
+}
+}executable" || exit $?
                 done
             done
             if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
