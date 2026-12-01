@@ -197,7 +197,7 @@ class McpOAuthClient(
         runCatching {
             http.newCall(probe).execute().use { response ->
                 val header = response.headers.values("WWW-Authenticate").joinToString(",")
-                val match = Regex("resource_metadata\\\\s*=\\\\s*\\\\"?([^\\\\", ]+)", RegexOption.IGNORE_CASE).find(header)
+                val match = Regex("resource_metadata\\s*=\\s*\"?([^\", ]+)", RegexOption.IGNORE_CASE).find(header)
                 metadataUrl = match?.groupValues?.getOrNull(1)
             }
         }
