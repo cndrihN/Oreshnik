@@ -4437,7 +4437,7 @@ class MainActivity : AppCompatActivity() {
                                         break
                                     }
                                     when (val status = pollResult.getOrThrow()) {
-                                        is GitHubDevicePoll.Pending -> intervalSeconds = status.intervalSeconds
+                                        is GitHubDevicePoll.Pending -> intervalSeconds = maxOf(intervalSeconds, status.intervalSeconds)
                                         is GitHubDevicePoll.Failed -> {
                                             dialog.dismiss()
                                             MaterialAlertDialogBuilder(this@MainActivity)
