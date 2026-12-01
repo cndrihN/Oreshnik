@@ -66,6 +66,14 @@ class McpCredentialVault(context: Context) {
 
     fun saveAccountBearer(accountId: String, value: String) = save("account_bearer:$accountId", value)
 
+    fun saveAccountSession(accountId: String, value: String?) {
+        if (value.isNullOrBlank()) delete("account_session:$accountId")
+        else save("account_session:$accountId", value)
+    }
+
+    fun readAccountSession(accountId: String): String? =
+        read("account_session:$accountId").takeIf { it.isNotBlank() }
+
     fun readAccountBearer(accountId: String): String = read("account_bearer:$accountId")
 
     fun saveAccountHeaderValue(accountId: String, value: String) = save("account_header:$accountId", value)
@@ -82,6 +90,7 @@ class McpCredentialVault(context: Context) {
         delete("account:$accountId")
         delete("account_bearer:$accountId")
         delete("account_header:$accountId")
+        delete("account_session:$accountId")
         delete("oauth_account:$accountId")
         delete("oauth_pending:$accountId")
     }
