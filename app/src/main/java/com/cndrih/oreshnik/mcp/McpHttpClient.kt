@@ -45,10 +45,21 @@ data class McpToolCallOutcome(
  */
 class McpHttpClient(
     private val bearerToken: String = "",
+    private val customHeaders: Map<String, String> = emptyMap(),
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
         .build()
 ) {
+    init {
+        val reserved = setOf("authorization", "host", "content-length", "connection",
+            "accept", "content-type", "mcp-protocol-version", "mcp-session-id")
+        customHeaders.forEach { (name, value) ->
+            require(name.isNotBlank() && name.none { it <= ' ' || it == ':' }) { "Invalid custom HTTP header name." }
+            require(name.lowercase() !in reserved) { "This HTTP header is reserved and cannot be overridden." }
+            require(value.none { it == '\r' || it == '\n' }) { "HTTP header values cannot contain new lines." }
+        }
+    }
+
     suspend fun callTool(
         profile: McpServerProfile,
         sessionId: String?,
@@ -73,6 +84,7 @@ class McpHttpClient(
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", profile.protocolVersion)
             .apply { if (bearerToken.isNotBlank()) header("Authorization", "Bearer $bearerToken") }
+            .apply { customHeaders.forEach { (name, value) -> header(name, value) } }
             .apply { sessionId?.let { header("Mcp-Session-Id", it) } }
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
             .build()
@@ -292,6 +304,7 @@ class McpHttpClient(
                 .header("Accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", negotiatedProtocolVersion)
                 .apply { if (bearerToken.isNotBlank()) header("Authorization", "Bearer $bearerToken") }
+                .apply { customHeaders.forEach { (name, value) -> header(name, value) } }
                 .apply { sessionId?.let { header("Mcp-Session-Id", it) } }
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
                 .build()
