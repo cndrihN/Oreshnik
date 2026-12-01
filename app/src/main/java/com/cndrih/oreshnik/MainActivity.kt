@@ -55,6 +55,7 @@ import com.cndrih.oreshnik.mcp.McpOAuthClient
 import com.cndrih.oreshnik.mcp.McpOAuthAuthorization
 import com.cndrih.oreshnik.mcp.McpConnectorManifest
 import com.cndrih.oreshnik.mcp.McpConversationAccountStore
+import androidx.browser.customtabs.CustomTabsIntent
 import com.cndrih.oreshnik.mcp.McpHttpClient
 import com.cndrih.oreshnik.mcp.McpRemoteTool
 import com.cndrih.oreshnik.mcp.McpCredentialVault
@@ -4099,8 +4100,12 @@ class MainActivity : AppCompatActivity() {
                 if (!selectedForChat) add("Use for this chat" to {
                     mcpConversationAccountStore.select(sessionStore.activeId(), current.id, account.id)
                     toast("This chat will use ${account.alias}.")
-                    connectorDetails(current)
+                    if (!mcpDiscoveredTools.containsKey(account.id)) connectMcp(current, account) else connectorDetails(current)
                 })
+                if (mcpCredentialVault.readTokenSet(account.id) != null) {
+                    add("Add permissions" to { requestAdditionalScopes(current, account) })
+                    add("Sign in again" to { requestAdditionalScopes(current, account, forceReauthorize = true) })
+                }
                 else add("Use automatic account selection" to {
                     mcpConversationAccountStore.select(sessionStore.activeId(), current.id, null)
                     connectorDetails(current)
@@ -4232,7 +4237,7 @@ class MainActivity : AppCompatActivity() {
         resetBody()
         configureConnectorToolbar("Add account", back = { connectorDetails(profile) })
         val form = panel("Account details")
-        val aliasField = form.input("Account name", "Personal")
+        val aliasField = form.input("Account name", "Account ${mcpAccountStore.list(profile.id).size + 1}")
         val authMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("Bearer token", "OAuth 2.1 · BYO client", "OAuth 2.1 · dynamic registration", "OAuth 2.1 · client ID metadata URL"))
@@ -4301,7 +4306,7 @@ class MainActivity : AppCompatActivity() {
                         started.onSuccess { authorization ->
                             mcpCredentialVault.savePendingOAuth(account.id, client.serializePending(authorization))
                             mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
-                            runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(authorization.authorizationUrl))) }
+                            runCatching { launchOAuthBrowser(authorization.authorizationUrl) }
                                 .onFailure {
                                     mcpCredentialVault.clearPendingOAuth(account.id)
                                     mcpAccountStore.remove(account.id)
@@ -4317,6 +4322,75 @@ class MainActivity : AppCompatActivity() {
             }
         }
         form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(48)))
+    }
+
+    private fun launchOAuthBrowser(url: String) {
+        val uri = Uri.parse(url)
+        try {
+            CustomTabsIntent.Builder().build().launchUrl(this, uri)
+        } catch (_: Exception) {
+            startActivity(Intent(Intent.ACTION_VIEW, uri))
+        }
+    }
+
+    internal fun requestAdditionalScopes(
+        profile: McpServerProfile,
+        account: McpAccount,
+        forceReauthorize: Boolean = false
+    ) {
+        val existing = mcpCredentialVault.readTokenSet(account.id)
+        if (existing == null) {
+            addConnectorAccount(profile)
+            return
+        }
+        val scopeInput = EditText(this).apply {
+            hint = "https://www.googleapis.com/auth/gmail.readonly"
+            setText(if (forceReauthorize) existing.scopes.joinToString(" ") else "")
+            setSingleLine(false)
+            minLines = 2
+            maxLines = 4
+        }
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (forceReauthorize) "Sign in again" else "Add permissions")
+            .setMessage(
+                "Enter the complete set of OAuth scopes this account should have. Existing scopes are " +
+                    "included when you sign in again. Only request permissions needed for the tools you plan to use."
+            )
+            .setView(scopeInput)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Continue") { _, _ ->
+                val entered = scopeInput.text?.toString().orEmpty()
+                    .split(Regex("\\s+")).filter { it.isNotBlank() }
+                val scopes = (existing.scopes + entered).distinct()
+                if (scopes.isEmpty()) {
+                    toast("Enter at least one permission scope.")
+                    return@setPositiveButton
+                }
+                lifecycleScope.launch {
+                    val registration = if (existing.clientId?.startsWith("https://") == true)
+                        McpConnectorManifest.Registration.CIMD
+                    else McpConnectorManifest.Registration.BYO_CLIENT
+                    val started = runCatching {
+                        withContext(Dispatchers.IO) {
+                            McpOAuthClient().begin(
+                                profile, registration, existing.clientId, existing.clientSecret,
+                                scopes, MCP_OAUTH_REDIRECT_URI
+                            )
+                        }
+                    }
+                    started.onSuccess { pending ->
+                        mcpCredentialVault.savePendingOAuth(account.id, McpOAuthClient().serializePending(pending))
+                        launchOAuthBrowser(pending.authorizationUrl)
+                    }.onFailure { error ->
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Unable to request permissions")
+                            .setMessage(error.message ?: "OAuth authorization could not be started.")
+                            .setPositiveButton("Close", null)
+                            .show()
+                    }
+                }
+            }
+            .show()
     }
 
     internal fun handleMcpOAuthCallback(callbackUri: String) {
@@ -4339,9 +4413,11 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) { McpOAuthClient().complete(pending, callbackUri) }
             }
             result.onSuccess { oauth ->
+                val previous = mcpCredentialVault.readTokenSet(account.id)
                 val tokens = oauth.tokens.copy(
+                    refreshToken = oauth.tokens.refreshToken ?: previous?.refreshToken,
                     clientId = oauth.clientId,
-                    clientSecret = pending.clientSecret,
+                    clientSecret = pending.clientSecret ?: previous?.clientSecret,
                     tokenEndpoint = oauth.tokenEndpoint,
                     authorizationServer = oauth.authorizationServer
                 )
@@ -4513,7 +4589,11 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Connector connection failed")
                     .setMessage(connectorConnectionError(saved, error))
                     .setPositiveButton(if (status == McpAccount.Status.NEEDS_REAUTH) "Sign in again" else "Edit connector") { _, _ ->
-                        if (status == McpAccount.Status.NEEDS_REAUTH) addConnectorAccount(saved) else addCustomConnector(saved)
+                        if (status == McpAccount.Status.NEEDS_REAUTH && mcpCredentialVault.readTokenSet(account.id) != null) {
+                            requestAdditionalScopes(saved, account, forceReauthorize = true)
+                        } else if (status == McpAccount.Status.NEEDS_REAUTH) {
+                            addConnectorAccount(saved)
+                        } else addCustomConnector(saved)
                     }
                     .setNegativeButton("Close", null)
                     .show()
