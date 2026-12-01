@@ -39,7 +39,9 @@ data class McpAccount(
     val id: String, val connectorId: String, val alias: String,
     val identity: String? = null, val status: Status = Status.DISCONNECTED,
     val grantedScopes: List<String> = emptyList(), val accessTokenExpiresAtEpochMs: Long? = null,
-    val isDefault: Boolean = false
+    val isDefault: Boolean = false,
+    val authMode: String = "bearer",
+    val headerName: String? = null
 ) {
     enum class Status { DISCONNECTED, CONNECTED, NEEDS_REAUTH, ERROR }
     init { require(id.isNotBlank() && connectorId.isNotBlank() && alias.isNotBlank()) }
