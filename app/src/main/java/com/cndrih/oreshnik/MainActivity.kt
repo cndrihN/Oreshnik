@@ -4555,6 +4555,7 @@ class MainActivity : AppCompatActivity() {
                 mcpCredentialVault.deleteAccount(account.id)
                 mcpToolPolicyStore.clearServer(account.id)
                 mcpConversationAccountStore.removeAccount(account.id)
+                mcpAccountStore.remove(account.id)
             }
             mcpCredentialVault.delete(profile.id)
             mcpToolPolicyStore.clearServer(profile.id)
