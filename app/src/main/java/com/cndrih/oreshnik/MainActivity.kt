@@ -5086,13 +5086,27 @@ class MainActivity : AppCompatActivity() {
         tools.forEach { tool ->
             toolsPanel.row(
                 tool.name,
-                tool.description.ifBlank { "No description provided by the provider." },
-                chip = mcpToolPolicyStore.label(mcpToolPolicyStore.access(account.id, tool.name)),
-                trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Set permissions for ${tool.name}") {
-                    showMcpToolAccessPicker(profile, account.id, tool.name)
-                }),
+                null,
+                trailing = listOf(
+                    TextView(this).apply {
+                        text = when (mcpToolPolicyStore.access(account.id, tool.name)) {
+                            McpToolPolicyStore.ALWAYS_ALLOW -> "Always"
+                            McpToolPolicyStore.BLOCKED -> "Blocked"
+                            else -> "Ask"
+                        }
+                        textSize = 14f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(getColor(
+                            if (mcpToolPolicyStore.access(account.id, tool.name) == McpToolPolicyStore.BLOCKED)
+                                R.color.danger_red else R.color.text_secondary
+                        ))
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                    },
+                    iconButton(R.drawable.ic_chevron_right, "Set permissions for ${tool.name}") {
+                        showMcpToolAccessPicker(profile, account.id, tool.name)
+                    }
+                ),
                 titleSize = 16f,
-                subSize = 13f,
                 onClick = { showMcpToolAccessPicker(profile, account.id, tool.name) }
             )
         }
@@ -5257,6 +5271,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun addConnectorAccount(profile: McpServerProfile) {
+        if (profile.endpoint.isBlank() || !profile.endpoint.startsWith("https://")) {
+            addCustomConnector(profile)
+            return
+        }
         resetBody()
         configureConnectorToolbar("Add account", back = { connectorDetails(profile) })
         val info = DefaultMcpCatalog.infoFor(profile.id)
