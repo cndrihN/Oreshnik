@@ -4152,10 +4152,14 @@ class MainActivity : AppCompatActivity() {
         details.row("Developer", info?.author ?: "Custom connector", divided = false)
         details.row("Category", info?.category ?: "Custom", divided = true)
         val defaultAccount = mcpAccountStore.defaultFor(current.id)
-        val hasCredentials = defaultAccount?.let {
-            mcpCredentialVault.readAccountBearer(it.id).isNotBlank() || mcpCredentialVault.readTokenSet(it.id) != null
-        } ?: false
-        details.row("Sign-in", if (hasCredentials) "Account credentials saved securely" else info?.signIn ?: "Add a bearer token or OAuth account")
+        val signInLabel = when (defaultAccount?.authMode) {
+            "oauth" -> "OAuth account · tokens encrypted"
+            "header" -> "Custom HTTP header · value encrypted"
+            "none" -> "No authentication"
+            else -> if (defaultAccount?.let { mcpCredentialVault.readAccountBearer(it.id).isNotBlank() } == true)
+                "Bearer token · encrypted" else info?.signIn ?: "Add a bearer token or OAuth account"
+        }
+        details.row("Sign-in", signInLabel)
         details.row("MCP server URL", current.endpoint.ifBlank { "Not configured" })
         if (info != null) {
             details.note(info.note ?: "Use the provider's documentation to configure this connector.")
@@ -4247,11 +4251,13 @@ class MainActivity : AppCompatActivity() {
         val aliasField = form.input("Account name", "Account ${mcpAccountStore.list(profile.id).size + 1}")
         val authMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
-                listOf("Bearer token", "OAuth 2.1 · BYO client", "OAuth 2.1 · dynamic registration", "OAuth 2.1 · client ID metadata URL"))
+                listOf("Bearer token", "Custom HTTP header", "No authentication", "OAuth 2.1 · BYO client", "OAuth 2.1 · dynamic registration", "OAuth 2.1 · client ID metadata URL"))
         }
         form.addView(TextView(this).apply { text = "Authentication"; textSize = 13f; setTextColor(getColor(R.color.text_secondary)) })
         form.addView(authMode, LinearLayout.LayoutParams(-1, dp(48)))
         val bearerField = form.input("Bearer token", "", secret = true)
+        val headerNameField = form.input("HTTP header name (for example X-API-Key)", "")
+        val headerValueField = form.input("HTTP header value", "", secret = true)
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
         val scopesField = form.input("OAuth scopes (space-separated, optional)", "")
@@ -4288,10 +4294,27 @@ class MainActivity : AppCompatActivity() {
                     }
                     mcpCredentialVault.saveAccountBearer(account.id, token)
                     connectMcp(profile, account)
+                } else if (mode == 1) {
+                    val headerName = headerNameField.text?.toString()?.trim().orEmpty()
+                    val headerValue = headerValueField.text?.toString()?.trim().orEmpty()
+                    if (headerName.isBlank() || headerValue.isBlank() ||
+                        headerName.equals("Authorization", ignoreCase = true)) {
+                        mcpAccountStore.remove(account.id)
+                        toast("Enter a valid custom HTTP header name and value. Use Bearer token for Authorization.")
+                        return@setOnClickListener
+                    }
+                    val headerAccount = account.copy(authMode = "header", headerName = headerName)
+                    mcpAccountStore.save(headerAccount)
+                    mcpCredentialVault.saveAccountHeaderValue(account.id, headerValue)
+                    connectMcp(profile, headerAccount)
+                } else if (mode == 2) {
+                    val noAuthAccount = account.copy(authMode = "none")
+                    mcpAccountStore.save(noAuthAccount)
+                    connectMcp(profile, noAuthAccount)
                 } else {
                     val registration = when (mode) {
-                        1 -> McpConnectorManifest.Registration.BYO_CLIENT
-                        2 -> McpConnectorManifest.Registration.DYNAMIC
+                        3 -> McpConnectorManifest.Registration.BYO_CLIENT
+                        4 -> McpConnectorManifest.Registration.DYNAMIC
                         else -> McpConnectorManifest.Registration.CIMD
                     }
                     val clientId = clientIdField.text?.toString()?.trim().orEmpty().takeIf { it.isNotBlank() }
@@ -4430,6 +4453,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 mcpCredentialVault.saveTokenSet(account.id, tokens)
                 mcpCredentialVault.clearPendingOAuth(account.id)
+                mcpAccountStore.save(account.copy(authMode = "oauth"))
                 mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
                     scopes = tokens.scopes, expiresAtEpochMs = tokens.expiresAtEpochMs)
                 val profile = mcpStore.list().firstOrNull { it.id == account.connectorId }
@@ -4575,7 +4599,7 @@ class MainActivity : AppCompatActivity() {
             val result = runCatching {
                 val token = mcpAccountAccessToken(connecting, account)
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(token).discover(connecting)
+                    McpHttpClient(token, mcpAccountHeaders(account)).discover(connecting)
                 }
             }
             result.onSuccess { connection ->
@@ -4609,7 +4633,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun mcpAccountHeaders(account: McpAccount): Map<String, String> {
+        if (account.authMode != "header") return emptyMap()
+        val name = account.headerName?.trim().orEmpty()
+        val value = mcpCredentialVault.readAccountHeaderValue(account.id)
+        require(name.isNotBlank() && value.isNotBlank()) { "The custom HTTP header is missing. Edit this account and add its value again." }
+        require(!name.equals("Authorization", ignoreCase = true)) { "Use Bearer token authentication for the Authorization header." }
+        return mapOf(name to value)
+    }
+
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
+        if (account.authMode == "none" || account.authMode == "header") return ""
         val stored = mcpCredentialVault.readTokenSet(account.id)
         if (stored != null) {
             val expiresSoon = stored.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
@@ -4649,7 +4683,7 @@ class MainActivity : AppCompatActivity() {
         try {
             val token = mcpAccountAccessToken(profile, account)
             val outcome = withContext(Dispatchers.IO) {
-                McpHttpClient(token).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
+                McpHttpClient(token, mcpAccountHeaders(account)).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
             }
             mcpSessions[accountId] = outcome.sessionId
             mcpAccountStore.saveSession(accountId, outcome.sessionId)
