@@ -22,7 +22,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val app = context.applicationContext
     private val workspace = workspaceAccess.root
     private val runtimeRoot = File(app.filesDir, "runtimes").apply { mkdirs() }
-    private val runtimeLauncherBin = File(runtimeRoot, "launcher-bin").apply { mkdirs() }
+    // Keep launcher aliases outside filesDir/runtimes: the root repair recursively fixes that tree.
+    // Their symlink targets remain PackageManager-extracted native executables.
+    private val runtimeLauncherBin = File(app.cacheDir, "runtime-launcher-bin").apply { mkdirs() }
     private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") {
         "decompilers/java-21-openjdk-x86_64"
     } else {
@@ -261,10 +263,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         environment()["HOME"] = home.absolutePath
                         environment()["TMPDIR"] = app.cacheDir.absolutePath
                         environment()["PATH"] = listOf(
+                            runtimeLauncherBin.path,
                             app.applicationInfo.nativeLibraryDir,
-                            File(runtimeRoot, "network/bin").path,
+                            "/system/bin",
+                            "/system/xbin",
                             System.getenv("PATH").orEmpty()
-                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                        ).filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
                         environment()["LD_LIBRARY_PATH"] = listOf(
                             app.applicationInfo.nativeLibraryDir,
                             File(runtimeRoot, "network/lib").path,
@@ -296,10 +300,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         }
 
-        fun run(label: String, args: List<String>, timeoutMs: Long): Boolean {
+        fun run(
+            label: String,
+            args: List<String>,
+            timeoutMs: Long,
+            executable: File = launcher
+        ): Boolean {
             val log = File(testRoot, label.lowercase().replace(Regex("[^a-z0-9]+"), "-") + ".log")
             return try {
-                val process = ProcessBuilder(listOf(launcher.absolutePath) + args)
+                val process = ProcessBuilder(listOf(executable.absolutePath) + args)
                     .directory(testRoot)
                     .redirectErrorStream(true)
                     .redirectOutput(log)
@@ -371,6 +380,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     passed = runOk && marker && passed
                 }
             }
+            ensureNativeLauncherAliases()
+            val javaAlias = File(runtimeLauncherBin, "java")
+            if (javaAlias.isFile) {
+                val aliasOk = run("OpenJDK 21 through PATH alias", listOf("-version"), 25000, javaAlias)
+                passed = aliasOk && passed
+            } else {
+                output.appendLine("OpenJDK PATH alias: FAIL (native launcher alias was not created)")
+                passed = false
+            }
+
             // Also test representative non-JVM executables from nativeLibraryDir. These
             // are skipped when the user has not installed/enabled that optional runtime.
             val nativeChecks = listOf(
