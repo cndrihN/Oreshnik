@@ -545,12 +545,28 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return resolve(command)?.let { it.isFile && it.canExecute() } == true
     }
 
+    /** Strict hostname/IP parser. A CLI option such as -version or -h is never a valid host. */
+    private fun isSecurityHostOrIp(value: String): Boolean {
+        val host = value.trim().trimEnd('.').lowercase()
+        if (host.isBlank() || host.length > 253 || host.startsWith("-") || host.endsWith("-")) return false
+        val ipParts = host.split('.')
+        if (ipParts.size == 4 && ipParts.all { part ->
+                part.isNotBlank() && part.all(Char::isDigit) &&
+                    part.length <= 3 && part.toIntOrNull()?.let { it in 0..255 } == true
+            }) return true
+        return host.split('.').all { label ->
+            label.isNotBlank() && label.length <= 63 &&
+                label.first().isLetterOrDigit() && label.last().isLetterOrDigit() &&
+                label.all { it.isLetterOrDigit() || it == '-' }
+        }
+    }
+
     private fun authorizedSecurityTargets(): List<String> = app
         .getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
         .getString("security_scope_hosts", "").orEmpty()
         .split(Regex("[,\\s;]+"))
         .map { it.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/').removePrefix("*.").trim('.') }
-        .filter { it.isNotBlank() && it.matches(Regex("(?i)([a-z0-9-]+[.])*[a-z0-9-]+|[0-9]{1,3}([.][0-9]{1,3}){3}")) }
+        .filter { isSecurityHostOrIp(it) }
         .distinct()
 
     private fun validateAuthorizedSecurityTarget(command: String, args: List<String>) {
@@ -563,12 +579,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         val candidates = args.mapNotNull { token ->
             val value = token.trim().trim('"', ',')
+            // Never interpret command-line switches (for example -version, -h, --url) as targets.
+            if (value.startsWith("-")) return@mapNotNull null
             val host = runCatching {
-                if (value.startsWith("http://", true) || value.startsWith("https://", true)) java.net.URI(value).host
-                else if (value.matches(Regex("(?i)([a-z0-9-]+[.])*[a-z0-9-]+|[0-9]{1,3}([.][0-9]{1,3}){3}"))) value
-                else null
+                if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
+                    java.net.URI(value).host
+                } else if (isSecurityHostOrIp(value)) {
+                    value
+                } else null
             }.getOrNull()?.lowercase()
-            host?.takeIf { it.isNotBlank() }
+            host?.takeIf { isSecurityHostOrIp(it) }
         }.distinct()
         require(candidates.size == 1) {
             "Provide exactly one URL/domain/IP target per run. Target lists and ambiguous multi-target commands are blocked."
