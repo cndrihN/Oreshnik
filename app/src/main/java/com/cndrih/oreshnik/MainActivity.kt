@@ -543,7 +543,13 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (::sessionStore.isInitialized && ::chatScroll.isInitialized) handleLaunchIntent(intent)
+        val isOAuthReturn = intent.action ==
+            com.cndrih.oreshnik.mcp.McpOAuthCallbackActivity.ACTION_MCP_OAUTH_CALLBACK
+        if (isOAuthReturn && ::mcpAccountStore.isInitialized) {
+            handleLaunchIntent(intent)
+        } else if (::sessionStore.isInitialized && ::chatScroll.isInitialized) {
+            handleLaunchIntent(intent)
+        }
     }
 
     internal fun notifyActionNeeded(title: String, detail: String) {
