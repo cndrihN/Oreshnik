@@ -22,11 +22,11 @@ mapfile -t RELEASE_IDS < <(
 for release_id in "${RELEASE_IDS[@]}"; do
   while IFS=$'\t' read -r asset_id old_name; do
     [[ -n "${asset_id:-}" && -n "${old_name:-}" ]] || continue
-    new_name="${RENAMES[$old_name]:-}"
+    new_name="${RENAMES["$old_name"]:-}"
     [[ -n "$new_name" ]] || continue
 
     target_exists="$(gh api "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets?per_page=100" \
-      --jq --arg target "$new_name" 'any(.[]; .name == $target)')"
+      | jq -r --arg target "$new_name" 'any(.[]; .name == $target)')"
     if [[ "$target_exists" == "true" ]]; then
       echo "::warning::Release $release_id already has $new_name; leaving duplicate legacy asset $old_name untouched."
       continue
