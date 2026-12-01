@@ -5020,57 +5020,180 @@ class MainActivity : AppCompatActivity() {
     internal fun addConnectorAccount(profile: McpServerProfile) {
         resetBody()
         configureConnectorToolbar("Add account", back = { connectorDetails(profile) })
-        val form = panel("Account details")
-        val aliasField = form.input("Account name", "Account ${mcpAccountStore.list(profile.id).size + 1}")
+        val info = DefaultMcpCatalog.infoFor(profile.id)
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(16))
+            addView(connectorLogo(profile, 44), LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "Connect ${profile.name}"
+                    textSize = 18f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(getColor(R.color.text_primary))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = info?.description ?: "Sign in to the provider to connect this service."
+                    textSize = 13.5f
+                    setTextColor(getColor(R.color.text_secondary))
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        val form = panel("Account details", bottom = 18)
+        val accountNumber = mcpAccountStore.list(profile.id).size + 1
+        val aliasField = form.input("Account name", if (accountNumber == 1) profile.name else "${profile.name} account $accountNumber")
         val authOptions = mutableListOf(
-            "Bearer token", "Custom HTTP header", "No authentication",
-            "OAuth 2.1 · BYO client", "OAuth 2.1 · dynamic registration", "OAuth 2.1 · client ID metadata URL"
+            "Sign in on provider website (OAuth 2.1)",
+            "Bearer token (advanced)",
+            "Custom HTTP header (advanced)",
+            "No authentication",
+            "OAuth · registered client ID",
+            "OAuth · dynamic registration",
+            "OAuth · client ID metadata URL"
         )
-        if (profile.id == "default-github" && profile.endpoint.startsWith("https://api.githubcopilot.com/")) {
-            authOptions += "GitHub OAuth Device Flow · bring your client ID"
-        }
+        val githubDeviceFlow = profile.id == "default-github" &&
+            profile.endpoint.startsWith("https://api.githubcopilot.com/")
+        if (githubDeviceFlow) authOptions += "GitHub Device Flow"
         val authMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
+            setSelection(when {
+                profile.id in setOf("default-gmail", "default-gdrive") -> 0
+                githubDeviceFlow -> 7
+                profile.id in setOf("default-dropbox", "default-figma") -> 0
+                profile.id == "default-composio" -> 1
+                profile.id == "default-linkedin" -> 1
+                else -> 0
+            })
         }
-        form.addView(TextView(this).apply { text = "Authentication"; textSize = 13f; setTextColor(getColor(R.color.text_secondary)) })
+        form.addView(TextView(this).apply {
+            text = "Sign-in method"
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(2), dp(8), dp(2), 0)
+        })
         form.addView(authMode, LinearLayout.LayoutParams(-1, dp(48)))
+
         val bearerField = form.input("Bearer token", "", secret = true)
         val headerNameField = form.input("HTTP header name (for example X-API-Key)", "")
         val headerValueField = form.input("HTTP header value", "", secret = true)
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
         val scopesField = form.input("OAuth scopes (space-separated, optional)", "")
-        val authHelp = when (profile.id) {
-            "default-github" -> "GitHub Device Flow requires a GitHub OAuth App with Device Flow enabled and your client ID. It does not use the redirect URI. You can also paste a fine-grained token."
-            "default-gmail", "default-gdrive" -> "Google Workspace MCP requires an OAuth client marked Use this client for an AI-powered agent. Generic OAuth uses Oreshnik's app-private callback; this is not a verified HTTPS App Link, so confirm your Google client supports this mobile redirect before using it."
-            else -> "OAuth uses the provider's authorization server and PKCE S256. Register this redirect URI with a BYO client when required: com.cndrih.oreshnik://oauth/callback. This app-private callback is not a verified HTTPS App Link."
+
+        val bearerContainer = bearerField.parent as View
+        val headerNameContainer = headerNameField.parent as View
+        val headerValueContainer = headerValueField.parent as View
+        val clientIdContainer = clientIdField.parent as View
+        val clientSecretContainer = clientSecretField.parent as View
+        val scopesContainer = scopesField.parent as View
+
+        val authHelp = TextView(this).apply {
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), dp(10), dp(4), dp(12))
         }
-        form.note(authHelp)
-        val tokenDescription = TextView(this).apply {
-            text = "Credentials are encrypted on this device and never included in model tool definitions."
+        form.addView(authHelp, LinearLayout.LayoutParams(-1, -2))
+
+        val credentialsNote = TextView(this).apply {
+            text = "Provider passwords are entered only on the provider's website. Oreshnik stores returned OAuth tokens or advanced credentials encrypted with Android Keystore; secrets are never sent to the model."
             textSize = 12.5f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(2), dp(8), dp(2), dp(12))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), 0, dp(4), dp(12))
         }
-        form.addView(tokenDescription, LinearLayout.LayoutParams(-1, -2))
-        val saveButton = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Connect account"
+        form.addView(credentialsNote, LinearLayout.LayoutParams(-1, -2))
+
+        val saveButton = MaterialButton(this).apply {
             isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            cornerRadius = dp(26)
+            insetTop = 0
+            insetBottom = 0
+            backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.send_button))
+            setTextColor(getColor(R.color.send_button_text))
         }
+        form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(50)).apply {
+            topMargin = dp(6)
+        })
+
+        fun refreshAuthFields(mode: Int) {
+            bearerContainer.visibility = if (mode == 1) View.VISIBLE else View.GONE
+            headerNameContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            val needsOAuthClient = mode == 0 && profile.id in setOf("default-gmail", "default-gdrive") ||
+                mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
+            clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
+            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 7 && githubDeviceFlow)) View.VISIBLE else View.GONE
+            scopesContainer.visibility = if (mode == 0 || mode >= 4) View.VISIBLE else View.GONE
+            authHelp.text = when {
+                profile.id in setOf("default-gmail", "default-gdrive") && (mode == 0 || mode == 4) ->
+                    "Google sign-in opens Google's own authorization page. Create or use a Google Cloud OAuth client marked 'Use this client for an AI-powered agent', then enter its client ID and secret here. The account password and consent stay on Google. Register Oreshnik's exact redirect URI with that OAuth client."
+                profile.id == "default-github" && (mode == 0 || mode == 7) ->
+                    "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
+                profile.id == "default-dropbox" && mode == 0 ->
+                    "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
+                profile.id == "default-figma" && mode == 0 ->
+                    "Continue with Figma OAuth. Figma currently allows only clients in its supported MCP catalog; new MCP clients must request access from Figma."
+                profile.id == "default-composio" && mode == 1 ->
+                    "Composio's hosted MCP endpoint uses a Composio API key. Paste that key as the bearer token; authorize individual connected apps in your Composio account."
+                profile.id == "default-linkedin" ->
+                    "LinkedIn does not currently publish a public hosted MCP endpoint. Edit this connector with the HTTPS endpoint of a trusted LinkedIn MCP provider."
+                mode == 1 -> "Paste a provider-issued access token. Oreshnik never asks for the provider account password."
+                mode == 2 -> "Use a provider-issued non-Authorization HTTP header. The value is encrypted on this device."
+                mode == 3 -> "Only select this for a public MCP server that explicitly requires no authentication."
+                mode == 5 -> "Oreshnik will use OAuth Dynamic Client Registration if the provider advertises and permits it."
+                mode == 6 -> "Enter the HTTPS Client ID Metadata Document URL supplied by your OAuth client registration."
+                else -> "Oreshnik discovers the provider's OAuth metadata, then opens its official authorization page. PKCE S256 protects the sign-in flow."
+            }
+            saveButton.text = when {
+                mode == 1 -> "Connect with token"
+                mode == 2 -> "Connect with header"
+                mode == 3 -> "Connect without sign-in"
+                profile.id == "default-gmail" || profile.id == "default-gdrive" -> "Continue to Google"
+                profile.id == "default-github" -> "Continue to GitHub"
+                profile.id == "default-dropbox" -> "Continue to Dropbox"
+                profile.id == "default-figma" -> "Continue to Figma"
+                else -> "Continue to provider"
+            }
+        }
+        authMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshAuthFields(position)
+            }
+        }
+        refreshAuthFields(authMode.selectedItemPosition)
+
         saveButton.setOnClickListener {
-                val alias = aliasField.text?.toString()?.trim().orEmpty()
-                if (alias.isBlank()) { toast("Enter an account name."); return@setOnClickListener }
-                val mode = authMode.selectedItemPosition
-                val account = McpAccount(
-                    id = UUID.randomUUID().toString(),
-                    connectorId = profile.id,
-                    alias = alias,
-                    status = McpAccount.Status.DISCONNECTED,
-                    isDefault = mcpAccountStore.list(profile.id).none { it.isDefault }
-                )
-                val saved = runCatching { mcpAccountStore.save(account) }
-                if (saved.isFailure) { toast(saved.exceptionOrNull()?.message ?: "Unable to save account."); return@setOnClickListener }
-                if (mode == 0) {
+            val alias = aliasField.text?.toString()?.trim().orEmpty()
+            if (alias.isBlank()) {
+                toast("Enter an account name.")
+                return@setOnClickListener
+            }
+            if (profile.endpoint.isBlank() || !profile.endpoint.startsWith("https://")) {
+                toast("Add a valid HTTPS MCP endpoint before signing in.")
+                return@setOnClickListener
+            }
+            val mode = authMode.selectedItemPosition
+            val account = McpAccount(
+                id = UUID.randomUUID().toString(),
+                connectorId = profile.id,
+                alias = alias,
+                status = McpAccount.Status.DISCONNECTED,
+                isDefault = mcpAccountStore.list(profile.id).none { it.isDefault }
+            )
+            val saved = runCatching { mcpAccountStore.save(account) }
+            if (saved.isFailure) {
+                toast(saved.exceptionOrNull()?.message ?: "Unable to save account.")
+                return@setOnClickListener
+            }
+            when (mode) {
+                1 -> {
                     val token = bearerField.text?.toString()?.trim().orEmpty()
                     if (token.isBlank()) {
                         mcpAccountStore.remove(account.id)
@@ -5079,24 +5202,32 @@ class MainActivity : AppCompatActivity() {
                     }
                     mcpCredentialVault.saveAccountBearer(account.id, token)
                     connectMcp(profile, account)
-                } else if (mode == 1) {
+                }
+                2 -> {
                     val headerName = headerNameField.text?.toString()?.trim().orEmpty()
                     val headerValue = headerValueField.text?.toString()?.trim().orEmpty()
                     if (headerName.isBlank() || headerValue.isBlank() ||
                         headerName.equals("Authorization", ignoreCase = true)) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter a valid custom HTTP header name and value. Use Bearer token for Authorization.")
+                        toast("Enter a valid custom HTTP header name and value.")
                         return@setOnClickListener
                     }
                     val headerAccount = account.copy(authMode = "header", headerName = headerName)
                     mcpAccountStore.save(headerAccount)
                     mcpCredentialVault.saveAccountHeaderValue(account.id, headerValue)
                     connectMcp(profile, headerAccount)
-                } else if (mode == 2) {
+                }
+                3 -> {
                     val noAuthAccount = account.copy(authMode = "none")
                     mcpAccountStore.save(noAuthAccount)
                     connectMcp(profile, noAuthAccount)
-                } else if (mode == 6 && authOptions.size > 6) {
+                }
+                7 -> {
+                    if (!githubDeviceFlow) {
+                        mcpAccountStore.remove(account.id)
+                        toast("GitHub Device Flow is only available for the official GitHub MCP endpoint.")
+                        return@setOnClickListener
+                    }
                     val clientId = clientIdField.text?.toString()?.trim().orEmpty()
                     if (clientId.isBlank()) {
                         mcpAccountStore.remove(account.id)
@@ -5109,18 +5240,26 @@ class MainActivity : AppCompatActivity() {
                     startGitHubDeviceFlow(profile, account, clientId, scopes, removeAccountIfCancelled = true) {
                         saveButton.isEnabled = true
                     }
-                } else {
+                }
+                else -> {
                     val registration = when (mode) {
-                        3 -> McpConnectorManifest.Registration.BYO_CLIENT
-                        4 -> McpConnectorManifest.Registration.DYNAMIC
+                        0 -> if (profile.id in setOf("default-gmail", "default-gdrive")) {
+                            McpConnectorManifest.Registration.BYO_CLIENT
+                        } else {
+                            McpConnectorManifest.Registration.DYNAMIC
+                        }
+                        4 -> McpConnectorManifest.Registration.BYO_CLIENT
+                        5 -> McpConnectorManifest.Registration.DYNAMIC
                         else -> McpConnectorManifest.Registration.CIMD
                     }
                     val clientId = clientIdField.text?.toString()?.trim().orEmpty().takeIf { it.isNotBlank() }
                     val clientSecret = clientSecretField.text?.toString()?.trim().orEmpty()
-                    val scopes = scopesField.text?.toString()?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
-                    if (registration != McpConnectorManifest.Registration.DYNAMIC && clientId.isNullOrBlank()) {
+                    val scopes = scopesField.text?.toString()?.trim().orEmpty()
+                        .split(Regex("\\s+")).filter { it.isNotBlank() }
+                    if ((registration == McpConnectorManifest.Registration.BYO_CLIENT ||
+                        registration == McpConnectorManifest.Registration.CIMD) && clientId.isNullOrBlank()) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter the OAuth client ID or metadata document URL.")
+                        toast("Enter the OAuth client ID or Client ID Metadata Document URL.")
                         return@setOnClickListener
                     }
                     saveButton.isEnabled = false
@@ -5138,17 +5277,17 @@ class MainActivity : AppCompatActivity() {
                                 .onFailure {
                                     mcpCredentialVault.clearPendingOAuth(account.id)
                                     mcpAccountStore.remove(account.id)
-                                    toast("No browser is available to complete sign-in.")
+                                    toast("No browser is available to complete provider sign-in.")
                                 }
                         }.onFailure { error ->
                             mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR)
-                            toast("OAuth setup failed: " + (error.message ?: "Unknown error").take(240))
+                            toast("Provider sign-in could not start: " + (error.message ?: "Unknown error").take(240))
                             connectorDetails(profile)
                         }
                     }
                 }
+            }
         }
-        form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(48)))
     }
 
     private fun launchOAuthBrowser(url: String) {
