@@ -322,12 +322,24 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(root, ".$folder-installed").delete()
             }
         }
-        listOf("node", "php", "composer", "network").forEach { folder ->
+        val recoveryTargets = listOf(
+            Triple("node", "runtime-node-backup", listOf("lib/node_modules/npm/bin/npm-cli.js", "lib/node_modules/npm/bin/npx-cli.js")),
+            Triple("php", "runtime-php-backup", listOf("php.ini")),
+            Triple("composer", "runtime-composer-backup", listOf("composer.phar")),
+            Triple("network", "runtime-network-backup", listOf("bin/ssh", "bin/curl", "lib")),
+            Triple("security-tools", "oreshnik-security-tools-backup", listOf("rizin/bin/rizin", "reverse/smali.jar", "bin/httpx")),
+            Triple("kotlin", "oreshnik-kotlin-backup", listOf("kotlinc/lib/kotlin-compiler.jar", "kotlinc/bin/kotlinc"))
+        )
+        recoveryTargets.forEach { (folder, backupName, required) ->
             val destination = File(root, folder)
-            val backup = File(app.cacheDir, "runtime-$folder-backup")
+            val backup = File(app.cacheDir, backupName)
             if (backup.exists()) {
-                if (!destination.exists()) {
-                    if (!backup.renameTo(destination)) backup.copyRecursively(destination, overwrite = true)
+                val destinationIsValid = required.all { File(destination, it).isFile }
+                if (!destinationIsValid) {
+                    destination.deleteRecursively()
+                    if (!backup.renameTo(destination)) {
+                        backup.copyRecursively(destination, overwrite = true)
+                    }
                 } else {
                     backup.deleteRecursively()
                 }
@@ -863,7 +875,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 "Kotlin compiler distribution is incomplete (compiler JAR or CLI launchers missing)"
             }
             replaceDirectoryAtomically(
-                staging = File(staging, "kotlinc"),
+                staging = staging,
                 destination = destination,
                 backup = backup,
                 verifyInstalled = {
