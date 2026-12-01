@@ -4439,7 +4439,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     started.onSuccess { pending ->
                         mcpCredentialVault.savePendingOAuth(account.id, McpOAuthClient().serializePending(pending))
-                        launchOAuthBrowser(pending.authorizationUrl)
+                        runCatching { launchOAuthBrowser(pending.authorizationUrl) }.onFailure {
+                            mcpCredentialVault.clearPendingOAuth(account.id)
+                            toast("No browser is available to complete sign-in.")
+                        }
                     }.onFailure { error ->
                         MaterialAlertDialogBuilder(this@MainActivity)
                             .setTitle("Unable to request permissions")
