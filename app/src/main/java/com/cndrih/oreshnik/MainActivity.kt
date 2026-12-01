@@ -341,7 +341,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun runRuntimeSetupProgress() {
+        val runtimePrefs = getSharedPreferences("agent_settings", MODE_PRIVATE)
         prefs.runtimeInstallAttemptVersion = currentRuntimeBuildVersion()
+        runtimePrefs.edit()
+            .putString("runtime_install_attempt_version", currentRuntimeBuildVersion())
+            .putString("runtime_install_state", "running")
+            .apply()
         val layout = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(22), dp(12), dp(22), dp(12))
@@ -409,6 +414,7 @@ class MainActivity : AppCompatActivity() {
                     taskNotifications.runtimeFinished(false, "Some optional runtimes could not be installed. Available tools remain usable; open Settings > Extract / repair bundled tools to retry.")
                     // Let the app continue; do not mark the entire runtime set as healthy.
                     prefs.firstRunSetupComplete = true
+                    runtimePrefs.edit().putString("runtime_install_state", "partial").apply()
                     progress.progress = 100
                     percent.text = "Setup partially complete"
                     file.text = it
@@ -429,6 +435,10 @@ class MainActivity : AppCompatActivity() {
                     taskNotifications.runtimeFinished(true, "Workspace runtimes and bundled tools are ready.")
                     prefs.firstRunSetupComplete = true
                     prefs.runtimeInstallSuccessVersion = currentRuntimeBuildVersion()
+                    runtimePrefs.edit()
+                        .putString("runtime_install_success_version", currentRuntimeBuildVersion())
+                        .putString("runtime_install_state", "complete")
+                        .apply()
                     if (prefs.rootAccessEnabled) lifecycleScope.launch(Dispatchers.IO) {
                         runCatching { rootAccessManager.checkRoot() }
                             .onFailure { Log.w("OreshnikRootSetup", "Root authorization was not granted", it) }
@@ -440,6 +450,7 @@ class MainActivity : AppCompatActivity() {
                     toast("Workspace and bundled tools are ready")
                 }
             }.onFailure { error ->
+                runtimePrefs.edit().putString("runtime_install_state", "failed").apply()
                 AppFileLogger.error("RuntimeInstaller", "First-run runtime extraction failed", error)
                 taskNotifications.runtimeFinished(false, error.message ?: "Runtime extraction failed. Open Oreshnik and retry setup.")
                 dialog.dismiss()
