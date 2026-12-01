@@ -92,7 +92,7 @@ class McpHttpClient(
             .build()
         http.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) {
-                val details = readBoundedBody(response).replace(Regex("[\\\\u0000-\\\\u0008\\\\u000B\\\\u000C\\\\u000E-\\\\u001F]"), " ").take(300)
+                val details = readBoundedBody(response).filter { it == '\n' || it == '\t' || it >= ' ' }.take(300)
                 throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
                     if (details.isNotBlank()) ": " + details else "")
             }
@@ -361,7 +361,7 @@ class McpHttpClient(
                 .build()
             http.newCall(request).awaitResponse().use { response ->
                 if (!response.isSuccessful) {
-                    val details = readBoundedBody(response).replace(Regex("[\\\\u0000-\\\\u0008\\\\u000B\\\\u000C\\\\u000E-\\\\u001F]"), " ").take(300)
+                    val details = readBoundedBody(response).filter { it == '\n' || it == '\t' || it >= ' ' }.take(300)
                     throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}" +
                         if (details.isNotBlank()) ": " + details else "")
                 }
