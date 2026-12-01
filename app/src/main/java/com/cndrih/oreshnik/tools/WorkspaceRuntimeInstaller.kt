@@ -749,6 +749,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val plugins = File(bundle, "r2dir.tar.gz")
         val libcxx = File(bundle, "libs/libc++_shared.so")
         require(core.isFile && plugins.isFile && libcxx.isFile) { "Radare2 bundle is incomplete" }
+
         val marker = File(root, ".radare2-installed")
         val r2Root = File(app.filesDir, "radare2")
         val pluginRoot = File(app.filesDir, "r2work/radare2")
@@ -761,52 +762,100 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val config = File(r2Root, "bin/.radare2rc")
         val configBackup = File(app.filesDir, ".radare2rc-refresh")
         if (!configBackup.isFile && config.isFile) config.copyTo(configBackup, overwrite = true)
-        marker.delete()
-        r2Root.deleteRecursively()
-        pluginRoot.deleteRecursively()
-        libraryRoot.deleteRecursively()
+
+        val stageRoot = File(app.cacheDir, "radare2-install-stage").apply { deleteRecursively(); mkdirs() }
+        val stagedFilesRoot = File(stageRoot, "files")
+        val stagedPluginRoot = File(stageRoot, "plugins")
+        val stagedLibraryRoot = File(stageRoot, "libs")
+        val backups = mapOf(
+            r2Root to File(app.cacheDir, "radare2-install-backup"),
+            pluginRoot to File(app.cacheDir, "radare2-plugin-backup"),
+            libraryRoot to File(app.cacheDir, "radare2-libs-backup")
+        )
+        val previousMarker = marker.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+        val previousDestinations = mutableSetOf<File>()
         val total = countTarEntries(core) + countTarEntries(plugins)
         var completed = 0
         val started = android.os.SystemClock.elapsedRealtime()
         try {
-            extractRadare2Tar(core, app.filesDir) { name ->
+            extractRadare2Tar(core, stagedFilesRoot) { name ->
                 completed++
                 val elapsed = android.os.SystemClock.elapsedRealtime() - started
                 val eta = (total - completed).coerceAtLeast(0) * (elapsed / completed.coerceAtLeast(1))
                 onProgress?.invoke("Radare2 core: $name", completed, total, eta)
             }
-            extractRadare2Tar(plugins, pluginRoot) { name ->
+            extractRadare2Tar(plugins, stagedPluginRoot) { name ->
                 completed++
                 val elapsed = android.os.SystemClock.elapsedRealtime() - started
                 val eta = (total - completed).coerceAtLeast(0) * (elapsed / completed.coerceAtLeast(1))
                 onProgress?.invoke("Radare2 plugins: $name", completed, total, eta)
             }
-            libraryRoot.mkdirs()
-            libcxx.copyTo(File(libraryRoot, "libc++_shared.so"), overwrite = true)
-            config.parentFile?.mkdirs()
-            if (configBackup.isFile) configBackup.copyTo(config, overwrite = true)
-            else config.writeText(
-                "e scr.interactive = false\ne r2ghidra.sleighhome = " +
-                    File(pluginRoot, "plugins/r2ghidra_sleigh").absolutePath + "\n"
-            )
-            require(binary.isFile && packagedR2.isFile && packagedR2.canExecute()) {
-                "Radare2 launcher is missing from APK native-library storage or the runtime data was not extracted"
+
+            val stagedR2Root = File(stagedFilesRoot, "radare2")
+            require(File(stagedR2Root, "bin/r2").isFile) { "Radare2 archive is missing radare2/bin/r2." }
+            require(File(stagedPluginRoot, "plugins").isDirectory) { "Radare2 plugin archive is missing plugins/." }
+            stagedLibraryRoot.mkdirs()
+            libcxx.copyTo(File(stagedLibraryRoot, "libc++_shared.so"), overwrite = true)
+
+            backups.values.forEach { it.deleteRecursively() }
+            backups.forEach { (destination, backup) ->
+                if (destination.exists()) {
+                    require(destination.renameTo(backup)) {
+                        "Could not preserve the existing Radare2 directory: ${destination.absolutePath}"
+                    }
+                    previousDestinations += destination
+                }
             }
-            require(File(pluginRoot, "plugins").isDirectory) { "Radare2 decompiler plugins were not extracted" }
-            require(File(libraryRoot, "libc++_shared.so").isFile) { "Radare2 C++ runtime library is missing" }
-            marker.writeText(manifest)
-            configBackup.delete()
-            AppFileLogger.info("Radare2", "Installed Radare2 6.2.6 with r2ghidra/r2dec plugins")
-        } catch (error: Exception) {
-            marker.delete()
-            r2Root.deleteRecursively()
-            pluginRoot.deleteRecursively()
-            if (configBackup.isFile) {
+
+            fun moveOrCopy(source: File, destination: File) {
+                destination.parentFile?.mkdirs()
+                if (!source.renameTo(destination)) {
+                    source.copyRecursively(destination, overwrite = true)
+                    source.deleteRecursively()
+                }
+            }
+            try {
+                moveOrCopy(stagedR2Root, r2Root)
+                moveOrCopy(stagedPluginRoot, pluginRoot)
+                moveOrCopy(stagedLibraryRoot, libraryRoot)
+
                 config.parentFile?.mkdirs()
-                configBackup.copyTo(config, overwrite = true)
+                if (configBackup.isFile) configBackup.copyTo(config, overwrite = true)
+                else config.writeText(
+                    "e scr.interactive = false\ne r2ghidra.sleighhome = " +
+                        File(pluginRoot, "plugins/r2ghidra_sleigh").absolutePath + "\n"
+                )
+                require(binary.isFile && packagedR2.isFile && packagedR2.canExecute()) {
+                    "Radare2 APK-native launcher or extracted data is unavailable."
+                }
+                require(File(pluginRoot, "plugins").isDirectory) { "Radare2 decompiler plugins were not extracted" }
+                require(File(libraryRoot, "libc++_shared.so").isFile) { "Radare2 C++ runtime library is missing" }
+                marker.writeText(manifest)
+                backups.values.forEach { it.deleteRecursively() }
+                configBackup.delete()
+                AppFileLogger.info("Radare2", "Installed Radare2 6.2.6 with r2ghidra/r2dec plugins")
+            } catch (error: Exception) {
+                r2Root.deleteRecursively()
+                pluginRoot.deleteRecursively()
+                libraryRoot.deleteRecursively()
+                previousDestinations.forEach { destination ->
+                    val backup = backups.getValue(destination)
+                    if (backup.exists()) {
+                        if (!backup.renameTo(destination)) backup.copyRecursively(destination, overwrite = true)
+                    }
+                }
+                if (previousMarker != null) marker.writeText(previousMarker) else marker.delete()
+                if (configBackup.isFile) {
+                    config.parentFile?.mkdirs()
+                    configBackup.copyTo(config, overwrite = true)
+                }
+                throw error
             }
+        } catch (error: Exception) {
             AppFileLogger.error("Radare2", "Radare2 installation failed", error)
             throw IOException("Radare2 installation failed: " + (error.message ?: error.javaClass.simpleName), error)
+        } finally {
+            stageRoot.deleteRecursively()
         }
     }
 
