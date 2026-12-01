@@ -6,7 +6,10 @@ data class McpConnectorInfo(
     val category: String,
     val signIn: String,
     val docsUrl: String,
-    val note: String? = null
+    val note: String? = null,
+    val description: String = "",
+    val supportUrl: String? = null,
+    val privacyUrl: String? = null
 )
 
 /**
@@ -20,33 +23,61 @@ object DefaultMcpCatalog {
 
     val entries: List<Entry> = listOf(
         entry("github", "GitHub", "https://api.githubcopilot.com/mcp/",
-            McpConnectorInfo("GitHub", "Developer tools", "Token required",
-                "https://github.com/github/github-mcp-server",
-                "Use GitHub OAuth App Device Flow with your own client ID and Device Flow enabled, or paste a fine-grained GitHub token as bearer authentication.")),
+            McpConnectorInfo(
+                author = "GitHub", category = "Developer tools", signIn = "Sign in with GitHub",
+                docsUrl = "https://github.com/github/github-mcp-server",
+                description = "Search repositories, review code, manage issues and work with pull requests.",
+                note = "Continue to GitHub to approve Oreshnik. GitHub Device Flow requires an OAuth App client ID with Device Flow enabled. Fine-grained tokens remain available as an advanced option.",
+                supportUrl = "https://support.github.com/", privacyUrl = "https://docs.github.com/en/site-policy/privacy-policies/github-privacy-statement"
+            )),
         entry("gmail", "Gmail", "https://gmailmcp.googleapis.com/mcp/v1",
-            McpConnectorInfo("Google", "Communication", "Required",
-                "https://developers.google.com/workspace/guides/configure-mcp-servers",
-                "Use the OAuth 2.1 account flow with a Google Cloud client configured for an AI-powered agent, or paste a valid access token as bearer authentication.")),
+            McpConnectorInfo(
+                author = "Google", category = "Communication", signIn = "Sign in with Google",
+                docsUrl = "https://developers.google.com/workspace/guides/configure-mcp-servers",
+                description = "Search, read and work with your Gmail messages using your Google account.",
+                note = "Continue in Google's sign-in page and choose the Google account you want to connect. Google Workspace MCP requires an OAuth client created for an AI-powered agent. Oreshnik will never ask for your Google password. Google requires an approved redirect URI; configure the redirect shown during sign-in in your Google OAuth client.",
+                supportUrl = "https://support.google.com/mail/", privacyUrl = "https://policies.google.com/privacy"
+            )),
         entry("gdrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1",
-            McpConnectorInfo("Google", "Storage", "Required",
-                "https://developers.google.com/workspace/drive/api/reference/mcp",
-                "Use the OAuth 2.1 account flow with a Google Cloud client marked for an AI-powered agent, or paste a valid access token as bearer authentication.")),
+            McpConnectorInfo(
+                author = "Google", category = "Storage", signIn = "Sign in with Google",
+                docsUrl = "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
+                description = "Search, read and upload files from your Google Drive.",
+                note = "Continue in Google's sign-in page and choose the Google account you want to connect. Google Workspace MCP requires an OAuth client created for an AI-powered agent. Oreshnik will never ask for your Google password. Google requires an approved redirect URI; configure the redirect shown during sign-in in your Google OAuth client.",
+                supportUrl = "https://support.google.com/drive/", privacyUrl = "https://policies.google.com/privacy"
+            )),
         entry("linkedin", "LinkedIn", "",
-            McpConnectorInfo("LinkedIn", "Social", "Required",
-                "https://learn.microsoft.com/linkedin/",
-                "LinkedIn has no public hosted MCP endpoint. Tap Edit and paste the HTTPS endpoint of the LinkedIn MCP server you use.")),
+            McpConnectorInfo(
+                author = "LinkedIn", category = "Social", signIn = "Provider sign-in",
+                docsUrl = "https://learn.microsoft.com/linkedin/",
+                description = "Connect a trusted LinkedIn MCP server to work with your professional network.",
+                note = "LinkedIn does not currently publish a public hosted MCP endpoint. Add the HTTPS endpoint from the LinkedIn MCP provider you trust.",
+                supportUrl = "https://www.linkedin.com/help/linkedin", privacyUrl = "https://www.linkedin.com/legal/privacy-policy"
+            )),
         entry("composio", "Composio", "https://connect.composio.dev/mcp",
-            McpConnectorInfo("Composio", "Automation", "Token required",
-                "https://docs.composio.dev/docs/composio-connect",
-                "Use your Composio consumer API key as the bearer token.")),
+            McpConnectorInfo(
+                author = "Composio", category = "Automation", signIn = "Composio API key",
+                docsUrl = "https://docs.composio.dev/docs/composio-connect",
+                description = "Connect account actions through Composio's integration platform.",
+                note = "Composio MCP currently authenticates this endpoint with a Composio API key. Paste the key in the advanced credentials section; provider account authorization happens in Composio.",
+                supportUrl = "https://support.composio.dev/", privacyUrl = "https://composio.dev/privacy"
+            )),
         entry("dropbox", "Dropbox", "https://mcp.dropbox.com/mcp",
-            McpConnectorInfo("Dropbox", "Storage", "Required",
-                "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
-                "Use a Dropbox access token as the bearer token.")),
+            McpConnectorInfo(
+                author = "Dropbox", category = "Storage", signIn = "Sign in with Dropbox",
+                docsUrl = "https://help.dropbox.com/integrations/connect-dropbox-mcp-server",
+                description = "Search and access files in your Dropbox account.",
+                note = "Dropbox uses OAuth sign-in for approved MCP clients. Oreshnik will attempt the advertised OAuth registration flow; Dropbox currently restricts dynamic registration to supported clients, so the provider may require Oreshnik to be allowlisted.",
+                supportUrl = "https://help.dropbox.com/", privacyUrl = "https://www.dropbox.com/privacy"
+            )),
         entry("figma", "Figma", "https://mcp.figma.com/mcp",
-            McpConnectorInfo("Figma", "Design", "Required",
-                "https://help.figma.com/hc/en-us/articles/32132100833559",
-                "Use a Figma access token as the bearer token."))
+            McpConnectorInfo(
+                author = "Figma", category = "Design", signIn = "Sign in with Figma",
+                docsUrl = "https://developers.figma.com/docs/figma-mcp-server/remote-server-installation/",
+                description = "Read design context and collaborate with Figma through the remote MCP server.",
+                note = "Figma opens its own account authorization page. Its hosted MCP currently accepts clients listed in the Figma MCP catalog; new MCP clients must request access from Figma before OAuth sign-in can complete.",
+                supportUrl = "https://help.figma.com/", privacyUrl = "https://www.figma.com/legal/privacy/"
+            ))
     )
 
     private fun entry(key: String, name: String, url: String, info: McpConnectorInfo) =
