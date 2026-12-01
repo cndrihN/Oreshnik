@@ -3193,7 +3193,6 @@ class MainActivity : AppCompatActivity() {
 
     /** Return the first image data URL from a request without copying the payload. */
     internal fun firstImageDataUrl(runtimeMessages: JSONArray): String? {
-    internal fun firstImageDataUrl(runtimeMessages: JSONArray): String? {
         for (messageIndex in 0 until runtimeMessages.length()) {
             val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
             if (message.optString("role") != "user") continue
