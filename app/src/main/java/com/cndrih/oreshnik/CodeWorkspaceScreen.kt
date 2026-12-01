@@ -56,7 +56,6 @@ import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.data.*
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
-import com.cndrih.oreshnik.mcp.DefaultMcpCatalog
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpHttpClient
 import com.cndrih.oreshnik.mcp.McpRemoteTool
