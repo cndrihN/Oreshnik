@@ -17,13 +17,18 @@ class AgentProfileStore(context: Context) {
                     readSet(item.optJSONArray("toolIds")) + "workspace_command", item.optLong("updatedAt"))
             }
         }.getOrDefault(emptyList())
+        var upgraded = profiles
+        if (!prefs.getBoolean("local_context_tools_migrated_v1", false)) {
+            upgraded = upgraded.map { it.copy(toolIds = it.toolIds + setOf("location_context", "calendar_read")) }
+            if (upgraded.isNotEmpty()) persist(upgraded)
+            prefs.edit().putBoolean("local_context_tools_migrated_v1", true).apply()
+        }
         if (!prefs.getBoolean("traffic_capture_tool_migrated_v1", false)) {
-            val upgraded = profiles.map { it.copy(toolIds = it.toolIds + "traffic_capture") }
+            upgraded = upgraded.map { it.copy(toolIds = it.toolIds + "traffic_capture") }
             if (upgraded.isNotEmpty()) persist(upgraded)
             prefs.edit().putBoolean("traffic_capture_tool_migrated_v1", true).apply()
-            return upgraded
         }
-        return profiles
+        return upgraded
     }
     fun get(id: String): AgentProfile? = list().firstOrNull { it.id == id }
     fun active(): AgentProfile {
