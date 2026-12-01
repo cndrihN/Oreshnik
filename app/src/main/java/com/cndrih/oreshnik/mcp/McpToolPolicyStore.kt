@@ -19,8 +19,25 @@ class McpToolPolicyStore(context: Context) {
     fun defaultAccess(serverId: String): String =
         normalize(prefs.getString(defaultKey(serverId), NEEDS_APPROVAL))
 
-    fun access(serverId: String, toolName: String): String =
-        normalize(prefs.getString(toolKey(serverId, toolName), null) ?: defaultAccess(serverId))
+    fun access(serverId: String, toolName: String): String {
+        val explicit = prefs.getString(toolKey(serverId, toolName), null)
+        if (explicit != null) return normalize(explicit)
+        // Read-only verbs are allowed by default unless the user explicitly set a connector default.
+        val configuredDefault = prefs.getString(defaultKey(serverId), null)
+        if (configuredDefault != null) return normalize(configuredDefault)
+        return if (isConservativelyReadOnly(toolName)) ALWAYS_ALLOW else NEEDS_APPROVAL
+    }
+
+    private fun isConservativelyReadOnly(toolName: String): Boolean {
+        val words = toolName.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        val first = words.firstOrNull() ?: return false
+        val readVerbs = setOf("get", "list", "read", "search", "find", "fetch", "query", "describe",
+            "retrieve", "inspect", "status", "whoami", "profile", "count", "check", "show")
+        val mutatingVerbs = setOf("create", "update", "set", "add", "edit", "patch", "post", "put",
+            "delete", "remove", "send", "forward", "invite", "share", "upload", "write", "modify",
+            "append", "move", "copy", "trash", "archive", "publish", "revoke", "transfer")
+        return first in readVerbs && words.none { it in mutatingVerbs }
+    }
 
     fun setDefaultAccess(serverId: String, access: String) {
         prefs.edit().putString(defaultKey(serverId), normalize(access)).apply()
