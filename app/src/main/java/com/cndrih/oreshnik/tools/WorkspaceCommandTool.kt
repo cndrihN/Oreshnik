@@ -196,20 +196,26 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             require(project.path == root.path || project.path.startsWith(root.path + File.separator)) { "Project path escapes the private workspace" }
             require(project.isDirectory) { "Project directory does not exist: " + relative }
 
-            if (command in BUNDLED_RUNTIME_COMMANDS) {
-                val installFailure = runCatching { WorkspaceRuntimeInstaller(app).installBundled() }.exceptionOrNull()
+            val runtimeInstaller = WorkspaceRuntimeInstaller(app)
+            if (command in JAVA_LAUNCHER_COMMANDS) {
+                val installFailure = runCatching { runtimeInstaller.installJavaRuntime(command) }.exceptionOrNull()
                 if (installFailure != null) {
-                    AppFileLogger.error("RuntimeInstaller", "Bundled runtime setup reported a warning while preparing $command", installFailure)
-                    if (command in JAVA_LAUNCHER_COMMANDS) {
-                        return@withContext ToolResult(
-                            false,
-                            "The OpenJDK runtime could not be prepared for $command. The Java launcher must be extracted by Android into the app's nativeLibraryDir; launching a copy from filesDir is not supported because that location may be mounted noexec.\n" +
-                                "Launcher: " + javaLauncherFile().absolutePath + "\n" +
-                                "Installer: " + (installFailure.message ?: installFailure.javaClass.simpleName) + "\n\n" +
-                                runtimeDetails(),
-                            "java_runtime_install_failed"
-                        )
-                    }
+                    AppFileLogger.error("JavaRuntimeInstaller", "Java-backed command setup failed for $command", installFailure)
+                    return@withContext ToolResult(
+                        false,
+                        "The OpenJDK runtime could not be prepared for $command. Java-backed commands now install only their own required runtime bundle, independently of Node, PHP, SSH and other optional tools.\n" +
+                            "Launcher: " + javaLauncherFile().absolutePath + "\n" +
+                            "Installer: " + (installFailure.message ?: installFailure.javaClass.simpleName) + "\n\n" +
+                            runtimeDetails(),
+                        "java_runtime_install_failed"
+                    )
+                }
+            } else if (command in BUNDLED_RUNTIME_COMMANDS) {
+                val installFailure = runCatching { runtimeInstaller.installBundled() }.exceptionOrNull()
+                if (installFailure != null) {
+                    // Optional runtimes are isolated: a broken Java/JADX install must not stop
+                    // SSH, curl, Node, PHP, Rizin or other already-extracted commands from running.
+                    AppFileLogger.error("RuntimeInstaller", "Bundled runtime setup reported a warning while preparing $command; continuing with this command", installFailure)
                 }
             }
             val rawArgs = request.arguments["args"].orEmpty()
