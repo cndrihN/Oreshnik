@@ -35,7 +35,7 @@ object DefaultMcpCatalog {
                 author = "Google", category = "Communication", signIn = "Sign in with Google",
                 docsUrl = "https://developers.google.com/workspace/guides/configure-mcp-servers",
                 description = "Search, read and work with your Gmail messages using your Google account.",
-                note = "Continue in Google's sign-in page and choose the Google account you want to connect. Google Workspace MCP requires an OAuth client created for an AI-powered agent. Oreshnik will never ask for your Google password. Google requires an approved redirect URI; configure the redirect shown during sign-in in your Google OAuth client.",
+                note = "Sign-in uses Google's native Android account chooser. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used for this APK, enable 'Use this client for an AI-powered agent', and enable the Gmail API. Oreshnik never asks for your Google password or a client secret; Google handles account selection and consent.",
                 supportUrl = "https://support.google.com/mail/", privacyUrl = "https://policies.google.com/privacy"
             )),
         entry("gdrive", "Google Drive", "https://drivemcp.googleapis.com/mcp/v1",
@@ -43,7 +43,7 @@ object DefaultMcpCatalog {
                 author = "Google", category = "Storage", signIn = "Sign in with Google",
                 docsUrl = "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
                 description = "Search, read and upload files from your Google Drive.",
-                note = "Continue in Google's sign-in page and choose the Google account you want to connect. Google Workspace MCP requires an OAuth client created for an AI-powered agent. Oreshnik will never ask for your Google password. Google requires an approved redirect URI; configure the redirect shown during sign-in in your Google OAuth client.",
+                note = "Sign-in uses Google's native Android account chooser. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used for this APK, enable 'Use this client for an AI-powered agent', and enable the Drive API. Oreshnik never asks for your Google password or a client secret; Google handles account selection and consent.",
                 supportUrl = "https://support.google.com/drive/", privacyUrl = "https://policies.google.com/privacy"
             )),
         entry("linkedin", "LinkedIn", "",
