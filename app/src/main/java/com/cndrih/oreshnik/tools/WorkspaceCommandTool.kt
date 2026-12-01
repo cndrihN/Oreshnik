@@ -435,17 +435,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             workspaceAccess.syncFromSelected()
             val action = request.arguments["action"].orEmpty().ifBlank { "run" }
             if (action == "capabilities") {
-                val install = runCatching { WorkspaceRuntimeInstaller(app).installBundled() }
-                val report = buildString {
-                    install.onSuccess { appendLine(it) }
-                    install.onFailure { error ->
-                        AppFileLogger.error("RuntimeInstaller", "Capability refresh completed with runtime warnings", error)
-                        appendLine("Runtime installation warning: " + (error.message ?: error.javaClass.simpleName))
-                    }
-                    appendLine()
-                    append(capabilityReport())
-                }
-                return@withContext ToolResult(true, report)
+                // A capability query must be cheap, deterministic and bootstrap-free.
+                // Installation is explicit or performed per-command by installRuntimeForCommand().
+                return@withContext ToolResult(true, capabilityReport())
             }
             if (action == "pipeline") return@withContext executePipeline(request)
             require(action == "run") { "Supported actions: capabilities, run, pipeline" }
@@ -480,18 +472,33 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     )
                 }
             } else if (command in BUNDLED_RUNTIME_COMMANDS && !isCommandRuntimeReady(command)) {
-                val installFailure = runCatching { runtimeInstaller.installBundled() }.exceptionOrNull()
-                if (installFailure != null) {
-                    // Optional runtimes are isolated: a broken Java/JADX install must not stop
-                    // SSH, curl, Node, PHP, Rizin or other already-extracted commands from running.
-                    AppFileLogger.error("RuntimeInstaller", "Bundled runtime setup reported a warning while preparing $command; continuing with this command", installFailure)
+                val installFailure = runCatching { runtimeInstaller.installRuntimeForCommand(command) }.exceptionOrNull()
+                if (installFailure != null && !isCommandRuntimeReady(command)) {
+                    AppFileLogger.error("RuntimeInstaller", "Independent $command runtime setup failed", installFailure)
+                    return@withContext ToolResult(
+                        false,
+                        "The $command runtime could not be installed independently. Other runtime families were not invoked.\n" +
+                            (installFailure.message ?: installFailure.javaClass.simpleName) + "\n\n" + runtimeDetails(),
+                        "runtime_install_failed"
+                    )
                 }
             }
             val rawArgs = request.arguments["args"].orEmpty()
-            val args = if (rawArgs.trimStart().startsWith("[")) {
+            val args = if (rawArgs.isBlank()) {
+                emptyList()
+            } else if (rawArgs.trimStart().startsWith("[")) {
                 val array = JSONArray(rawArgs)
-                (0 until array.length()).map { array.getString(it) }
-            } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+                (0 until array.length()).map { index ->
+                    when (val value = array.opt(index)) {
+                        null, JSONObject.NULL -> ""
+                        is String -> value
+                        else -> value.toString()
+                    }
+                }
+            } else {
+                // Compatibility for existing OpenAI-compatible callers that sent args as a string.
+                rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
             if (command == "runtime-smoke-test") {
                 require(args.isEmpty()) { "Usage: runtime-smoke-test" }
@@ -1213,9 +1220,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (role !in setOf("run", "verify", "diagnose", "repair")) {
                 return ToolResult(false, "Pipeline step " + (index + 1) + " has an invalid role. Use run, diagnose, repair or verify.", "invalid_pipeline")
             }
-            val argsArray = step.optJSONArray("args") ?: JSONArray()
+            val argsArray = step.optJSONArray("args")
+                ?: return ToolResult(false, "Pipeline step ${index + 1} must include an args array (use [] when no arguments are needed).", "invalid_pipeline")
             val args = (0 until argsArray.length()).map { argIndex ->
-                argsArray.optString(argIndex).replace("{{previous_output_file}}", previousFile?.absolutePath.orEmpty())
+                val value = argsArray.opt(argIndex)
+                (if (value == null || value == JSONObject.NULL) "" else value.toString())
+                    .replace("{{previous_output_file}}", previousFile?.absolutePath.orEmpty())
             }
             val argsJson = JSONArray().apply { args.forEach { put(it) } }.toString()
             val stepRequest = ToolRequest(mapOf(
