@@ -261,6 +261,67 @@ object AttachmentUtils {
     }
 
     /**
+     * Produce a short WAV sample for capability probing. The full selected audio remains untouched
+     * for the actual transcription; only the first few seconds are sent to candidate models.
+     */
+    fun audioProbePayload(base64: String, format: String, maxDurationMs: Long = 5_000L): Pair<String, String> {
+        if (format != "wav" || base64.isBlank()) return base64 to format
+        return runCatching {
+            val source = android.util.Base64.decode(base64, android.util.Base64.DEFAULT)
+            if (source.size < 44 ||
+                String(source, 0, 4, Charsets.US_ASCII) != "RIFF" ||
+                String(source, 8, 4, Charsets.US_ASCII) != "WAVE") return base64 to format
+
+            val input = ByteBuffer.wrap(source).order(ByteOrder.LITTLE_ENDIAN)
+            var offset = 12
+            var formatTag = 0
+            var sampleRate = 0
+            var blockAlign = 0
+            var dataOffset = -1
+            var dataSizeOffset = -1
+            var dataSize = 0
+            while (offset + 8 <= source.size) {
+                val chunkName = String(source, offset, 4, Charsets.US_ASCII)
+                val chunkSize = input.getInt(offset + 4).coerceAtLeast(0)
+                val chunkData = offset + 8
+                if (chunkData.toLong() + chunkSize > source.size) break
+                when (chunkName) {
+                    "fmt " -> if (chunkSize >= 16) {
+                        formatTag = input.getShort(chunkData).toInt() and 0xffff
+                        sampleRate = input.getInt(chunkData + 4)
+                        blockAlign = input.getShort(chunkData + 12).toInt() and 0xffff
+                    }
+                    "data" -> {
+                        dataOffset = chunkData
+                        dataSizeOffset = offset + 4
+                        dataSize = chunkSize
+                        break
+                    }
+                }
+                offset = chunkData + chunkSize + (chunkSize and 1)
+            }
+            // Keep uncommon/compressed WAV formats intact rather than cutting at an unsafe byte boundary.
+            if (formatTag !in setOf(1, 3) || sampleRate <= 0 || blockAlign <= 0 ||
+                dataOffset < 0 || dataSizeOffset < 0 || dataSize <= 0) return base64 to format
+
+            val maxBytes = (sampleRate.toLong() * blockAlign * maxDurationMs.coerceAtLeast(250L) / 1000L)
+                .coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            val trimmedDataSize = minOf(dataSize, maxBytes - (maxBytes % blockAlign))
+            if (trimmedDataSize <= 0 || trimmedDataSize >= dataSize) return base64 to format
+
+            val result = ByteArray(dataOffset + trimmedDataSize)
+            source.copyInto(result, endIndex = dataOffset + trimmedDataSize)
+            val output = ByteBuffer.wrap(result).order(ByteOrder.LITTLE_ENDIAN)
+            output.putInt(4, result.size - 8)
+            output.putInt(dataSizeOffset, trimmedDataSize)
+            android.util.Base64.encodeToString(result, android.util.Base64.NO_WRAP) to "wav"
+        }.getOrElse {
+            AppFileLogger.warn("Attachment", "Audio probe sample could not be trimmed; using the original clip (${it.javaClass.simpleName}).")
+            base64 to format
+        }
+    }
+
+    /**
      * Extracts the audio track from the selected video interval, decodes it with Android MediaCodec,
      * downmixes to mono 16-bit PCM, resamples to 16 kHz and returns a WAV payload for audio-capable models.
      * The operation is bounded to two minutes and 20 MB so a long recording cannot exhaust app memory.
