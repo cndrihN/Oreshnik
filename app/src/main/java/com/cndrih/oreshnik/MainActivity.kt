@@ -2,7 +2,11 @@ package com.cndrih.oreshnik
 
 
 import android.os.Bundle
+import android.animation.ValueAnimator
+import android.graphics.LinearGradient
+import android.graphics.Shader
 import android.graphics.Typeface
+import android.view.animation.LinearInterpolator
 import android.widget.ImageView
 import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
@@ -2911,7 +2915,7 @@ class MainActivity : AppCompatActivity() {
         showSheet(dialog, root)
     }
 
-    /** Clock row above an assistant reply. Tap to open the Summary sheet with the progress timeline. */
+    /** Animated clock row above an assistant reply. Tap to open the Summary sheet with the progress timeline. */
     internal fun thinkingRow(extras: MessageExtras, live: Boolean): View {
         val secondary = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
         val row = LinearLayout(this).apply {
@@ -2921,10 +2925,11 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
         }
-        row.addView(ImageView(this).apply {
+        val clockIcon = ImageView(this).apply {
             setImageResource(R.drawable.ic_clock)
             imageTintList = secondary
-        }, LinearLayout.LayoutParams(dp(20), dp(20)))
+        }
+        row.addView(clockIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
         val label = TextView(this).apply {
             textSize = 14f
             maxLines = 1
@@ -2942,6 +2947,57 @@ class MainActivity : AppCompatActivity() {
             setImageResource(R.drawable.ic_chevron_right)
             imageTintList = secondary
         }, LinearLayout.LayoutParams(dp(20), dp(20)))
+
+        // Keep both motion effects scoped to the live row. Detaching the row pauses them,
+        // and the finished (non-live) history row remains completely still.
+        val clockAnimator = if (live) ValueAnimator.ofFloat(0f, 360f).apply {
+            duration = 1_600L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { clockIcon.rotation = it.animatedValue as Float }
+        } else null
+        val shimmerColors = intArrayOf(
+            getColor(R.color.text_secondary),
+            getColor(R.color.accent_blue),
+            getColor(R.color.text_secondary)
+        )
+        val shimmerAnimator = if (live) ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1_450L
+            repeatCount = ValueAnimator.INFINITE
+            interpolator = LinearInterpolator()
+            addUpdateListener { animation ->
+                val textWidth = label.paint.measureText(label.text?.toString().orEmpty())
+                    .coerceAtLeast(dp(80).toFloat())
+                val highlightWidth = (textWidth * 0.42f).coerceAtLeast(dp(30).toFloat())
+                val startX = -highlightWidth +
+                    (textWidth + highlightWidth * 2f) * animation.animatedFraction
+                label.paint.shader = LinearGradient(
+                    startX, 0f, startX + highlightWidth, 0f,
+                    shimmerColors, floatArrayOf(0f, 0.5f, 1f), Shader.TileMode.CLAMP
+                )
+                label.invalidate()
+            }
+        } else null
+
+        row.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                clockAnimator?.start()
+                shimmerAnimator?.start()
+            }
+
+            override fun onViewDetachedFromWindow(view: View) {
+                clockAnimator?.cancel()
+                shimmerAnimator?.cancel()
+                clockIcon.rotation = 0f
+                label.paint.shader = null
+                label.invalidate()
+            }
+        })
+        if (row.isAttachedToWindow) {
+            clockAnimator?.start()
+            shimmerAnimator?.start()
+        }
+
         if (live) liveStepLabel = label
         row.setOnClickListener { showThinkingSheet(if (live) null else extras.steps, live) }
         return row
@@ -6895,7 +6951,11 @@ class MainActivity : AppCompatActivity() {
 
     internal fun styleBottomNav() {
         bottomTabs.forEach { (id, views) ->
-            views.box.background = if (id == selectedTab) roundedBg(getColor(R.color.nav_pill_selected), 40) else null
+            val selected = id == selectedTab
+            val tint = getColor(if (selected) R.color.accent_blue else R.color.text_primary)
+            views.box.background = if (selected) roundedBg(getColor(R.color.nav_pill_selected), 40) else null
+            views.icon.imageTintList = android.content.res.ColorStateList.valueOf(tint)
+            views.label.setTextColor(tint)
         }
     }
 
