@@ -4252,14 +4252,221 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showConnectorAddMenu() {
-        MaterialAlertDialogBuilder(this)
-            .setItems(arrayOf("Browse connectors", "Add custom connector")) { _, choice ->
-                when (choice) {
-                    0 -> browseConnectors()
-                    1 -> addCustomConnector()
-                }
+        connectorSheet("Add a connector", "Choose a service or add your own") { list, dialog ->
+            addConnectorSheetOption(list, "Browse connectors", "Explore available services.", R.drawable.ic_connectors) {
+                dialog.dismiss()
+                browseConnectors()
             }
-            .show()
+            addConnectorSheetOption(list, "Add custom connector", "Connect a trusted HTTPS MCP server.", R.drawable.ic_plus) {
+                dialog.dismiss()
+                addCustomConnector()
+            }
+        }
+    }
+
+    private fun connectorLogo(profile: McpServerProfile, size: Int = 40): FrameLayout {
+        val iconRes = when (profile.id) {
+            "default-gdrive" -> R.drawable.ic_connector_google_drive
+            "default-gmail" -> R.drawable.ic_connector_gmail
+            "default-github" -> R.drawable.ic_about_github
+            "default-dropbox" -> R.drawable.ic_connector_dropbox
+            "default-figma" -> R.drawable.ic_connector_figma
+            "default-linkedin" -> R.drawable.ic_connector_linkedin
+            "default-composio" -> R.drawable.ic_auto_awesome
+            else -> R.drawable.ic_globe
+        }
+        val brandAsset = profile.id in setOf(
+            "default-gdrive", "default-gmail", "default-dropbox",
+            "default-figma", "default-linkedin"
+        )
+        return FrameLayout(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_card_background))
+                cornerRadius = dp(12).toFloat()
+            }
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(iconRes)
+                if (!brandAsset) imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                scaleType = ImageView.ScaleType.FIT_CENTER
+                contentDescription = profile.name
+            }, FrameLayout.LayoutParams(dp(26), dp(26), android.view.Gravity.CENTER))
+            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+        }
+    }
+
+    private fun connectorSheet(
+        title: String,
+        subtitle: String,
+        content: (LinearLayout, BottomSheetDialog) -> Unit
+    ) {
+        val dialog = BottomSheetDialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_background))
+                cornerRadii = floatArrayOf(
+                    dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+            setPadding(dp(20), dp(8), dp(20), dp(24))
+        }
+        val handle = View(this).apply {
+            background = roundedBg(getColor(R.color.sheet_handle), 4)
+        }
+        root.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() },
+            LinearLayout.LayoutParams(dp(40), dp(40)))
+        val heading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+        }
+        heading.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            gravity = android.view.Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        if (subtitle.isNotBlank()) heading.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            gravity = android.view.Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(View(this), LinearLayout.LayoutParams(dp(40), dp(40)))
+        root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        root.addView(list, LinearLayout.LayoutParams(-1, -2))
+        content(list, dialog)
+        dialog.setContentView(root)
+        dialog.setOnShowListener {
+            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                background = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+            }
+            dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            dialog.behavior.skipCollapsed = true
+        }
+        dialog.show()
+    }
+
+    private fun addConnectorSheetOption(
+        container: LinearLayout,
+        title: String,
+        description: String,
+        icon: Int? = null,
+        selected: Boolean = false,
+        destructive: Boolean = false,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = dp(68)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            ripple(this)
+            setOnClickListener { onClick() }
+        }
+        if (icon != null) row.addView(ImageView(this).apply {
+            setImageResource(icon)
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                getColor(if (destructive) R.color.danger_red else R.color.text_primary)
+            )
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) })
+        val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textColumn.addView(TextView(this).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(if (destructive) R.color.danger_red else R.color.text_primary))
+        })
+        textColumn.addView(TextView(this).apply {
+            text = description
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(2), 0, 0)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        if (selected) row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_check)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_blue))
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(10) })
+        container.addView(row, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun localConnectorMode(key: String): String =
+        getSharedPreferences("mcp_local_connector_access", Context.MODE_PRIVATE)
+            .getString(key, "ask") ?: "ask"
+
+    private fun setLocalConnectorMode(key: String, mode: String) {
+        getSharedPreferences("mcp_local_connector_access", Context.MODE_PRIVATE)
+            .edit().putString(key, mode).apply()
+    }
+
+    private fun showLocalConnectorAccess(
+        key: String,
+        title: String,
+        description: String,
+        permissions: Array<String>,
+        requestCode: Int
+    ) {
+        val current = localConnectorMode(key)
+        connectorSheet(title, "On this device") { list, dialog ->
+            TextView(this).apply {
+                text = description
+                textSize = 14f
+                setTextColor(getColor(R.color.text_secondary))
+                setLineSpacing(dp(3).toFloat(), 1f)
+                setPadding(dp(10), dp(4), dp(10), dp(12))
+            }.also { list.addView(it) }
+            addConnectorSheetOption(list, "Never", "Do not allow Oreshnik to read this information.", selected = current == "never") {
+                setLocalConnectorMode(key, "never")
+                dialog.dismiss()
+                connectors()
+            }
+            addConnectorSheetOption(list, "Ask each time", "Ask for approval when a task needs this information.", selected = current == "ask") {
+                setLocalConnectorMode(key, "ask")
+                dialog.dismiss()
+                connectors()
+            }
+            addConnectorSheetOption(list, "Always", "Allow access without asking each time. Android permission is still required.", selected = current == "always") {
+                setLocalConnectorMode(key, "always")
+                dialog.dismiss()
+                val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), requestCode)
+                else connectors()
+            }
+        }
+    }
+
+    private fun showConnectorOverflow(anchor: View, profile: McpServerProfile) {
+        val accounts = mcpAccountStore.list(profile.id)
+        val default = accounts.firstOrNull { it.isDefault } ?: accounts.firstOrNull()
+        val menu = buildList<Pair<String, () -> Unit>> {
+            add("Open connector" to { connectorDetails(profile) })
+            if (default != null) {
+                add(if (mcpDiscoveredTools.containsKey(default.id)) "Disconnect" to {
+                    disconnectConnector(profile, default)
+                } else "Connect" to { connectMcp(profile, default) })
+            }
+            add("Remove" to { removeConnector(profile) })
+        }
+        showMenu(anchor, menu)
     }
 
     internal fun connectors() {
