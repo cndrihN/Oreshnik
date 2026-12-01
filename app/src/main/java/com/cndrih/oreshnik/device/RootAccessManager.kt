@@ -82,6 +82,54 @@ class RootAccessManager(context: Context) {
             }
         }
 
+    /**
+     * Read-only diagnostics for the app-private runtime directory. This deliberately does not
+     * change SELinux mode, mount flags, system paths, or project files.
+     */
+    suspend fun inspectRuntimeDirectory(target: java.io.File): String {
+        val canonical = target.canonicalFile
+        require(canonical.isDirectory) { "Runtime directory does not exist: ${canonical.absolutePath}" }
+        val quoted = "'" + canonical.absolutePath.replace("'", "'\\''") + "'"
+        val command = """
+            echo '=== root identity ==='
+            id
+            echo '=== SELinux ==='
+            (getenforce 2>/dev/null || cat /sys/fs/selinux/enforce 2>/dev/null || echo unavailable)
+            echo '=== process context ==='
+            (cat /proc/self/attr/current 2>/dev/null || echo unavailable)
+            echo '=== runtime ownership and mode ==='
+            ls -ldZ $quoted 2>&1
+            stat -c 'uid=%u gid=%g mode=%a type=%F path=%n' $quoted 2>&1
+            echo '=== containing mount ==='
+            awk -v p=$quoted 'BEGIN { best=0 } { m=$2; if (index(p,m)==1 && length(m)>best) { best=length(m); line=$0 } } END { if (best) print line; else print "mount entry unavailable" }' /proc/mounts
+            echo '=== executable mount check ==='
+            grep -F 'noexec' /proc/mounts | head -20
+        """.trimIndent()
+        return executeCancellable(command, 15000)
+    }
+
+    /**
+     * Restore ownership and owner access only beneath Oreshnik's private runtime directory.
+     * Executable bits are preserved (X applies to directories and already-executable files).
+     * SELinux remains enforcing; restorecon is best-effort and limited to this directory.
+     */
+    suspend fun repairRuntimeDirectory(target: java.io.File, expectedUid: Int, expectedGid: Int): String {
+        require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+        val canonical = target.canonicalFile
+        require(canonical.isDirectory) { "Runtime directory does not exist: ${canonical.absolutePath}" }
+        require(expectedUid > 0 && expectedGid > 0) { "Invalid app UID/GID." }
+        val quoted = "'" + canonical.absolutePath.replace("'", "'\\''") + "'"
+        val command = """
+            test "$(id -u)" = 0 || { echo 'SU did not grant UID 0'; exit 41; }
+            chown -R $expectedUid:$expectedGid -- $quoted || exit $?
+            chmod -R u+rwX -- $quoted || exit $?
+            if command -v restorecon >/dev/null 2>&1; then restorecon -RF $quoted || exit $?; fi
+            stat -c 'uid=%u gid=%g mode=%a path=%n' $quoted
+            echo 'Runtime directory ownership and owner permissions repaired; SELinux mode unchanged.'
+        """.trimIndent()
+        return executeCancellable(command, 60000)
+    }
+
     fun execute(command: String, timeoutMs: Long = 30000): String {
         try {
             require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
