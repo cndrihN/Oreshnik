@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpServerProfile
+import com.cndrih.oreshnik.mcp.isValidMcpServerProfile
 
 /**
  * Portable, versioned backup for local agent history.
