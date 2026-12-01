@@ -54,10 +54,17 @@ jobs:
       - name: Assemble debug APK and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest
 
+      - name: Prepare Oreshnik debug APK
+        if: success()
+        run: |
+          set -euo pipefail
+          cp app/build/outputs/apk/debug/app-debug.apk Oreshnik-debug.apk
+          test -s Oreshnik-debug.apk
+
       - name: Upload debug APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: oreshnik-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
+          name: Oreshnik-debug-apk
+          path: Oreshnik-debug.apk
           if-no-files-found: error
