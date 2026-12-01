@@ -4,7 +4,7 @@ import android.content.Context
 import android.util.Base64
 
 /**
- * Per-connector remote-tool access policy.
+ * Per-account remote-tool access policy.
  * ASK is the safe default; BLOCKED is filtered from model tool definitions and rechecked at execution.
  */
 class McpToolPolicyStore(context: Context) {
