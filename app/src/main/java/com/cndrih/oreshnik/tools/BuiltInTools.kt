@@ -155,7 +155,7 @@ class CalendarReadTool(context: Context) : AgentTool {
     override val descriptor = ToolDescriptor(
         id = "calendar_read",
         name = "Calendar reader",
-        description = "Read upcoming calendar event titles, start/end times and optional event locations from the device. Read-only. The Calendar consent setting and Android READ_CALENDAR permission must both allow access.",
+        description = "Read upcoming calendar event titles, start/end times and optional event locations for the current AI request. Read-only. The Calendar consent setting and Android READ_CALENDAR permission must both allow access.",
         permissionLabel = "Read calendar event titles, times and locations"
     )
 
@@ -212,7 +212,7 @@ class CalendarReadTool(context: Context) : AgentTool {
             val output = if (rows.isEmpty()) {
                 "No calendar events were found in the next $daysAhead days."
             } else {
-                "Upcoming calendar events (read-only; next $daysAhead days):\\n" + rows.mapIndexed { index, row -> "${index + 1}. $row" }.joinToString("\\n")
+                "Upcoming calendar events (read-only; next $daysAhead days):\n" + rows.mapIndexed { index, row -> "${index + 1}. $row" }.joinToString("\n")
             }
             ToolResult(true, output.take(MAX_OUTPUT_CHARS))
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
