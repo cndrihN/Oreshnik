@@ -4438,7 +4438,6 @@ class MainActivity : AppCompatActivity() {
             if (codeResult.isFailure) {
                 onFinished()
                 if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
-                else mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("GitHub sign-in unavailable")
                     .setMessage(codeResult.exceptionOrNull()?.message ?: "Could not start GitHub Device Flow.")
@@ -4493,7 +4492,7 @@ class MainActivity : AppCompatActivity() {
                     currentCoroutineContext().ensureActive()
                     if (pollResult.isFailure) {
                         val detail = pollResult.exceptionOrNull()?.message ?: "GitHub authorization could not be checked."
-                        mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                        if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
                         dialog.dismiss()
                         MaterialAlertDialogBuilder(this@MainActivity)
                             .setTitle("GitHub sign-in failed")
@@ -4505,7 +4504,7 @@ class MainActivity : AppCompatActivity() {
                     when (val status = pollResult.getOrThrow()) {
                         is GitHubDevicePoll.Pending -> intervalSeconds = maxOf(intervalSeconds, status.intervalSeconds)
                         is GitHubDevicePoll.Failed -> {
-                            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                            if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
                             dialog.dismiss()
                             MaterialAlertDialogBuilder(this@MainActivity)
                                 .setTitle("GitHub sign-in failed")
@@ -4515,12 +4514,16 @@ class MainActivity : AppCompatActivity() {
                             break
                         }
                         is GitHubDevicePoll.Authorized -> {
-                            mcpCredentialVault.saveTokenSet(account.id, status.tokens)
+                            val previous = mcpCredentialVault.readTokenSet(account.id)
+                            val newTokens = status.tokens.copy(
+                                refreshToken = status.tokens.refreshToken ?: previous?.refreshToken
+                            )
+                            mcpCredentialVault.saveTokenSet(account.id, newTokens)
                             mcpAccountStore.save(account.copy(authMode = "github_device"))
                             mcpAccountStore.updateStatus(
                                 account.id, McpAccount.Status.DISCONNECTED,
-                                identity = status.login, scopes = status.tokens.scopes,
-                                expiresAtEpochMs = status.tokens.expiresAtEpochMs
+                                identity = status.login, scopes = newTokens.scopes,
+                                expiresAtEpochMs = newTokens.expiresAtEpochMs
                             )
                             mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
                             completed = true
@@ -4534,7 +4537,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 if (!authorized && System.currentTimeMillis() >= deadline) {
-                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                    if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
                     dialog.dismiss()
                     MaterialAlertDialogBuilder(this@MainActivity)
                         .setTitle("GitHub code expired")
