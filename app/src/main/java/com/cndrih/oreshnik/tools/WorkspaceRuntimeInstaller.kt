@@ -375,13 +375,15 @@ class WorkspaceRuntimeInstaller(context: Context) {
             // and provide an explicit shell wrapper for the smoke test. Android can read a
             // script from filesDir through /system/bin/sh even when filesDir is mounted noexec.
             javaSmokeWrapper.writeText(
-                """#!/system/bin/sh
-# ORESHNIK_JAVA_WRAPPER_V1
-JAVA_HOME='${javaHome.absolutePath}'
-NATIVE_LIBRARY_DIR='${nativeLibraryDirectory.absolutePath}'
-export JAVA_HOME
-export LD_LIBRARY_PATH="${'
-"""
+                buildString {
+                    appendLine("#!/system/bin/sh")
+                    appendLine("# ORESHNIK_JAVA_WRAPPER_V1")
+                    appendLine("JAVA_HOME='${javaHome.absolutePath}'")
+                    appendLine("NATIVE_LIBRARY_DIR='${nativeLibraryDirectory.absolutePath}'")
+                    appendLine("export JAVA_HOME")
+                    appendLine("export LD_LIBRARY_PATH=\"\\$NATIVE_LIBRARY_DIR:\\$JAVA_HOME/lib:\\$JAVA_HOME/lib/server:\\$JAVA_HOME/lib/jli:\\${LD_LIBRARY_PATH:-}\"")
+                    appendLine("exec \"\\$JAVA_HOME/bin/java\" \"\\$@\"")
+                }
             )
             javaSmokeWrapper.setReadable(true, false)
             require(javaSmokeWrapper.isFile && javaSmokeWrapper.readText().contains("ORESHNIK_JAVA_WRAPPER_V1")) {
