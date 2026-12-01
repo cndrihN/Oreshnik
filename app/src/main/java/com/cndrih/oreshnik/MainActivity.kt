@@ -4079,14 +4079,14 @@ class MainActivity : AppCompatActivity() {
         val info = DefaultMcpCatalog.infoFor(current.id)
         val accounts = mcpAccountStore.list(current.id)
         val chatAccountId = mcpConversationAccountStore.selected(sessionStore.activeId(), current.id)
-        val accountPanel = panel("Accounts", chips = listOf("\${accounts.size} saved"))
+        val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"))
         if (accounts.isEmpty()) accountPanel.note("No accounts have been added. Add a bearer token or sign in with OAuth 2.1.")
         accounts.forEach { account ->
             val tools = mcpDiscoveredTools[account.id]
             val connected = tools != null
             val selectedForChat = chatAccountId == account.id
             val statusText = when {
-                connected -> "Connected · \${tools?.size ?: 0} tools"
+                connected -> "Connected · ${tools?.size ?: 0} tools"
                 account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 account.status == McpAccount.Status.ERROR -> "Connection error"
                 else -> "Not connected"
@@ -4098,7 +4098,7 @@ class MainActivity : AppCompatActivity() {
                 })
                 if (!selectedForChat) add("Use for this chat" to {
                     mcpConversationAccountStore.select(sessionStore.activeId(), current.id, account.id)
-                    toast("This chat will use \${account.alias}.")
+                    toast("This chat will use ${account.alias}.")
                     connectorDetails(current)
                 })
                 else add("Use automatic account selection" to {
@@ -4169,7 +4169,7 @@ class MainActivity : AppCompatActivity() {
             )
         } else access.note("Add an account before configuring remote tool access.")
 
-        val toolsPanel = panel("Available tools", chips = listOf(if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "\${remoteTools.size} discovered" else "Not discovered"))
+        val toolsPanel = panel("Available tools", chips = listOf(if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "${remoteTools.size} discovered" else "Not discovered"))
         if (remoteTools.isEmpty()) {
             toolsPanel.note("Connect an account to discover its tools. Blocked tools are never offered to the model.")
         } else {
@@ -4187,7 +4187,7 @@ class MainActivity : AppCompatActivity() {
         connection.row(
             "Connect default account",
             if (current.endpoint.isBlank()) "Add an HTTPS server URL before connecting."
-            else if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected · \${remoteTools.size} tools discovered."
+            else if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected · ${remoteTools.size} tools discovered."
             else "Negotiate an MCP session and load the selected account's tools.",
             chip = if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected" else "Connect",
             onClick = {
@@ -4394,7 +4394,7 @@ class MainActivity : AppCompatActivity() {
                     connectorDetails(profile)
                 }
                 if (next == McpToolPolicyStore.ALWAYS_ALLOW) {
-                    confirm("Allow \${if (toolName == null) "all tools" else toolName} from \${profile.name} · \${account?.alias ?: "account"} to run without an Oreshnik confirmation? Sensitive actions still require approval.", "Always allow", applyChoice)
+                    confirm("Allow ${if (toolName == null) "all tools" else toolName} from ${profile.name} · ${account?.alias ?: "account"} to run without an Oreshnik confirmation? Sensitive actions still require approval.", "Always allow", applyChoice)
                 } else applyChoice()
             }
             .setNegativeButton("Cancel", null)
@@ -4414,7 +4414,7 @@ class MainActivity : AppCompatActivity() {
         val anyConnected = mcpAccountStore.list(profile.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
         val updated = profile.copy(enabled = anyConnected)
         mcpStore.save(updated)
-        toast("Disconnected \${account.alias} from \${profile.name}.")
+        toast("Disconnected ${account.alias} from ${profile.name}.")
         connectorDetails(updated)
     }
 
@@ -4424,7 +4424,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun removeConnectorAccount(profile: McpServerProfile, account: McpAccount) {
-        confirm("Remove \${account.alias} and delete its encrypted credentials and account-specific tool policies?", "Remove account") {
+        confirm("Remove ${account.alias} and delete its encrypted credentials and account-specific tool policies?", "Remove account") {
             mcpSessions.remove(account.id)
             mcpDiscoveredTools.remove(account.id)
             mcpAccountStore.clearSession(account.id)
@@ -4439,7 +4439,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun removeConnector(profile: McpServerProfile) {
-        confirm("Remove \${profile.name} and delete all of its saved account credentials from this device?", "Remove") {
+        confirm("Remove ${profile.name} and delete all of its saved account credentials from this device?", "Remove") {
             mcpAccountStore.list(profile.id).forEach { account ->
                 mcpSessions.remove(account.id)
                 mcpDiscoveredTools.remove(account.id)
@@ -4459,19 +4459,19 @@ class MainActivity : AppCompatActivity() {
         val status = Regex("MCP HTTP (\\d{3})").find(detail)?.groupValues?.getOrNull(1)
         val provider = DefaultMcpCatalog.infoFor(profile.id)
         val explanation = when (status) {
-            "401" -> "\${profile.name} rejected the credentials. Reconnect or sign in again for this account."
-            "403" -> "\${profile.name} denied access. Check the account's permissions and granted scopes."
-            "404" -> "The \${profile.name} MCP endpoint was not found. Check the server URL and provider documentation."
-            "429" -> "\${profile.name} rate-limited the connection. Wait briefly before trying again."
+            "401" -> "${profile.name} rejected the credentials. Reconnect or sign in again for this account."
+            "403" -> "${profile.name} denied access. Check the account's permissions and granted scopes."
+            "404" -> "The ${profile.name} MCP endpoint was not found. Check the server URL and provider documentation."
+            "429" -> "${profile.name} rate-limited the connection. Wait briefly before trying again."
             else -> when {
-                detail.contains("timeout", true) -> "The \${profile.name} server did not respond before the connection timed out."
-                detail.contains("SSL", true) || detail.contains("certificate", true) -> "A secure connection to \${profile.name} could not be verified. Check the device date, network and server certificate."
-                detail.contains("HTTPS", true) -> "The \${profile.name} connector requires a valid HTTPS endpoint."
-                else -> "Oreshnik could not connect to \${profile.name}. Check its endpoint and authentication settings."
+                detail.contains("timeout", true) -> "The ${profile.name} server did not respond before the connection timed out."
+                detail.contains("SSL", true) || detail.contains("certificate", true) -> "A secure connection to ${profile.name} could not be verified. Check the device date, network and server certificate."
+                detail.contains("HTTPS", true) -> "The ${profile.name} connector requires a valid HTTPS endpoint."
+                else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
             }
         }
-        val docs = provider?.docsUrl?.let { "\\n\\nDocumentation: " + it }.orEmpty()
-        return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\\n\\nDetails: " + it.take(500) } ?: "") + docs
+        val docs = provider?.docsUrl?.let { "\n\nDocumentation: " + it }.orEmpty()
+        return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\n\nDetails: " + it.take(500) } ?: "") + docs
     }
 
     internal fun connectMcp(profile: McpServerProfile) {
@@ -4501,7 +4501,7 @@ class MainActivity : AppCompatActivity() {
                 mcpAccountStore.saveSession(account.id, connection.sessionId)
                 mcpDiscoveredTools[account.id] = connection.tools
                 mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED)
-                toast("Connected \${updated.name} · \${account.alias}: \${connection.tools.size} tools discovered.")
+                toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
                 if (!isFinishing) connectorDetails(updated)
             }.onFailure { error ->
                 val status = if (error.message.orEmpty().contains("401") || error.message.orEmpty().contains("expired", true))
