@@ -578,6 +578,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
         browserPanel?.dispose()
         browserPanel = null
         voiceMode?.close()
@@ -4826,7 +4827,7 @@ class MainActivity : AppCompatActivity() {
                 val query = marketplaceSearchText.trim()
                 marketplaceSearchRunnable = Runnable {
                     // The registry's search endpoint matches server names and requires at least 3 characters.
-                    if (query.length >= 3 || query.isEmpty()) loadMcpMarketplace(reset = true, search = query)
+                    if (query.codePointCount(0, query.length) >= 3 || query.isEmpty()) loadMcpMarketplace(reset = true, search = query)
                 }
                 marketplaceSearchHandler.postDelayed(marketplaceSearchRunnable!!, 500)
             }
@@ -4840,7 +4841,7 @@ class MainActivity : AppCompatActivity() {
             } else false
         }
         renderMarketplaceResults()
-        if (marketplaceEntries.isEmpty()) loadMcpMarketplace(reset = true)
+        if (marketplaceEntries.isEmpty()) loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim())
     }
 
     private fun renderMarketplaceCategories(container: LinearLayout) {
@@ -4908,7 +4909,7 @@ class MainActivity : AppCompatActivity() {
         }
         val generation = marketplaceRequestGeneration
         val cursor = if (reset) null else marketplaceNextCursor
-        val query = search.takeIf { it.length >= 3 }
+        val query = search.takeIf { it.codePointCount(0, it.length) >= 3 }
         marketplaceLoading = true
         renderMarketplaceResults()
         lifecycleScope.launch {
