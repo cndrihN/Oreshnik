@@ -66,6 +66,19 @@ class McpAccountStore(context: Context) {
         persist(remaining)
     }
 
+    @Synchronized fun sessionId(accountId: String): String? = prefs.getString("session_" + accountId, null)
+
+    @Synchronized fun saveSession(accountId: String, sessionId: String?) {
+        val editor = prefs.edit()
+        val key = "session_" + accountId
+        if (sessionId.isNullOrBlank()) editor.remove(key) else editor.putString(key, sessionId)
+        editor.apply()
+    }
+
+    @Synchronized fun clearSession(accountId: String) {
+        prefs.edit().remove("session_" + accountId).apply()
+    }
+
     @Synchronized fun defaultFor(connectorId: String): McpAccount? =
         list(connectorId).firstOrNull { it.isDefault } ?: list(connectorId).firstOrNull()
 
