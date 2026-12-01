@@ -53,7 +53,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "Inspect the foreground accessibility tree, find visible controls by text/content description/view ID, click or long-press nodes, scroll, enter text, press Back, use screen-pixel gestures, or capture a live screenshot for the selected vision model. Uses the user-enabled Accessibility service first and optional enabled SU root fallback when requested or when Accessibility is unavailable.",
+        "Launch an installed Android app by name or package, inspect the foreground accessibility tree, find visible controls by text/content description/view ID, click or long-press nodes, scroll, enter text, press Back, use screen-pixel gestures, or capture a live screenshot for visual analysis. Uses the user-enabled Accessibility service first and optional enabled SU root fallback when requested or when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
