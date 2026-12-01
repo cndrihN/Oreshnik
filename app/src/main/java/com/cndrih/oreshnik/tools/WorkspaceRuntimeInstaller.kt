@@ -208,6 +208,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val apktoolJar = File(destination, "apktool/apktool_3.0.3.jar")
         val javaHome = File(destination, javaRuntimeDirectoryName)
         val javaHomeLauncher = File(javaHome, "bin/java")
+        val javaSmokeWrapper = File(javaHome, "bin/oreshnik-java-wrapper")
         val nativeLibraryDirectory = File(app.applicationInfo.nativeLibraryDir)
         val javaLauncher = File(nativeLibraryDirectory, "libjava_exec.so")
         val javaNativeSharedCpp = File(nativeLibraryDirectory, "libc++_shared.so")
@@ -216,6 +217,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         if (archiveUri == null && marker.isFile && marker.readText() == manifest &&
             jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
             javaHomeLauncher.isFile && runCatching { javaHomeLauncher.canonicalFile == javaLauncher.canonicalFile }.getOrDefault(false) &&
+            javaSmokeWrapper.isFile && javaSmokeWrapper.readText().contains("ORESHNIK_JAVA_WRAPPER_V1") &&
             javaNativeSharedCpp.isFile && javaNativeSharedCpp.length() > 0L &&
             javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile) {
             return
@@ -366,6 +368,23 @@ class WorkspaceRuntimeInstaller(context: Context) {
             require(javaHomeLauncher.isFile && javaHomeLauncher.canonicalFile == javaLauncher.canonicalFile) {
                 "Could not link JAVA_HOME/bin/java to the executable launcher in nativeLibraryDir"
             }
+            // Keep bin/java as the nativeLibraryDir executable for PATH-based child tools,
+            // and provide an explicit shell wrapper for the smoke test. Android can read a
+            // script from filesDir through /system/bin/sh even when filesDir is mounted noexec.
+            javaSmokeWrapper.writeText(
+                """#!/system/bin/sh
+# ORESHNIK_JAVA_WRAPPER_V1
+JAVA_HOME='${javaHome.absolutePath}'
+NATIVE_LIBRARY_DIR='${nativeLibraryDirectory.absolutePath}'
+export JAVA_HOME
+export LD_LIBRARY_PATH="$NATIVE_LIBRARY_DIR:$JAVA_HOME/lib:$JAVA_HOME/lib/server:$JAVA_HOME/lib/jli:${LD_LIBRARY_PATH:-}"
+exec "$JAVA_HOME/bin/java" "$@"
+"""
+            )
+            javaSmokeWrapper.setReadable(true, false)
+            require(javaSmokeWrapper.isFile && javaSmokeWrapper.readText().contains("ORESHNIK_JAVA_WRAPPER_V1")) {
+                "Could not create the OpenJDK shell wrapper for the Android smoke test"
+            }
             val launcherMode = Os.stat(javaLauncher.absolutePath).st_mode
             require((launcherMode and 0x49) != 0) {
                 "Android did not mark the packaged Java launcher executable (mode=" +
@@ -380,7 +399,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 System.getenv("LD_LIBRARY_PATH").orEmpty()
             ).filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
             val javaSmoke = try {
-                ProcessBuilder(javaHomeLauncher.absolutePath, "-version")
+                ProcessBuilder("/system/bin/sh", javaSmokeWrapper.absolutePath, "-version")
                     .directory(javaHome)
                     .redirectErrorStream(true)
                     .redirectOutput(javaSmokeLog)
@@ -393,7 +412,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             } catch (startError: IOException) {
                 javaSmokeLog.delete()
                 throw IOException(
-                    "Android OpenJDK 21 launcher could not start from ${javaLauncher.absolutePath}. " +
+                    "Android OpenJDK 21 shell wrapper could not start from ${javaSmokeWrapper.absolutePath}; native launcher=${javaLauncher.absolutePath}. " +
                         "The APK must include libc++_shared.so beside libjava_exec.so in ${nativeLibraryDirectory.absolutePath}. " +
                         "JAVA_HOME=${javaHome.absolutePath}",
                     startError
@@ -404,7 +423,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 javaSmoke.destroyForcibly()
                 javaSmokeLog.delete()
                 throw IOException(
-                    "Android OpenJDK 21 smoke test timed out. Launcher=${javaLauncher.absolutePath}; " +
+                    "Android OpenJDK 21 smoke test timed out. Wrapper=${javaSmokeWrapper.absolutePath}; launcher=${javaLauncher.absolutePath}; " +
                         "nativeLibraryDir=${nativeLibraryDirectory.absolutePath}; LD_LIBRARY_PATH=$javaLibraryPath"
                 )
             }
@@ -415,7 +434,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 val lowerOutput = javaVersionOutput.lowercase()
                 val linkerHint = when {
                     lowerOutput.contains("libc++_shared.so") ->
-                        "The dynamic linker could not resolve libc++_shared.so. Verify it is packaged beside libjava_exec.so in nativeLibraryDir."
+                        "The dynamic linker could not resolve libc++_shared.so. The wrapper adds nativeLibraryDir and JAVA_HOME/lib to LD_LIBRARY_PATH; verify both ABI copies are packaged."
                     lowerOutput.contains("permission denied") ->
                         "Android denied execution of the native Java launcher. Verify libjava_exec.so is extracted with executable permissions; do not execute a launcher from filesDir."
                     else -> "Check the Android linker output and the packaged native runtime libraries."
