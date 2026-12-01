@@ -62,7 +62,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             installKotlinBundle("ORESHNIK-KOTLIN-CLI-2.4.21", onProgress)
         }
 
-        installDecompilerBundle(decompilerManifest, onProgress)
+        installDecompilerBundle(decompilerManifest, onProgress, requiredCommand = command)
         val launcher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
         require(launcher.isFile && launcher.canExecute()) {
             "OpenJDK 21 launcher is not executable in Android's extracted native library directory: " +
@@ -443,7 +443,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
     private fun installDecompilerBundle(
         manifest: String,
         onProgress: ((String, Int, Int, Long) -> Unit)?,
-        archiveUri: Uri? = null
+        archiveUri: Uri? = null,
+        requiredCommand: String? = null
     ) {
         val marker = File(root, ".decompilers-installed")
         val destination = File(root, "decompilers")
@@ -454,9 +455,12 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val javaVm = File(javaHome, "lib/server/libjvm.so")
         val javaSharedCpp = File(javaHome, "lib/libc++_shared.so")
         val backup = File(app.cacheDir, "oreshnik-decompilers-backup")
+        val requireJadx = requiredCommand == null || requiredCommand == "jadx"
+        val requireApktool = requiredCommand == null || requiredCommand == "apktool"
         val installedIsValid = marker.isFile && runCatching { marker.readText() == manifest }.getOrDefault(false) &&
-            jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
-            javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile
+            (!requireJadx || jadxLauncher.isFile) && (!requireApktool || apktoolJar.isFile) &&
+            javaLauncher.isFile && javaLauncher.canExecute() && javaVm.isFile &&
+            javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile
         if (backup.exists()) {
             if (!installedIsValid) {
                 destination.deleteRecursively()
@@ -541,10 +545,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 }
             }
 
-            require(File(staging, "jadx/bin/jadx").isFile) {
+            if (requireJadx) require(File(staging, "jadx/bin/jadx").isFile) {
                 "JADX distribution is missing jadx/bin/jadx"
             }
-            require(File(staging, "apktool/apktool_3.0.3.jar").isFile) {
+            if (requireApktool) require(File(staging, "apktool/apktool_3.0.3.jar").isFile) {
                 "Apktool distribution is missing apktool/apktool_3.0.3.jar"
             }
             val stagedJavaHome = File(staging, javaRuntimeDirectoryName)
@@ -579,8 +583,9 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 if (hadPreviousInstall) backup.renameTo(destination)
                 throw replaceError
             }
-            require(jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaVm.isFile && javaSharedCpp.isFile) {
-                "Java runtime or decompiler distributions could not be installed"
+            require(javaLauncher.isFile && javaVm.isFile && javaSharedCpp.isFile &&
+                (!requireJadx || jadxLauncher.isFile) && (!requireApktool || apktoolJar.isFile)) {
+                "The requested Java runtime or command payload could not be installed"
             }
             // ZIP extraction does not preserve POSIX mode bits. Runtime data stays in
             // filesDir and only needs read/search permission; the actual executable is
@@ -644,7 +649,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
             marker.writeText(manifest)
             backup.deleteRecursively()
-            AppFileLogger.info("JavaRuntimeInstaller", "OpenJDK 21 on-device smoke test passed; installed Java, JADX 1.5.7 and Apktool 3.0.3 to ${destination.absolutePath}")
+            AppFileLogger.info("JavaRuntimeInstaller", "OpenJDK 21 on-device smoke test passed; installed requested payload for ${requiredCommand ?: "full decompiler bundle"} in ${destination.absolutePath}")
         } catch (error: Exception) {
             // Restore the last known-good runtime if a re-import or update fails.
             if (backup.exists()) {
