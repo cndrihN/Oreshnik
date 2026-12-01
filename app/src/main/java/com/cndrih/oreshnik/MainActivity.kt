@@ -403,19 +403,42 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             result.onSuccess {
-                AppFileLogger.info("RuntimeInstaller", "First-run runtime extraction completed: $it")
-                taskNotifications.runtimeFinished(true, "Workspace runtimes and bundled tools are ready.")
-                prefs.firstRunSetupComplete = true
-                prefs.runtimeInstallSuccessVersion = currentRuntimeBuildVersion()
-                if (prefs.rootAccessEnabled) lifecycleScope.launch(Dispatchers.IO) {
-                    runCatching { rootAccessManager.checkRoot() }
-                        .onFailure { Log.w("OreshnikRootSetup", "Root authorization was not granted", it) }
+                val partial = it.startsWith("PARTIAL:")
+                if (partial) {
+                    AppFileLogger.warn("RuntimeInstaller", "First-run setup completed partially; only independently verified bundles are available. $it")
+                    taskNotifications.runtimeFinished(false, "Some optional runtimes could not be installed. Available tools remain usable; open Settings > Extract / repair bundled tools to retry.")
+                    // Let the app continue; do not mark the entire runtime set as healthy.
+                    prefs.firstRunSetupComplete = true
+                    progress.progress = 100
+                    percent.text = "Setup partially complete"
+                    file.text = it
+                    dialog.dismiss()
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Some tools need repair")
+                        .setMessage(
+                            "Oreshnik installed the runtime bundles that succeeded independently. One or more optional bundles could not be verified, so those tools will remain unavailable until repaired.\n\n" +
+                                it.take(5000) +
+                                "\n\nYou can continue using Oreshnik. Retry from Settings > Extract / repair bundled tools."
+                        )
+                        .setPositiveButton("Continue", null)
+                        .setNeutralButton("Retry") { _, _ -> runRuntimeSetupProgress() }
+                        .setCancelable(true)
+                        .show()
+                } else {
+                    AppFileLogger.info("RuntimeInstaller", "First-run runtime extraction completed: $it")
+                    taskNotifications.runtimeFinished(true, "Workspace runtimes and bundled tools are ready.")
+                    prefs.firstRunSetupComplete = true
+                    prefs.runtimeInstallSuccessVersion = currentRuntimeBuildVersion()
+                    if (prefs.rootAccessEnabled) lifecycleScope.launch(Dispatchers.IO) {
+                        runCatching { rootAccessManager.checkRoot() }
+                            .onFailure { Log.w("OreshnikRootSetup", "Root authorization was not granted", it) }
+                    }
+                    progress.progress = 100
+                    percent.text = "100% · Setup complete"
+                    file.text = it
+                    window.decorView.postDelayed({ if (!isFinishing) dialog.dismiss() }, 900)
+                    toast("Workspace and bundled tools are ready")
                 }
-                progress.progress = 100
-                percent.text = "100% · Setup complete"
-                file.text = it
-                window.decorView.postDelayed({ if (!isFinishing) dialog.dismiss() }, 900)
-                toast("Workspace and bundled tools are ready")
             }.onFailure { error ->
                 AppFileLogger.error("RuntimeInstaller", "First-run runtime extraction failed", error)
                 taskNotifications.runtimeFinished(false, error.message ?: "Runtime extraction failed. Open Oreshnik and retry setup.")
