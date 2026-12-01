@@ -3271,16 +3271,13 @@ class MainActivity : AppCompatActivity() {
             remoteNames.forEach remoteLoop@ { remoteName ->
                 val accountTools = connectedAccounts.mapNotNull { account ->
                     val tool = mcpDiscoveredTools[account.id].orEmpty().firstOrNull { it.name == remoteName }
-                    if (tool == null) null else account to tool
+                    if (tool == null || mcpToolPolicyStore.access(account.id, remoteName) == McpToolPolicyStore.BLOCKED) {
+                        null
+                    } else account to tool
                 }
                 if (accountTools.isEmpty()) return@remoteLoop
                 val defaultId = accountTools.firstOrNull { it.first.isDefault }?.first?.id ?: accountTools.first().first.id
                 val representative = accountTools.first().second
-                val policyOwner = defaultId
-                if (mcpToolPolicyStore.access(policyOwner, remoteName) == McpToolPolicyStore.BLOCKED) {
-                    // Do not hide the tool when another selected account allows it.
-                    if (accountTools.none { mcpToolPolicyStore.access(it.first.id, remoteName) != McpToolPolicyStore.BLOCKED }) return@remoteLoop
-                }
                 val safeName = (profile.name + "_" + remoteName)
                     .replace(Regex("[^A-Za-z0-9_-]"), "_").take(64)
                 if (safeName.isBlank() || remoteBindings.containsKey(safeName) || localBindings.containsKey(safeName)) return@remoteLoop
@@ -4287,7 +4284,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val clientId = clientIdField.text?.toString()?.trim().orEmpty().takeIf { it.isNotBlank() }
                     val clientSecret = clientSecretField.text?.toString()?.trim().orEmpty()
-                    val scopes = scopesField.text?.toString()?.trim().orEmpty().split(Regex("\\\\s+")).filter { it.isNotBlank() }
+                    val scopes = scopesField.text?.toString()?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
                     if (registration != McpConnectorManifest.Registration.DYNAMIC && clientId.isNullOrBlank()) {
                         mcpAccountStore.remove(account.id)
                         toast("Enter the OAuth client ID or metadata document URL.")
@@ -4412,6 +4409,7 @@ class MainActivity : AppCompatActivity() {
     internal fun disconnectConnector(profile: McpServerProfile, account: McpAccount) {
         mcpSessions.remove(account.id)
         mcpDiscoveredTools.remove(account.id)
+        mcpAccountStore.clearSession(account.id)
         mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED)
         val anyConnected = mcpAccountStore.list(profile.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
         val updated = profile.copy(enabled = anyConnected)
@@ -4429,6 +4427,7 @@ class MainActivity : AppCompatActivity() {
         confirm("Remove \${account.alias} and delete its encrypted credentials and account-specific tool policies?", "Remove account") {
             mcpSessions.remove(account.id)
             mcpDiscoveredTools.remove(account.id)
+            mcpAccountStore.clearSession(account.id)
             mcpCredentialVault.deleteAccount(account.id)
             mcpToolPolicyStore.clearServer(account.id)
             mcpConversationAccountStore.removeAccount(account.id)
@@ -4457,7 +4456,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun connectorConnectionError(profile: McpServerProfile, error: Throwable): String {
         val detail = error.message.orEmpty()
-        val status = Regex("MCP HTTP (\\\\d{3})").find(detail)?.groupValues?.getOrNull(1)
+        val status = Regex("MCP HTTP (\\d{3})").find(detail)?.groupValues?.getOrNull(1)
         val provider = DefaultMcpCatalog.infoFor(profile.id)
         val explanation = when (status) {
             "401" -> "\${profile.name} rejected the credentials. Reconnect or sign in again for this account."
@@ -4499,8 +4498,9 @@ class MainActivity : AppCompatActivity() {
                 val updated = connecting.copy(protocolVersion = connection.protocolVersion)
                 mcpStore.save(updated)
                 mcpSessions[account.id] = connection.sessionId
+                mcpAccountStore.saveSession(account.id, connection.sessionId)
                 mcpDiscoveredTools[account.id] = connection.tools
-                mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED, identity = account.identity ?: account.alias)
+                mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED)
                 toast("Connected \${updated.name} · \${account.alias}: \${connection.tools.size} tools discovered.")
                 if (!isFinishing) connectorDetails(updated)
             }.onFailure { error ->
@@ -4557,13 +4557,14 @@ class MainActivity : AppCompatActivity() {
         }
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
             ?: error("The selected connector account no longer exists.")
-        val session = mcpSessions[accountId]
+        val session = mcpSessions[accountId] ?: mcpAccountStore.sessionId(accountId)
         try {
             val token = mcpAccountAccessToken(profile, account)
             val outcome = withContext(Dispatchers.IO) {
                 McpHttpClient(token).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
             }
             mcpSessions[accountId] = outcome.sessionId
+            mcpAccountStore.saveSession(accountId, outcome.sessionId)
             if (profile.protocolVersion != outcome.protocolVersion) mcpStore.save(profile.copy(protocolVersion = outcome.protocolVersion))
             outcome.refreshedTools?.let { tools -> mcpDiscoveredTools[accountId] = tools }
             return outcome.result
