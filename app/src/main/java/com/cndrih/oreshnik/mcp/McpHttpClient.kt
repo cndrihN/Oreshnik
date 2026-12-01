@@ -13,7 +13,6 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.io.IOException
-import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -264,30 +263,8 @@ class McpHttpClient(
         return left == right || (left === JSONObject.NULL && right == null) || (right === JSONObject.NULL && left == null)
     }
 
-    /** Read at most MAX_RESPONSE_BYTES, including for servers that omit Content-Length. */
-    internal fun readBoundedBody(response: Response): String {
-        val body = response.body ?: return ""
-        val contentLength = body.contentLength()
-        if (contentLength > MAX_RESPONSE_BYTES) {
-            throw IllegalStateException("MCP response exceeds the 512 KB safety limit.")
-        }
-        val initialSize = if (contentLength > 0L) minOf(contentLength, 8_192L).toInt() else 8_192
-        val output = ByteArrayOutputStream(initialSize)
-        body.byteStream().use { input ->
-            val buffer = ByteArray(8_192)
-            var total = 0
-            while (true) {
-                val count = input.read(buffer, 0, minOf(buffer.size, MAX_RESPONSE_BYTES - total + 1))
-                if (count < 0) break
-                total += count
-                if (total > MAX_RESPONSE_BYTES) {
-                    throw IllegalStateException("MCP response exceeds the 512 KB safety limit.")
-                }
-                output.write(buffer, 0, count)
-            }
-        }
-        return output.toString(Charsets.UTF_8.name())
-    }
+    internal fun readBoundedBody(response: Response): String =
+        McpHttpResponseReader.read(response, MAX_RESPONSE_BYTES, "MCP response")
 
     /**
      * Parse a bounded plain JSON-RPC response or SSE event stream. Ignore comments
