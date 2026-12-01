@@ -3191,6 +3191,24 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
+    /** First actual OpenAI-style audio input payload, used for a real capability probe. */
+    internal fun firstAudioPayload(runtimeMessages: JSONArray): Pair<String, String>? {
+        for (messageIndex in 0 until runtimeMessages.length()) {
+            val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
+            if (message.optString("role") != "user") continue
+            val parts = message.opt("content") as? JSONArray ?: continue
+            for (partIndex in 0 until parts.length()) {
+                val part = parts.optJSONObject(partIndex) ?: continue
+                if (part.optString("type") != "input_audio") continue
+                val audio = part.optJSONObject("input_audio") ?: continue
+                val data = audio.optString("data").takeUnless { it.isBlank() || it == "null" } ?: continue
+                val format = audio.optString("format").takeIf { it in setOf("wav", "mp3") } ?: continue
+                return data to format
+            }
+        }
+        return null
+    }
+
     /** Rotate the initial candidate on each request; all candidates still belong to the selected provider. */
     internal fun rotateVisionModels(candidates: List<String>): List<String> {
         val unique = candidates.distinct()
@@ -3288,7 +3306,10 @@ class MainActivity : AppCompatActivity() {
      * Analyze image parts with a visual model from the selected provider, then replace Base64 payloads
      * with the successful description. Failed visual models are retried before any frame bytes are released.
      */
-    internal suspend fun analyzeVisionMessages(runtimeMessages: JSONArray, visionModels: List<String>): Pair<Int, String> {
+    internal suspend fun analyzeVisionMessages(
+        runtimeMessages: JSONArray,
+        visionModels: List<MediaModelCandidate>
+    ): Pair<Int, String> {
         if (visionModels.isEmpty()) return 0 to ""
         var analyzedCount = 0
         val successfulModels = linkedSetOf<String>()
@@ -3334,24 +3355,24 @@ class MainActivity : AppCompatActivity() {
                 for (candidate in visionModels) {
                     currentCoroutineContext().ensureActive()
                     try {
-                        val response = api.completeWithTools(
+                        val response = candidate.client.completeWithTools(
                             analysisPayload,
                             JSONArray(),
-                            candidate,
+                            candidate.model,
                             "none",
                             useConfiguredFallbacks = false
                         )
                         val candidateText = response.optString("content").trim()
                         if (candidateText.isNotBlank()) {
                             description = candidateText
-                            modelUsed = candidate
+                            modelUsed = "${candidate.providerName} · ${candidate.model}"
                             break
                         }
-                        AppFileLogger.warn("MediaAnalysis", "Visual model $candidate returned an empty analysis.")
+                        AppFileLogger.warn("MediaAnalysis", "Visual model ${candidate.model} returned an empty analysis.")
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
-                        AppFileLogger.warn("MediaAnalysis", "Full frame analysis failed on $candidate (${error.javaClass.simpleName}); trying the next visual model.")
+                        AppFileLogger.warn("MediaAnalysis", "Full frame analysis failed on ${candidate.providerName}/${candidate.model} (${error.javaClass.simpleName}); trying the next visual model.")
                     }
                 }
             } finally {
