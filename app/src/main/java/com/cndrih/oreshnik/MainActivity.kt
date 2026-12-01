@@ -6128,10 +6128,19 @@ class MainActivity : AppCompatActivity() {
         refreshAuthFields(authMode.selectedItemPosition)
 
         saveButton.setOnClickListener {
-            val alias = aliasField.text?.toString()?.trim().orEmpty()
-            if (alias.isBlank()) {
+            val requestedAlias = aliasField.text?.toString()?.trim().orEmpty()
+            if (requestedAlias.isBlank()) {
                 toast("Enter an account name.")
                 return@setOnClickListener
+            }
+            val alias = runCatching { mcpAccountStore.uniqueAlias(profile.id, requestedAlias) }
+                .getOrElse {
+                    toast(it.message ?: "Unable to choose an account name.")
+                    return@setOnClickListener
+                }
+            if (alias != requestedAlias) {
+                toast("That account name already exists. Saved this account as $alias.")
+                aliasField.setText(alias)
             }
             if (profile.endpoint.isBlank() || !profile.endpoint.startsWith("https://")) {
                 toast("Add a valid HTTPS MCP endpoint before signing in.")
@@ -6488,25 +6497,53 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) { McpOAuthClient().complete(pending, callbackUri) }
             }
             result.onSuccess { oauth ->
-                val previous = mcpCredentialVault.readTokenSet(account.id)
-                val tokens = oauth.tokens.copy(
-                    refreshToken = oauth.tokens.refreshToken ?: previous?.refreshToken,
-                    clientId = oauth.clientId,
-                    clientSecret = pending.clientSecret ?: previous?.clientSecret,
-                    tokenEndpoint = oauth.tokenEndpoint,
-                    authorizationServer = oauth.authorizationServer
-                )
-                mcpCredentialVault.saveTokenSet(account.id, tokens)
+                val persistence = runCatching {
+                    val previous = mcpCredentialVault.readTokenSet(account.id)
+                    val tokens = oauth.tokens.copy(
+                        refreshToken = oauth.tokens.refreshToken ?: previous?.refreshToken,
+                        clientId = oauth.clientId,
+                        clientSecret = pending.clientSecret ?: previous?.clientSecret,
+                        tokenEndpoint = oauth.tokenEndpoint,
+                        authorizationServer = oauth.authorizationServer
+                    )
+                    mcpCredentialVault.saveTokenSet(account.id, tokens)
+                    // Updating an existing account must not fail just because a legacy saved row
+                    // already shares its display alias with another account.
+                    mcpAccountStore.save(account.copy(authMode = "oauth"))
+                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
+                        identity = oauth.identity, scopes = tokens.scopes,
+                        expiresAtEpochMs = tokens.expiresAtEpochMs)
+                }
+                if (persistence.isFailure) {
+                    val error = persistence.exceptionOrNull()!!
+                    AppFileLogger.error("McpOAuth", "OAuth succeeded but the account could not be persisted.", error)
+                    runCatching { mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR) }
+                    mcpCredentialVault.clearPendingOAuth(account.id)
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Account saved with an issue")
+                        .setMessage("The provider authorized Oreshnik, but the account record could not be updated. Your app stayed open. " +
+                            (error.message ?: "Please retry sign-in."))
+                        .setPositiveButton("Close", null)
+                        .show()
+                    val failedProfile = mcpStore.list().firstOrNull { it.id == account.connectorId }
+                    if (failedProfile != null && !isFinishing) connectorDetails(failedProfile)
+                    return@onSuccess
+                }
                 mcpCredentialVault.clearPendingOAuth(account.id)
-                mcpAccountStore.save(account.copy(authMode = "oauth"))
-                mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
-                    identity = oauth.identity, scopes = tokens.scopes,
-                    expiresAtEpochMs = tokens.expiresAtEpochMs)
                 val profile = mcpStore.list().firstOrNull { it.id == account.connectorId }
-                if (profile != null) connectMcp(profile, mcpAccountStore.list(profile.id).first { it.id == account.id })
+                val savedAccount = profile?.let { selected ->
+                    mcpAccountStore.list(selected.id).firstOrNull { it.id == account.id }
+                }
+                if (profile != null && savedAccount != null) {
+                    mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, savedAccount.id)
+                    connectMcp(profile, savedAccount)
+                } else {
+                    toast("OAuth completed, but the saved connector account could not be found.")
+                }
             }.onFailure { error ->
-                mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                runCatching { mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH) }
                 mcpCredentialVault.clearPendingOAuth(account.id)
+                AppFileLogger.error("McpOAuth", "OAuth authorization could not be completed.", error)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Sign-in failed")
                     .setMessage(error.message ?: "OAuth authorization could not be completed.")
