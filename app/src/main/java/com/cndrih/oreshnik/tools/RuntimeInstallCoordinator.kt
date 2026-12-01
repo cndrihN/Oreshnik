@@ -43,11 +43,18 @@ object RuntimeInstallCoordinator {
             activeJob = scope.launch {
                 try {
                     val result = WorkspaceRuntimeInstaller(app).installBundled()
-                    prefs.edit()
-                        .putString("runtime_install_success_version", buildVersion)
-                        .putString("runtime_install_state", "complete")
-                        .apply()
-                    AppFileLogger.info("RuntimeInstaller", "Automatic runtime setup completed for $buildVersion: $result")
+                    if (result.startsWith("PARTIAL:")) {
+                        // Do not record a partially installed set as fully healthy. Leave it
+                        // for the explicit Settings > Extract / repair bundled tools action.
+                        prefs.edit().putString("runtime_install_state", "partial").apply()
+                        AppFileLogger.warn("RuntimeInstaller", "Automatic runtime setup was partial for $buildVersion; independent bundles may still be available. $result")
+                    } else {
+                        prefs.edit()
+                            .putString("runtime_install_success_version", buildVersion)
+                            .putString("runtime_install_state", "complete")
+                            .apply()
+                        AppFileLogger.info("RuntimeInstaller", "Automatic runtime setup completed for $buildVersion: $result")
+                    }
                 } catch (error: Exception) {
                     prefs.edit().putString("runtime_install_state", "failed").apply()
                     AppFileLogger.error("RuntimeInstaller", "Automatic bundled runtime setup failed for $buildVersion; use Settings > Extract / repair bundled tools to retry", error)
