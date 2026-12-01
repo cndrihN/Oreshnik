@@ -235,35 +235,27 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 }
             }
 
-            backup.deleteRecursively()
-            val hadPrevious = destination.exists()
-            if (hadPrevious) require(destination.renameTo(backup)) {
-                "Could not preserve the previous $folder runtime while installing its replacement."
-            }
-            try {
-                if (!staging.renameTo(destination)) {
-                    staging.copyRecursively(destination, overwrite = true)
-                    staging.deleteRecursively()
+            val previousMarker = marker.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
+            replaceDirectoryAtomically(
+                staging = staging,
+                destination = destination,
+                backup = backup,
+                verifyInstalled = {
+                    require(requiredFiles.all { File(destination, it).isFile }) {
+                        "Installed $folder runtime failed post-install verification."
+                    }
+                    if (folder == "network") require(File(destination, "lib").isDirectory) {
+                        "Installed network runtime is missing its shared-library directory."
+                    }
+                },
+                commitMarker = { marker.writeText(version) },
+                rollbackMarker = {
+                    if (previousMarker != null) marker.writeText(previousMarker) else marker.delete()
                 }
-                require(requiredFiles.all { File(destination, it).isFile }) {
-                    "Installed $folder runtime failed post-install verification."
-                }
-                if (folder == "network") require(File(destination, "lib").isDirectory) {
-                    "Installed network runtime is missing its shared-library directory."
-                }
-                marker.writeText(version)
-                backup.deleteRecursively()
-            } catch (error: Exception) {
-                destination.deleteRecursively()
-                if (hadPrevious && backup.exists() && !backup.renameTo(destination)) {
-                    backup.copyRecursively(destination, overwrite = true)
-                }
-                marker.delete()
-                throw error
-            }
+            )
         } finally {
+            // A backup that could not be restored must remain available for recovery.
             staging.deleteRecursively()
-            backup.deleteRecursively()
         }
     }
 
@@ -330,14 +322,59 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(root, ".$folder-installed").delete()
             }
         }
+        listOf("node", "php", "composer", "network").forEach { folder ->
+            val destination = File(root, folder)
+            val backup = File(app.cacheDir, "runtime-$folder-backup")
+            if (backup.exists()) {
+                if (!destination.exists()) {
+                    if (!backup.renameTo(destination)) backup.copyRecursively(destination, overwrite = true)
+                } else {
+                    backup.deleteRecursively()
+                }
+            }
+        }
         listOf(
             "runtime-assets-${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
-            "runtime-node-stage", "runtime-node-backup", "runtime-php-stage", "runtime-php-backup",
-            "runtime-composer-stage", "runtime-composer-backup", "runtime-network-stage", "runtime-network-backup",
+            "runtime-node-stage", "runtime-php-stage", "runtime-composer-stage", "runtime-network-stage",
             "runtime-radare2-assets"
         ).forEach { File(app.cacheDir, it).deleteRecursively() }
         val emptyHome = File(app.filesDir, "runtime-home")
         if (emptyHome.isDirectory && emptyHome.listFiles().isNullOrEmpty()) emptyHome.delete()
+    }
+
+    private fun replaceDirectoryAtomically(
+        staging: File,
+        destination: File,
+        backup: File,
+        verifyInstalled: () -> Unit,
+        commitMarker: () -> Unit,
+        rollbackMarker: () -> Unit
+    ) {
+        backup.deleteRecursively()
+        val hadPreviousInstall = destination.exists()
+        if (hadPreviousInstall) {
+            require(destination.renameTo(backup)) {
+                "Could not preserve the previous runtime at ${destination.absolutePath} before replacement."
+            }
+        }
+        try {
+            if (!staging.renameTo(destination)) {
+                staging.copyRecursively(destination, overwrite = true)
+                staging.deleteRecursively()
+            }
+            verifyInstalled()
+            commitMarker()
+            backup.deleteRecursively()
+        } catch (error: Exception) {
+            destination.deleteRecursively()
+            if (hadPreviousInstall && backup.exists()) {
+                if (!backup.renameTo(destination)) {
+                    backup.copyRecursively(destination, overwrite = true)
+                }
+            }
+            rollbackMarker()
+            throw error
+        }
     }
 
     /** Save the bundled decompiler ZIP through Android's Storage Access Framework. */
@@ -595,6 +632,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
             deleteRecursively()
             mkdirs()
         }
+        val backup = File(app.cacheDir, "oreshnik-security-tools-backup")
+        val previousMarker = marker.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
         try {
             app.assets.open("security-tools.zip").use { input ->
                 archive.outputStream().buffered().use { output -> input.copyTo(output) }
@@ -655,19 +694,22 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     file.setReadable(true, false)
                     file.setExecutable(true, true)
                 }
-            if (destination.exists()) destination.deleteRecursively()
-            if (!staging.renameTo(destination)) {
-                staging.copyRecursively(destination, overwrite = true)
-                staging.deleteRecursively()
-            }
-            required.forEach { relative ->
-                require(File(destination, relative).isFile) { "Installed security tool is missing: $relative" }
-            }
-            marker.writeText(manifest)
+            replaceDirectoryAtomically(
+                staging = staging,
+                destination = destination,
+                backup = backup,
+                verifyInstalled = {
+                    required.forEach { relative ->
+                        require(File(destination, relative).isFile) { "Installed security tool is missing: $relative" }
+                    }
+                },
+                commitMarker = { marker.writeText(manifest) },
+                rollbackMarker = {
+                    if (previousMarker != null) marker.writeText(previousMarker) else marker.delete()
+                }
+            )
             AppFileLogger.info("SecurityToolsInstaller", "Installed headless reverse-engineering and security tools into ${destination.absolutePath}")
         } catch (error: Exception) {
-            marker.delete()
-            destination.deleteRecursively()
             AppFileLogger.error("SecurityToolsInstaller", "Headless security tools extraction failed", error)
             throw IOException("Headless security tools extraction failed: " +
                 (error.message ?: error.javaClass.simpleName), error)
@@ -755,6 +797,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
 
         val archive = File(app.cacheDir, "oreshnik-kotlin-compiler.zip")
         val staging = File(app.cacheDir, "oreshnik-kotlin-extract").apply { deleteRecursively(); mkdirs() }
+        val backup = File(app.cacheDir, "oreshnik-kotlin-backup")
+        val previousMarker = marker.takeIf { it.isFile }?.let { runCatching { it.readText() }.getOrNull() }
         try {
             app.assets.open("kotlin/kotlin-compiler.zip").use { input ->
                 archive.outputStream().buffered().use { output -> input.copyTo(output) }
@@ -818,16 +862,24 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(stagedHome, "bin/kotlinc").isFile && File(stagedHome, "bin/kotlin").isFile) {
                 "Kotlin compiler distribution is incomplete (compiler JAR or CLI launchers missing)"
             }
-            if (destination.exists()) destination.deleteRecursively()
-            destination.mkdirs()
-            val stagedKotlin = File(staging, "kotlinc")
-            val targetKotlin = File(destination, "kotlinc")
-            if (!stagedKotlin.renameTo(targetKotlin)) stagedKotlin.copyRecursively(targetKotlin, overwrite = true)
-            marker.writeText(manifest)
+            replaceDirectoryAtomically(
+                staging = File(staging, "kotlinc"),
+                destination = destination,
+                backup = backup,
+                verifyInstalled = {
+                    val installed = File(destination, "kotlinc")
+                    require(File(installed, "lib/kotlin-compiler.jar").isFile &&
+                        File(installed, "bin/kotlinc").isFile && File(installed, "bin/kotlin").isFile) {
+                        "Installed Kotlin CLI failed post-install verification."
+                    }
+                },
+                commitMarker = { marker.writeText(manifest) },
+                rollbackMarker = {
+                    if (previousMarker != null) marker.writeText(previousMarker) else marker.delete()
+                }
+            )
             AppFileLogger.info("RuntimeInstaller", "Installed standalone Kotlin CLI 2.4.21")
         } catch (error: Exception) {
-            marker.delete()
-            destination.deleteRecursively()
             AppFileLogger.error("RuntimeInstaller", "Kotlin CLI installation failed", error)
             throw IOException("Kotlin CLI installation failed: ${error.message ?: error.javaClass.simpleName}", error)
         } finally {
