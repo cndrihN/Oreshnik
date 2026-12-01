@@ -61,7 +61,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "Launch an installed Android app by name or package, inspect the foreground accessibility tree, find visible controls by text/content description/view ID, click or long-press nodes, scroll, enter text, press Back, use screen-pixel gestures, or capture a live screenshot for visual analysis. Uses the user-enabled Accessibility service first and optional enabled SU root fallback when requested or when Accessibility is unavailable.",
+        "Launch an installed Android app by visible name or package (launch_app). After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -137,8 +137,9 @@ class DeviceUseTool(
                             if (it.second.equals(requested, true) || it.first.equals(requested, true)) 0 else 1
                         }.thenBy { it.first })
                         .firstOrNull() ?: error("No launchable installed app matched '$requested'.")
-                    ToolResult(true, root.executeCancellable("monkey -p ${shellQuote(target.first)} -c android.intent.category.LAUNCHER 1") +
-                        "\nLaunched ${target.second} (${target.first}).")
+                    val launchOutput = root.executeCancellable("monkey -p ${shellQuote(target.first)} -c android.intent.category.LAUNCHER 1")
+                    kotlinx.coroutines.delay(450L)
+                    ToolResult(true, launchOutput + "\nLaunched ${target.second} (${target.first}).")
                 }
                 "read_tree", "find_node" -> ToolResult(true, readTreeViaRoot(request.arguments))
                 "back" -> ToolResult(true, root.executeCancellable("input keyevent 4"))
