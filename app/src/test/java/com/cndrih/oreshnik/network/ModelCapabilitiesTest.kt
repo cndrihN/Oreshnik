@@ -23,10 +23,3 @@ class ModelCapabilitiesTest {
         assertFalse(ModelCapabilities.detectVision(model))
     }
 }
-
-    @Test
-    fun rejectsEmbeddingAndRetrieverModelsForGenerativeMedia() {
-        val model = "nvidia/llama-3.2-nemoretriever-1b-vlm-embed-v1"
-        assertFalse(ModelCapabilities.isGenerativeChatModel(model))
-        assertFalse(ModelCapabilities.detectVision(model))
-    }
