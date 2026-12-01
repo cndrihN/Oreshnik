@@ -144,8 +144,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (action == "pipeline") return@withContext executePipeline(request)
             require(action == "run") { "Supported actions: capabilities, run, pipeline" }
-            val command = request.arguments["command"].orEmpty().trim().lowercase()
-            require(command in COMMANDS) { "Unsupported command. Allowed: " + COMMANDS.joinToString() }
+            val requestedCommand = request.arguments["command"].orEmpty().trim()
+            if (requestedCommand.isBlank()) {
+                return@withContext ToolResult(
+                    false,
+                    "action=run requires a non-empty 'command'. Call action=capabilities to list available commands, or use action=pipeline with steps.",
+                    "missing_command"
+                )
+            }
+            val command = requestedCommand.lowercase()
+            if (command !in COMMANDS) {
+                return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " + COMMANDS.joinToString(), "unsupported_command")
+            }
             val category = categoryForCommand(command)
             require(category == null || app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
                 .getBoolean(category, category != "security_audit")) {
