@@ -4141,8 +4141,8 @@ class MainActivity : AppCompatActivity() {
                 else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
             }
         }
-        val docs = provider?.docsUrl?.let { "\\n\\nDocumentation: $it" }.orEmpty()
-        return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\\n\\nDetails: ${it.take(500)}" } ?: "") + docs
+        val docs = provider?.docsUrl?.let { "\n\nDocumentation: $it" }.orEmpty()
+        return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\n\nDetails: ${it.take(500)}" } ?: "") + docs
     }
 
     internal fun connectMcp(profile: McpServerProfile) {
