@@ -3413,13 +3413,19 @@ class MainActivity : AppCompatActivity() {
                 for (candidate in audioModels) {
                     currentCoroutineContext().ensureActive()
                     try {
-                        val response = candidate.client.completeWithTools(
-                            analysisPayload,
-                            JSONArray(),
-                            candidate.model,
-                            "none",
-                            useConfiguredFallbacks = false
-                        )
+                        val response = kotlinx.coroutines.withTimeoutOrNull(90_000L) {
+                            candidate.client.completeWithTools(
+                                analysisPayload,
+                                JSONArray(),
+                                candidate.model,
+                                "none",
+                                useConfiguredFallbacks = false
+                            )
+                        }
+                        if (response == null) {
+                            AppFileLogger.warn("MediaAnalysis", "Audio analysis timed out on ${candidate.providerName}/${candidate.model}; trying the next audio model.")
+                            continue
+                        }
                         val candidateText = response.optString("content").trim()
                         if (candidateText.isNotBlank()) {
                             description = candidateText
@@ -3536,13 +3542,19 @@ class MainActivity : AppCompatActivity() {
                 for (candidate in visionModels) {
                     currentCoroutineContext().ensureActive()
                     try {
-                        val response = candidate.client.completeWithTools(
-                            analysisPayload,
-                            JSONArray(),
-                            candidate.model,
-                            "none",
-                            useConfiguredFallbacks = false
-                        )
+                        val response = kotlinx.coroutines.withTimeoutOrNull(60_000L) {
+                            candidate.client.completeWithTools(
+                                analysisPayload,
+                                JSONArray(),
+                                candidate.model,
+                                "none",
+                                useConfiguredFallbacks = false
+                            )
+                        }
+                        if (response == null) {
+                            AppFileLogger.warn("MediaAnalysis", "Visual analysis timed out on ${candidate.providerName}/${candidate.model}; trying the next visual model.")
+                            continue
+                        }
                         val candidateText = response.optString("content").trim()
                         if (candidateText.isNotBlank()) {
                             description = candidateText
