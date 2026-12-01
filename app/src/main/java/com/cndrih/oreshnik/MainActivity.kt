@@ -2504,11 +2504,14 @@ class MainActivity : AppCompatActivity() {
                     history[it].role == "user" && extrasStore.get("user", history[it].createdAt).attachments.isNotEmpty()
                 }.takeLast(3).toSet()
                 val mediaModel = if (activeAgent.model.isNotBlank()) activeAgent.model else prefs.model
+                val needsVisualWork = history.any { item ->
+                    item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any { it.kind == "image" || it.kind == "video" }
+                } || ("device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use"))
                 // Keep the chosen provider and final-answer model unchanged. In automatic mode, look for a
                 // vision-capable companion exposed by this same provider when the selected model is text-only.
                 val visionModel = when {
                     com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel) -> mediaModel
-                    prefs.visionMode == "off" -> ""
+                    prefs.visionMode == "off" || !needsVisualWork -> ""
                     else -> withContext(Dispatchers.IO) {
                         runCatching {
                             val namespace = mediaModel.substringBefore('/')
