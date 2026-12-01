@@ -200,6 +200,54 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         val output = StringBuilder()
         var passed = true
+        fun runNative(command: String, args: List<String>, timeoutMs: Long = 15000): Boolean {
+            val executable = resolve(command) ?: return true
+            if (!isCommandRuntimeReady(command)) return true
+            val log = File(testRoot, "native-" + command + ".log")
+            return try {
+                val process = ProcessBuilder(listOf(executable.absolutePath) + args)
+                    .directory(testRoot)
+                    .redirectErrorStream(true)
+                    .redirectOutput(log)
+                    .apply {
+                        environment()["HOME"] = home.absolutePath
+                        environment()["TMPDIR"] = app.cacheDir.absolutePath
+                        environment()["PATH"] = listOf(
+                            app.applicationInfo.nativeLibraryDir,
+                            File(runtimeRoot, "network/bin").path,
+                            System.getenv("PATH").orEmpty()
+                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                        environment()["LD_LIBRARY_PATH"] = listOf(
+                            app.applicationInfo.nativeLibraryDir,
+                            File(runtimeRoot, "network/lib").path,
+                            File(runtimeRoot, "lib").path,
+                            File(runtimeRoot, "lib64").path,
+                            File(runtimeRoot, "security-tools/rizin/lib").path,
+                            File(runtimeRoot, "security-tools/rizin/lib64").path,
+                            System.getenv("LD_LIBRARY_PATH").orEmpty()
+                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                        environment()["TERM"] = "dumb"
+                    }
+                    .start()
+                if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    process.destroyForcibly()
+                    output.appendLine("$command native launcher: TIMEOUT")
+                    output.appendLine(log.takeIf { it.isFile }?.readText()?.takeLast(2000).orEmpty())
+                    return false
+                }
+                val text = log.takeIf { it.isFile }?.readText()?.takeLast(4000).orEmpty()
+                val ok = process.exitValue() == 0
+                output.appendLine("$command native launcher: " + if (ok) "PASS (${executable.absolutePath})" else "FAIL (exit ${process.exitValue()})")
+                if (text.isNotBlank()) output.appendLine(text.trim())
+                ok
+            } catch (error: Exception) {
+                output.appendLine("$command native launcher: FAIL (${error.javaClass.simpleName}: ${error.message})")
+                false
+            } finally {
+                log.delete()
+            }
+        }
+
         fun run(label: String, args: List<String>, timeoutMs: Long): Boolean {
             val log = File(testRoot, label.lowercase().replace(Regex("[^a-z0-9]+"), "-") + ".log")
             return try {
@@ -275,8 +323,27 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     passed = runOk && marker && passed
                 }
             }
+            // Also test representative non-JVM executables from nativeLibraryDir. These
+            // are skipped when the user has not installed/enabled that optional runtime.
+            val nativeChecks = listOf(
+                "node" to listOf("--version"),
+                "curl" to listOf("--version"),
+                "ssh" to listOf("-V"),
+                "rizin" to listOf("-v"),
+                "r2" to listOf("-v"),
+                "sqlite3" to listOf("--version")
+            )
+            nativeChecks.forEach { (command, args) ->
+                if (isCommandCategoryEnabled(command) && isCommandRuntimeReady(command)) {
+                    val ok = runNative(command, args)
+                    passed = ok && passed
+                } else {
+                    output.appendLine("$command native launcher: SKIP (not installed or its Settings category is disabled)")
+                }
+            }
+
             output.appendLine()
-            output.appendLine(if (passed) "RESULT: OpenJDK 21 launch, Kotlin compile and Kotlin execution all passed under the ordinary app UID."
+            output.appendLine(if (passed) "RESULT: OpenJDK 21, Kotlin compile/run, and every reported optional native launcher test passed under the ordinary app UID."
                 else "RESULT: Runtime smoke test failed. Run runtime-doctor; do not switch SELinux to permissive or execute the test as root.")
             output.appendLine("Launcher: " + launcher.absolutePath)
             output.appendLine("Kotlin home: " + kotlinHome.absolutePath)
