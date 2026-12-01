@@ -38,7 +38,7 @@ class ToolPermissionStore(context: Context) {
     }
     fun approvalModeDescription(): String = when (approvalMode()) {
         MODE_EVERY_CALL -> "Ask before every local, Device Use and connected MCP tool call."
-        MODE_ALLOW_ALL -> "Skip Oreshnik prompts for enabled tools. Android-level approvals still apply."
+        MODE_ALLOW_ALL -> "Skip prompts for enabled tools except sensitive MCP actions, which always require confirmation. Android-level approvals still apply."
         else -> "Ask for device interactions and connected remote actions; ordinary enabled local tools run automatically."
     }
 
