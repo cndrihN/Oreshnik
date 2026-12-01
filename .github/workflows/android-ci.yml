@@ -54,6 +54,14 @@ jobs:
       - name: Assemble debug APK and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest
 
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oreshnik-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
       - name: Run MCP instrumentation tests on Android emulator
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -72,11 +80,4 @@ jobs:
             adb shell getprop sys.boot_completed
             gradle --no-daemon connectedDebugAndroidTest
 
-      - name: Upload debug APK
-        if: success()
-        uses: actions/upload-artifact@v4
-        with:
-          name: oreshnik-debug-apk
-          path: app/build/outputs/apk/debug/*.apk
-          if-no-files-found: error
 
