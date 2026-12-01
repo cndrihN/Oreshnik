@@ -20,27 +20,34 @@ object ModelCapabilities {
         "audio", "gpt-4o-realtime", "gemini", "omni", "voxtral", "phi-4-multimodal", "qwen2-audio", "qwen-audio", "ultravox"
     )
     private val textOnlyOverrides = listOf("o1-mini", "o1-preview", "o3-mini", "gpt-4o-mini-transcribe", "embedding", "whisper", "tts")
+    private val nonGenerativeModelHints = listOf("embed", "embedding", "retriever", "rerank", "cross-encoder", "classifier")
+
+    /** Embedding/retrieval/ranking endpoints cannot generate a chat response, even in forced media mode. */
+    fun isGenerativeChatModel(model: String): Boolean {
+        val id = model.lowercase().trim()
+        return id.isNotBlank() && nonGenerativeModelHints.none { id.contains(it) }
+    }
 
     fun detectVision(model: String): Boolean {
         val id = model.lowercase()
-        if (id.isBlank() || textOnlyOverrides.any { id.contains(it) }) return false
+        if (!isGenerativeChatModel(id) || textOnlyOverrides.any { id.contains(it) }) return false
         return visionHints.any { id.contains(it) }
     }
 
     fun detectAudio(model: String): Boolean {
         val id = model.lowercase()
-        if (id.isBlank() || textOnlyOverrides.any { id.contains(it) }) return false
+        if (!isGenerativeChatModel(id) || textOnlyOverrides.any { id.contains(it) }) return false
         return audioHints.any { id.contains(it) }
     }
 
     fun supportsVision(prefs: AgentPreferences, model: String): Boolean = when (prefs.visionMode) {
-        "on" -> true
+        "on" -> isGenerativeChatModel(model)
         "off" -> false
         else -> detectVision(model)
     }
 
     fun supportsAudio(prefs: AgentPreferences, model: String): Boolean = when (prefs.audioMode) {
-        "on" -> true
+        "on" -> isGenerativeChatModel(model)
         "off" -> false
         else -> detectAudio(model)
     }

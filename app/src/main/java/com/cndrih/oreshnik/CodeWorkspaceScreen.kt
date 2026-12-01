@@ -4,6 +4,14 @@ import android.app.Activity
 
 import android.os.Bundle
 import android.graphics.Typeface
+import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.content.res.ColorStateList
+import android.content.res.Configuration
+import android.os.Handler
+import android.os.Looper
+import android.view.Gravity
+import android.view.WindowManager
 import android.widget.ImageView
 import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
@@ -15,6 +23,7 @@ import android.content.ClipboardManager
 import android.provider.Settings
 import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
+import com.cndrih.oreshnik.ui.CodeSyntaxHighlighter
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
 import com.cndrih.oreshnik.device.RootAccessManager
 import android.net.Uri
@@ -47,7 +56,6 @@ import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.data.*
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
-import com.cndrih.oreshnik.mcp.DefaultMcpCatalog
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpHttpClient
 import com.cndrih.oreshnik.mcp.McpRemoteTool
@@ -199,33 +207,135 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
             toast("Unable to open file: " + it.message)
             return
         }
+        val nightMode = (resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
         val editor = EditText(this).apply {
             setText(original)
             textSize = 13f
-            typeface = android.graphics.Typeface.MONOSPACE
-            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.TOP or Gravity.START
             minLines = 12
-            maxLines = 30
+            setSingleLine(false)
             setTextColor(getColor(R.color.text_primary))
             setHintTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setBackgroundColor(Color.TRANSPARENT)
+            setPadding(dp(14), dp(12), dp(14), dp(16))
             setHorizontallyScrolling(true)
+            isVerticalScrollBarEnabled = false
+            includeFontPadding = false
+            setLineSpacing(dp(2).toFloat(), 1f)
         }
-        val scroll = ScrollView(this).apply { addView(editor, android.widget.FrameLayout.LayoutParams(-1, -2)) }
-        val dialog = MaterialAlertDialogBuilder(this)
-            .setTitle(target.name)
-            .setMessage(relativePath)
-            .setView(scroll)
-            .setNegativeButton("Close", null)
-            .setNeutralButton("Copy") { _, _ ->
+        CodeSyntaxHighlighter.apply(editor.text, target.name, nightMode)
+
+        // Re-color after a short pause instead of rebuilding the EditText text. This keeps the
+        // caret/selection stable and avoids doing a full syntax pass for every IME keystroke.
+        val highlightHandler = Handler(Looper.getMainLooper())
+        var pendingHighlight: Runnable? = null
+        editor.doAfterTextChanged {
+            pendingHighlight?.let(highlightHandler::removeCallbacks)
+            val task = Runnable { CodeSyntaxHighlighter.apply(editor.text, target.name, nightMode) }
+            pendingHighlight = task
+            highlightHandler.postDelayed(task, 140L)
+        }
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+        }
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+        }
+        header.addView(TextView(this).apply {
+            text = target.name
+            textSize = 20f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val parentPath = relativePath.substringBeforeLast('/', "")
+        val extensionLabel = target.extension.ifBlank { "TEXT" }.uppercase()
+        val pathLabel = if (parentPath.isNotBlank()) parentPath else "$extensionLabel · ${original.lines().size} lines"
+        header.addView(TextView(this).apply {
+            text = pathLabel
+            textSize = 12f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+            setPadding(0, dp(4), 0, 0)
+        })
+        root.addView(header, LinearLayout.LayoutParams(-1, -2))
+
+        val codeSurface = FrameLayout(this).apply {
+            background = GradientDrawable().apply {
+                setColor(getColor(R.color.code_background))
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(1), getColor(R.color.card_stroke))
+            }
+            clipToOutline = true
+        }
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isVerticalScrollBarEnabled = true
+            scrollBarStyle = View.SCROLLBARS_INSIDE_INSET
+            addView(editor, FrameLayout.LayoutParams(-1, -2))
+        }
+        codeSurface.addView(scroll, FrameLayout.LayoutParams(-1, -1))
+        root.addView(codeSurface, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        var dialogRef: androidx.appcompat.app.AlertDialog? = null
+        val utilityActions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(10), 0, dp(4))
+        }
+        val closeButton = MaterialButton(this).apply {
+            text = "Close"
+            isAllCaps = false
+            textSize = 13f
+            minWidth = 0
+            insetTop = 0
+            insetBottom = 0
+            backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
+            setTextColor(getColor(R.color.text_secondary))
+            setOnClickListener { dialogRef?.dismiss() }
+        }
+        val copyButton = MaterialButton(this).apply {
+            text = "Copy"
+            isAllCaps = false
+            textSize = 13f
+            minWidth = 0
+            insetTop = 0
+            insetBottom = 0
+            strokeWidth = dp(1)
+            strokeColor = ColorStateList.valueOf(getColor(R.color.card_stroke))
+            backgroundTintList = ColorStateList.valueOf(getColor(R.color.surface_card))
+            setTextColor(getColor(R.color.text_primary))
+            contentDescription = "Copy file contents"
+            setOnClickListener {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText(target.name, editor.text?.toString().orEmpty()))
                 toast("File contents copied")
             }
-            .setPositiveButton("Review changes", null)
-            .create()
-        dialog.setOnShowListener {
-            dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+        }
+        utilityActions.addView(closeButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+            marginEnd = dp(6)
+        })
+        utilityActions.addView(copyButton, LinearLayout.LayoutParams(0, dp(44), 1f).apply {
+            marginStart = dp(6)
+        })
+        root.addView(utilityActions, LinearLayout.LayoutParams(-1, -2))
+
+        val reviewButton = MaterialButton(this).apply {
+            text = "Review changes"
+            isAllCaps = false
+            textSize = 14f
+            minWidth = 0
+            insetTop = 0
+            insetBottom = 0
+            setOnClickListener {
                 val updated = editor.text?.toString().orEmpty()
                 if (updated.toByteArray(Charsets.UTF_8).size > 1_048_576) {
                     toast("File exceeds the 1 MB editor limit")
@@ -261,14 +371,28 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
                     }.onSuccess {
                         runCatching { workspaceFolderAccess.syncToSelected() }
                             .onFailure { toast("Folder sync failed: ${it.message}") }
-                        dialog.dismiss()
+                        dialogRef?.dismiss()
                         toast("Saved " + relativePath)
                         workspaceFiles()
                     }.onFailure { toast("Save failed: " + it.message) }
                 }
             }
         }
+        root.addView(reviewButton, LinearLayout.LayoutParams(-1, dp(48)))
+
+        val dialog = MaterialAlertDialogBuilder(this).setView(root).create()
+        dialogRef = dialog
+        dialog.setOnDismissListener {
+            pendingHighlight?.let(highlightHandler::removeCallbacks)
+            pendingHighlight = null
+        }
         dialog.show()
+        val dialogWidth = (resources.displayMetrics.widthPixels - dp(40)).coerceAtMost(dp(720)).coerceAtLeast(dp(240))
+        val dialogHeight = (resources.displayMetrics.heightPixels * 0.78f).toInt()
+            .coerceAtMost(dp(760))
+        root.minimumHeight = (dialogHeight - dp(24)).coerceAtLeast(dp(280))
+        dialog.window?.setLayout(dialogWidth, dialogHeight)
+        dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     }
 
 internal fun MainActivity.showWorkspaceBuildDialog() {

@@ -25,29 +25,27 @@ class McpProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /**
-     * Adds the built-in connectors (GitHub, Gmail, Google Drive, LinkedIn, Composio, Dropbox, Figma) once.
-     * Existing ids are never overwritten, and a server the user deletes is not brought back.
+     * Retained for compatibility with startup code. The marketplace is remote and must not
+     * seed a hardcoded list of providers into a fresh installation.
      */
-    fun seedDefaults() {
-        if (prefs.getBoolean(KEY_SEEDED, false)) return
-        val existing = list()
-        val missing = DefaultMcpCatalog.entries.map { it.profile }.filter { d -> existing.none { it.id == d.id } }
-        persist(existing + missing)
-        prefs.edit().putBoolean(KEY_SEEDED, true).apply()
-    }
+    fun seedDefaults() = Unit
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
     fun saveSession(id: String, sessionId: String?) { prefs.edit().putString("session_$id", sessionId).apply() }
     fun clearSession(id: String) { prefs.edit().remove("session_$id").apply() }
 
-    fun save(profile: McpServerProfile) = persist(list().filterNot { it.id == profile.id } + profile)
+    fun save(profile: McpServerProfile) {
+        require(isValidMcpServerProfile(profile)) { "Invalid MCP profile: configure an HTTP(S) endpoint before enabling it" }
+        persist(list().filterNot { it.id == profile.id } + profile)
+    }
 
     fun replaceAll(profiles: List<McpServerProfile>) {
         require(profiles.size <= 100) { "Backup contains too many MCP profiles" }
         require(profiles.map { it.id }.distinct().size == profiles.size) { "Duplicate MCP profile IDs" }
         profiles.forEach { profile ->
-            require(profile.id.isNotBlank() && profile.name.isNotBlank()) { "Invalid MCP profile" }
-            require(profile.endpoint.startsWith("https://") || profile.endpoint.startsWith("http://")) { "Invalid MCP endpoint" }
+            require(isValidMcpServerProfile(profile)) {
+                "Invalid MCP profile: enabled servers need an HTTP(S) endpoint"
+            }
         }
         persist(profiles)
         prefs.all.keys.filter { it.startsWith("session_") }.forEach { prefs.edit().remove(it).apply() }

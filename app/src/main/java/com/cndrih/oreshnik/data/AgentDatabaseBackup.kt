@@ -7,6 +7,7 @@ import org.json.JSONObject
 import java.security.MessageDigest
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpServerProfile
+import com.cndrih.oreshnik.mcp.isValidMcpServerProfile
 
 /**
  * Portable, versioned backup for local agent history.
@@ -189,14 +190,15 @@ class AgentDatabaseBackup(
             require(array.length() <= 100) { "Backup contains too many MCP profiles" }
             (0 until array.length()).map { index ->
                 val item = array.getJSONObject(index)
-                val id = item.getString("id")
-                val endpoint = item.getString("endpoint")
-                require(id.isNotBlank() && (endpoint.startsWith("https://") || endpoint.startsWith("http://"))) {
-                    "Invalid MCP profile at index $index"
-                }
-                McpServerProfile(id, item.optString("name", "MCP server"), endpoint,
+                val profile = McpServerProfile(
+                    item.getString("id"), item.optString("name", "MCP server"), item.getString("endpoint"),
                     item.optString("transport", "streamable_http"), item.optBoolean("enabled", false),
-                    item.optBoolean("requiresApproval", true), item.optString("protocolVersion", "2025-03-26"))
+                    item.optBoolean("requiresApproval", true), item.optString("protocolVersion", "2025-03-26")
+                )
+                require(isValidMcpServerProfile(profile)) {
+                    "Invalid MCP profile at index $index: enabled servers need an HTTP(S) endpoint"
+                }
+                profile
             }.also { require(it.map { p -> p.id }.distinct().size == it.size) { "Duplicate MCP profile IDs" } }
         } else null
         val activeProviderId = data.optString("activeProviderId")

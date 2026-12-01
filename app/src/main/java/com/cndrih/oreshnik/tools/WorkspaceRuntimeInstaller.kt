@@ -79,7 +79,11 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(decompilerRoot, "jadx/bin/jadx").isFile &&
                 File(decompilerRoot, "apktool/apktool_3.0.3.jar").isFile &&
                 File(nativeLibraryDirectory, "libjava_exec.so").canExecute() &&
-                File(decompilerRoot, "$javaRuntimeDirectoryName/bin/java").isFile &&
+                File(decompilerRoot, "$javaRuntimeDirectoryName/bin/java").let { javaHomeLauncher ->
+                    javaHomeLauncher.isFile && runCatching {
+                        javaHomeLauncher.canonicalFile == File(nativeLibraryDirectory, "libjava_exec.so").canonicalFile
+                    }.getOrDefault(false)
+                } &&
                 File(decompilerRoot, "$javaRuntimeDirectoryName/lib/server/libjvm.so").isFile &&
                 File(decompilerRoot, "$javaRuntimeDirectoryName/lib/libc++_shared.so").isFile &&
                 File(decompilerRoot, "$javaRuntimeDirectoryName/lib/modules").isFile
@@ -203,11 +207,13 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val jadxLauncher = File(destination, "jadx/bin/jadx")
         val apktoolJar = File(destination, "apktool/apktool_3.0.3.jar")
         val javaHome = File(destination, javaRuntimeDirectoryName)
+        val javaHomeLauncher = File(javaHome, "bin/java")
         val javaLauncher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
         val javaVm = File(javaHome, "lib/server/libjvm.so")
         val javaSharedCpp = File(javaHome, "lib/libc++_shared.so")
         if (archiveUri == null && marker.isFile && marker.readText() == manifest &&
             jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
+            javaHomeLauncher.isFile && runCatching { javaHomeLauncher.canonicalFile == javaLauncher.canonicalFile }.getOrDefault(false) &&
             javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile) {
             return
         }
@@ -342,13 +348,20 @@ class WorkspaceRuntimeInstaller(context: Context) {
             require(javaLauncher.isFile && javaLauncher.canExecute()) {
                 "This APK is missing its executable Java launcher. Install a build that packages libjava_exec.so under app/src/main/jniLibs for this device ABI."
             }
+            // Some Android OpenJDK launchers re-exec JAVA_HOME/bin/java. Keep that expected
+            // path, but point it at the APK-extracted executable because filesDir may be noexec.
+            runCatching { Os.remove(javaHomeLauncher.absolutePath) }
+            Os.symlink(javaLauncher.absolutePath, javaHomeLauncher.absolutePath)
+            require(javaHomeLauncher.isFile && javaHomeLauncher.canonicalFile == javaLauncher.canonicalFile) {
+                "Could not link JAVA_HOME/bin/java to the executable launcher in nativeLibraryDir"
+            }
             val launcherMode = Os.stat(javaLauncher.absolutePath).st_mode
             require((launcherMode and 0x49) != 0) {
                 "Android did not mark the packaged Java launcher executable (mode=" +
                     Integer.toOctalString(launcherMode and 0x1ff) + ")"
             }
             val javaSmokeLog = File(app.cacheDir, "oreshnik-java-smoke-test.txt")
-            val javaSmoke = ProcessBuilder(javaLauncher.absolutePath, "-version")
+            val javaSmoke = ProcessBuilder(javaHomeLauncher.absolutePath, "-version")
                 .directory(javaHome)
                 .redirectErrorStream(true)
                 .redirectOutput(javaSmokeLog)

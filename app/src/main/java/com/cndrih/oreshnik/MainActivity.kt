@@ -2,6 +2,15 @@ package com.cndrih.oreshnik
 
 
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.TextWatcher
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import android.animation.ValueAnimator
 import android.graphics.LinearGradient
 import android.graphics.Shader
@@ -12,6 +21,7 @@ import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
 import com.google.android.material.bottomsheet.BottomSheetDialog
 import android.content.Intent
+import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.provider.Settings
@@ -39,6 +49,7 @@ import com.cndrih.oreshnik.tools.WorkspaceCommandTool
 import com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import android.view.View
+import android.view.ViewGroup
 import android.widget.ArrayAdapter
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -52,7 +63,9 @@ import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.data.*
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
-import com.cndrih.oreshnik.mcp.DefaultMcpCatalog
+import com.cndrih.oreshnik.mcp.McpMarketplaceMetadataStore
+import com.cndrih.oreshnik.mcp.McpRegistryClient
+import com.cndrih.oreshnik.mcp.McpRegistryEntry
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpAccount
 import com.cndrih.oreshnik.mcp.McpOAuthClient
@@ -127,13 +140,37 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var memoryStore: com.cndrih.oreshnik.skills.AgentMemoryStore
     internal lateinit var agentProfileStore: AgentProfileStore
     internal lateinit var mcpStore: McpProfileStore
+    internal lateinit var mcpMarketplaceMetadataStore: McpMarketplaceMetadataStore
     internal lateinit var mcpAccountStore: com.cndrih.oreshnik.mcp.McpAccountStore
     internal lateinit var mcpConversationAccountStore: McpConversationAccountStore
     internal lateinit var mcpCredentialVault: McpCredentialVault
     internal lateinit var mcpToolPolicyStore: McpToolPolicyStore
     internal val connectorAddMenuItemId = 62001
+    internal val connectorShareMenuItemId = 62002
+    internal val connectorMarketplaceFilterMenuItemId = 62003
     internal val requestConnectorLocationPermission = 6124
     internal val requestConnectorCalendarPermission = 6125
+    private val requestGoogleWorkspaceAuthorization = 6126
+    private var pendingGoogleMcpProfile: McpServerProfile? = null
+    private var pendingGoogleMcpAccount: McpAccount? = null
+    private var pendingGoogleMcpScopes: List<String> = emptyList()
+    private var removeGoogleMcpAccountOnCancel = true
+
+    private val mcpRegistryClient = McpRegistryClient()
+    private val marketplaceSearchHandler = Handler(Looper.getMainLooper())
+    private var marketplaceSearchRunnable: Runnable? = null
+    private var marketplaceSearchText = ""
+    private var marketplaceSelectedCategory = "All"
+    private var marketplaceTypeFilter = "All"
+    private var marketplaceSort = "Default"
+    private var marketplaceEntries: List<McpRegistryEntry> = emptyList()
+    private var marketplaceNextCursor: String? = null
+    private var marketplaceLoading = false
+    private var marketplaceError: String? = null
+    private var marketplaceRequestGeneration = 0
+    private var marketplaceResultsView: LinearLayout? = null
+    private var marketplaceCountView: TextView? = null
+    private var marketplaceSearchInput: EditText? = null
     internal lateinit var permissionStore: ToolPermissionStore
     internal lateinit var toolRegistry: ToolRegistry
     internal lateinit var workspaceChangeSet: WorkspaceChangeSetStore
@@ -242,6 +279,7 @@ class MainActivity : AppCompatActivity() {
         agentProfileStore.active()
         mcpStore = McpProfileStore(this)
         mcpStore.seedDefaults()
+        mcpMarketplaceMetadataStore = McpMarketplaceMetadataStore(this)
         mcpAccountStore = com.cndrih.oreshnik.mcp.McpAccountStore(this)
         mcpAccountStore.migrateLegacyProfiles(mcpStore.list())
         mcpCredentialVault = McpCredentialVault(this)
@@ -540,6 +578,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
         browserPanel?.dispose()
         browserPanel = null
         voiceMode?.close()
@@ -584,6 +623,21 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Use Activity Result APIs in a future UI migration")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestGoogleWorkspaceAuthorization) {
+            if (resultCode == RESULT_OK && data != null) {
+                runCatching {
+                    Identity.getAuthorizationClient(this).getAuthorizationResultFromIntent(data)
+                }.onSuccess { result ->
+                    if (result != null) completeGoogleWorkspaceSignIn(result)
+                    else failGoogleWorkspaceSignIn("Google did not return an authorization result.")
+                }.onFailure { error ->
+                    failGoogleWorkspaceSignIn("Google account authorization failed: ${error.message ?: error.javaClass.simpleName}")
+                }
+            } else {
+                failGoogleWorkspaceSignIn("Google account authorization was cancelled.")
+            }
+            return
+        }
         if (requestCode == requestVpnPermission) {
             if (resultCode == RESULT_OK) {
                 val repository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
@@ -922,6 +976,8 @@ class MainActivity : AppCompatActivity() {
         topBar.menu.findItem(R.id.action_chat_artifacts)?.isVisible = false
         topBar.menu.findItem(R.id.action_filter)?.isVisible = false
         topBar.menu.findItem(connectorAddMenuItemId)?.isVisible = false
+        topBar.menu.findItem(connectorShareMenuItemId)?.isVisible = false
+        topBar.menu.findItem(connectorMarketplaceFilterMenuItemId)?.isVisible = false
         topBar.isTitleCentered = true
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_menu)
         topBar.setNavigationOnClickListener { appDrawer.openDrawer(androidx.core.view.GravityCompat.START) }
@@ -985,6 +1041,15 @@ class MainActivity : AppCompatActivity() {
                     R.id.action_filter -> showArtifactFilter(findViewById<View>(R.id.action_filter) ?: this)
                     R.id.action_project_more -> showMenu(findViewById<View>(R.id.action_project_more) ?: this, topMoreItems, topMoreTitle)
                     connectorAddMenuItemId -> showConnectorAddMenu()
+                    connectorMarketplaceFilterMenuItemId -> showMarketplaceFilterMenu()
+                    connectorShareMenuItemId -> {
+                        val url = mcpStore.list().firstOrNull { it.name == topBar.title.toString() }?.endpoint.orEmpty()
+                        val send = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_TEXT, url)
+                        }
+                        if (url.isNotBlank()) startActivity(Intent.createChooser(send, "Share connector"))
+                    }
                     else -> startNewSession(chatProjectId)
                 }
                 true
@@ -3590,11 +3655,12 @@ class MainActivity : AppCompatActivity() {
                 }
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
-                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
+                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline")))
+                        .put("description", "Use capabilities without a command; run MUST include command; pipeline MUST include steps."))
                     val availableCommands = workspaceCommandTool.availableCommands()
                     properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
-                        .put("description", "Only installed commands in currently enabled Settings categories are listed. Available now: " +
-                            availableCommands.joinToString(", ").take(1800) + ". Call action=capabilities for full status."))
+                        .put("description", "Required when action=run. Only installed commands in currently enabled Settings categories are listed. Available now: " +
+                            availableCommands.joinToString(", ").take(1800) + ". For capabilities or pipeline, omit command. Call action=capabilities for full status."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
                     properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
                     properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
@@ -3625,8 +3691,7 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files" -> JSONArray().put("action")
-                            "workspace_command" -> JSONArray()
+                            "workspace_files", "workspace_command" -> JSONArray().put("action")
                             else -> JSONArray()
                         })
                         .put("additionalProperties", false))))
@@ -4236,41 +4301,313 @@ class MainActivity : AppCompatActivity() {
             }.show()
     }
 
-    internal fun configureConnectorToolbar(title: String, back: () -> Unit, showAdd: Boolean = false) {
+    internal fun configureConnectorToolbar(
+        title: String,
+        back: () -> Unit,
+        showAdd: Boolean = false,
+        shareUrl: String? = null,
+        showMarketplaceFilter: Boolean = false
+    ) {
         setScreenTitle(title)
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
         topBar.setNavigationOnClickListener { back() }
-        val item = topBar.menu.findItem(connectorAddMenuItemId)
+        val addItem = topBar.menu.findItem(connectorAddMenuItemId)
         if (showAdd) {
-            val add = item ?: topBar.menu.add(android.view.Menu.NONE, connectorAddMenuItemId, android.view.Menu.NONE, "Add connector")
+            val add = addItem ?: topBar.menu.add(android.view.Menu.NONE, connectorAddMenuItemId, android.view.Menu.NONE, "Add connector")
             add.setIcon(R.drawable.ic_plus)
             add.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
             add.isVisible = true
-        } else {
-            item?.isVisible = false
-        }
+        } else addItem?.isVisible = false
+
+        val shareItem = topBar.menu.findItem(connectorShareMenuItemId)
+        if (!shareUrl.isNullOrBlank()) {
+            val share = shareItem ?: topBar.menu.add(android.view.Menu.NONE, connectorShareMenuItemId, android.view.Menu.NONE, "Share connector")
+            share.setIcon(R.drawable.ic_share)
+            share.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            share.isVisible = true
+        } else shareItem?.isVisible = false
+
+        val filterItem = topBar.menu.findItem(connectorMarketplaceFilterMenuItemId)
+        if (showMarketplaceFilter) {
+            val filter = filterItem ?: topBar.menu.add(android.view.Menu.NONE, connectorMarketplaceFilterMenuItemId, android.view.Menu.NONE, "Marketplace filters")
+            filter.setIcon(R.drawable.ic_filter)
+            filter.setShowAsAction(android.view.MenuItem.SHOW_AS_ACTION_ALWAYS)
+            filter.isVisible = true
+        } else filterItem?.isVisible = false
     }
 
     internal fun showConnectorAddMenu() {
-        MaterialAlertDialogBuilder(this)
-            .setItems(arrayOf("Browse connectors", "Add custom connector")) { _, choice ->
-                when (choice) {
-                    0 -> browseConnectors()
-                    1 -> addCustomConnector()
-                }
+        connectorSheet("Add a connector", "Choose a service or add your own") { list, dialog ->
+            addConnectorSheetOption(list, "Browse connectors", "Explore available services.", R.drawable.ic_connectors) {
+                dialog.dismiss()
+                browseConnectors()
             }
-            .show()
+            addConnectorSheetOption(list, "Add custom connector", "Connect a trusted HTTPS MCP server.", R.drawable.ic_plus) {
+                dialog.dismiss()
+                addCustomConnector()
+            }
+        }
+    }
+
+    private fun connectorLogo(profile: McpServerProfile, size: Int = 40): FrameLayout {
+        val info = mcpMarketplaceMetadataStore.get(profile.id)
+        val iconRes = when (profile.id) {
+            "default-gdrive" -> R.drawable.ic_connector_google_drive
+            "default-gmail" -> R.drawable.ic_connector_gmail
+            "default-github" -> R.drawable.ic_about_github
+            "default-dropbox" -> R.drawable.ic_connector_dropbox
+            "default-figma" -> R.drawable.ic_connector_figma
+            "default-linkedin" -> R.drawable.ic_connector_linkedin
+            "default-composio" -> R.drawable.ic_auto_awesome
+            else -> R.drawable.ic_globe
+        }
+        val brandAsset = profile.id in setOf(
+            "default-gdrive", "default-gmail", "default-dropbox",
+            "default-figma", "default-linkedin"
+        )
+        val image = ImageView(this).apply {
+            setImageResource(iconRes)
+            if (!brandAsset) imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            contentDescription = profile.name
+            tag = profile.id
+        }
+        val logo = FrameLayout(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_card_background))
+                cornerRadius = dp(12).toFloat()
+            }
+            addView(image, FrameLayout.LayoutParams(dp(26), dp(26), android.view.Gravity.CENTER))
+            layoutParams = LinearLayout.LayoutParams(dp(size), dp(size))
+        }
+        val host = FaviconLoader.hostOf(info?.iconUrl ?: info?.websiteUrl ?: profile.endpoint)
+        if (!brandAsset && host != null) FaviconLoader.load(host, image)
+        return logo
+    }
+
+    private fun connectorSheet(
+        title: String,
+        subtitle: String,
+        content: (LinearLayout, BottomSheetDialog) -> Unit
+    ) {
+        val dialog = BottomSheetDialog(this)
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_background))
+                cornerRadii = floatArrayOf(
+                    dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(),
+                    0f, 0f, 0f, 0f
+                )
+            }
+            setPadding(dp(20), dp(8), dp(20), dp(24))
+        }
+        val handle = View(this).apply {
+            background = roundedBg(getColor(R.color.sheet_handle), 4)
+        }
+        root.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+            gravity = android.view.Gravity.CENTER_HORIZONTAL
+            bottomMargin = dp(12)
+        })
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() },
+            LinearLayout.LayoutParams(dp(40), dp(40)))
+        val heading = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+        }
+        heading.addView(TextView(this).apply {
+            text = title
+            textSize = 18f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            gravity = android.view.Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        if (subtitle.isNotBlank()) heading.addView(TextView(this).apply {
+            text = subtitle
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            gravity = android.view.Gravity.CENTER
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        })
+        header.addView(heading, LinearLayout.LayoutParams(0, -2, 1f))
+        header.addView(View(this), LinearLayout.LayoutParams(dp(40), dp(40)))
+        root.addView(header, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+        val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        content(list, dialog)
+        val maxSheetContentHeight = minOf(
+            (resources.displayMetrics.heightPixels * 0.66f).toInt(),
+            dp(560)
+        )
+        val scroll = object : ScrollView(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                val available = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.UNSPECIFIED) {
+                    maxSheetContentHeight
+                } else minOf(MeasureSpec.getSize(heightMeasureSpec), maxSheetContentHeight)
+                super.onMeasure(
+                    widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(available, MeasureSpec.AT_MOST)
+                )
+            }
+        }.apply {
+            isFillViewport = false
+            isVerticalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(list, ViewGroup.LayoutParams(-1, -2))
+        }
+        root.addView(scroll, LinearLayout.LayoutParams(-1, -2))
+        dialog.setContentView(root)
+        dialog.setOnShowListener {
+            dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
+                background = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
+            }
+            dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
+            dialog.behavior.skipCollapsed = true
+        }
+        dialog.show()
+    }
+
+    private fun addConnectorSheetOption(
+        container: LinearLayout,
+        title: String,
+        description: String,
+        icon: Int? = null,
+        selected: Boolean = false,
+        destructive: Boolean = false,
+        onClick: () -> Unit
+    ) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            minimumHeight = dp(68)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            ripple(this)
+            setOnClickListener { onClick() }
+        }
+        if (icon != null) row.addView(ImageView(this).apply {
+            setImageResource(icon)
+            imageTintList = android.content.res.ColorStateList.valueOf(
+                getColor(if (destructive) R.color.danger_red else R.color.text_primary)
+            )
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) })
+        val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textColumn.addView(TextView(this).apply {
+            text = title
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(if (destructive) R.color.danger_red else R.color.text_primary))
+        })
+        textColumn.addView(TextView(this).apply {
+            text = description
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(2), 0, 0)
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        if (selected) row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_check)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_blue))
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginStart = dp(10) })
+        container.addView(row, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun localConnectorMode(key: String): String =
+        getSharedPreferences("mcp_local_connector_access", Context.MODE_PRIVATE)
+            .getString(key, "ask") ?: "ask"
+
+    private fun setLocalConnectorMode(key: String, mode: String) {
+        getSharedPreferences("mcp_local_connector_access", Context.MODE_PRIVATE)
+            .edit().putString(key, mode).apply()
+    }
+
+    private fun showLocalConnectorAccess(
+        key: String,
+        title: String,
+        description: String,
+        permissions: Array<String>,
+        requestCode: Int
+    ) {
+        val current = localConnectorMode(key)
+        connectorSheet(title, "On this device") { list, dialog ->
+            TextView(this).apply {
+                text = description
+                textSize = 14f
+                setTextColor(getColor(R.color.text_secondary))
+                setLineSpacing(dp(3).toFloat(), 1f)
+                setPadding(dp(10), dp(4), dp(10), dp(12))
+            }.also { list.addView(it) }
+            addConnectorSheetOption(list, "Never", "Do not allow Oreshnik to read this information.", selected = current == "never") {
+                setLocalConnectorMode(key, "never")
+                dialog.dismiss()
+                connectors()
+            }
+            addConnectorSheetOption(list, "Ask each time", "Ask for approval when a task needs this information.", selected = current == "ask") {
+                setLocalConnectorMode(key, "ask")
+                dialog.dismiss()
+                val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), requestCode)
+                else connectors()
+            }
+            addConnectorSheetOption(list, "Always", "Allow access without asking each time. Android permission is still required.", selected = current == "always") {
+                setLocalConnectorMode(key, "always")
+                dialog.dismiss()
+                val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), requestCode)
+                else connectors()
+            }
+        }
+    }
+
+    private fun showConnectorOverflow(anchor: View, profile: McpServerProfile) {
+        val accounts = mcpAccountStore.list(profile.id)
+        val default = accounts.firstOrNull { it.isDefault } ?: accounts.firstOrNull()
+        val menu = buildList<Pair<String, () -> Unit>> {
+            if (default != null && mcpDiscoveredTools.containsKey(default.id)) {
+                add("Disconnect" to { disconnectConnector(profile, default) })
+            }
+            add("Remove" to { removeConnector(profile) })
+        }
+        showMenu(anchor, menu)
     }
 
     internal fun connectors() {
         resetBody()
         configureConnectorToolbar("Connectors", back = { settings() }, showAdd = true)
         body.addView(TextView(this).apply {
-            text = "Connect services and control how their remote tools can access data."
-            textSize = 13.5f
+            text = "Connect your accounts and choose what each service can do."
+            textSize = 14f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(2), dp(2), dp(2), dp(14))
+            setPadding(dp(4), dp(2), dp(4), dp(14))
         })
+
+        fun localIcon(drawable: Int): FrameLayout = FrameLayout(this).apply {
+            background = roundedBg(getColor(R.color.icon_circle), 12)
+            addView(ImageView(this@MainActivity).apply {
+                setImageResource(drawable)
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+        }
+        fun statusText(value: String): TextView = TextView(this).apply {
+            text = value
+            textSize = 14f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(if (value == "Settings" || value == "Connect") R.color.text_secondary else R.color.accent_blue))
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        fun chevron(): ImageView = ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+            layoutParams = LinearLayout.LayoutParams(dp(18), dp(18)).apply { marginStart = dp(6) }
+        }
 
         val discoverySwitch = SwitchMaterial(this).apply {
             isChecked = mcpToolPolicyStore.discoveryEnabled()
@@ -4278,89 +4615,105 @@ class MainActivity : AppCompatActivity() {
                 mcpToolPolicyStore.setDiscoveryEnabled(enabled)
             }
         }
-        val discovery = panel("Connector discovery")
+        val discovery = panel(bottom = 22)
         discovery.row(
             "Connector discovery",
-            "Browse available integrations in the built-in connector directory.",
+            "Find available services in the connector directory.",
             trailing = listOf(discoverySwitch),
-            divided = false
+            divided = false,
+            leading = localIcon(R.drawable.ic_connectors),
+            titleSize = 16f,
+            subSize = 13.5f
         )
 
-        val locationPermissions = arrayOf(
-            android.Manifest.permission.ACCESS_COARSE_LOCATION,
-            android.Manifest.permission.ACCESS_FINE_LOCATION
-        )
-        val calendarPermissions = arrayOf(
-            android.Manifest.permission.READ_CALENDAR,
-            android.Manifest.permission.WRITE_CALENDAR
-        )
+        // These screens expose read-only device context; do not request precise location
+        // or calendar-write access for recommendations and schedule lookup.
+        val locationPermissions = arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        val calendarPermissions = arrayOf(android.Manifest.permission.READ_CALENDAR)
         val locationGranted = locationPermissions.any {
             checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
         val calendarGranted = calendarPermissions.all {
             checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED
         }
-        fun settingsButton(action: () -> Unit): MaterialButton =
-            MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-                text = "Settings"
-                isAllCaps = false
-                textSize = 12f
-                minWidth = 0
-                minimumWidth = 0
-                setPadding(dp(6), 0, dp(6), 0)
-                layoutParams = LinearLayout.LayoutParams(dp(88), dp(40))
-                setOnClickListener { action() }
-            }
+        val locationLabel = when (localConnectorMode("location")) {
+            "never" -> "Never"
+            "always" -> if (locationGranted) "Always" else "Settings"
+            else -> if (locationGranted) "Ask each time" else "Settings"
+        }
+        val calendarLabel = when (localConnectorMode("calendar")) {
+            "never" -> "Never"
+            "always" -> if (calendarGranted) "Always" else "Settings"
+            else -> if (calendarGranted) "Ask each time" else "Settings"
+        }
 
-        val onDevice = panel("On this device")
+        val onDevice = panel("On this device", bottom = 22)
         onDevice.row(
             "Location",
-            if (locationGranted) "Location permission is enabled for this device."
-            else "To allow access to your location, enable the permission in Android settings.",
-            chip = if (locationGranted) "Allowed" else "Off",
-            trailing = listOf(settingsButton {
-                requestConnectorPermissions(locationPermissions, requestConnectorLocationPermission)
-            })
+            "Use your location for nearby recommendations and local context.",
+            trailing = listOf(statusText(locationLabel), chevron()),
+            divided = false,
+            leading = localIcon(R.drawable.ic_pin),
+            titleSize = 16f,
+            subSize = 13.5f,
+            onClick = {
+                showLocalConnectorAccess(
+                    "location", "Location",
+                    "Oreshnik can use your location for local recommendations and context. Location data is only used when a task needs it.",
+                    locationPermissions, requestConnectorLocationPermission
+                )
+            }
         )
         onDevice.row(
             "Calendar",
-            if (calendarGranted) "Calendar read and write permissions are enabled."
-            else "To allow calendar access, enable read and write permissions in Android settings.",
-            chip = if (calendarGranted) "Allowed" else "Off",
-            trailing = listOf(settingsButton {
-                requestConnectorPermissions(calendarPermissions, requestConnectorCalendarPermission)
-            })
+            "Read calendar events when a task needs your schedule.",
+            trailing = listOf(statusText(calendarLabel), chevron()),
+            leading = localIcon(R.drawable.ic_clock),
+            titleSize = 16f,
+            subSize = 13.5f,
+            onClick = {
+                showLocalConnectorAccess(
+                    "calendar", "Calendar",
+                    "Allow Oreshnik to read your calendar for scheduling and event context. Android permission is also required.",
+                    calendarPermissions, requestConnectorCalendarPermission
+                )
+            }
         )
 
         val profiles = mcpStore.list()
-        val services = panel("Your connectors", chips = listOf("${profiles.size} saved"))
+        val services = panel("Your connectors", chips = listOf("${profiles.size} saved"), bottom = 22)
         if (profiles.isEmpty()) {
-            services.note("No connectors have been added yet. Use + to browse or add a custom MCP server.")
+            services.note("No connectors yet. Browse the directory or add a custom MCP server.")
         }
         profiles.forEach { profile ->
-            val info = DefaultMcpCatalog.infoFor(profile.id)
+            val info = mcpMarketplaceMetadataStore.get(profile.id)
             val accounts = mcpAccountStore.list(profile.id)
-            val connectedCount = accounts.count { mcpDiscoveredTools.containsKey(it.id) }
-            val status = when {
-                connectedCount > 0 -> "${connectedCount} connected"
-                accounts.isEmpty() -> "Add account"
-                else -> "${accounts.size} account(s)"
-            }
-            val menu = buildList<Pair<String, () -> Unit>> {
-                add("Open connector" to { connectorDetails(profile) })
-                add("Add account" to { addConnectorAccount(profile) })
-                accounts.firstOrNull { it.isDefault }?.let { default ->
-                    add("Connect default account" to { connectMcp(profile, default) })
-                }
-                add("Remove connector" to { removeConnector(profile) })
-            }
+            val connectedAccount = accounts.firstOrNull { mcpDiscoveredTools.containsKey(it.id) }
+            val toolCount = connectedAccount?.let { mcpDiscoveredTools[it.id]?.size } ?: 0
+            val status = if (connectedAccount != null) toolCount.toString() else "Connect"
             services.row(
                 profile.name,
-                (info?.category ?: "Custom connector") + " · " + accounts.size + " account(s)",
-                chip = status,
-                trailing = listOf(overflowButton(menu))
-            ) { connectorDetails(profile) }
+                info?.category ?: "Custom connector",
+                trailing = listOf(statusText(status), iconButton(R.drawable.ic_more, "More options") {
+                    showConnectorOverflow(it, profile)
+                }),
+                leading = connectorLogo(profile),
+                titleSize = 16f,
+                subSize = 13.5f,
+                onClick = { connectorDetails(profile) }
+            )
         }
+        val custom = panel(bottom = 8)
+        custom.row(
+            "Add custom connector",
+            "Connect a trusted HTTPS MCP server.",
+            trailing = listOf(chevron()),
+            leading = localIcon(R.drawable.ic_plus),
+            titleSize = 16f,
+            subSize = 13.5f,
+            divided = false,
+            onClick = { addCustomConnector() }
+        )
     }
 
     internal fun requestConnectorPermissions(permissions: Array<String>, requestCode: Int) {
@@ -4372,35 +4725,380 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val mcpMarketplaceCategories = listOf(
+        "All",
+        "Commerce & shopping",
+        "Communication",
+        "Consumer health",
+        "Creative",
+        "Data & analytics",
+        "Developer tools",
+        "Education",
+        "Financial services",
+        "Health & life sciences",
+        "Legal",
+        "Media & entertainment",
+        "Nonprofit",
+        "Other",
+        "Productivity",
+        "Sales & marketing",
+        "Travel"
+    )
+
     internal fun browseConnectors() {
         if (!mcpToolPolicyStore.discoveryEnabled()) {
             toast("Connector discovery is turned off. Enable it on the Connectors screen to browse the directory.")
             return
         }
         resetBody()
-        configureConnectorToolbar("Browse connectors", back = { connectors() })
+        configureConnectorToolbar(
+            "Browse connectors",
+            back = { connectors() },
+            showMarketplaceFilter = true
+        )
         body.addView(TextView(this).apply {
-            text = "Choose a connector from the built-in directory. Authentication requirements vary by provider."
+            text = "Discover remote MCP servers from the public registry. Listings update independently of app releases."
             textSize = 13.5f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(2), dp(2), dp(2), dp(14))
+            setPadding(dp(4), 0, dp(4), dp(12))
         })
-        val directory = panel("Available connectors", chips = listOf("${DefaultMcpCatalog.entries.size} integrations"))
-        DefaultMcpCatalog.entries.forEach { entry ->
-            val existing = mcpStore.list().firstOrNull { it.id == entry.profile.id }
-            directory.row(
-                entry.profile.name,
-                entry.info.category + " · " + entry.info.signIn,
-                chip = if (existing == null) "Add" else "Open"
-            ) {
-                val selected = existing ?: entry.profile.also { mcpStore.save(it) }
-                connectorDetails(selected)
+
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_background))
+                setStroke(dp(1), getColor(R.color.divider))
+                cornerRadius = dp(18).toFloat()
             }
+            setPadding(dp(14), 0, dp(14), 0)
+            minimumHeight = dp(52)
         }
-        val custom = panel("Custom connector")
-        custom.row("Add custom connector", "Connect to any trusted HTTPS MCP Streamable HTTP server.", onClick = {
-            addCustomConnector()
+        searchBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) })
+        val search = EditText(this).apply {
+            hint = "Search connectors"
+            textSize = 16f
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_secondary))
+            background = null
+            isSingleLine = true
+            maxLines = 1
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setPadding(0, dp(12), 0, dp(12))
+            setText(marketplaceSearchText)
+        }
+        searchBox.addView(search, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(searchBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        marketplaceSearchInput = search
+
+        val categoryScroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val categories = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        categoryScroller.addView(categories, ViewGroup.LayoutParams(-2, -2))
+        body.addView(categoryScroller, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(12) })
+        renderMarketplaceCategories(categories)
+
+        marketplaceCountView = TextView(this).apply {
+            text = "Connecting to the MCP Registry…"
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(3), 0, dp(3), dp(8))
+        }
+        body.addView(marketplaceCountView)
+
+        marketplaceResultsView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(marketplaceResultsView, LinearLayout.LayoutParams(-1, -2))
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                marketplaceSearchText = s?.toString().orEmpty()
+                renderMarketplaceResults()
+                marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
+                val query = marketplaceSearchText.trim()
+                marketplaceSearchRunnable = Runnable {
+                    // The registry's search endpoint matches server names and requires at least 3 characters.
+                    if (query.codePointCount(0, query.length) >= 3 || query.isEmpty()) loadMcpMarketplace(reset = true, search = query)
+                }
+                marketplaceSearchHandler.postDelayed(marketplaceSearchRunnable!!, 500)
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
         })
+        search.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
+                loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim())
+                true
+            } else false
+        }
+        renderMarketplaceResults()
+        if (marketplaceEntries.isEmpty()) loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim())
+    }
+
+    private fun renderMarketplaceCategories(container: LinearLayout) {
+        container.removeAllViews()
+        mcpMarketplaceCategories.forEach { category ->
+            val selected = marketplaceSelectedCategory == category
+            val chip = TextView(this).apply {
+                text = category
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(getColor(if (selected) R.color.text_primary else R.color.text_secondary))
+                gravity = android.view.Gravity.CENTER
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                background = roundedBg(
+                    getColor(if (selected) R.color.chip_background else R.color.sheet_background),
+                    22
+                )
+                setOnClickListener {
+                    marketplaceSelectedCategory = category
+                    renderMarketplaceCategories(container)
+                    renderMarketplaceResults()
+                }
+            }
+            container.addView(chip, LinearLayout.LayoutParams(-2, dp(40)).apply {
+                marginEnd = dp(8)
+            })
+        }
+    }
+
+    private fun showMarketplaceFilterMenu() {
+        val items = listOf(
+            (if (marketplaceTypeFilter == "All") "Type · All  ✓" else "Type · All") to {
+                marketplaceTypeFilter = "All"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceTypeFilter == "Interactive") "Type · Interactive  ✓" else "Type · Interactive") to {
+                marketplaceTypeFilter = "Interactive"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceSort == "Default") "Sort by · Default  ✓" else "Sort by · Default") to {
+                marketplaceSort = "Default"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceSort == "New") "Sort by · New  ✓" else "Sort by · New") to {
+                marketplaceSort = "New"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceSort == "Alphabetical") "Sort by · Alphabetical  ✓" else "Sort by · Alphabetical") to {
+                marketplaceSort = "Alphabetical"
+                renderMarketplaceResults()
+            },
+            "Refresh directory" to { loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim()) }
+        )
+        showMenu(topBar, items, "Marketplace filters")
+    }
+
+    private fun loadMcpMarketplace(reset: Boolean, search: String = marketplaceSearchText.trim()) {
+        if (!reset && marketplaceLoading) return
+        if (reset) {
+            marketplaceRequestGeneration += 1
+            marketplaceLoading = false
+            marketplaceEntries = emptyList()
+            marketplaceNextCursor = null
+            marketplaceError = null
+        }
+        val generation = marketplaceRequestGeneration
+        val cursor = if (reset) null else marketplaceNextCursor
+        val query = search.takeIf { it.codePointCount(0, it.length) >= 3 }
+        marketplaceLoading = true
+        renderMarketplaceResults()
+        lifecycleScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    mcpRegistryClient.list(cursor = cursor, search = query)
+                }
+            }
+            if (generation != marketplaceRequestGeneration || isFinishing) return@launch
+            marketplaceLoading = false
+            result.onSuccess { page ->
+                val merged = if (reset) page.entries else marketplaceEntries + page.entries
+                marketplaceEntries = merged.distinctBy { it.serverName }
+                marketplaceNextCursor = page.nextCursor
+                marketplaceError = null
+            }.onFailure { error ->
+                marketplaceError = error.message ?: "The MCP Registry could not be reached."
+            }
+            renderMarketplaceResults()
+        }
+    }
+
+    private fun renderMarketplaceResults() {
+        val container = marketplaceResultsView ?: return
+        container.removeAllViews()
+        val query = marketplaceSearchText.trim()
+        val filtered = marketplaceEntries.filter { entry ->
+            val categoryMatches = marketplaceSelectedCategory == "All" || entry.category == marketplaceSelectedCategory
+            val typeMatches = marketplaceTypeFilter == "All" || entry.interactive
+            val queryMatches = query.isBlank() ||
+                entry.title.contains(query, true) ||
+                entry.serverName.contains(query, true) ||
+                entry.description.contains(query, true) ||
+                entry.category.contains(query, true)
+            categoryMatches && typeMatches && queryMatches
+        }
+        val ordered = when (marketplaceSort) {
+            "Alphabetical" -> filtered.sortedBy { it.title.lowercase() }
+            "New" -> filtered.sortedByDescending { it.publishedAt.orEmpty() }
+            else -> filtered // preserve the registry's default ordering
+        }
+        marketplaceCountView?.text = when {
+            marketplaceLoading && marketplaceEntries.isEmpty() -> "Loading remote MCP servers…"
+            marketplaceError != null && marketplaceEntries.isEmpty() -> "Marketplace unavailable"
+            else -> "${ordered.size} remote connectors shown · MCP Registry"
+        }
+
+        if (ordered.isEmpty() && !marketplaceLoading && marketplaceError == null) {
+            val empty = panel(bottom = 12)
+            empty.note(
+                if (query.isNotBlank()) "No remote connectors matched this search. Try another name or category."
+                else if (marketplaceSelectedCategory != "All") "No remote connectors are listed in this category yet."
+                else "No compatible remote Streamable HTTP servers were returned by the registry."
+            )
+        }
+        ordered.forEach { entry ->
+            container.addView(mcpMarketplaceCard(entry), LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(6)
+            })
+        }
+
+        marketplaceError?.let { error ->
+            val errorPanel = panel(bottom = 10)
+            errorPanel.note("Could not refresh the MCP Registry: ${error.take(240)}")
+            val retry = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Retry"
+                isAllCaps = false
+                setOnClickListener { loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim()) }
+            }
+            errorPanel.addView(retry, LinearLayout.LayoutParams(-1, dp(44)))
+        }
+        if (marketplaceLoading) {
+            container.addView(android.widget.ProgressBar(this).apply {
+                isIndeterminate = true
+            }, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12)
+                bottomMargin = dp(12)
+            })
+        }
+        if (!marketplaceLoading && marketplaceNextCursor != null) {
+            val more = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Load more connectors"
+                isAllCaps = false
+                setOnClickListener { loadMcpMarketplace(reset = false) }
+            }
+            container.addView(more, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(14)
+            })
+        }
+    }
+
+    private fun mcpMarketplaceCard(entry: McpRegistryEntry): View {
+        val existing = mcpStore.list().firstOrNull { it.id == entry.profileId }
+        val connected = existing?.let { profile ->
+            mcpAccountStore.list(profile.id).any { mcpDiscoveredTools.containsKey(it.id) }
+        } == true
+        val card = MaterialCardView(this).apply {
+            radius = dp(18).toFloat()
+            cardElevation = 0f
+            maxCardElevation = 0f
+            strokeWidth = 0
+            setCardBackgroundColor(getColor(R.color.button_surface))
+            isClickable = true
+            isFocusable = true
+            ripple(this)
+            setOnClickListener { openMarketplaceEntry(entry) }
+            setContentPadding(dp(14), dp(12), dp(12), dp(12))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val iconFrame = FrameLayout(this).apply {
+            background = roundedBg(getColor(R.color.sheet_card_background), 12)
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_globe)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        iconFrame.addView(icon, FrameLayout.LayoutParams(dp(30), dp(30), android.view.Gravity.CENTER))
+        val host = FaviconLoader.hostOf(entry.iconUrl ?: entry.websiteUrl ?: entry.endpoint)
+        if (host != null) FaviconLoader.load(host, icon)
+        row.addView(iconFrame, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
+
+        val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(TextView(this).apply {
+            text = entry.title
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (entry.interactive) {
+            titleRow.addView(TextView(this).apply {
+                text = "Interactive"
+                textSize = 11.5f
+                setTextColor(getColor(R.color.text_secondary))
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = roundedBg(getColor(R.color.chip_background), 12)
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }
+        textColumn.addView(titleRow)
+        textColumn.addView(TextView(this).apply {
+            text = entry.description
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, dp(3))
+        })
+        textColumn.addView(TextView(this).apply {
+            text = if (connected) "Connected" else "${entry.category} · Remote MCP"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(if (connected) R.color.accent_blue else R.color.text_secondary))
+        })
+        row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(8) })
+        card.addView(row)
+        return card
+    }
+
+    private fun openMarketplaceEntry(entry: McpRegistryEntry) {
+        val existing = mcpStore.list().firstOrNull { it.id == entry.profileId }
+        val profile = existing ?: entry.toProfile()
+        runCatching {
+            mcpStore.save(profile)
+            mcpMarketplaceMetadataStore.save(entry)
+        }.onSuccess { connectorDetails(profile) }
+            .onFailure { toast(it.message ?: "Unable to add this MCP server.") }
+    }
+
+    private fun statusText(value: String): TextView = TextView(this).apply {
+        text = value
+        textSize = 14f
+        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+        setTextColor(getColor(if (value == "Add" || value == "Open" || value == "Connect") R.color.accent_blue else R.color.text_secondary))
+        gravity = android.view.Gravity.CENTER_VERTICAL
     }
 
     internal fun addCustomConnector(existing: McpServerProfile? = null) {
@@ -4467,19 +5165,101 @@ class MainActivity : AppCompatActivity() {
 
     internal fun connectorDetails(profile: McpServerProfile) {
         resetBody()
-        configureConnectorToolbar(profile.name, back = { connectors() })
+        configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint)
         val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
-        val info = DefaultMcpCatalog.infoFor(current.id)
+        val info = mcpMarketplaceMetadataStore.get(current.id)
         val accounts = mcpAccountStore.list(current.id)
         val chatAccountId = mcpConversationAccountStore.selected(sessionStore.activeId(), current.id)
-        val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"))
-        if (accounts.isEmpty()) accountPanel.note("No accounts have been added. Add a bearer token or sign in with OAuth 2.1.")
+        val activeAccount = accounts.firstOrNull { it.id == chatAccountId }
+            ?: accounts.firstOrNull { it.isDefault }
+            ?: accounts.firstOrNull()
+        val connectedAccount = accounts.firstOrNull { mcpDiscoveredTools.containsKey(it.id) }
+        val connectedTools = connectedAccount?.let { mcpDiscoveredTools[it.id] }.orEmpty()
+
+        val providerHeader = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(18))
+        }
+        providerHeader.addView(connectorLogo(current, 52), LinearLayout.LayoutParams(dp(52), dp(52)).apply {
+            marginEnd = dp(14)
+        })
+        val providerText = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        providerText.addView(TextView(this).apply {
+            text = current.name
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        })
+        providerText.addView(TextView(this).apply {
+            text = info?.description ?: "Connect a trusted remote MCP server to Oreshnik."
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(0, dp(3), 0, 0)
+        })
+        providerHeader.addView(providerText, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(providerHeader, LinearLayout.LayoutParams(-1, -2))
+
+        val details = panel("Details", bottom = 18)
+        details.row("Registry publisher", info?.publisher ?: "Custom provider", divided = false, titleSize = 16f, subSize = 13f)
+        details.row("Categories", info?.category ?: "Custom integration", titleSize = 16f, subSize = 13f)
+        if (info != null) {
+            details.row("Registry version", info.version, titleSize = 16f, subSize = 13f)
+            info.publishedAt?.let { published ->
+                details.row("Published", published, titleSize = 16f, subSize = 13f)
+            }
+        }
+        val signInLabel = when {
+            connectedAccount != null -> connectedAccount.identity?.let { "Connected as $it" } ?: "Connected"
+            activeAccount?.status == McpAccount.Status.NEEDS_REAUTH -> "Sign in required"
+            activeAccount?.status == McpAccount.Status.ERROR -> "Sign-in error"
+            else -> if (info != null) "Provider authorization" else "Provider sign-in or token required"
+        }
+        details.row("Sign-in", signInLabel, titleSize = 16f, subSize = 13f)
+        details.row(
+            "Connector URL",
+            current.endpoint.ifBlank { "Not configured" },
+            trailing = listOf(iconButton(R.drawable.ic_copy, "Copy connector URL") {
+                (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
+                    ClipData.newPlainText("MCP endpoint", current.endpoint)
+                )
+                toast("Connector URL copied")
+            }),
+            titleSize = 16f,
+            subSize = 13f
+        )
+        if (info != null) {
+            details.note("Listed in the official MCP Registry; this is not an Oreshnik security endorsement. Review the publisher, source and endpoint before connecting. New profiles remain disabled and tool calls require approval. If the server supports OAuth, Oreshnik opens the provider's authorization page; passwords are never collected in Oreshnik.")
+            fun addProviderLink(label: String, url: String?) {
+                if (url.isNullOrBlank()) return
+                details.row(
+                    label,
+                    url,
+                    trailing = listOf(iconButton(R.drawable.ic_share, "Open $label") {
+                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                            .onFailure { toast("Unable to open $label.") }
+                    }),
+                    titleSize = 16f,
+                    subSize = 12.5f
+                )
+            }
+            addProviderLink("Website / documentation", info.websiteUrl)
+            addProviderLink("Source repository", info.repositoryUrl)
+        } else {
+            details.note("Authentication opens the provider's authorization website when OAuth is supported. Passwords are never collected by Oreshnik.")
+        }
+
+        val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"), bottom = 18)
+        if (accounts.isEmpty()) {
+            accountPanel.note("Sign in with your provider account to connect. The provider's website handles the password and consent screen.")
+        }
         accounts.forEach { account ->
             val tools = mcpDiscoveredTools[account.id]
-            val connected = tools != null
+            val isConnected = tools != null
             val selectedForChat = chatAccountId == account.id
-            val statusText = when {
-                connected -> "Connected · ${tools?.size ?: 0} tools"
+            val status = when {
+                isConnected -> "Connected · ${tools?.size ?: 0} tools"
                 account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 account.status == McpAccount.Status.ERROR -> "Connection error"
                 else -> "Not connected"
@@ -4492,197 +5272,572 @@ class MainActivity : AppCompatActivity() {
                 if (!selectedForChat) add("Use for this chat" to {
                     mcpConversationAccountStore.select(sessionStore.activeId(), current.id, account.id)
                     toast("This chat will use ${account.alias}.")
-                    if (!mcpDiscoveredTools.containsKey(account.id)) connectMcp(current, account) else connectorDetails(current)
+                    if (!mcpDiscoveredTools.containsKey(account.id)) {
+                        if (account.authMode == "google_workspace" && account.status == McpAccount.Status.NEEDS_REAUTH)
+                            startGoogleWorkspaceSignIn(current, account, account.grantedScopes, removeAccountIfCancelled = false)
+                        else connectMcp(current, account)
+                    } else connectorDetails(current)
                 })
-                if (mcpCredentialVault.readTokenSet(account.id) != null) {
+                if (account.authMode == "google_workspace") {
+                    add("Sign in again" to {
+                        startGoogleWorkspaceSignIn(
+                            current, account, account.grantedScopes.ifEmpty { pendingGoogleMcpScopes },
+                            removeAccountIfCancelled = false
+                        )
+                    })
+                } else if (mcpCredentialVault.readTokenSet(account.id) != null) {
                     add("Add permissions" to { requestAdditionalScopes(current, account) })
                     add("Sign in again" to { requestAdditionalScopes(current, account, forceReauthorize = true) })
                 }
-                else add("Use automatic account selection" to {
-                    mcpConversationAccountStore.select(sessionStore.activeId(), current.id, null)
-                    connectorDetails(current)
+                if (isConnected) add("Disconnect" to { disconnectConnector(current, account) })
+                else add("Connect" to {
+                    if (account.authMode == "google_workspace" && account.status == McpAccount.Status.NEEDS_REAUTH) {
+                        startGoogleWorkspaceSignIn(current, account, account.grantedScopes, removeAccountIfCancelled = false)
+                    } else connectMcp(current, account)
                 })
-                if (connected) add("Disconnect" to { disconnectConnector(current, account) })
-                else add("Connect" to { connectMcp(current, account) })
                 add("Remove account" to { removeConnectorAccount(current, account) })
             }
-            val meta = account.identity?.takeIf { it.isNotBlank() }?.let { "Connected as " + it + " · " }.orEmpty()
+            val rowStatus = when {
+                account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
+                account.isDefault -> "Default"
+                selectedForChat -> "This chat"
+                isConnected -> "Connected"
+                else -> "Not connected"
+            }
             accountPanel.row(
                 account.alias,
-                meta + statusText,
-                chip = when {
-                    account.isDefault -> "Default"
-                    selectedForChat -> "This chat"
-                    connected -> "Connected"
-                    else -> account.status.name.lowercase().replace('_', ' ')
-                },
+                (account.identity?.takeIf { it.isNotBlank() }?.let { "Connected as $it · " }.orEmpty()) + status,
+                chip = rowStatus,
                 trailing = listOf(overflowButton(menu)),
+                leading = connectorLogo(current, 40),
+                titleSize = 16f,
+                subSize = 13f,
                 onClick = {
-                    if (connected) showAccountToolAccess(current, account)
-                    else connectMcp(current, account)
+                    if (isConnected) showAccountToolAccess(current, account)
+                    else if (account.authMode == "google_workspace" && account.status == McpAccount.Status.NEEDS_REAUTH) {
+                        startGoogleWorkspaceSignIn(current, account, account.grantedScopes, removeAccountIfCancelled = false)
+                    } else connectMcp(current, account)
                 }
             )
         }
-        accountPanel.row("Add account", "Connect another identity for this service.", onClick = {
-            addConnectorAccount(current)
-        })
+        accountPanel.row(
+            "Add account",
+            "Sign in with another identity for this service.",
+            trailing = listOf(iconButton(R.drawable.ic_plus, "Add account") { addConnectorAccount(current) }),
+            leading = FrameLayout(this).apply {
+                background = roundedBg(getColor(R.color.icon_circle), 12)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_plus)
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+            },
+            titleSize = 16f,
+            subSize = 13f,
+            onClick = { addConnectorAccount(current) }
+        )
         accountPanel.row(
             "Account for this chat",
-            accounts.firstOrNull { it.id == chatAccountId }?.alias ?: "Automatic · use the default connected account",
-            chip = if (chatAccountId == null) "Automatic" else "Selected",
+            accounts.firstOrNull { it.id == chatAccountId }?.alias ?: "Automatic · use default connected account",
+            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Choose account for this chat") {
+                chooseConversationAccount(current, accounts)
+            }),
+            titleSize = 16f,
+            subSize = 13f,
             onClick = { chooseConversationAccount(current, accounts) }
         )
 
-        val details = panel("Connector details")
-        details.row("Developer", info?.author ?: "Custom connector", divided = false)
-        details.row("Category", info?.category ?: "Custom", divided = true)
-        val defaultAccount = mcpAccountStore.defaultFor(current.id)
-        val signInLabel = when (defaultAccount?.authMode) {
-            "oauth" -> "OAuth account · tokens encrypted"
-            "header" -> "Custom HTTP header · value encrypted"
-            "none" -> "No authentication"
-            else -> if (defaultAccount?.let { mcpCredentialVault.readAccountBearer(it.id).isNotBlank() } == true)
-                "Bearer token · encrypted" else info?.signIn ?: "Add a bearer token or OAuth account"
-        }
-        details.row("Sign-in", signInLabel)
-        details.row("MCP server URL", current.endpoint.ifBlank { "Not configured" })
-        if (info != null) {
-            details.note(info.note ?: "Use the provider's documentation to configure this connector.")
-            details.row("Documentation", info.docsUrl, trailing = listOf(iconButton(R.drawable.ic_share, "Open documentation") {
-                runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.docsUrl))) }
-                    .onFailure { toast("Unable to open provider documentation.") }
-            }))
-        } else {
-            details.note("This connector uses a trusted HTTPS MCP endpoint. Authentication is stored separately for each account.")
-        }
-
-        val activeAccount = accounts.firstOrNull { it.id == chatAccountId }
-            ?: accounts.firstOrNull { it.isDefault }
-            ?: accounts.firstOrNull()
-        val remoteTools = activeAccount?.let { mcpDiscoveredTools[it.id] }.orEmpty()
-        val access = panel("Tool access", chips = listOf(if (activeAccount == null) "Needs account" else mcpToolPolicyStore.summary(activeAccount.id, remoteTools.map { it.name })))
-        if (activeAccount != null) {
-            access.row(
-                "Set all tools",
-                "Set the default access for every current and future tool on this account.",
-                chip = mcpToolPolicyStore.summary(activeAccount.id, remoteTools.map { it.name }),
-                onClick = { showMcpToolAccessPicker(current, activeAccount.id, null) }
-            )
-        } else access.note("Add an account before configuring remote tool access.")
-
-        val toolsPanel = panel("Available tools", chips = listOf(if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "${remoteTools.size} discovered" else "Not discovered"))
-        if (remoteTools.isEmpty()) {
-            toolsPanel.note("Connect an account to discover its tools. Blocked tools are never offered to the model.")
-        } else {
-            remoteTools.forEach { tool ->
-                toolsPanel.row(
-                    tool.name,
-                    tool.description.ifBlank { "No description provided by the connector." },
-                    chip = mcpToolPolicyStore.label(mcpToolPolicyStore.access(activeAccount!!.id, tool.name)),
-                    onClick = { showMcpToolAccessPicker(current, activeAccount.id, tool.name) }
-                )
-            }
-        }
-
-        val connection = panel("Connection")
-        connection.row(
-            "Connect default account",
-            if (current.endpoint.isBlank()) "Add an HTTPS server URL before connecting."
-            else if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected · ${remoteTools.size} tools discovered."
-            else "Negotiate an MCP session and load the selected account's tools.",
-            chip = if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "Connected" else "Connect",
+        val activeTools = activeAccount?.let { mcpDiscoveredTools[it.id] }.orEmpty()
+        val toolPanel = panel("Tools", chips = listOf(if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) "${activeTools.size}" else "Not connected"), bottom = 18)
+        toolPanel.row(
+            "Available tools",
+            if (activeTools.isNotEmpty()) "Review the tools this provider makes available to Oreshnik."
+            else "Connect an account to discover this provider's tools.",
+            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "View tools") {
+                if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) showAccountToolAccess(current, activeAccount)
+                else if (activeAccount != null) {
+                    if (activeAccount.authMode == "google_workspace" && activeAccount.status == McpAccount.Status.NEEDS_REAUTH)
+                        startGoogleWorkspaceSignIn(current, activeAccount, activeAccount.grantedScopes, removeAccountIfCancelled = false)
+                    else connectMcp(current, activeAccount)
+                } else addConnectorAccount(current)
+            }),
+            leading = FrameLayout(this).apply {
+                background = roundedBg(getColor(R.color.icon_circle), 12)
+                addView(ImageView(this@MainActivity).apply {
+                    setImageResource(R.drawable.ic_list)
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+            },
+            titleSize = 16f,
+            subSize = 13f,
+            divided = false,
             onClick = {
-                val account = activeAccount ?: run { addConnectorAccount(current); return@row }
-                if (!current.endpoint.startsWith("https://")) addCustomConnector(current) else connectMcp(current, account)
+                if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) showAccountToolAccess(current, activeAccount)
+                else if (activeAccount != null) connectMcp(current, activeAccount) else addConnectorAccount(current)
             }
         )
-        connection.row("Edit connector", "Change its name or HTTPS endpoint.", onClick = { addCustomConnector(current) })
-        connection.row("Remove connector", "Remove all accounts and credentials for this service from this device.", onClick = { removeConnector(current) })
+        if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) {
+            toolPanel.row(
+                "Set all tools",
+                "Choose how every current and future tool is allowed to run.",
+                chip = mcpToolPolicyStore.summary(activeAccount.id, activeTools.map { it.name }),
+                leading = FrameLayout(this).apply {
+                    background = roundedBg(getColor(R.color.icon_circle), 12)
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_settings)
+                        imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+                    }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
+                },
+                titleSize = 16f,
+                subSize = 13f,
+                onClick = { showMcpToolAccessPicker(current, activeAccount.id, null) }
+            )
+        }
+
+        val actionButton = MaterialButton(this).apply {
+            text = if (connectedAccount != null) "Disconnect" else if (activeAccount != null) "Connect" else "Sign in"
+            isAllCaps = false
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            cornerRadius = dp(28)
+            insetTop = 0
+            insetBottom = 0
+            backgroundTintList = android.content.res.ColorStateList.valueOf(
+                getColor(if (connectedAccount != null) R.color.composer_button else R.color.send_button)
+            )
+            setTextColor(getColor(if (connectedAccount != null) R.color.text_primary else R.color.send_button_text))
+            setOnClickListener {
+                when {
+                    connectedAccount != null -> disconnectConnector(current, connectedAccount)
+                    activeAccount != null -> connectMcp(current, activeAccount)
+                    else -> addConnectorAccount(current)
+                }
+            }
+        }
+        body.addView(actionButton, LinearLayout.LayoutParams(-1, dp(50)).apply {
+            bottomMargin = dp(18)
+            topMargin = dp(2)
+        })
     }
 
     internal fun chooseConversationAccount(profile: McpServerProfile, accounts: List<McpAccount>) {
-        val choices = arrayOf("Automatic · default account") + accounts.map { it.alias }
         val selectedId = mcpConversationAccountStore.selected(sessionStore.activeId(), profile.id)
-        val selectedIndex = accounts.indexOfFirst { it.id == selectedId }.let { if (it < 0) 0 else it + 1 }
-        MaterialAlertDialogBuilder(this)
-            .setTitle("Account for this chat")
-            .setSingleChoiceItems(choices, selectedIndex) { dialog, choice ->
-                mcpConversationAccountStore.select(
-                    sessionStore.activeId(), profile.id,
-                    if (choice == 0) null else accounts.getOrNull(choice - 1)?.id
-                )
+        connectorSheet("Account for this chat", profile.name) { list, dialog ->
+            addConnectorSheetOption(list, "Automatic", "Use the default connected account.", R.drawable.ic_person, selected = selectedId == null) {
+                mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, null)
                 dialog.dismiss()
                 connectorDetails(profile)
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+            accounts.forEach { account ->
+                addConnectorSheetOption(
+                    list, account.alias,
+                    account.identity?.takeIf { it.isNotBlank() } ?: if (account.isDefault) "Default account" else "Use this account for this chat",
+                    R.drawable.ic_person, selected = selectedId == account.id
+                ) {
+                    mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
+                    dialog.dismiss()
+                    connectorDetails(profile)
+                }
+            }
+        }
     }
 
     internal fun showAccountToolAccess(profile: McpServerProfile, account: McpAccount) {
+        resetBody()
+        configureConnectorToolbar("Tools", back = { connectorDetails(profile) })
         val tools = mcpDiscoveredTools[account.id].orEmpty()
+        body.addView(TextView(this).apply {
+            text = "${profile.name} · ${account.alias}"
+            textSize = 13.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(4), dp(2), dp(4), dp(14))
+        })
+        val toolsPanel = panel(bottom = 12, chips = listOf("${tools.size} tools"))
+        if (tools.isEmpty()) toolsPanel.note("No tools were advertised by this provider.")
+        tools.forEach { tool ->
+            toolsPanel.row(
+                tool.name,
+                null,
+                trailing = listOf(
+                    TextView(this).apply {
+                        text = when (mcpToolPolicyStore.access(account.id, tool.name)) {
+                            McpToolPolicyStore.ALWAYS_ALLOW -> "Always"
+                            McpToolPolicyStore.BLOCKED -> "Blocked"
+                            else -> "Ask"
+                        }
+                        textSize = 14f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(getColor(
+                            if (mcpToolPolicyStore.access(account.id, tool.name) == McpToolPolicyStore.BLOCKED)
+                                R.color.danger_red else R.color.text_secondary
+                        ))
+                        gravity = android.view.Gravity.CENTER_VERTICAL
+                    },
+                    iconButton(R.drawable.ic_chevron_right, "Set permissions for ${tool.name}") {
+                        showMcpToolAccessPicker(profile, account.id, tool.name)
+                    }
+                ),
+                titleSize = 16f,
+                onClick = { showMcpToolAccessPicker(profile, account.id, tool.name) }
+            )
+        }
+    }
+
+    private fun googleWorkspaceConnectorKind(profile: McpServerProfile): String? {
+        if (profile.id == "default-gmail") return "gmail"
+        if (profile.id == "default-gdrive") return "drive"
+        val host = runCatching { java.net.URI(profile.endpoint).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (!host.endsWith("googleapis.com")) return null
+        val name = profile.name.lowercase()
+        return when {
+            name.contains("gmail") || host.contains("gmail") -> "gmail"
+            name.contains("drive") || host.contains("drive") -> "drive"
+            else -> null
+        }
+    }
+
+    private fun isGoogleWorkspaceConnector(profile: McpServerProfile): Boolean =
+        googleWorkspaceConnectorKind(profile) != null
+
+    private fun googleWorkspaceAuthorizationRequest(
+        scopes: List<String>,
+        forceAccountChoice: Boolean
+    ): AuthorizationRequest {
+        val request = AuthorizationRequest.builder()
+            .setRequestedScopes(scopes.filter { it.isNotBlank() }.distinct().map { Scope(it) })
+        if (forceAccountChoice) {
+            request.setPrompt(
+                AuthorizationRequest.Prompt.SELECT_ACCOUNT or AuthorizationRequest.Prompt.CONSENT
+            )
+        }
+        return request.build()
+    }
+
+    private fun startGoogleWorkspaceSignIn(
+        profile: McpServerProfile,
+        account: McpAccount,
+        scopes: List<String>,
+        removeAccountIfCancelled: Boolean = true
+    ) {
+        pendingGoogleMcpProfile = profile
+        pendingGoogleMcpAccount = account
+        pendingGoogleMcpScopes = scopes
+        removeGoogleMcpAccountOnCancel = removeAccountIfCancelled
+        val request = googleWorkspaceAuthorizationRequest(scopes, forceAccountChoice = true)
         MaterialAlertDialogBuilder(this)
-            .setTitle(account.alias + " · " + tools.size + " tools")
-            .setItems(tools.map { it.name + " · " + mcpToolPolicyStore.label(mcpToolPolicyStore.access(account.id, it.name)) }.toTypedArray()) { _, index ->
-                tools.getOrNull(index)?.let { showMcpToolAccessPicker(profile, account.id, it.name) }
+            .setTitle("Continue with Google")
+            .setMessage(
+                "Oreshnik will open Google's account chooser and request the selected Gmail or Drive permissions. " +
+                    "Your Google password and consent stay with Google."
+            )
+            .setNegativeButton("Cancel") { _, _ ->
+                failGoogleWorkspaceSignIn("Google sign-in was cancelled.", removeAccount = removeAccountIfCancelled)
             }
-            .setNegativeButton("Close", null)
+            .setPositiveButton("Continue") { _, _ ->
+                lifecycleScope.launch {
+                    runCatching {
+                        val task = withContext(Dispatchers.Main) {
+                            Identity.getAuthorizationClient(this@MainActivity).authorize(request)
+                        }
+                        withContext(Dispatchers.IO) { Tasks.await(task) }
+                    }.onSuccess { result ->
+                        if (result.hasResolution()) {
+                            val resolution = result.pendingIntent
+                            if (resolution == null) {
+                                failGoogleWorkspaceSignIn("Google requires an account approval step but did not return a sign-in action.")
+                            } else {
+                                runCatching {
+                                    startIntentSenderForResult(
+                                        resolution.intentSender,
+                                        requestGoogleWorkspaceAuthorization,
+                                        null, 0, 0, 0
+                                    )
+                                }.onFailure {
+                                    failGoogleWorkspaceSignIn("Unable to open Google's account approval: ${it.message}")
+                                }
+                            }
+                        } else {
+                            completeGoogleWorkspaceSignIn(result)
+                        }
+                    }.onFailure { error ->
+                        failGoogleWorkspaceSignIn(
+                            "Google sign-in could not start: ${error.message ?: error.javaClass.simpleName}"
+                        )
+                    }
+                }
+            }
             .show()
     }
 
+    private fun completeGoogleWorkspaceSignIn(result: AuthorizationResult) {
+        val profile = pendingGoogleMcpProfile
+        val account = pendingGoogleMcpAccount
+        if (profile == null || account == null) {
+            toast("Google sign-in state expired. Start connecting the account again.")
+            clearPendingGoogleWorkspaceSignIn()
+            return
+        }
+        val token = result.accessToken.orEmpty()
+        if (token.isBlank()) {
+            failGoogleWorkspaceSignIn("Google did not return an access token.")
+            return
+        }
+        val grantedScopes = result.grantedScopes.takeIf { it.isNotEmpty() } ?: pendingGoogleMcpScopes
+        val expiresInSeconds = result.tokenResponseParams?.getLong("expires_in", 3600L)
+            ?.coerceIn(60L, 86_400L) ?: 3600L
+        val expiresAt = System.currentTimeMillis() + expiresInSeconds * 1000L
+        val connectedAccount = account.copy(
+            status = McpAccount.Status.DISCONNECTED,
+            authMode = "google_workspace",
+            grantedScopes = grantedScopes,
+            accessTokenExpiresAtEpochMs = expiresAt
+        )
+        runCatching {
+            mcpCredentialVault.saveAccountBearer(account.id, token)
+            mcpAccountStore.save(connectedAccount)
+            mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
+        }.onFailure {
+            mcpCredentialVault.deleteAccount(account.id)
+            failGoogleWorkspaceSignIn("Could not securely save the Google authorization: ${it.message}")
+            return
+        }
+        clearPendingGoogleWorkspaceSignIn()
+        toast("Google account authorized. Connecting to ${profile.name}…")
+        connectMcp(profile, connectedAccount)
+    }
+
+    private fun failGoogleWorkspaceSignIn(message: String, removeAccount: Boolean = removeGoogleMcpAccountOnCancel) {
+        val account = pendingGoogleMcpAccount
+        val profile = pendingGoogleMcpProfile
+        if (account != null) {
+            if (removeAccount) {
+                mcpCredentialVault.deleteAccount(account.id)
+                mcpAccountStore.remove(account.id)
+            } else {
+                mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR)
+            }
+        }
+        clearPendingGoogleWorkspaceSignIn()
+        toast(message)
+        if (!removeAccount && profile != null && !isFinishing) connectorDetails(profile)
+    }
+
+    private fun clearPendingGoogleWorkspaceSignIn() {
+        pendingGoogleMcpProfile = null
+        pendingGoogleMcpAccount = null
+        pendingGoogleMcpScopes = emptyList()
+        removeGoogleMcpAccountOnCancel = true
+    }
+
+    private suspend fun acquireGoogleWorkspaceAccessToken(account: McpAccount): String {
+        val scopes = account.grantedScopes.filter { it.isNotBlank() }
+        require(scopes.isNotEmpty()) { "Google account permissions are missing. Sign in again from Connectors." }
+        val request = googleWorkspaceAuthorizationRequest(scopes, forceAccountChoice = false)
+        val task = withContext(Dispatchers.Main) {
+            Identity.getAuthorizationClient(this@MainActivity).authorize(request)
+        }
+        val result = withContext(Dispatchers.IO) { Tasks.await(task) }
+        if (result.hasResolution()) {
+            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+            throw IllegalStateException("Google needs you to approve these permissions again. Open Connectors and choose Sign in again.")
+        }
+        val token = result.accessToken.orEmpty()
+        require(token.isNotBlank()) { "Google did not return a fresh access token. Sign in again from Connectors." }
+        val granted = result.grantedScopes.takeIf { it.isNotEmpty() } ?: scopes
+        val expiresInSeconds = result.tokenResponseParams?.getLong("expires_in", 3600L)
+            ?.coerceIn(60L, 86_400L) ?: 3600L
+        mcpCredentialVault.saveAccountBearer(account.id, token)
+        mcpAccountStore.save(account.copy(
+            grantedScopes = granted,
+            accessTokenExpiresAtEpochMs = System.currentTimeMillis() + expiresInSeconds * 1000L
+        ))
+        return token
+    }
+
     internal fun addConnectorAccount(profile: McpServerProfile) {
+        if (profile.endpoint.isBlank() || !profile.endpoint.startsWith("https://")) {
+            addCustomConnector(profile)
+            return
+        }
         resetBody()
         configureConnectorToolbar("Add account", back = { connectorDetails(profile) })
-        val form = panel("Account details")
-        val aliasField = form.input("Account name", "Account ${mcpAccountStore.list(profile.id).size + 1}")
+        val info = mcpMarketplaceMetadataStore.get(profile.id)
+        body.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(4), dp(8), dp(4), dp(16))
+            addView(connectorLogo(profile, 44), LinearLayout.LayoutParams(dp(44), dp(44)).apply { marginEnd = dp(12) })
+            addView(LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                addView(TextView(this@MainActivity).apply {
+                    text = "Connect ${profile.name}"
+                    textSize = 18f
+                    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                    setTextColor(getColor(R.color.text_primary))
+                })
+                addView(TextView(this@MainActivity).apply {
+                    text = info?.description ?: "Sign in to the provider to connect this service."
+                    textSize = 13.5f
+                    setTextColor(getColor(R.color.text_secondary))
+                })
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }, LinearLayout.LayoutParams(-1, -2))
+
+        val form = panel("Account details", bottom = 18)
+        val accountNumber = mcpAccountStore.list(profile.id).size + 1
+        val aliasField = form.input("Account name", if (accountNumber == 1) profile.name else "${profile.name} account $accountNumber")
         val authOptions = mutableListOf(
-            "Bearer token", "Custom HTTP header", "No authentication",
-            "OAuth 2.1 · BYO client", "OAuth 2.1 · dynamic registration", "OAuth 2.1 · client ID metadata URL"
+            if (isGoogleWorkspaceConnector(profile)) "Sign in with Google account" else "Sign in on provider website (OAuth 2.1)",
+            "Bearer token (advanced)",
+            "Custom HTTP header (advanced)",
+            "No authentication",
+            "OAuth · registered client ID",
+            "OAuth · dynamic registration",
+            "OAuth · client ID metadata URL"
         )
-        if (profile.id == "default-github" && profile.endpoint.startsWith("https://api.githubcopilot.com/")) {
-            authOptions += "GitHub OAuth Device Flow · bring your client ID"
-        }
+        val githubDeviceFlow = profile.id == "default-github" &&
+            profile.endpoint.startsWith("https://api.githubcopilot.com/")
+        if (githubDeviceFlow) authOptions += "GitHub Device Flow"
         val authMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
+            setSelection(when {
+                profile.id in setOf("default-gmail", "default-gdrive") -> 0
+                githubDeviceFlow -> 7
+                profile.id in setOf("default-dropbox", "default-figma") -> 0
+                profile.id == "default-composio" -> 1
+                profile.id == "default-linkedin" -> 1
+                else -> 0
+            })
         }
-        form.addView(TextView(this).apply { text = "Authentication"; textSize = 13f; setTextColor(getColor(R.color.text_secondary)) })
+        form.addView(TextView(this).apply {
+            text = "Sign-in method"
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(2), dp(8), dp(2), 0)
+        })
         form.addView(authMode, LinearLayout.LayoutParams(-1, dp(48)))
+
         val bearerField = form.input("Bearer token", "", secret = true)
         val headerNameField = form.input("HTTP header name (for example X-API-Key)", "")
         val headerValueField = form.input("HTTP header value", "", secret = true)
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
-        val scopesField = form.input("OAuth scopes (space-separated, optional)", "")
-        val authHelp = when (profile.id) {
-            "default-github" -> "GitHub Device Flow requires a GitHub OAuth App with Device Flow enabled and your client ID. It does not use the redirect URI. You can also paste a fine-grained token."
-            "default-gmail", "default-gdrive" -> "Google Workspace MCP requires an OAuth client marked Use this client for an AI-powered agent. Generic OAuth uses Oreshnik's app-private callback; this is not a verified HTTPS App Link, so confirm your Google client supports this mobile redirect before using it."
-            else -> "OAuth uses the provider's authorization server and PKCE S256. Register this redirect URI with a BYO client when required: com.cndrih.oreshnik://oauth/callback. This app-private callback is not a verified HTTPS App Link."
+        val defaultGoogleScopes = when (googleWorkspaceConnectorKind(profile)) {
+            "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+            else -> ""
         }
-        form.note(authHelp)
-        val tokenDescription = TextView(this).apply {
-            text = "Credentials are encrypted on this device and never included in model tool definitions."
+        val scopesField = form.input("OAuth scopes (space-separated)", defaultGoogleScopes)
+
+        val bearerContainer = bearerField.parent as View
+        val headerNameContainer = headerNameField.parent as View
+        val headerValueContainer = headerValueField.parent as View
+        val clientIdContainer = clientIdField.parent as View
+        val clientSecretContainer = clientSecretField.parent as View
+        val scopesContainer = scopesField.parent as View
+
+        val authHelp = TextView(this).apply {
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), dp(10), dp(4), dp(12))
+        }
+        form.addView(authHelp, LinearLayout.LayoutParams(-1, -2))
+
+        val credentialsNote = TextView(this).apply {
+            text = "Provider passwords are entered only on the provider's website. Oreshnik stores returned OAuth tokens or advanced credentials encrypted with Android Keystore; secrets are never sent to the model."
             textSize = 12.5f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(2), dp(8), dp(2), dp(12))
+            setLineSpacing(dp(2).toFloat(), 1f)
+            setPadding(dp(4), 0, dp(4), dp(12))
         }
-        form.addView(tokenDescription, LinearLayout.LayoutParams(-1, -2))
-        val saveButton = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
-            text = "Connect account"
+        form.addView(credentialsNote, LinearLayout.LayoutParams(-1, -2))
+
+        val saveButton = MaterialButton(this).apply {
             isAllCaps = false
+            textSize = 15f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            cornerRadius = dp(26)
+            insetTop = 0
+            insetBottom = 0
+            backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.send_button))
+            setTextColor(getColor(R.color.send_button_text))
         }
+        form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(50)).apply {
+            topMargin = dp(6)
+        })
+
+        fun refreshAuthFields(mode: Int) {
+            bearerContainer.visibility = if (mode == 1) View.VISIBLE else View.GONE
+            headerNameContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
+            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
+            clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
+            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 7 && githubDeviceFlow)) View.VISIBLE else View.GONE
+            scopesContainer.visibility = if (mode == 0 || mode >= 4) View.VISIBLE else View.GONE
+            authHelp.text = when {
+                isGoogleWorkspaceConnector(profile) && mode == 0 ->
+                    "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
+                profile.id == "default-github" && (mode == 0 || mode == 7) ->
+                    "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
+                profile.id == "default-dropbox" && mode == 0 ->
+                    "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
+                profile.id == "default-figma" && mode == 0 ->
+                    "Continue with Figma OAuth. Figma currently allows only clients in its supported MCP catalog; new MCP clients must request access from Figma."
+                profile.id == "default-composio" && mode == 1 ->
+                    "Composio's hosted MCP endpoint uses a Composio API key. Paste that key as the bearer token; authorize individual connected apps in your Composio account."
+                profile.id == "default-linkedin" ->
+                    "LinkedIn does not currently publish a public hosted MCP endpoint. Edit this connector with the HTTPS endpoint of a trusted LinkedIn MCP provider."
+                mode == 1 -> "Paste a provider-issued access token. Oreshnik never asks for the provider account password."
+                mode == 2 -> "Use a provider-issued non-Authorization HTTP header. The value is encrypted on this device."
+                mode == 3 -> "Only select this for a public MCP server that explicitly requires no authentication."
+                mode == 5 -> "Oreshnik will use OAuth Dynamic Client Registration if the provider advertises and permits it."
+                mode == 6 -> "Enter the HTTPS Client ID Metadata Document URL supplied by your OAuth client registration."
+                else -> "Oreshnik discovers the provider's OAuth metadata, then opens its official authorization page. PKCE S256 protects the sign-in flow."
+            }
+            saveButton.text = when {
+                mode == 1 -> "Connect with token"
+                mode == 2 -> "Connect with header"
+                mode == 3 -> "Connect without sign-in"
+                isGoogleWorkspaceConnector(profile) -> "Continue with Google"
+                profile.id == "default-github" -> "Continue to GitHub"
+                profile.id == "default-dropbox" -> "Continue to Dropbox"
+                profile.id == "default-figma" -> "Continue to Figma"
+                else -> "Continue to provider"
+            }
+        }
+        authMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                refreshAuthFields(position)
+            }
+        }
+        refreshAuthFields(authMode.selectedItemPosition)
+
         saveButton.setOnClickListener {
-                val alias = aliasField.text?.toString()?.trim().orEmpty()
-                if (alias.isBlank()) { toast("Enter an account name."); return@setOnClickListener }
-                val mode = authMode.selectedItemPosition
-                val account = McpAccount(
-                    id = UUID.randomUUID().toString(),
-                    connectorId = profile.id,
-                    alias = alias,
-                    status = McpAccount.Status.DISCONNECTED,
-                    isDefault = mcpAccountStore.list(profile.id).none { it.isDefault }
-                )
-                val saved = runCatching { mcpAccountStore.save(account) }
-                if (saved.isFailure) { toast(saved.exceptionOrNull()?.message ?: "Unable to save account."); return@setOnClickListener }
-                if (mode == 0) {
+            val alias = aliasField.text?.toString()?.trim().orEmpty()
+            if (alias.isBlank()) {
+                toast("Enter an account name.")
+                return@setOnClickListener
+            }
+            if (profile.endpoint.isBlank() || !profile.endpoint.startsWith("https://")) {
+                toast("Add a valid HTTPS MCP endpoint before signing in.")
+                return@setOnClickListener
+            }
+            val mode = authMode.selectedItemPosition
+            val account = McpAccount(
+                id = UUID.randomUUID().toString(),
+                connectorId = profile.id,
+                alias = alias,
+                status = McpAccount.Status.DISCONNECTED,
+                isDefault = mcpAccountStore.list(profile.id).none { it.isDefault }
+            )
+            val saved = runCatching { mcpAccountStore.save(account) }
+            if (saved.isFailure) {
+                toast(saved.exceptionOrNull()?.message ?: "Unable to save account.")
+                return@setOnClickListener
+            }
+            when (mode) {
+                1 -> {
                     val token = bearerField.text?.toString()?.trim().orEmpty()
                     if (token.isBlank()) {
                         mcpAccountStore.remove(account.id)
@@ -4691,24 +5846,32 @@ class MainActivity : AppCompatActivity() {
                     }
                     mcpCredentialVault.saveAccountBearer(account.id, token)
                     connectMcp(profile, account)
-                } else if (mode == 1) {
+                }
+                2 -> {
                     val headerName = headerNameField.text?.toString()?.trim().orEmpty()
                     val headerValue = headerValueField.text?.toString()?.trim().orEmpty()
                     if (headerName.isBlank() || headerValue.isBlank() ||
                         headerName.equals("Authorization", ignoreCase = true)) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter a valid custom HTTP header name and value. Use Bearer token for Authorization.")
+                        toast("Enter a valid custom HTTP header name and value.")
                         return@setOnClickListener
                     }
                     val headerAccount = account.copy(authMode = "header", headerName = headerName)
                     mcpAccountStore.save(headerAccount)
                     mcpCredentialVault.saveAccountHeaderValue(account.id, headerValue)
                     connectMcp(profile, headerAccount)
-                } else if (mode == 2) {
+                }
+                3 -> {
                     val noAuthAccount = account.copy(authMode = "none")
                     mcpAccountStore.save(noAuthAccount)
                     connectMcp(profile, noAuthAccount)
-                } else if (mode == 6 && authOptions.size > 6) {
+                }
+                7 -> {
+                    if (!githubDeviceFlow) {
+                        mcpAccountStore.remove(account.id)
+                        toast("GitHub Device Flow is only available for the official GitHub MCP endpoint.")
+                        return@setOnClickListener
+                    }
                     val clientId = clientIdField.text?.toString()?.trim().orEmpty()
                     if (clientId.isBlank()) {
                         mcpAccountStore.remove(account.id)
@@ -4721,18 +5884,38 @@ class MainActivity : AppCompatActivity() {
                     startGitHubDeviceFlow(profile, account, clientId, scopes, removeAccountIfCancelled = true) {
                         saveButton.isEnabled = true
                     }
-                } else {
+                }
+                else -> {
+                    if (mode == 0 && isGoogleWorkspaceConnector(profile)) {
+                        val scopes = scopesField.text?.toString()?.trim().orEmpty()
+                            .split(Regex("\\s+")).filter { it.isNotBlank() }
+                        if (scopes.isEmpty()) {
+                            mcpAccountStore.remove(account.id)
+                            toast("Select at least one Google Workspace permission.")
+                            return@setOnClickListener
+                        }
+                        saveButton.isEnabled = false
+                        startGoogleWorkspaceSignIn(profile, account, scopes, removeAccountIfCancelled = true)
+                        return@setOnClickListener
+                    }
                     val registration = when (mode) {
-                        3 -> McpConnectorManifest.Registration.BYO_CLIENT
-                        4 -> McpConnectorManifest.Registration.DYNAMIC
+                        0 -> if (profile.id in setOf("default-gmail", "default-gdrive")) {
+                            McpConnectorManifest.Registration.BYO_CLIENT
+                        } else {
+                            McpConnectorManifest.Registration.DYNAMIC
+                        }
+                        4 -> McpConnectorManifest.Registration.BYO_CLIENT
+                        5 -> McpConnectorManifest.Registration.DYNAMIC
                         else -> McpConnectorManifest.Registration.CIMD
                     }
                     val clientId = clientIdField.text?.toString()?.trim().orEmpty().takeIf { it.isNotBlank() }
                     val clientSecret = clientSecretField.text?.toString()?.trim().orEmpty()
-                    val scopes = scopesField.text?.toString()?.trim().orEmpty().split(Regex("\\s+")).filter { it.isNotBlank() }
-                    if (registration != McpConnectorManifest.Registration.DYNAMIC && clientId.isNullOrBlank()) {
+                    val scopes = scopesField.text?.toString()?.trim().orEmpty()
+                        .split(Regex("\\s+")).filter { it.isNotBlank() }
+                    if ((registration == McpConnectorManifest.Registration.BYO_CLIENT ||
+                        registration == McpConnectorManifest.Registration.CIMD) && clientId.isNullOrBlank()) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter the OAuth client ID or metadata document URL.")
+                        toast("Enter the OAuth client ID or Client ID Metadata Document URL.")
                         return@setOnClickListener
                     }
                     saveButton.isEnabled = false
@@ -4750,17 +5933,17 @@ class MainActivity : AppCompatActivity() {
                                 .onFailure {
                                     mcpCredentialVault.clearPendingOAuth(account.id)
                                     mcpAccountStore.remove(account.id)
-                                    toast("No browser is available to complete sign-in.")
+                                    toast("No browser is available to complete provider sign-in.")
                                 }
                         }.onFailure { error ->
                             mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR)
-                            toast("OAuth setup failed: " + (error.message ?: "Unknown error").take(240))
+                            toast("Provider sign-in could not start: " + (error.message ?: "Unknown error").take(240))
                             connectorDetails(profile)
                         }
                     }
                 }
+            }
         }
-        form.addView(saveButton, LinearLayout.LayoutParams(-1, dp(48)))
     }
 
     private fun launchOAuthBrowser(url: String) {
@@ -5024,37 +6207,40 @@ class MainActivity : AppCompatActivity() {
     internal fun showMcpToolAccessPicker(profile: McpServerProfile, accountId: String, toolName: String?) {
         val current = if (toolName == null) mcpToolPolicyStore.defaultAccess(accountId)
             else mcpToolPolicyStore.access(accountId, toolName)
-        val labels = arrayOf(
-            "Always allow · run without asking",
-            "Needs approval · ask before every use",
-            "Blocked · do not expose to the model"
-        )
-        val selected = when (current) {
-            McpToolPolicyStore.ALWAYS_ALLOW -> 0
-            McpToolPolicyStore.BLOCKED -> 2
-            else -> 1
-        }
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(if (toolName == null) "Set all tools" else toolName)
-            .setSingleChoiceItems(labels, selected) { dialog, choice ->
-                dialog.dismiss()
-                val next = when (choice) {
-                    0 -> McpToolPolicyStore.ALWAYS_ALLOW
-                    2 -> McpToolPolicyStore.BLOCKED
-                    else -> McpToolPolicyStore.NEEDS_APPROVAL
+        data class ToolAccessChoice(val value: String, val title: String, val description: String, val icon: Int)
+        val choices = listOf(
+            ToolAccessChoice(McpToolPolicyStore.ALWAYS_ALLOW, "Always allow", "Run without asking each time.", R.drawable.ic_check),
+            ToolAccessChoice(McpToolPolicyStore.NEEDS_APPROVAL, "Needs approval", "Ask before every use of this tool.", R.drawable.ic_lock),
+            ToolAccessChoice(McpToolPolicyStore.BLOCKED, "Blocked", "Do not make this tool available to the model.", R.drawable.ic_close)
+        )
+        connectorSheet(if (toolName == null) "Set all tools" else toolName, account?.alias ?: profile.name) { list, dialog ->
+            choices.forEach { choice ->
+                val value = choice.value
+                val title = choice.title
+                val description = choice.description
+                val icon = choice.icon
+                addConnectorSheetOption(
+                    list, title, description, icon,
+                    selected = current == value,
+                    destructive = value == McpToolPolicyStore.BLOCKED
+                ) {
+                    dialog.dismiss()
+                    val applyChoice = {
+                        if (toolName == null) mcpToolPolicyStore.setAll(accountId, value)
+                        else mcpToolPolicyStore.setToolAccess(accountId, toolName, value)
+                        connectorDetails(profile)
+                    }
+                    if (value == McpToolPolicyStore.ALWAYS_ALLOW) {
+                        confirm(
+                            "Allow ${if (toolName == null) "all tools" else toolName} from ${profile.name} · ${account?.alias ?: "account"} to run without asking every time? Sensitive operations may still require confirmation.",
+                            "Always allow",
+                            applyChoice
+                        )
+                    } else applyChoice()
                 }
-                val applyChoice = {
-                    if (toolName == null) mcpToolPolicyStore.setAll(accountId, next)
-                    else mcpToolPolicyStore.setToolAccess(accountId, toolName, next)
-                    connectorDetails(profile)
-                }
-                if (next == McpToolPolicyStore.ALWAYS_ALLOW) {
-                    confirm("Allow ${if (toolName == null) "all tools" else toolName} from ${profile.name} · ${account?.alias ?: "account"} to run without an Oreshnik confirmation? Sensitive actions still require approval.", "Always allow", applyChoice)
-                } else applyChoice()
             }
-            .setNegativeButton("Cancel", null)
-            .show()
+        }
     }
 
     internal fun showMcpToolAccessPicker(profile: McpServerProfile, toolName: String?) {
@@ -5134,7 +6320,7 @@ class MainActivity : AppCompatActivity() {
     internal fun connectorConnectionError(profile: McpServerProfile, error: Throwable): String {
         val detail = error.message.orEmpty()
         val status = Regex("MCP HTTP (\\d{3})").find(detail)?.groupValues?.getOrNull(1)
-        val provider = DefaultMcpCatalog.infoFor(profile.id)
+        val provider = mcpMarketplaceMetadataStore.get(profile.id)
         val explanation = when (status) {
             "401" -> "${profile.name} rejected the credentials. Reconnect or sign in again for this account."
             "403" -> "${profile.name} denied access. Check the account's permissions and granted scopes."
@@ -5147,7 +6333,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
             }
         }
-        val docs = provider?.docsUrl?.let { "\n\nDocumentation: " + it }.orEmpty()
+        val docs = (provider?.websiteUrl ?: provider?.repositoryUrl)?.let { "\n\nProvider details: " + it }.orEmpty()
         return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\n\nDetails: " + it.take(500) } ?: "") + docs
     }
 
@@ -5174,13 +6360,18 @@ class MainActivity : AppCompatActivity() {
                 } catch (authError: Exception) {
                     // initialize is safe to retry: a 401 happens before a session is established.
                     if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
-                    val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
-                    val refreshed = refreshMcpTokens(currentTokens, connecting.endpoint)
-                    mcpCredentialVault.saveTokenSet(account.id, refreshed)
-                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
-                        scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                    val refreshedToken = if (account.authMode == "google_workspace") {
+                        acquireGoogleWorkspaceAccessToken(account)
+                    } else {
+                        val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
+                        val refreshed = refreshMcpTokens(currentTokens, connecting.endpoint)
+                        mcpCredentialVault.saveTokenSet(account.id, refreshed)
+                        mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
+                            scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                        refreshed.accessToken
+                    }
                     withContext(Dispatchers.IO) {
-                        McpHttpClient(refreshed.accessToken, mcpAccountHeaders(account)).discover(connecting)
+                        McpHttpClient(refreshedToken, mcpAccountHeaders(account)).discover(connecting)
                     }
                 }
             }
@@ -5203,11 +6394,14 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Connector connection failed")
                     .setMessage(connectorConnectionError(saved, error))
                     .setPositiveButton(if (status == McpAccount.Status.NEEDS_REAUTH) "Sign in again" else "Edit connector") { _, _ ->
-                        if (status == McpAccount.Status.NEEDS_REAUTH && mcpCredentialVault.readTokenSet(account.id) != null) {
-                            requestAdditionalScopes(saved, account, forceReauthorize = true)
-                        } else if (status == McpAccount.Status.NEEDS_REAUTH) {
-                            addConnectorAccount(saved)
-                        } else addCustomConnector(saved)
+                        when {
+                            status != McpAccount.Status.NEEDS_REAUTH -> addCustomConnector(saved)
+                            account.authMode == "google_workspace" ->
+                                startGoogleWorkspaceSignIn(saved, account, account.grantedScopes, removeAccountIfCancelled = false)
+                            mcpCredentialVault.readTokenSet(account.id) != null ->
+                                requestAdditionalScopes(saved, account, forceReauthorize = true)
+                            else -> addConnectorAccount(saved)
+                        }
                     }
                     .setNegativeButton("Close", null)
                     .show()
@@ -5237,6 +6431,13 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
         if (account.authMode == "none" || account.authMode == "header") return ""
+        if (account.authMode == "google_workspace") {
+            val bearer = mcpCredentialVault.readAccountBearer(account.id)
+            val expiresSoon = account.accessTokenExpiresAtEpochMs?.let {
+                it <= System.currentTimeMillis() + 60_000L
+            } ?: bearer.isBlank()
+            return if (expiresSoon) acquireGoogleWorkspaceAccessToken(account) else bearer
+        }
         val stored = mcpCredentialVault.readTokenSet(account.id)
         if (stored != null) {
             val expiresSoon = stored.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
@@ -5282,14 +6483,18 @@ class MainActivity : AppCompatActivity() {
             } catch (authError: Exception) {
                 // A 401 is rejected before a tool can execute, so one refresh-and-retry is safe.
                 if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
-                val current = mcpCredentialVault.readTokenSet(accountId)
-                    ?: throw authError
-                val refreshed = refreshMcpTokens(current, profile.endpoint)
-                mcpCredentialVault.saveTokenSet(accountId, refreshed)
-                mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
-                    scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                val refreshedToken = if (account.authMode == "google_workspace") {
+                    acquireGoogleWorkspaceAccessToken(account)
+                } else {
+                    val current = mcpCredentialVault.readTokenSet(accountId) ?: throw authError
+                    val refreshed = refreshMcpTokens(current, profile.endpoint)
+                    mcpCredentialVault.saveTokenSet(accountId, refreshed)
+                    mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
+                        scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                    refreshed.accessToken
+                }
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(refreshed.accessToken, mcpAccountHeaders(account))
+                    McpHttpClient(refreshedToken, mcpAccountHeaders(account))
                         .callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
                 }
             }
@@ -6673,7 +7878,7 @@ class MainActivity : AppCompatActivity() {
         val anyIcon = items.any { menuIconFor(it.first) != null }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         items.forEach { (label, action) ->
-            val tint = getColor(if (label == "Delete") R.color.danger_red else R.color.text_primary)
+            val tint = getColor(if (label.equals("Delete", true) || label.equals("Remove", true) || label.equals("Disconnect", true)) R.color.danger_red else R.color.text_primary)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
@@ -6721,7 +7926,9 @@ class MainActivity : AppCompatActivity() {
             normalized.contains("archive") -> R.drawable.ic_archive
             normalized.contains("outline") -> R.drawable.ic_list
             normalized.contains("change project") || normalized.contains("projects") -> R.drawable.ic_projects
-            normalized.contains("remove from project") || normalized == "remove" || normalized.startsWith("remove ") -> R.drawable.ic_folder_remove
+            normalized.contains("disconnect") -> R.drawable.ic_link_off
+            normalized.contains("remove from project") -> R.drawable.ic_folder_remove
+            normalized == "remove" || normalized.startsWith("remove ") -> R.drawable.ic_delete
             normalized.contains("add to home") -> R.drawable.ic_home
             normalized == "open" || normalized.contains("go to chat") || normalized.contains("conversation") -> R.drawable.ic_chat
             normalized.startsWith("save") || normalized.startsWith("export") -> R.drawable.ic_save
@@ -7039,7 +8246,10 @@ class MainActivity : AppCompatActivity() {
         chip: String? = null,
         trailing: List<View> = emptyList(),
         divided: Boolean = true,
-        onClick: (() -> Unit)? = null
+        onClick: (() -> Unit)? = null,
+        leading: View? = null,
+        titleSize: Float = 14.5f,
+        subSize: Float = 12f
     ): LinearLayout {
         if (divided && childCount > 0 && getChildAt(childCount - 1).tag == "row") divider()
         val row = LinearLayout(this@MainActivity).apply {
@@ -7054,10 +8264,13 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener { onClick() }
             }
         }
+        if (leading != null) {
+            row.addView(leading, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
+        }
         val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), dp(8), dp(8)) }
         texts.addView(TextView(this@MainActivity).apply {
             text = title
-            textSize = 14.5f
+            textSize = titleSize
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_primary))
