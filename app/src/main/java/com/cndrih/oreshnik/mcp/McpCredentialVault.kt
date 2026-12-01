@@ -68,6 +68,10 @@ class McpCredentialVault(context: Context) {
 
     fun readAccountBearer(accountId: String): String = read("account_bearer:$accountId")
 
+    fun saveAccountHeaderValue(accountId: String, value: String) = save("account_header:$accountId", value)
+
+    fun readAccountHeaderValue(accountId: String): String = read("account_header:$accountId")
+
     fun savePendingOAuth(accountId: String, value: String) = save("oauth_pending:$accountId", value)
 
     fun readPendingOAuth(accountId: String): String = read("oauth_pending:$accountId")
@@ -77,6 +81,7 @@ class McpCredentialVault(context: Context) {
     fun deleteAccount(accountId: String) {
         delete("account:$accountId")
         delete("account_bearer:$accountId")
+        delete("account_header:$accountId")
         delete("oauth_account:$accountId")
         delete("oauth_pending:$accountId")
     }
