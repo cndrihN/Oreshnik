@@ -3973,7 +3973,7 @@ class MainActivity : AppCompatActivity() {
                 val representative = accountTools.first().second
                 val nameSuffix = java.security.MessageDigest.getInstance("SHA-256")
                     .digest((profile.id + "\u0000" + remoteName).toByteArray(Charsets.UTF_8))
-                    .take(5).joinToString("") { byte -> "%02x".format(byte) }
+                    .take(5).joinToString("") { byte -> "%02x".format(byte.toInt() and 0xff) }
                 val namePrefix = (profile.name + "_" + remoteName)
                     .replace(Regex("[^A-Za-z0-9_-]"), "_").take(53).ifBlank { "mcp" }
                 val safeName = "${namePrefix}_$nameSuffix"
