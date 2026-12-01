@@ -1,0 +1,332 @@
+package com.cndrih.oreshnik.mcp
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.net.URI
+import java.net.URLEncoder
+import java.security.MessageDigest
+import java.security.SecureRandom
+import java.util.concurrent.TimeUnit
+import android.util.Base64
+
+data class McpOAuthMetadata(
+    val resourceMetadataUrl: String,
+    val authorizationServer: String,
+    val authorizationEndpoint: String,
+    val tokenEndpoint: String,
+    val registrationEndpoint: String?,
+    val scopesSupported: List<String>,
+    val codeChallengeMethods: List<String>
+)
+
+data class McpOAuthAuthorization(
+    val authorizationUrl: String,
+    val state: String,
+    val verifier: String,
+    val redirectUri: String,
+    val metadata: McpOAuthMetadata,
+    val clientId: String,
+    val clientSecret: String?,
+    val resource: String,
+    val scopes: List<String>
+)
+
+data class McpOAuthResult(
+    val tokens: McpOAuthTokenSet,
+    val clientId: String,
+    val authorizationServer: String,
+    val tokenEndpoint: String
+)
+
+/**
+ * OAuth 2.1 authorization client for remote MCP resource servers.
+ *
+ * Network calls are synchronous by design; callers must invoke these methods from
+ * Dispatchers.IO. PKCE S256 and RFC 8707 resource indicators are mandatory.
+ */
+class McpOAuthClient(
+    private val http: OkHttpClient = OkHttpClient.Builder()
+        .callTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+) {
+    fun begin(
+        profile: McpServerProfile,
+        registration: McpConnectorManifest.Registration,
+        suppliedClientId: String?,
+        clientSecret: String?,
+        requestedScopes: List<String>,
+        redirectUri: String
+    ): McpOAuthAuthorization {
+        require(profile.endpoint.startsWith("https://")) { "OAuth requires an HTTPS MCP resource." }
+        require(redirectUri.startsWith("com.cndrih.oreshnik://")) { "Unexpected OAuth redirect URI." }
+        val metadata = discover(profile.endpoint)
+        require(metadata.codeChallengeMethods.contains("S256")) {
+            "The authorization server does not advertise PKCE S256; refusing an insecure OAuth flow."
+        }
+        val selectedScopes = (requestedScopes.ifEmpty { metadata.scopesSupported }).distinct()
+        val clientId = when (registration) {
+            McpConnectorManifest.Registration.DYNAMIC -> registerClient(metadata, redirectUri, selectedScopes)
+            McpConnectorManifest.Registration.CIMD -> {
+                val id = suppliedClientId.orEmpty()
+                require(id.startsWith("https://")) { "Client ID Metadata Document must be an HTTPS URL." }
+                id
+            }
+            McpConnectorManifest.Registration.PRE_REGISTERED,
+            McpConnectorManifest.Registration.BYO_CLIENT -> suppliedClientId.orEmpty().also {
+                require(it.isNotBlank()) { "Enter the OAuth client ID supplied by your provider." }
+            }
+        }
+        val verifier = randomUrlSafe(32)
+        val challenge = Base64.encodeToString(
+            MessageDigest.getInstance("SHA-256").digest(verifier.toByteArray(Charsets.US_ASCII)),
+            Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+        )
+        val state = randomUrlSafe(24)
+        val query = linkedMapOf(
+            "response_type" to "code",
+            "client_id" to clientId,
+            "redirect_uri" to redirectUri,
+            "code_challenge" to challenge,
+            "code_challenge_method" to "S256",
+            "state" to state,
+            "resource" to profile.endpoint
+        )
+        if (selectedScopes.isNotEmpty()) query["scope"] = selectedScopes.joinToString(" ")
+        return McpOAuthAuthorization(
+            authorizationUrl = appendQuery(metadata.authorizationEndpoint, query),
+            state = state,
+            verifier = verifier,
+            redirectUri = redirectUri,
+            metadata = metadata,
+            clientId = clientId,
+            clientSecret = clientSecret?.takeIf { it.isNotBlank() },
+            resource = profile.endpoint,
+            scopes = selectedScopes
+        )
+    }
+
+    fun complete(pending: McpOAuthAuthorization, callbackUri: String): McpOAuthResult {
+        val callback = URI(callbackUri)
+        require(callback.scheme == "com.cndrih.oreshnik" && callback.host == "oauth" && callback.path == "/callback") {
+            "OAuth callback URI is not for this application."
+        }
+        val values = parseQuery(callback.rawQuery.orEmpty())
+        require(values["state"] == pending.state) { "OAuth state validation failed. Start sign-in again." }
+        values["error"]?.let { error ->
+            throw IllegalStateException("Provider authorization failed: " + error.take(120))
+        }
+        val code = values["code"].orEmpty()
+        require(code.isNotBlank()) { "OAuth callback did not contain an authorization code." }
+        val form = linkedMapOf(
+            "grant_type" to "authorization_code",
+            "code" to code,
+            "client_id" to pending.clientId,
+            "redirect_uri" to pending.redirectUri,
+            "code_verifier" to pending.verifier,
+            "resource" to pending.resource
+        )
+        pending.clientSecret?.let { form["client_secret"] = it }
+        val json = postForm(pending.metadata.tokenEndpoint, form)
+        return McpOAuthResult(
+            tokens = tokensFrom(json, pending.scopes),
+            clientId = pending.clientId,
+            authorizationServer = pending.metadata.authorizationServer,
+            tokenEndpoint = pending.metadata.tokenEndpoint
+        )
+    }
+
+    fun refresh(
+        current: McpOAuthTokenSet,
+        resource: String
+    ): McpOAuthTokenSet {
+        val endpoint = current.tokenEndpoint ?: error("OAuth token endpoint is missing; reconnect this account.")
+        val clientId = current.clientId ?: error("OAuth client ID is missing; reconnect this account.")
+        val refresh = current.refreshToken ?: error("No refresh token is available; reconnect this account.")
+        val form = linkedMapOf(
+            "grant_type" to "refresh_token",
+            "refresh_token" to refresh,
+            "client_id" to clientId,
+            "resource" to resource
+        )
+        current.clientSecret?.let { form["client_secret"] = it }
+        val json = postForm(endpoint, form)
+        val updated = tokensFrom(json, current.scopes)
+        return updated.copy(
+            refreshToken = updated.refreshToken ?: current.refreshToken,
+            clientId = clientId,
+            clientSecret = current.clientSecret,
+            tokenEndpoint = endpoint,
+            authorizationServer = current.authorizationServer
+        )
+    }
+
+    fun discover(resource: String): McpOAuthMetadata {
+        val parsed = URI(resource)
+        require(parsed.scheme == "https" && !parsed.host.isNullOrBlank()) { "MCP OAuth resource must be HTTPS." }
+        val origin = parsed.scheme + "://" + parsed.rawAuthority
+        val path = parsed.rawPath.orEmpty().trim('/')
+        var metadataUrl: String? = null
+        // A 401 challenge is authoritative when it contains resource_metadata.
+        val probe = Request.Builder().url(resource).get().build()
+        runCatching {
+            http.newCall(probe).execute().use { response ->
+                val header = response.header("WWW-Authenticate").orEmpty()
+                val match = Regex("resource_metadata\\s*=\\s*\"?([^\", ]+)", RegexOption.IGNORE_CASE).find(header)
+                metadataUrl = match?.groupValues?.getOrNull(1)
+            }
+        }
+        val candidates = buildList {
+            metadataUrl?.let { add(it) }
+            if (path.isNotBlank()) add(origin + "/.well-known/oauth-protected-resource/" + path)
+            add(origin + "/.well-known/oauth-protected-resource")
+        }.distinct()
+        var resourceJson: JSONObject? = null
+        var selectedUrl = ""
+        for (candidate in candidates) {
+            val parsedUrl = runCatching { URI(candidate) }.getOrNull() ?: continue
+            if (parsedUrl.scheme != "https" || parsedUrl.host.isNullOrBlank()) continue
+            val result = runCatching { getJson(candidate) }.getOrNull() ?: continue
+            val servers = result.optJSONArray("authorization_servers")
+            if (servers != null && servers.length() > 0) {
+                resourceJson = result
+                selectedUrl = candidate
+                break
+            }
+        }
+        val resourceDocument = resourceJson
+            ?: throw IllegalStateException("The MCP server did not publish OAuth protected-resource metadata. Add a bearer token or use provider-specific authentication.")
+        val servers = resourceDocument.optJSONArray("authorization_servers") ?: JSONArray()
+        val issuer = (0 until servers.length()).map { servers.optString(it) }
+            .firstOrNull { isHttpsUrl(it) }
+            ?: error("The MCP resource metadata did not contain a valid HTTPS authorization server.")
+        val issuerUri = URI(issuer)
+        val authOrigin = issuerUri.scheme + "://" + issuerUri.rawAuthority
+        val issuerPath = issuerUri.rawPath.orEmpty().trim('/')
+        val oauthMetadataUrls = buildList {
+            add(authOrigin + "/.well-known/oauth-authorization-server" +
+                if (issuerPath.isNotBlank()) "/" + issuerPath else "")
+            add(issuer.trimEnd('/') + "/.well-known/openid-configuration")
+        }.distinct()
+        var authDocument: JSONObject? = null
+        for (candidate in oauthMetadataUrls) {
+            authDocument = runCatching { getJson(candidate) }.getOrNull()
+            if (authDocument != null) break
+        }
+        val auth = authDocument ?: error("Unable to discover OAuth authorization-server metadata for " + issuer)
+        val authorization = auth.optString("authorization_endpoint")
+        val token = auth.optString("token_endpoint")
+        require(isHttpsUrl(authorization) && isHttpsUrl(token)) {
+            "OAuth metadata must advertise HTTPS authorization and token endpoints."
+        }
+        val methods = auth.optJSONArray("code_challenge_methods_supported")?.let { a ->
+            (0 until a.length()).map { a.optString(it) }
+        }.orEmpty()
+        val scopes = auth.optJSONArray("scopes_supported")?.let { a ->
+            (0 until a.length()).map { a.optString(it) }.filter { it.isNotBlank() }
+        }.orEmpty()
+        return McpOAuthMetadata(
+            resourceMetadataUrl = selectedUrl,
+            authorizationServer = issuer,
+            authorizationEndpoint = authorization,
+            tokenEndpoint = token,
+            registrationEndpoint = auth.optString("registration_endpoint").takeIf { isHttpsUrl(it) },
+            scopesSupported = scopes,
+            codeChallengeMethods = methods
+        )
+    }
+
+    private fun registerClient(
+        metadata: McpOAuthMetadata,
+        redirectUri: String,
+        scopes: List<String>
+    ): String {
+        val endpoint = metadata.registrationEndpoint
+            ?: error("This authorization server does not support dynamic client registration. Supply a pre-registered OAuth client ID.")
+        val document = JSONObject()
+            .put("client_name", "Oreshnik Android")
+            .put("application_type", "native")
+            .put("redirect_uris", JSONArray().put(redirectUri))
+            .put("grant_types", JSONArray().put("authorization_code").put("refresh_token"))
+            .put("response_types", JSONArray().put("code"))
+            .put("token_endpoint_auth_method", "none")
+        if (scopes.isNotEmpty()) document.put("scope", scopes.joinToString(" "))
+        val request = Request.Builder().url(endpoint)
+            .header("Accept", "application/json")
+            .post(document.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+            .build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("OAuth client registration failed (HTTP " + response.code + ").")
+            val registered = JSONObject(response.body?.string().orEmpty())
+            return registered.optString("client_id").takeIf { it.isNotBlank() }
+                ?: error("OAuth registration response did not contain a client_id.")
+        }
+    }
+
+    private fun getJson(url: String): JSONObject {
+        val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
+        http.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) throw IllegalStateException("Metadata HTTP " + response.code)
+            return JSONObject(response.body?.string().orEmpty())
+        }
+    }
+
+    private fun postForm(url: String, values: Map<String, String>): JSONObject {
+        val body = values.entries.joinToString("&") {
+            encode(it.key) + "=" + encode(it.value)
+        }
+        val request = Request.Builder().url(url)
+            .header("Accept", "application/json")
+            .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+            .build()
+        http.newCall(request).execute().use { response ->
+            val responseText = response.body?.string().orEmpty()
+            if (!response.isSuccessful) {
+                val description = runCatching { JSONObject(responseText).optString("error_description") }.getOrNull().orEmpty()
+                throw IllegalStateException("OAuth token exchange failed (HTTP " + response.code + ")" +
+                    if (description.isNotBlank()) ": " + description.take(180) else ".")
+            }
+            return JSONObject(responseText)
+        }
+    }
+
+    private fun tokensFrom(json: JSONObject, fallbackScopes: List<String>): McpOAuthTokenSet {
+        val access = json.optString("access_token")
+        require(access.isNotBlank()) { "OAuth token response did not contain an access token." }
+        val expiry = if (json.has("expires_in")) System.currentTimeMillis() + json.optLong("expires_in").coerceAtLeast(0L) * 1000L else null
+        val scopes = json.optString("scope").takeIf { it.isNotBlank() }?.split(' ') ?: fallbackScopes
+        return McpOAuthTokenSet(
+            accessToken = access,
+            refreshToken = json.optString("refresh_token").takeIf { it.isNotBlank() },
+            expiresAtEpochMs = expiry,
+            scopes = scopes
+        )
+    }
+
+    private fun appendQuery(url: String, params: Map<String, String>): String =
+        url + (if (url.contains("?")) "&" else "?") +
+            params.entries.joinToString("&") { encode(it.key) + "=" + encode(it.value) }
+
+    private fun encode(value: String): String = URLEncoder.encode(value, "UTF-8")
+
+    private fun parseQuery(raw: String): Map<String, String> = raw.split("&")
+        .filter { it.isNotBlank() }
+        .associate {
+            val parts = it.split("=", limit = 2)
+            java.net.URLDecoder.decode(parts[0], "UTF-8") to
+                java.net.URLDecoder.decode(parts.getOrElse(1) { "" }, "UTF-8")
+        }
+
+    private fun isHttpsUrl(value: String): Boolean =
+        runCatching { URI(value).let { it.scheme == "https" && !it.host.isNullOrBlank() } }.getOrDefault(false)
+
+    private fun randomUrlSafe(byteCount: Int): String {
+        val bytes = ByteArray(byteCount)
+        SecureRandom().nextBytes(bytes)
+        return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
+    }
+}
