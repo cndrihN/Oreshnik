@@ -2351,13 +2351,13 @@ class MainActivity : AppCompatActivity() {
             // Keep the video surface close to the dialog edges; the dialog itself is widened below.
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
-        val posterBitmap = if (attachment.thumb.isNotBlank()) {
+        val posterBitmap = (if (attachment.thumb.isNotBlank()) {
             AttachmentUtils.decodeSampled(attachment.thumb, 1280)
-        } else null
+        } else null) ?: AttachmentUtils.videoPreviewBitmap(attachment.path, 1280)
         val previewPoster = ImageView(this).apply {
             scaleType = ImageView.ScaleType.FIT_CENTER
             setBackgroundColor(android.graphics.Color.BLACK)
-            setImageBitmap(posterBitmap ?: AttachmentUtils.videoPreviewBitmap(attachment.path, 1280))
+            setImageBitmap(posterBitmap)
         }
         val preview = android.widget.VideoView(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
