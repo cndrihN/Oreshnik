@@ -254,11 +254,6 @@ class McpHttpClient(
         return left == right || (left === JSONObject.NULL && right == null) || (right === JSONObject.NULL && left == null)
     }
 
-    /**
-     * Parse either a plain JSON-RPC response or an SSE response. SSE events can
-     * contain multiple data lines; ignore comments/heartbeats and choose the last
-     * complete JSON-RPC message in the response body.
-     */
     /** Read at most MAX_RESPONSE_BYTES, including for servers that omit Content-Length. */
     internal fun readBoundedBody(response: Response): String {
         val body = response.body ?: return ""
@@ -284,6 +279,10 @@ class McpHttpClient(
         return output.toString(Charsets.UTF_8.name())
     }
 
+    /**
+     * Parse a bounded plain JSON-RPC response or SSE event stream. Ignore comments
+     * and heartbeats and choose the last complete JSON-RPC message in the body.
+     */
     internal fun parseRpcResponse(raw: String): JSONObject {
         require(raw.toByteArray(Charsets.UTF_8).size <= MAX_RESPONSE_BYTES) {
             "MCP response exceeds the 512 KB safety limit."
