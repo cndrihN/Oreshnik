@@ -2,7 +2,7 @@
 
 **Oreshnik** is a native Android AI assistant and agent workspace built with Kotlin. It connects to OpenAI-compatible model providers and brings conversational AI, multi-step agent execution, project workflows, and Android integrations into one application.
 
-> **Project identity:** The app is named **Oreshnik**. Its source repository is currently hosted at [`cndrihX/AI-CN`](https://github.com/cndrihX/AI-CN), and its Android application ID is now `com.cndrih.oreshnik`.
+> **Project identity:** The app and source repository are named **Oreshnik**: [`cndrihN/Oreshnik`](https://github.com/cndrihN/Oreshnik). Its Android application ID is `com.cndrih.oreshnik`.
 
 ---
 
@@ -118,7 +118,7 @@ Oreshnik does not bypass Android permission prompts or user approval requirement
 | Target SDK | 35 |
 | Compile SDK | 36 |
 | Application ID | `com.cndrih.oreshnik` |
-| Version | `0.1.0` |
+| Version | `0.1.1` |
 | Main language | Kotlin |
 | Java compatibility | Java 17 |
 | Configured native ABIs | `arm64-v8a`, `x86_64` |
@@ -168,25 +168,25 @@ Build output locations:
 - Debug: `app/build/outputs/apk/debug/app-debug.apk`
 - Release: `app/build/outputs/apk/release/app-release-unsigned.apk`
 
-The release APK is **unsigned** unless a signing configuration is supplied. Configure release signing securely outside source control before distributing a production build.
+The local Gradle copy task creates the unsigned intermediate `Oreshnik-release-unsigned.apk`. The GitHub Actions release workflow signs it as `Oreshnik-release.apk` and verifies the signature before publishing.
 
 ## Continuous integration
 
 GitHub Actions builds Oreshnik on pushes to `main`, pull requests, and manual dispatches. A successful build publishes a **versioned GitHub Release** and marks the newest successful release as the repository's latest release.
 
 Each release includes:
-- `AI-CN-debug.apk` — debug build for testing.
-- `AI-CN-release-unsigned.apk` — optimized release build; unsigned unless signing is configured.
+- `Oreshnik-debug.apk` — debug build for testing.
+- `Oreshnik-release.apk` — optimized, signed release build.
 - `BUILD-INFO.txt` — build number, commit SHA, and build timestamp.
-- `SHA256SUMS` — checksums for both APK files.
+- `SHA256SUMS` — SHA-256 checksums for both APK files.
 
 **Always download from the latest successful release**, not from old APK files or an in-progress Actions run.
 
-- [Download latest Oreshnik APK release](https://github.com/cndrihX/AI-CN/releases/latest)
-- [Direct debug APK download](https://github.com/cndrihX/AI-CN/releases/latest/download/AI-CN-debug.apk)
-- [Direct unsigned release APK download](https://github.com/cndrihX/AI-CN/releases/latest/download/AI-CN-release-unsigned.apk)
-- [Android build workflow](https://github.com/cndrihX/AI-CN/actions/workflows/android-build.yml)
-- [Workflow run history](https://github.com/cndrihX/AI-CN/actions)
+- [Download latest Oreshnik APK release](https://github.com/cndrihN/Oreshnik/releases/latest)
+- [Direct debug APK download](https://github.com/cndrihN/Oreshnik/releases/latest/download/Oreshnik-debug.apk)
+- [Direct unsigned release APK download](https://github.com/cndrihN/Oreshnik/releases/latest/download/Oreshnik-release.apk)
+- [Android build workflow](https://github.com/cndrihN/Oreshnik/actions/workflows/android-build.yml)
+- [Workflow run history](https://github.com/cndrihN/Oreshnik/actions)
 
 APK binaries are distributed as release assets rather than committed to Git history. This avoids bloating the source repository with large generated files. Pull-request builds validate compilation but do not publish releases. Failed or cancelled builds never publish APK releases.
 
