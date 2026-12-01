@@ -1626,7 +1626,7 @@ class MainActivity : AppCompatActivity() {
     internal fun roundedPanel(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(getColor(R.color.button_surface))
+            setColor(getColor(R.color.sheet_card_background))
             cornerRadius = dp(20).toFloat()
         }
     }
@@ -1866,7 +1866,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.CENTER
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(getColor(R.color.button_surface))
+                    setColor(getColor(R.color.sheet_card_background))
                     cornerRadius = dp(20).toFloat()
                 }
                 isClickable = true
@@ -2204,7 +2204,10 @@ class MainActivity : AppCompatActivity() {
                     File(path).delete()
                     toast("The camera file was empty or exceeded the 40 MB attachment limit")
                 } else {
-                    pendingAttachments.add(att)
+                    val reviewed = if (video) suspendCancellableCoroutine<Attachment?> { continuation ->
+                        showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
+                    } else att
+                    if (reviewed != null) pendingAttachments.add(reviewed)
                     chat()
                 }
             }
@@ -2219,10 +2222,164 @@ class MainActivity : AppCompatActivity() {
             for (uri in uris.take(8)) {
                 if (pendingAttachments.size >= 8) { failed++; continue }
                 val att = withContext(Dispatchers.IO) { AttachmentUtils.copyFromUri(this@MainActivity, uri) }
-                if (att != null) pendingAttachments.add(att) else failed++
+                if (att == null) {
+                    failed++
+                    continue
+                }
+                if (att.kind == "video") {
+                    val reviewed = suspendCancellableCoroutine<Attachment?> { continuation ->
+                        showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
+                    }
+                    if (reviewed != null) pendingAttachments.add(reviewed)
+                } else {
+                    pendingAttachments.add(att)
+                }
             }
             if (failed > 0) toast("$failed file(s) couldn't be attached (unreadable, over 40 MB, or more than 8 attachments)")
             chat()
+        }
+    }
+
+    /** Preview a video with playback controls and let the user choose the exact analysis interval. */
+    internal fun showVideoRangeDialog(attachment: Attachment, onSelected: (Attachment?) -> Unit) {
+        val durationMs = AttachmentUtils.videoDurationMs(attachment.path)
+        if (durationMs <= 0L) {
+            deleteAttachmentFiles(attachment)
+            toast("This video could not be opened or its duration could not be read")
+            onSelected(null)
+            return
+        }
+        val maxDuration = durationMs.coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        var startMs = attachment.videoStartMs.coerceIn(0L, durationMs)
+        var endMs = (if (attachment.videoEndMs < 0L) durationMs else attachment.videoEndMs).coerceIn(0L, durationMs)
+        if (endMs <= startMs) {
+            startMs = 0L
+            endMs = durationMs
+        }
+
+        fun stamp(value: Long): String {
+            val seconds = (value / 1000L).coerceAtLeast(0L)
+            return if (seconds >= 3600L) {
+                String.format(java.util.Locale.US, "%d:%02d:%02d", seconds / 3600L, (seconds / 60L) % 60L, seconds % 60L)
+            } else String.format(java.util.Locale.US, "%d:%02d", seconds / 60L, seconds % 60L)
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        val preview = android.widget.VideoView(this).apply {
+            setBackgroundColor(android.graphics.Color.BLACK)
+            setVideoPath(attachment.path)
+        }
+        val controller = android.widget.MediaController(this)
+        controller.setAnchorView(preview)
+        preview.setMediaController(controller)
+        content.addView(preview, LinearLayout.LayoutParams(-1, dp(204)))
+        content.addView(TextView(this).apply {
+            text = "Choose which part of this video the AI should inspect. The preview is playable; only frames inside this range are sent for analysis."
+            textSize = 12.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(10), 0, dp(4))
+        })
+        val startValue = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        }
+        val startBar = android.widget.SeekBar(this).apply {
+            max = maxDuration
+            progress = startMs.toInt()
+        }
+        val endValue = TextView(this).apply {
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+        }
+        val endBar = android.widget.SeekBar(this).apply {
+            max = maxDuration
+            progress = endMs.toInt()
+        }
+        fun renderRange() {
+            startValue.text = "Start: " + stamp(startMs)
+            endValue.text = "End: " + stamp(endMs) + "  ·  " + stamp(endMs - startMs) + " selected"
+        }
+        startBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                startMs = progress.toLong().coerceAtMost((endMs - 1L).coerceAtLeast(0L))
+                renderRange()
+            }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+        })
+        endBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
+                endMs = progress.toLong().coerceAtLeast((startMs + 1L).coerceAtMost(durationMs))
+                renderRange()
+            }
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+        })
+        content.addView(startValue)
+        content.addView(startBar, LinearLayout.LayoutParams(-1, -2))
+        content.addView(endValue)
+        content.addView(endBar, LinearLayout.LayoutParams(-1, -2))
+        content.addView(TextView(this).apply {
+            text = "Frames are sampled chronologically from the selected interval. The original video stays attached to this conversation; temporary decoded frames are released after analysis."
+            textSize = 11.5f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(4), 0, dp(4))
+        })
+        renderRange()
+
+        var completed = false
+        fun complete(result: Attachment?) {
+            if (completed) return
+            completed = true
+            runCatching { preview.stopPlayback() }
+            if (result == null) deleteAttachmentFiles(attachment)
+            onSelected(result)
+        }
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setTitle("Preview video")
+            .setView(content)
+            .setNegativeButton("Remove", null)
+            .setPositiveButton("Attach selected range", null)
+            .create()
+        dialog.setOnCancelListener { complete(null) }
+        dialog.setOnDismissListener {
+            runCatching { preview.stopPlayback() }
+            if (!completed) complete(null)
+        }
+        dialog.setOnShowListener {
+            dialog.getButton(android.content.DialogInterface.BUTTON_NEGATIVE).setOnClickListener {
+                complete(null)
+                dialog.dismiss()
+            }
+            dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+                if (endMs <= startMs) {
+                    toast("Choose an end time after the start time")
+                    return@setOnClickListener
+                }
+                complete(attachment.copy(videoStartMs = startMs, videoEndMs = endMs))
+                dialog.dismiss()
+            }
+        }
+        dialog.show()
+        preview.setOnPreparedListener {
+            it.isLooping = false
+            preview.start()
+        }
+    }
+
+    /** Remove only private attachment files created for a cancelled selection. */
+    internal fun deleteAttachmentFiles(attachment: Attachment) {
+        val directory = runCatching { AttachmentUtils.dir(this).canonicalPath }.getOrNull() ?: return
+        listOf(attachment.path, attachment.thumb).filter { it.isNotBlank() }.forEach { path ->
+            runCatching {
+                val file = File(path)
+                file.canonicalPath
+                if (file.isFile && file.parentFile?.canonicalPath == directory) file.delete()
+            }
         }
     }
 
@@ -2692,7 +2849,7 @@ class MainActivity : AppCompatActivity() {
                     if (!includeMedia) text.append("\n\n[Earlier video attached: ${att.name}]")
                     else if (!vision) text.append("\n\n[Video \"${att.name}\" is attached, but the selected model does not accept images. Turn on Image input in Settings if it does.]")
                     else {
-                        val frames = AttachmentUtils.videoFrameDataUrls(att.path)
+                        val frames = AttachmentUtils.videoFrameDataUrls(att.path, startMs = att.videoStartMs, endMs = att.videoEndMs)
                         if (frames.isEmpty()) text.append("\n\n[Video ${att.name} could not be read]")
                         else {
                                                         text.append("\n\n[Video \"${att.name}\": ${frames.size} distinct keyframes sampled chronologically are attached as images in order. Analyze this as a timeline: describe actions, changes, important events and before/after relationships. This is frame-based analysis only; full-motion video and audio are not sent.]")
