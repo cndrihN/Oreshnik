@@ -207,7 +207,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val alreadyCorrect = runCatching { link.canonicalFile == target.canonicalFile }.getOrDefault(false)
             if (alreadyCorrect) return@forEach
             if (link.exists() || runCatching { android.system.Os.readlink(link.absolutePath) }.isSuccess) {
-                runCatching { android.system.Os.unlink(link.absolutePath) }
+                runCatching { java.nio.file.Files.deleteIfExists(link.toPath()) }
             }
             runCatching { android.system.Os.symlink(target.absolutePath, link.absolutePath) }
                 .onFailure {
