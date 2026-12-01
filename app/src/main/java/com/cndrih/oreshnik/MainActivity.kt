@@ -3225,7 +3225,7 @@ class MainActivity : AppCompatActivity() {
                 val audio = part.optJSONObject("input_audio") ?: continue
                 val data = audio.optString("data").takeUnless { it.isBlank() || it == "null" } ?: continue
                 val format = audio.optString("format").takeIf { it in setOf("wav", "mp3") } ?: continue
-                return data to format
+                return AttachmentUtils.audioProbePayload(data, format)
             }
         }
         return null
