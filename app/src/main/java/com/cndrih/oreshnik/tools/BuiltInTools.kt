@@ -110,7 +110,8 @@ class DeviceUseTool(
             return runCatching {
                 val output = service.executeAction(request.arguments)
                 val failed = output.startsWith("Unsupported") || output.startsWith("No active") ||
-                    output.startsWith("No visible") || output.contains("rejected") || output.contains("unavailable")
+                    output.startsWith("No visible") || output.startsWith("No launchable") ||
+                    output.contains("requires app_name") || output.contains("rejected") || output.contains("unavailable")
                 ToolResult(!failed, output, if (failed) "ACCESSIBILITY_ACTION_FAILED" else null)
             }.getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
         }
