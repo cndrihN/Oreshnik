@@ -4724,54 +4724,372 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private val mcpMarketplaceCategories = listOf(
+        "All",
+        "Commerce & shopping",
+        "Communication",
+        "Consumer health",
+        "Creative",
+        "Data & analytics",
+        "Developer tools",
+        "Education",
+        "Financial services",
+        "Health & life sciences",
+        "Legal",
+        "Media & entertainment",
+        "Nonprofit",
+        "Other",
+        "Productivity",
+        "Sales & marketing",
+        "Travel"
+    )
+
     internal fun browseConnectors() {
         if (!mcpToolPolicyStore.discoveryEnabled()) {
             toast("Connector discovery is turned off. Enable it on the Connectors screen to browse the directory.")
             return
         }
         resetBody()
-        configureConnectorToolbar("Browse connectors", back = { connectors() })
+        configureConnectorToolbar(
+            "Browse connectors",
+            back = { connectors() },
+            showMarketplaceFilter = true
+        )
         body.addView(TextView(this).apply {
-            text = "Choose a service to connect. Sign-in takes place on the provider's own website."
-            textSize = 14f
+            text = "Discover remote MCP servers from the public registry. Listings update independently of app releases."
+            textSize = 13.5f
             setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(4), dp(2), dp(4), dp(14))
+            setPadding(dp(4), 0, dp(4), dp(12))
         })
-        val directory = panel("Available connectors", chips = listOf("${DefaultMcpCatalog.entries.size} integrations"))
-        DefaultMcpCatalog.entries.forEach { entry ->
-            val existing = mcpStore.list().firstOrNull { it.id == entry.profile.id }
-            directory.row(
-                entry.profile.name,
-                entry.info.description.ifBlank { entry.info.category + " · " + entry.info.signIn },
-                trailing = listOf(statusText(if (existing == null) "Add" else "Open")),
-                leading = connectorLogo(entry.profile),
-                titleSize = 16f,
-                subSize = 13f,
-                onClick = {
-                    val selected = existing ?: entry.profile.also { mcpStore.save(it) }
-                    connectorDetails(selected)
+
+        val searchBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.sheet_background))
+                setStroke(dp(1), getColor(R.color.divider))
+                cornerRadius = dp(18).toFloat()
+            }
+            setPadding(dp(14), 0, dp(14), 0)
+            minimumHeight = dp(52)
+        }
+        searchBox.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_search)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(12) })
+        val search = EditText(this).apply {
+            hint = "Search connectors"
+            textSize = 16f
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_secondary))
+            background = null
+            singleLine = true
+            maxLines = 1
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
+            setPadding(0, dp(12), 0, dp(12))
+            setText(marketplaceSearchText)
+        }
+        searchBox.addView(search, LinearLayout.LayoutParams(0, -2, 1f))
+        body.addView(searchBox, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
+        marketplaceSearchInput = search
+
+        val categoryScroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            overScrollMode = View.OVER_SCROLL_NEVER
+        }
+        val categories = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        categoryScroller.addView(categories, ViewGroup.LayoutParams(-2, -2))
+        body.addView(categoryScroller, LinearLayout.LayoutParams(-1, dp(44)).apply { bottomMargin = dp(12) })
+        renderMarketplaceCategories(categories)
+
+        marketplaceCountView = TextView(this).apply {
+            text = "Connecting to the MCP Registry…"
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(3), 0, dp(3), dp(8))
+        }
+        body.addView(marketplaceCountView)
+
+        marketplaceResultsView = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        body.addView(marketplaceResultsView, LinearLayout.LayoutParams(-1, -2))
+
+        search.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
+                marketplaceSearchText = s?.toString().orEmpty()
+                renderMarketplaceResults()
+                marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
+                val query = marketplaceSearchText.trim()
+                marketplaceSearchRunnable = Runnable {
+                    // The registry's search endpoint matches server names and requires at least 3 characters.
+                    if (query.length >= 3 || query.isEmpty()) loadMcpMarketplace(reset = true, search = query)
                 }
+                marketplaceSearchHandler.postDelayed(marketplaceSearchRunnable!!, 500)
+            }
+            override fun afterTextChanged(s: Editable?) = Unit
+        })
+        search.setOnEditorActionListener { _, actionId, _ ->
+            if (actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
+                loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim())
+                true
+            } else false
+        }
+        renderMarketplaceResults()
+        if (marketplaceEntries.isEmpty()) loadMcpMarketplace(reset = true)
+    }
+
+    private fun renderMarketplaceCategories(container: LinearLayout) {
+        container.removeAllViews()
+        mcpMarketplaceCategories.forEach { category ->
+            val selected = marketplaceSelectedCategory == category
+            val chip = TextView(this).apply {
+                text = category
+                textSize = 14f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(getColor(if (selected) R.color.text_primary else R.color.text_secondary))
+                gravity = android.view.Gravity.CENTER
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                background = roundedBg(
+                    getColor(if (selected) R.color.chip_background else R.color.sheet_background),
+                    22
+                )
+                setOnClickListener {
+                    marketplaceSelectedCategory = category
+                    renderMarketplaceCategories(container)
+                    renderMarketplaceResults()
+                }
+            }
+            container.addView(chip, LinearLayout.LayoutParams(-2, dp(40)).apply {
+                marginEnd = dp(8)
+            })
+        }
+    }
+
+    private fun showMarketplaceFilterMenu() {
+        val items = listOf(
+            (if (marketplaceTypeFilter == "All") "Type · All  ✓" else "Type · All") to {
+                marketplaceTypeFilter = "All"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceTypeFilter == "Interactive") "Type · Interactive  ✓" else "Type · Interactive") to {
+                marketplaceTypeFilter = "Interactive"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceSort == "Default") "Sort by · Default  ✓" else "Sort by · Default") to {
+                marketplaceSort = "Default"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceSort == "New") "Sort by · New  ✓" else "Sort by · New") to {
+                marketplaceSort = "New"
+                renderMarketplaceResults()
+            },
+            (if (marketplaceSort == "Alphabetical") "Sort by · Alphabetical  ✓" else "Sort by · Alphabetical") to {
+                marketplaceSort = "Alphabetical"
+                renderMarketplaceResults()
+            },
+            "Refresh directory" to { loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim()) }
+        )
+        showMenu(topBar, items, "Marketplace filters")
+    }
+
+    private fun loadMcpMarketplace(reset: Boolean, search: String = marketplaceSearchText.trim()) {
+        if (!reset && marketplaceLoading) return
+        if (reset) {
+            marketplaceRequestGeneration += 1
+            marketplaceLoading = false
+            marketplaceEntries = emptyList()
+            marketplaceNextCursor = null
+            marketplaceError = null
+        }
+        val generation = marketplaceRequestGeneration
+        val cursor = if (reset) null else marketplaceNextCursor
+        val query = search.takeIf { it.length >= 3 }
+        marketplaceLoading = true
+        renderMarketplaceResults()
+        lifecycleScope.launch {
+            val result = runCatching {
+                withContext(Dispatchers.IO) {
+                    mcpRegistryClient.list(cursor = cursor, search = query)
+                }
+            }
+            if (generation != marketplaceRequestGeneration || isFinishing) return@launch
+            marketplaceLoading = false
+            result.onSuccess { page ->
+                val merged = if (reset) page.entries else marketplaceEntries + page.entries
+                marketplaceEntries = merged.distinctBy { it.serverName }
+                marketplaceNextCursor = page.nextCursor
+                marketplaceError = null
+            }.onFailure { error ->
+                marketplaceError = error.message ?: "The MCP Registry could not be reached."
+            }
+            renderMarketplaceResults()
+        }
+    }
+
+    private fun renderMarketplaceResults() {
+        val container = marketplaceResultsView ?: return
+        container.removeAllViews()
+        val query = marketplaceSearchText.trim()
+        val filtered = marketplaceEntries.filter { entry ->
+            val categoryMatches = marketplaceSelectedCategory == "All" || entry.category == marketplaceSelectedCategory
+            val typeMatches = marketplaceTypeFilter == "All" || entry.interactive
+            val queryMatches = query.isBlank() ||
+                entry.title.contains(query, true) ||
+                entry.serverName.contains(query, true) ||
+                entry.description.contains(query, true) ||
+                entry.category.contains(query, true)
+            categoryMatches && typeMatches && queryMatches
+        }
+        val ordered = when (marketplaceSort) {
+            "Alphabetical" -> filtered.sortedBy { it.title.lowercase() }
+            "New" -> filtered.sortedByDescending { it.publishedAt.orEmpty() }
+            else -> filtered // preserve the registry's default ordering
+        }
+        marketplaceCountView?.text = when {
+            marketplaceLoading && marketplaceEntries.isEmpty() -> "Loading remote MCP servers…"
+            marketplaceError != null && marketplaceEntries.isEmpty() -> "Marketplace unavailable"
+            else -> "${ordered.size} remote connectors shown · MCP Registry"
+        }
+
+        if (ordered.isEmpty() && !marketplaceLoading && marketplaceError == null) {
+            val empty = panel(bottom = 12)
+            empty.note(
+                if (query.isNotBlank()) "No remote connectors matched this search. Try another name or category."
+                else if (marketplaceSelectedCategory != "All") "No remote connectors are listed in this category yet."
+                else "No compatible remote Streamable HTTP servers were returned by the registry."
             )
         }
-        val custom = panel("Custom connector")
-        custom.row(
-            "Add custom connector",
-            "Connect to a trusted HTTPS MCP Streamable HTTP server.",
-            trailing = listOf(iconButton(R.drawable.ic_chevron_right, "Add custom connector") {
-                addCustomConnector()
-            }),
-            leading = FrameLayout(this).apply {
-                background = roundedBg(getColor(R.color.icon_circle), 12)
-                addView(ImageView(this@MainActivity).apply {
-                    setImageResource(R.drawable.ic_plus)
-                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
-                }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
-            },
-            titleSize = 16f,
-            subSize = 13f,
-            divided = false,
-            onClick = { addCustomConnector() }
-        )
+        ordered.forEach { entry ->
+            container.addView(mcpMarketplaceCard(entry), LinearLayout.LayoutParams(-1, -2).apply {
+                bottomMargin = dp(6)
+            })
+        }
+
+        marketplaceError?.let { error ->
+            val errorPanel = panel(bottom = 10)
+            errorPanel.note("Could not refresh the MCP Registry: ${error.take(240)}")
+            val retry = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Retry"
+                isAllCaps = false
+                setOnClickListener { loadMcpMarketplace(reset = true, search = marketplaceSearchText.trim()) }
+            }
+            errorPanel.addView(retry, LinearLayout.LayoutParams(-1, dp(44)))
+        }
+        if (marketplaceLoading) {
+            container.addView(android.widget.ProgressBar(this).apply {
+                isIndeterminate = true
+            }, LinearLayout.LayoutParams(dp(28), dp(28)).apply {
+                gravity = android.view.Gravity.CENTER_HORIZONTAL
+                topMargin = dp(12)
+                bottomMargin = dp(12)
+            })
+        }
+        if (!marketplaceLoading && marketplaceNextCursor != null) {
+            val more = MaterialButton(this, null, com.google.android.material.R.attr.materialButtonOutlinedStyle).apply {
+                text = "Load more connectors"
+                isAllCaps = false
+                setOnClickListener { loadMcpMarketplace(reset = false) }
+            }
+            container.addView(more, LinearLayout.LayoutParams(-1, dp(48)).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(14)
+            })
+        }
+    }
+
+    private fun mcpMarketplaceCard(entry: McpRegistryEntry): View {
+        val existing = mcpStore.list().firstOrNull { it.id == entry.profileId }
+        val connected = existing?.let { profile ->
+            mcpAccountStore.list(profile.id).any { mcpDiscoveredTools.containsKey(it.id) }
+        } == true
+        val card = MaterialCardView(this).apply {
+            radius = dp(18).toFloat()
+            cardElevation = 0f
+            maxCardElevation = 0f
+            strokeWidth = 0
+            setCardBackgroundColor(getColor(R.color.button_surface))
+            isClickable = true
+            isFocusable = true
+            ripple(this)
+            setOnClickListener { openMarketplaceEntry(entry) }
+            setContentPadding(dp(14), dp(12), dp(12), dp(12))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val iconFrame = FrameLayout(this).apply {
+            background = roundedBg(getColor(R.color.sheet_card_background), 12)
+        }
+        val icon = ImageView(this).apply {
+            setImageResource(R.drawable.ic_globe)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+        }
+        iconFrame.addView(icon, FrameLayout.LayoutParams(dp(30), dp(30), android.view.Gravity.CENTER))
+        val host = FaviconLoader.hostOf(entry.iconUrl ?: entry.websiteUrl ?: entry.endpoint)
+        if (host != null) FaviconLoader.load(host, icon)
+        row.addView(iconFrame, LinearLayout.LayoutParams(dp(42), dp(42)).apply { marginEnd = dp(12) })
+
+        val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val titleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        titleRow.addView(TextView(this).apply {
+            text = entry.title
+            textSize = 16f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        if (entry.interactive) {
+            titleRow.addView(TextView(this).apply {
+                text = "Interactive"
+                textSize = 11.5f
+                setTextColor(getColor(R.color.text_secondary))
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                background = roundedBg(getColor(R.color.chip_background), 12)
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(6) })
+        }
+        textColumn.addView(titleRow)
+        textColumn.addView(TextView(this).apply {
+            text = entry.description
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, dp(3))
+        })
+        textColumn.addView(TextView(this).apply {
+            text = if (connected) "Connected" else "${entry.category} · Remote MCP"
+            textSize = 12f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(if (connected) R.color.accent_blue else R.color.text_secondary))
+        })
+        row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(ImageView(this).apply {
+            setImageResource(R.drawable.ic_chevron_right)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginStart = dp(8) })
+        card.addView(row)
+        return card
+    }
+
+    private fun openMarketplaceEntry(entry: McpRegistryEntry) {
+        val existing = mcpStore.list().firstOrNull { it.id == entry.profileId }
+        val profile = existing ?: entry.toProfile()
+        runCatching {
+            mcpStore.save(profile)
+            mcpMarketplaceMetadataStore.save(entry)
+        }.onSuccess { connectorDetails(profile) }
+            .onFailure { toast(it.message ?: "Unable to add this MCP server.") }
     }
 
     private fun statusText(value: String): TextView = TextView(this).apply {
