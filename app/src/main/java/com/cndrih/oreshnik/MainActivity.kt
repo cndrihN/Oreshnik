@@ -113,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var memoryStore: com.cndrih.oreshnik.skills.AgentMemoryStore
     internal lateinit var agentProfileStore: AgentProfileStore
     internal lateinit var mcpStore: McpProfileStore
+    internal lateinit var mcpAccountStore: com.cndrih.oreshnik.mcp.McpAccountStore
     internal lateinit var mcpCredentialVault: McpCredentialVault
     internal lateinit var mcpToolPolicyStore: McpToolPolicyStore
     internal val connectorAddMenuItemId = 62001
@@ -220,6 +221,8 @@ class MainActivity : AppCompatActivity() {
         agentProfileStore.active()
         mcpStore = McpProfileStore(this)
         mcpStore.seedDefaults()
+        mcpAccountStore = com.cndrih.oreshnik.mcp.McpAccountStore(this)
+        mcpAccountStore.migrateLegacyProfiles(mcpStore.list())
         mcpCredentialVault = McpCredentialVault(this)
         mcpToolPolicyStore = McpToolPolicyStore(this)
         rootAccessManager = RootAccessManager(this)
