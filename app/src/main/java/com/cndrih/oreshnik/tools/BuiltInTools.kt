@@ -50,6 +50,14 @@ class DeviceUseTool(
     private val root: com.cndrih.oreshnik.device.RootAccessManager
 ) : AgentTool {
     private val app = context.applicationContext
+
+    init {
+        // Remove request-only files left behind if Android killed the process before a finally block ran.
+        app.cacheDir.listFiles()?.filter {
+            it.isFile && (it.name.startsWith("oreshnik-root-screen-") || it.name.startsWith("oreshnik-user-image-"))
+        }?.forEach { runCatching { it.delete() } }
+    }
+
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
