@@ -375,7 +375,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         listOf(
             "runtime-assets-${Build.SUPPORTED_ABIS.firstOrNull().orEmpty()}",
             "runtime-node-stage", "runtime-php-stage", "runtime-composer-stage", "runtime-network-stage",
-            "runtime-radare2-assets"
+            "runtime-radare2-assets", "radare2-install-stage"
         ).forEach { File(app.cacheDir, it).deleteRecursively() }
         val emptyHome = File(app.filesDir, "runtime-home")
         if (emptyHome.isDirectory && emptyHome.listFiles().isNullOrEmpty()) emptyHome.delete()
