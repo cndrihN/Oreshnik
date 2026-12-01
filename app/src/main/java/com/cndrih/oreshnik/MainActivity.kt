@@ -3738,7 +3738,7 @@ class MainActivity : AppCompatActivity() {
         column.row("Runtimes", workspaceCommandTool.runtimeStatus(), chip = "Runtime manager", onClick = {
             MaterialAlertDialogBuilder(this).setTitle("Runtimes")
                 .setMessage(workspaceCommandTool.runtimeDetails() +
-                    "\n\nNode.js/npm (ARM64), PHP 8.4 and Composer 2.11.3 are packaged into the APK and installed automatically on first launch. No runtime import or Termux setup is required. SSH/SFTP, FTP and SMB adapters are still pending integration.")
+                    "\n\nRuntime notes: SSH/SFTP/SCP, curl FTP/FTPS and SMB2/3 are available when their ABI-matched APK bundles are installed. remote-tool is an in-app SSH bridge, while proc-maps/proc-smaps/proc-status are built-in read-only handlers, so neither has a separate executable file. Java, JADX, Apktool, Smali/Baksmali and Kotlin use the APK-extracted OpenJDK launcher from nativeLibraryDir; their JARs and runtime data are stored separately in app-private storage. Use Settings > Extract / repair bundled tools to retry a failed bundle installation.")
                 .setPositiveButton("OK", null).show()
         })
     }
