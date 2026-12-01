@@ -4720,7 +4720,7 @@ class MainActivity : AppCompatActivity() {
     internal fun disconnectConnector(profile: McpServerProfile, account: McpAccount) {
         mcpSessions.remove(account.id)
         mcpDiscoveredTools.remove(account.id)
-        mcpAccountStore.clearSession(account.id)
+        mcpCredentialVault.saveAccountSession(account.id, null)
         mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED)
         val anyConnected = mcpAccountStore.list(profile.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
         val updated = profile.copy(enabled = anyConnected)
@@ -4745,7 +4745,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 mcpSessions.remove(account.id)
                 mcpDiscoveredTools.remove(account.id)
-                mcpAccountStore.clearSession(account.id)
+                mcpCredentialVault.saveAccountSession(account.id, null)
                 mcpCredentialVault.deleteAccount(account.id)
                 mcpToolPolicyStore.clearServer(account.id)
                 mcpConversationAccountStore.removeAccount(account.id)
@@ -4772,7 +4772,7 @@ class MainActivity : AppCompatActivity() {
                 accounts.forEach { account ->
                     mcpSessions.remove(account.id)
                     mcpDiscoveredTools.remove(account.id)
-                    mcpAccountStore.clearSession(account.id)
+                    mcpCredentialVault.saveAccountSession(account.id, null)
                     mcpCredentialVault.deleteAccount(account.id)
                     mcpToolPolicyStore.clearServer(account.id)
                     mcpConversationAccountStore.removeAccount(account.id)
@@ -4843,7 +4843,7 @@ class MainActivity : AppCompatActivity() {
                 val updated = connecting.copy(protocolVersion = connection.protocolVersion)
                 mcpStore.save(updated)
                 mcpSessions[account.id] = connection.sessionId
-                mcpAccountStore.saveSession(account.id, connection.sessionId)
+                mcpCredentialVault.saveAccountSession(account.id, connection.sessionId)
                 mcpDiscoveredTools[account.id] = connection.tools
                 mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED)
                 toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
@@ -4927,7 +4927,7 @@ class MainActivity : AppCompatActivity() {
         }
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
             ?: error("The selected connector account no longer exists.")
-        val session = mcpSessions[accountId] ?: mcpAccountStore.sessionId(accountId)
+        val session = mcpSessions[accountId] ?: mcpCredentialVault.readAccountSession(accountId)
         try {
             val token = mcpAccountAccessToken(profile, account)
             val outcome = try {
@@ -4949,7 +4949,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             mcpSessions[accountId] = outcome.sessionId
-            mcpAccountStore.saveSession(accountId, outcome.sessionId)
+            mcpCredentialVault.saveAccountSession(accountId, outcome.sessionId)
             if (profile.protocolVersion != outcome.protocolVersion) mcpStore.save(profile.copy(protocolVersion = outcome.protocolVersion))
             outcome.refreshedTools?.let { tools -> mcpDiscoveredTools[accountId] = tools }
             return outcome.result
