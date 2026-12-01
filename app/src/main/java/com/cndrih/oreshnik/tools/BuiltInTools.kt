@@ -1,6 +1,18 @@
 package com.cndrih.oreshnik.tools
 
 import android.content.Context
+import android.Manifest
+import android.content.pm.PackageManager
+import android.location.Location
+import android.location.LocationListener
+import android.location.LocationManager
+import android.os.Bundle
+import android.os.Looper
+import android.provider.CalendarContract
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import com.cndrih.oreshnik.AppFileLogger
 import android.os.Build
 import java.time.ZonedDateTime
@@ -41,6 +53,187 @@ class LocalTimeTool : AgentTool {
         val now = ZonedDateTime.now()
         val output = now.format(DateTimeFormatter.ofPattern("EEEE, yyyy-MM-dd HH:mm:ss z", Locale.getDefault()))
         return ToolResult(true, output)
+    }
+}
+
+/**
+ * Reads an approximate, one-shot location only after the Connectors screen has granted
+ * access and the per-device Location policy permits the request. No location is persisted.
+ */
+class DeviceLocationTool(context: Context) : AgentTool {
+    private val app = context.applicationContext
+
+    override val descriptor = ToolDescriptor(
+        id = "location_context",
+        name = "Device location",
+        description = "Read the device's approximate current latitude, longitude, accuracy and sample time. Uses Android location permission and the Location consent setting. Does not track continuously or reverse-geocode the result.",
+        permissionLabel = "Read approximate device location using Android location permission"
+    )
+
+    override suspend fun execute(request: ToolRequest): ToolResult {
+        val coarse = app.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val fine = app.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!coarse && !fine) {
+            return ToolResult(false, "Location permission is not granted. Open Settings > Connectors > Location and choose Ask each time or Always, then grant Android's approximate-location permission.", "LOCATION_PERMISSION_REQUIRED")
+        }
+
+        return try {
+            val manager = app.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = listOf(LocationManager.NETWORK_PROVIDER, LocationManager.GPS_PROVIDER)
+                .filter { provider -> runCatching { manager.isProviderEnabled(provider) }.getOrDefault(false) }
+            if (providers.isEmpty()) {
+                return ToolResult(false, "Android has no enabled location provider. Enable Location services and try again.", "LOCATION_PROVIDER_DISABLED")
+            }
+
+            val lastKnown = providers.mapNotNull { provider ->
+                runCatching { manager.getLastKnownLocation(provider) }.getOrNull()
+            }.maxByOrNull { it.time }
+            val ageMs = lastKnown?.let { (System.currentTimeMillis() - it.time).coerceAtLeast(0L) }
+            val location = if (lastKnown != null && ageMs != null && ageMs <= MAX_ACCEPTABLE_CACHE_AGE_MS) {
+                lastKnown
+            } else {
+                val provider = providers.firstOrNull { it == LocationManager.NETWORK_PROVIDER } ?: providers.first()
+                withTimeoutOrNull(LOCATION_TIMEOUT_MS) { awaitSingleUpdate(manager, provider) } ?: lastKnown
+            } ?: return ToolResult(false, "Android did not return a location. Check device location services and try again.", "LOCATION_UNAVAILABLE")
+
+            val sampledAt = java.text.DateFormat.getDateTimeInstance(
+                java.text.DateFormat.MEDIUM, java.text.DateFormat.MEDIUM, Locale.getDefault()
+            ).format(java.util.Date(location.time))
+            val accuracy = if (location.hasAccuracy()) String.format(Locale.getDefault(), "%.0f m", location.accuracy) else "not reported"
+            val freshness = ((System.currentTimeMillis() - location.time).coerceAtLeast(0L) / 1000L)
+            ToolResult(true, buildString {
+                appendLine("Approximate device location (not continuously tracked):")
+                appendLine("Latitude: ${location.latitude}")
+                appendLine("Longitude: ${location.longitude}")
+                appendLine("Accuracy: $accuracy")
+                appendLine("Sampled: $sampledAt")
+                append("Sample age: $freshness seconds")
+            })
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: SecurityException) {
+            ToolResult(false, "Android denied location access. Re-open Settings > Connectors > Location and grant approximate location permission.", "LOCATION_PERMISSION_DENIED")
+        } catch (error: Exception) {
+            AppFileLogger.error("DeviceLocationTool", "One-shot location read failed.", error)
+            ToolResult(false, error.message ?: "Unable to read device location.", "LOCATION_READ_FAILED")
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private suspend fun awaitSingleUpdate(manager: LocationManager, provider: String): Location? =
+        suspendCancellableCoroutine { continuation ->
+            val listener = object : LocationListener {
+                override fun onLocationChanged(location: Location) {
+                    runCatching { manager.removeUpdates(this) }
+                    if (continuation.isActive) continuation.resume(location)
+                }
+                override fun onProviderEnabled(provider: String) = Unit
+                override fun onProviderDisabled(provider: String) = Unit
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+            }
+            continuation.invokeOnCancellation { runCatching { manager.removeUpdates(listener) } }
+            try {
+                manager.requestSingleUpdate(provider, listener, Looper.getMainLooper())
+            } catch (error: Exception) {
+                if (continuation.isActive) continuation.resumeWithException(error)
+            }
+        }
+
+    private companion object {
+        const val LOCATION_TIMEOUT_MS = 12_000L
+        const val MAX_ACCEPTABLE_CACHE_AGE_MS = 5 * 60 * 1000L
+    }
+}
+
+/**
+ * Reads only event title/time/location over a bounded future window. It never writes,
+ * modifies or deletes calendar data, and intentionally omits descriptions and attendees.
+ */
+class CalendarReadTool(context: Context) : AgentTool {
+    private val app = context.applicationContext
+
+    override val descriptor = ToolDescriptor(
+        id = "calendar_read",
+        name = "Calendar reader",
+        description = "Read upcoming calendar event titles, start/end times and optional event locations for the current AI request. Read-only. The Calendar consent setting and Android READ_CALENDAR permission must both allow access.",
+        permissionLabel = "Read calendar event titles, times and locations"
+    )
+
+    override suspend fun execute(request: ToolRequest): ToolResult {
+        if (app.checkSelfPermission(Manifest.permission.READ_CALENDAR) != PackageManager.PERMISSION_GRANTED) {
+            return ToolResult(false, "Calendar permission is not granted. Open Settings > Connectors > Calendar, choose Ask each time or Always, and grant Android's calendar-read permission.", "CALENDAR_PERMISSION_REQUIRED")
+        }
+
+        val daysAhead = request.arguments["days_ahead"]?.toIntOrNull()?.coerceIn(1, MAX_DAYS_AHEAD) ?: 7
+        val maxEvents = request.arguments["max_events"]?.toIntOrNull()?.coerceIn(1, MAX_EVENTS) ?: 25
+        val begin = System.currentTimeMillis()
+        val end = begin + daysAhead.toLong() * 24L * 60L * 60L * 1000L
+        val uri = CalendarContract.Instances.CONTENT_URI.buildUpon().also { builder ->
+            android.content.ContentUris.appendId(builder, begin)
+            android.content.ContentUris.appendId(builder, end)
+        }.build()
+        val projection = arrayOf(
+            CalendarContract.Instances.TITLE,
+            CalendarContract.Instances.BEGIN,
+            CalendarContract.Instances.END,
+            CalendarContract.Instances.ALL_DAY,
+            CalendarContract.Instances.EVENT_LOCATION
+        )
+
+        return try {
+            val rows = mutableListOf<String>()
+            app.contentResolver.query(
+                uri, projection, null, null,
+                CalendarContract.Instances.BEGIN + " ASC"
+            )?.use { cursor ->
+                val titleColumn = cursor.getColumnIndex(CalendarContract.Instances.TITLE)
+                val beginColumn = cursor.getColumnIndex(CalendarContract.Instances.BEGIN)
+                val endColumn = cursor.getColumnIndex(CalendarContract.Instances.END)
+                val allDayColumn = cursor.getColumnIndex(CalendarContract.Instances.ALL_DAY)
+                val locationColumn = cursor.getColumnIndex(CalendarContract.Instances.EVENT_LOCATION)
+                while (cursor.moveToNext() && rows.size < maxEvents) {
+                    val title = if (titleColumn >= 0) cursor.getString(titleColumn).orEmpty() else ""
+                    val startsAt = if (beginColumn >= 0) cursor.getLong(beginColumn) else 0L
+                    val endsAt = if (endColumn >= 0) cursor.getLong(endColumn) else startsAt
+                    val allDay = allDayColumn >= 0 && cursor.getInt(allDayColumn) != 0
+                    val location = if (locationColumn >= 0) cursor.getString(locationColumn)?.trim().orEmpty() else ""
+                    val startText = formatEventTime(startsAt, allDay)
+                    val endText = if (allDay) "" else " – " + formatEventTime(endsAt, false)
+                    val safeTitle = title.replace(Regex("[\\r\\n\\u0000-\\u001F]"), " ").take(180).ifBlank { "(Untitled event)" }
+                    rows += buildString {
+                        append(safeTitle)
+                        append(" · ")
+                        append(startText)
+                        append(endText)
+                        if (location.isNotBlank()) append(" · ").append(location.replace(Regex("[\\r\\n\\u0000-\\u001F]"), " ").take(180))
+                    }
+                }
+            }
+            val output = if (rows.isEmpty()) {
+                "No calendar events were found in the next $daysAhead days."
+            } else {
+                "Upcoming calendar events (read-only; next $daysAhead days):\n" + rows.mapIndexed { index, row -> "${index + 1}. $row" }.joinToString("\n")
+            }
+            ToolResult(true, output.take(MAX_OUTPUT_CHARS))
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (error: SecurityException) {
+            ToolResult(false, "Android denied calendar access. Re-open Settings > Connectors > Calendar and grant calendar-read permission.", "CALENDAR_PERMISSION_DENIED")
+        } catch (error: Exception) {
+            AppFileLogger.error("CalendarReadTool", "Calendar query failed.", error)
+            ToolResult(false, error.message ?: "Unable to read calendar events.", "CALENDAR_READ_FAILED")
+        }
+    }
+
+    private fun formatEventTime(epochMs: Long, allDay: Boolean): String {
+        val pattern = if (allDay) "EEE, yyyy-MM-dd" else "EEE, yyyy-MM-dd HH:mm"
+        return java.text.SimpleDateFormat(pattern, Locale.getDefault()).format(java.util.Date(epochMs))
+    }
+
+    private companion object {
+        const val MAX_DAYS_AHEAD = 30
+        const val MAX_EVENTS = 50
+        const val MAX_OUTPUT_CHARS = 12_000
     }
 }
 

@@ -54,6 +54,15 @@ jobs:
       - name: Assemble debug APK and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest
 
+      - name: Run Android instrumentation tests on an emulator
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_2
+          script: gradle --no-daemon connectedDebugAndroidTest
+
       - name: Prepare Oreshnik debug APK
         if: success()
         run: |

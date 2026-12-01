@@ -19,7 +19,9 @@ Oreshnik is designed to be more than a basic AI chat client. Users can configure
 - **Project workspace** — browse the app-private workspace or select an existing project folder, edit files, stage changes, review diffs, and apply approved changes.
 - **In-chat browser** — use a compact browser panel for interactive and agent-assisted browsing.
 - **Skills and agent profiles** — manage local skills and agent configurations.
-- **MCP integrations** — configure Model Context Protocol servers, discover remote tools, and confirm remote calls.
+- **MCP integrations** — configure Model Context Protocol Streamable HTTP servers, discover remote tools, manage multiple accounts, and apply per-tool approval policies.
+- **On-device connectors** — optionally read approximate location and upcoming calendar event titles/times through Android permissions and per-connector consent controls.
+- **Plugin scope** — the current app does not install arbitrary third-party plugin packages; remote extensions use MCP connectors and local tools are compiled into Oreshnik.
 - **Android integrations** — optional root-shell access and Accessibility-based device actions, both requiring user-granted access and approval.
 - **Light and dark themes** — choose light, dark, or system appearance.
 
@@ -100,7 +102,8 @@ Oreshnik can access project files, external services, and Android device capabil
 
 - **API credentials:** provider API keys use Android Keystore-backed encryption. Never commit API keys, access tokens, or private configuration files.
 - **Local tools:** tool execution uses per-tool grants and approval checks. Enable only the tools you intend to use.
-- **MCP servers:** remote tool calls require confirmation. Connect only servers you trust.
+- **MCP servers:** remote tool calls follow account/global approval rules; sensitive remote actions always require confirmation. Connect only servers you trust.
+- **Location and Calendar:** both are read-only, require Android permissions and separate Never/Ask each time/Always consent. Location is requested once per approved call; Calendar reads only event titles, times and optional locations.
 - **Root access:** optional. Root commands can make system-level changes; review commands and grant SU access only to a trusted app.
 - **Accessibility:** optional and used for explicitly requested device interactions. The user must enable the service in Android settings.
 - **Workspace changes:** review staged changes before applying them. Build scripts and project commands can execute code; only run trusted projects.

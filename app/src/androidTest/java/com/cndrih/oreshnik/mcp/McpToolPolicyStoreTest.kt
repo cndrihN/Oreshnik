@@ -57,4 +57,31 @@ class McpToolPolicyStoreTest {
         store.setAll("account-a", McpToolPolicyStore.NEEDS_APPROVAL)
         assertEquals(McpToolPolicyStore.NEEDS_APPROVAL, store.access("account-a", "list_files"))
     }
+
+    @Test
+    fun globalAskEveryCallOverridesAccountAlwaysAllow() {
+        assertEquals(true, McpToolPolicyStore.requiresConfirmation(
+            McpToolPolicyStore.ALWAYS_ALLOW, askEveryCall = true, unrestricted = false, highRisk = false
+        ))
+    }
+
+    @Test
+    fun globalUnrestrictedSkipsOrdinaryAskButNeverOverridesSensitiveRisk() {
+        assertEquals(false, McpToolPolicyStore.requiresConfirmation(
+            McpToolPolicyStore.NEEDS_APPROVAL, askEveryCall = false, unrestricted = true, highRisk = false
+        ))
+        assertEquals(true, McpToolPolicyStore.requiresConfirmation(
+            McpToolPolicyStore.ALWAYS_ALLOW, askEveryCall = false, unrestricted = true, highRisk = true
+        ))
+    }
+
+    @Test
+    fun recommendedModeHonorsPerToolPolicy() {
+        assertEquals(true, McpToolPolicyStore.requiresConfirmation(
+            McpToolPolicyStore.NEEDS_APPROVAL, askEveryCall = false, unrestricted = false, highRisk = false
+        ))
+        assertEquals(false, McpToolPolicyStore.requiresConfirmation(
+            McpToolPolicyStore.ALWAYS_ALLOW, askEveryCall = false, unrestricted = false, highRisk = false
+        ))
+    }
 }

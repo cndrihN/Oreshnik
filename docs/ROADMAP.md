@@ -11,6 +11,7 @@
 - Extensible tool contract and registry with deny-by-default, per-tool permission grants.
 - Local skill catalogue and persistent agent profiles.
 - MCP HTTP server profiles, connection flow, remote tool discovery, and explicit per-call confirmation.
+- On-device Location and Calendar readers with Android runtime-permission checks, per-connector Never/Ask/Always consent, one-shot location reads, and read-only bounded calendar queries.
 - Optional root (SU) integration with command confirmation.
 - Interactive in-chat browser panel and device-use accessibility service.
 - R8 release shrinking/optimization/obfuscation, resource shrinking, and core-library desugaring.
@@ -23,7 +24,7 @@
 - Switched conversation history, history search, task activity and execution traces to asynchronous Room reads on IO dispatchers. Room reads wait for queued write-through operations; SharedPreferences remain a compatibility cache for synchronous active-session operations until the remaining UI flows are migrated.
 - CI builds debug and optimized release APK variants and publishes consistently named `Oreshnik-debug.apk` and signed `Oreshnik-release.apk` assets with SHA-256 checksums.
 - MCP tool calls can recover an expired HTTP session once by renegotiating the session; retry is limited to HTTP 404/410 or explicit expired-session errors.
-- MCP Streamable HTTP requests are coroutine-cancellable; tools/list follows cursor pagination with a 100-page safety limit, rejects duplicate/empty tool names, and parses plain JSON or multi-line SSE data events.
+- MCP Streamable HTTP requests are coroutine-cancellable; tools/list follows cursor pagination with a 32-page safety limit, rejects duplicate/empty tool names, and parses plain JSON or multi-line SSE data events.
 - MCP initialization persists the negotiated protocol version per server and reuses it for later tool calls; instrumentation tests cover required fields, nested object/array schemas, types, enums, patterns and numeric/string bounds.
 - Provider diagnostics now test a real minimal chat completion after model discovery and report whether the configured reasoning parameter is accepted; unsupported reasoning parameters are retried without that parameter.
 - The in-chat browser agent can extract page text, links and form structure for the model while deliberately excluding entered field values.
@@ -31,11 +32,12 @@
 
 ## Next milestones
 1. Extend provider capability detection to provider-specific parameter families and model capability metadata; add compatibility tests against real endpoints.
-2. Complete MCP lifecycle notifications and capability negotiation, then validate against real MCP servers.
+2. Complete MCP lifecycle notifications and capability negotiation, add MCP resources/prompts support, and validate against real MCP servers.
 3. Add safer runtime adapters, execution isolation, detailed audit history, and cancellation controls.
 4. Move conversation, agent, skill, and approval data to Room with migrations and robust search.
 5. Add prompt templates, agent-memory/skill export-import coverage, broader automated tests, and a signed release pipeline.
 6. Continue refining adaptive layouts, accessibility, tablet/landscape behavior, and Material icon coverage.
+7. If a separate installable plugin platform is required, design it as a distinct signed-manifest and permissioned extension system; the current app supports MCP remote connectors and compiled-in local tools, not arbitrary plugin packages.
 
 ## Compatibility and safety
 Services differ. The reasoning-effort field is sent only when the selected setting is not none; some providers may reject it. Model discovery and chat use /v1/models and /v1/chat/completions.
