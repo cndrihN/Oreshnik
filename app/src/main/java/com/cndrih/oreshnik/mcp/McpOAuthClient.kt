@@ -65,7 +65,7 @@ class McpOAuthClient(
         requestedScopes: List<String>,
         redirectUri: String
     ): McpOAuthAuthorization {
-        require(profile.endpoint.startsWith("https://")) { "OAuth requires an HTTPS MCP resource." }
+        require(isHttpsUrl(profile.endpoint)) { "OAuth requires a valid HTTPS MCP resource without user-info or fragments." }
         require(redirectUri.startsWith("com.cndrih.oreshnik://")) { "Unexpected OAuth redirect URI." }
         val metadata = discover(profile.endpoint)
         require(metadata.codeChallengeMethods.contains("S256")) {
@@ -202,7 +202,7 @@ class McpOAuthClient(
 
     fun discover(resource: String): McpOAuthMetadata {
         val parsed = URI(resource)
-        require(parsed.scheme == "https" && !parsed.host.isNullOrBlank()) { "MCP OAuth resource must be HTTPS." }
+        require(isHttpsUrl(resource)) { "MCP OAuth resource must be a valid HTTPS URL without user-info or fragments." }
         val origin = parsed.scheme + "://" + parsed.rawAuthority
         val path = parsed.rawPath.orEmpty().trim('/')
         var metadataUrl: String? = null
@@ -450,11 +450,17 @@ class McpOAuthClient(
         }
 
     private fun isHttpsUrl(value: String): Boolean =
-        runCatching { URI(value).let { it.scheme == "https" && !it.host.isNullOrBlank() } }.getOrDefault(false)
+        runCatching {
+            URI(value).let {
+                it.scheme.equals("https", ignoreCase = true) &&
+                    !it.host.isNullOrBlank() && it.userInfo == null && it.fragment == null
+            }
+        }.getOrDefault(false)
 
     private fun canonicalResource(value: String): String = runCatching {
         URI(value).let { uri ->
-            require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank())
+            require(uri.scheme.equals("https", ignoreCase = true) &&
+                !uri.host.isNullOrBlank() && uri.userInfo == null && uri.fragment == null)
             val port = if (uri.port == 443) -1 else uri.port
             URI("https", uri.userInfo, uri.host.lowercase(), port,
                 uri.path, uri.query, null).toASCIIString()
