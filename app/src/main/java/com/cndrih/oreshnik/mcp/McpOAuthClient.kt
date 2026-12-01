@@ -240,6 +240,54 @@ class McpOAuthClient(
         )
     }
 
+    fun serializePending(pending: McpOAuthAuthorization): String {
+        val m = pending.metadata
+        return JSONObject()
+            .put("authorizationUrl", pending.authorizationUrl)
+            .put("state", pending.state)
+            .put("verifier", pending.verifier)
+            .put("redirectUri", pending.redirectUri)
+            .put("clientId", pending.clientId)
+            .put("clientSecret", pending.clientSecret ?: JSONObject.NULL)
+            .put("resource", pending.resource)
+            .put("scopes", JSONArray(pending.scopes))
+            .put("metadata", JSONObject()
+                .put("resourceMetadataUrl", m.resourceMetadataUrl)
+                .put("authorizationServer", m.authorizationServer)
+                .put("authorizationEndpoint", m.authorizationEndpoint)
+                .put("tokenEndpoint", m.tokenEndpoint)
+                .put("registrationEndpoint", m.registrationEndpoint ?: JSONObject.NULL)
+                .put("scopesSupported", JSONArray(m.scopesSupported))
+                .put("codeChallengeMethods", JSONArray(m.codeChallengeMethods)))
+            .toString()
+    }
+
+    fun deserializePending(raw: String): McpOAuthAuthorization {
+        val o = JSONObject(raw)
+        val m = o.getJSONObject("metadata")
+        fun strings(value: JSONArray?): List<String> =
+            value?.let { array -> (0 until array.length()).map { array.optString(it) } } ?: emptyList()
+        return McpOAuthAuthorization(
+            authorizationUrl = o.getString("authorizationUrl"),
+            state = o.getString("state"),
+            verifier = o.getString("verifier"),
+            redirectUri = o.getString("redirectUri"),
+            metadata = McpOAuthMetadata(
+                resourceMetadataUrl = m.getString("resourceMetadataUrl"),
+                authorizationServer = m.getString("authorizationServer"),
+                authorizationEndpoint = m.getString("authorizationEndpoint"),
+                tokenEndpoint = m.getString("tokenEndpoint"),
+                registrationEndpoint = m.optString("registrationEndpoint").takeIf { it.isNotBlank() && it != "null" },
+                scopesSupported = strings(m.optJSONArray("scopesSupported")),
+                codeChallengeMethods = strings(m.optJSONArray("codeChallengeMethods"))
+            ),
+            clientId = o.getString("clientId"),
+            clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
+            resource = o.getString("resource"),
+            scopes = strings(o.optJSONArray("scopes"))
+        )
+    }
+
     private fun registerClient(
         metadata: McpOAuthMetadata,
         redirectUri: String,
