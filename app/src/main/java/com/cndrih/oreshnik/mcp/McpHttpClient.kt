@@ -349,7 +349,8 @@ class McpHttpClient(
                         if (details.isNotBlank()) ": " + details else "")
                 }
                 response.header("Mcp-Session-Id")?.let { newSessionId ->
-                    require(newSessionId.isNotBlank() && newSessionId.length <= MAX_SESSION_ID_CHARS) {
+                    require(newSessionId.isNotBlank() && newSessionId.length <= MAX_SESSION_ID_CHARS &&
+                        newSessionId.none { it.code < 0x20 || it.code == 0x7f }) {
                         "MCP server returned a session identifier outside the safety limit."
                     }
                     sessionId = newSessionId
