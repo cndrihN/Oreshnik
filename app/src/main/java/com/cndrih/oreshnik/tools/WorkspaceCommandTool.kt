@@ -244,7 +244,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return try {
             output.appendLine("Execution identity: app UID ${android.os.Process.myUid()}, not root")
             output.appendLine("SELinux mode is unchanged; no SU fallback is used.")
-            val javaOk = run("OpenJDK 21 -version", listOf("-version"), 25000)
+            val javaCommandOk = run("OpenJDK 21 -version", listOf("-version"), 25000)
+            val javaOk = javaCommandOk && output.contains("version \\"21")
+            if (javaCommandOk && !javaOk) {
+                output.appendLine("OpenJDK version check failed: launcher exited successfully but did not report version 21.")
+            }
             passed = javaOk && passed
             if (javaOk) {
                 val source = File(testRoot, "RuntimeSmoke.kt")
