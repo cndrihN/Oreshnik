@@ -13,6 +13,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 import java.io.IOException
+import java.io.ByteArrayOutputStream
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -20,7 +21,8 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 data class McpRemoteTool(
     val name: String,
     val description: String,
-    val inputSchema: JSONObject
+    val inputSchema: JSONObject,
+    val annotations: JSONObject = JSONObject()
 )
 
 data class McpConnectionResult(
@@ -90,7 +92,7 @@ class McpHttpClient(
             .build()
         http.newCall(request).awaitResponse().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("MCP HTTP ${response.code}: ${response.message}")
-            val raw = response.body?.string().orEmpty()
+            val raw = readBoundedBody(response)
             require(raw.isNotBlank()) { "MCP server returned an empty tool result." }
             val result = parseRpcResponse(raw)
             result.optJSONObject("error")?.let {
@@ -141,11 +143,15 @@ class McpHttpClient(
     }
 
     internal fun validateArguments(arguments: JSONObject, schema: JSONObject) {
-        validateValue(arguments, schema, "$")
+        require(arguments.toString().toByteArray(Charsets.UTF_8).size <= MAX_ARGUMENT_BYTES) {
+            "MCP tool arguments exceed the 64 KB safety limit."
+        }
+        validateValue(arguments, schema, "$", 0)
     }
 
     /** Validate the JSON Schema subset commonly emitted by MCP tool definitions. */
-    private fun validateValue(value: Any?, schema: JSONObject, path: String) {
+    private fun validateValue(value: Any?, schema: JSONObject, path: String, depth: Int) {
+        require(depth <= MAX_SCHEMA_DEPTH) { "MCP tool schema nesting exceeds the safety limit at $path." }
         val declaredType = schema.opt("type")
         val types = when (declaredType) {
             is String -> listOf(declaredType)
@@ -170,6 +176,7 @@ class McpHttpClient(
 
         when (value) {
             is JSONObject -> {
+                require(value.length() <= MAX_OBJECT_PROPERTIES) { "$path contains too many properties." }
                 val required = schema.optJSONArray("required") ?: JSONArray()
                 for (i in 0 until required.length()) {
                     val key = required.optString(i)
@@ -181,12 +188,12 @@ class McpHttpClient(
                     val key = keys.next()
                     val childSchema = properties.optJSONObject(key)
                     if (childSchema != null) {
-                        validateValue(value.opt(key), childSchema, childPath(path, key))
+                        validateValue(value.opt(key), childSchema, childPath(path, key), depth + 1)
                     } else if (schema.opt("additionalProperties") == false) {
                         throw IllegalArgumentException("Unexpected argument: ${childPath(path, key)}")
                     } else {
                         val additionalSchema = schema.optJSONObject("additionalProperties")
-                        if (additionalSchema != null) validateValue(value.opt(key), additionalSchema, childPath(path, key))
+                        if (additionalSchema != null) validateValue(value.opt(key), additionalSchema, childPath(path, key), depth + 1)
                     }
                 }
             }
@@ -194,17 +201,24 @@ class McpHttpClient(
                 val min = schema.optInt("minItems", -1)
                 val max = schema.optInt("maxItems", -1)
                 if (min >= 0) require(value.length() >= min) { "$path must contain at least $min items" }
+                require(value.length() <= MAX_ARRAY_ITEMS) { "$path contains too many items." }
                 if (max >= 0) require(value.length() <= max) { "$path must contain at most $max items" }
                 schema.optJSONObject("items")?.let { itemSchema ->
-                    for (i in 0 until value.length()) validateValue(value.opt(i), itemSchema, "$path[$i]")
+                    for (i in 0 until value.length()) validateValue(value.opt(i), itemSchema, "$path[$i]", depth + 1)
                 }
             }
             is String -> {
+                require(value.length <= MAX_STRING_LENGTH) { "$path is longer than the 4096 character safety limit." }
                 val min = schema.optInt("minLength", -1)
                 val max = schema.optInt("maxLength", -1)
                 if (min >= 0) require(value.length >= min) { "$path is shorter than $min characters" }
                 if (max >= 0) require(value.length <= max) { "$path is longer than $max characters" }
                 schema.optString("pattern").takeIf { it.isNotBlank() }?.let { pattern ->
+                    require(pattern.length <= MAX_PATTERN_LENGTH && !pattern.contains("(?") &&
+                        !pattern.contains("|") && !Regex("""\\[1-9]""").containsMatchIn(pattern) &&
+                        !pattern.contains("(") && !pattern.contains(")")) {
+                        "The server supplied a pattern outside the supported safe subset for $path."
+                    }
                     val matches = runCatching { Regex(pattern).containsMatchIn(value) }.getOrElse {
                         throw IllegalArgumentException("The server supplied an invalid pattern for $path")
                     }
@@ -245,7 +259,35 @@ class McpHttpClient(
      * contain multiple data lines; ignore comments/heartbeats and choose the last
      * complete JSON-RPC message in the response body.
      */
-    private fun parseRpcResponse(raw: String): JSONObject {
+    /** Read at most MAX_RESPONSE_BYTES, including for servers that omit Content-Length. */
+    private fun readBoundedBody(response: Response): String {
+        val body = response.body ?: return ""
+        val contentLength = body.contentLength()
+        if (contentLength > MAX_RESPONSE_BYTES) {
+            throw IllegalStateException("MCP response exceeds the 512 KB safety limit.")
+        }
+        val initialSize = if (contentLength > 0L) minOf(contentLength, 8_192L).toInt() else 8_192
+        val output = ByteArrayOutputStream(initialSize)
+        body.byteStream().use { input ->
+            val buffer = ByteArray(8_192)
+            var total = 0
+            while (true) {
+                val count = input.read(buffer, 0, minOf(buffer.size, MAX_RESPONSE_BYTES - total + 1))
+                if (count < 0) break
+                total += count
+                if (total > MAX_RESPONSE_BYTES) {
+                    throw IllegalStateException("MCP response exceeds the 512 KB safety limit.")
+                }
+                output.write(buffer, 0, count)
+            }
+        }
+        return output.toString(Charsets.UTF_8.name())
+    }
+
+    internal fun parseRpcResponse(raw: String): JSONObject {
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_RESPONSE_BYTES) {
+            "MCP response exceeds the 512 KB safety limit."
+        }
         val trimmed = raw.trim()
         if (trimmed.startsWith("{")) return JSONObject(trimmed)
         val candidates = mutableListOf<String>()
@@ -314,7 +356,7 @@ class McpHttpClient(
                 }
                 response.header("Mcp-Session-Id")?.let { sessionId = it }
                 if (!expectJson || response.code == 202) return null
-                val raw = response.body?.string().orEmpty()
+                val raw = readBoundedBody(response)
                 if (raw.isBlank()) return null
                 return parseRpcResponse(raw)
             }
@@ -343,8 +385,9 @@ class McpHttpClient(
         val discovered = linkedMapOf<String, McpRemoteTool>()
         var cursor: String? = null
         var pageCount = 0
+        var totalSchemaBytes = 0
         do {
-            check(++pageCount <= 100) { "MCP server exceeded the 100-page tools/list safety limit." }
+            check(++pageCount <= MAX_TOOL_PAGES) { "MCP server exceeded the $MAX_TOOL_PAGES-page tools/list safety limit." }
             val params = JSONObject()
             cursor?.let { params.put("cursor", it) }
             val listResponse = post(JSONObject()
@@ -364,13 +407,21 @@ class McpHttpClient(
                 val name = item.optString("name").trim()
                 require(name.isNotEmpty() && name.length <= 128) { "MCP server advertised a tool name outside the 1-128 character limit." }
                 require(!discovered.containsKey(name)) { "MCP server advertised duplicate tool name '$name'." }
-                check(discovered.size < 1_000) { "MCP server exceeded the 1,000-tool discovery safety limit." }
+                check(discovered.size < MAX_DISCOVERED_TOOLS) {
+                    "MCP server exceeded the $MAX_DISCOVERED_TOOLS-tool discovery safety limit."
+                }
                 val schema = item.optJSONObject("inputSchema") ?: JSONObject()
-                require(schema.toString().length <= 32_768) { "MCP tool '$name' has a schema larger than 32 KB." }
+                val schemaBytes = schema.toString().toByteArray(Charsets.UTF_8).size
+                require(schemaBytes <= MAX_SCHEMA_BYTES) { "MCP tool '$name' has a schema larger than 32 KB." }
+                totalSchemaBytes += schemaBytes
+                require(totalSchemaBytes <= MAX_TOTAL_SCHEMA_BYTES) {
+                    "MCP server exceeded the 512 KB total tool-schema safety limit."
+                }
                 discovered[name] = McpRemoteTool(
                     name = name,
                     description = item.optString("description").take(2_000),
-                    inputSchema = schema
+                    inputSchema = schema,
+                    annotations = item.optJSONObject("annotations") ?: JSONObject()
                 )
             }
             cursor = listResult.optString("nextCursor").takeIf { it.isNotBlank() && it != "null" }
@@ -382,5 +433,18 @@ class McpHttpClient(
             tools = tools,
             sessionId = sessionId
         )
+    }
+    private companion object {
+        const val MAX_RESPONSE_BYTES = 512 * 1024
+        const val MAX_ARGUMENT_BYTES = 64 * 1024
+        const val MAX_SCHEMA_BYTES = 32 * 1024
+        const val MAX_TOTAL_SCHEMA_BYTES = 512 * 1024
+        const val MAX_DISCOVERED_TOOLS = 256
+        const val MAX_TOOL_PAGES = 32
+        const val MAX_SCHEMA_DEPTH = 16
+        const val MAX_OBJECT_PROPERTIES = 256
+        const val MAX_ARRAY_ITEMS = 256
+        const val MAX_STRING_LENGTH = 4_096
+        const val MAX_PATTERN_LENGTH = 128
     }
 }
