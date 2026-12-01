@@ -112,10 +112,7 @@ class McpRegistryClient(
             .build()
 
         http.newCall(request).execute().use { response ->
-            val body = response.body?.string().orEmpty()
-            require(body.toByteArray(Charsets.UTF_8).size <= MAX_RESPONSE_BYTES) {
-                "The MCP Registry response exceeded the safety limit."
-            }
+            val body = McpHttpResponseReader.read(response, MAX_RESPONSE_BYTES, "MCP Registry response")
             if (!response.isSuccessful) {
                 val detail = runCatching { JSONObject(body).optString("error") }.getOrNull().orEmpty()
                 throw IllegalStateException(
@@ -324,7 +321,7 @@ class McpRegistryClient(
 
     companion object {
         const val PAGE_SIZE = 100
-        private const val MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+        private const val MAX_RESPONSE_BYTES = 2 * 1024 * 1024
         private const val OFFICIAL_META_KEY = "io.modelcontextprotocol.registry/official"
     }
 }
