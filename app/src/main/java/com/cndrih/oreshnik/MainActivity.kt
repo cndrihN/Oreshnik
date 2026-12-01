@@ -2440,7 +2440,7 @@ class MainActivity : AppCompatActivity() {
                                 val repairApproval = mapOf(
                                     "command" to "Repair Oreshnik private runtime directory only: restore app UID/GID ownership; restore owner read/write and executable access for files in known runtime bin directories; run restorecon only on the private runtimes directory. Do not change SELinux mode, remount filesystems, or modify project/system paths."
                                 )
-                                if (rootAccessManager.enabled && approveRootCommand(repairApproval)) {
+                                if (rootAccessManager.enabled && approveRootCommand(repairApproval, requireExplicitApproval = true)) {
                                     val result = toolRegistry.execute(localId, ToolRequest(argsMap))
                                     if (result.success) result.output else "Runtime repair error: ${result.output}"
                                 } else "Root runtime repair denied or cancelled. No repair was run."
@@ -3241,8 +3241,11 @@ class MainActivity : AppCompatActivity() {
         return Triple(definitions, remoteBindings, localBindings)
     }
 
-    internal suspend fun approveRootCommand(args: Map<String, String>): Boolean {
-        if (permissionStore.isUnrestricted()) {
+    internal suspend fun approveRootCommand(
+        args: Map<String, String>,
+        requireExplicitApproval: Boolean = false
+    ): Boolean {
+        if (!requireExplicitApproval && permissionStore.isUnrestricted()) {
             AppFileLogger.warn("ToolApproval", "Unrestricted mode skipped Oreshnik's root confirmation; Android SU authorization remains required")
             return prefs.rootAccessEnabled
         }
