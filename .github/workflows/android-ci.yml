@@ -35,6 +35,8 @@ jobs:
 
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: platform-tools
 
       - name: Install Android SDK, NDK and CMake
         run: |
@@ -48,3 +50,12 @@ jobs:
 
       - name: Assemble debug APK and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest
+
+      - name: Upload debug APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: oreshnik-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+
