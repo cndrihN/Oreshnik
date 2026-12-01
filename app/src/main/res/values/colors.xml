@@ -43,7 +43,8 @@
     <color name="surface_card">#FFFFFF</color>
     <color name="text_primary">#141413</color>
     <color name="text_secondary">#6B6A64</color>
-    <color name="user_message">#414A0E</color>
+    <color name="user_message">#1E6FD9</color>
+    <color name="user_message_text">#FFFFFF</color>
     <color name="drawer_header">#F8F8F8</color>
     <color name="drawer_header_subtitle">#6B6A64</color>
     <color name="composer_stroke">#DCDCDC</color>
