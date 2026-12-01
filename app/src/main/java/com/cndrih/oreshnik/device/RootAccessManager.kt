@@ -82,6 +82,74 @@ class RootAccessManager(context: Context) {
             }
         }
 
+    /**
+     * Run a multi-line root script through the root shell's stdin instead of embedding the
+     * entire script in the `su -c` command string. This avoids su implementations that
+     * mis-parse long/multi-line command arguments and preserves the script's exit status.
+     */
+    suspend fun executeScriptCancellable(
+        script: String,
+        timeoutMs: Long = 30000,
+        sensitiveOutput: Boolean = false
+    ): String = withContext(Dispatchers.IO) {
+        require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+        require(script.isNotBlank()) { "Root script is empty." }
+        require(script.length <= 32000) { "Root script is too long (32,000 character safety limit)." }
+        val process = ProcessBuilder("su", "-c", "/system/bin/sh")
+            .redirectErrorStream(true)
+            .start()
+        val job = currentCoroutineContext()[Job]
+        val cancellation = job?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) process.destroyForcibly()
+        }
+        val output = StringBuilder()
+        val reader = Thread {
+            runCatching {
+                process.inputStream.bufferedReader().useLines { lines ->
+                    lines.forEach { line ->
+                        synchronized(output) {
+                            if (output.length < 32000) output.append(line).append(System.lineSeparator())
+                        }
+                    }
+                }
+            }.onFailure {
+                AppFileLogger.warn("RootAccess", "Could not read root script output.", it)
+            }
+        }.apply { isDaemon = true; start() }
+        try {
+            process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+                writer.write(script)
+                writer.newLine()
+                writer.flush()
+            }
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                process.destroyForcibly()
+                reader.join(1000)
+                error("Root script timed out after ${timeoutMs}ms.")
+            }
+            reader.join(1500)
+            val result = synchronized(output) { output.toString().trim() }
+            if (process.exitValue() != 0) {
+                error("Root script exited with code ${process.exitValue()}: ${result.take(3000)}")
+            }
+            result.ifBlank { "Command completed successfully (no output)." }
+        } catch (cancelled: CancellationException) {
+            AppFileLogger.warn("RootAccess", "Root script was cancelled.")
+            throw cancelled
+        } catch (error: Exception) {
+            if (sensitiveOutput) {
+                AppFileLogger.warn("RootAccess", "Sensitive root script failed (${error.javaClass.simpleName}); output was not written to diagnostics.")
+            } else {
+                AppFileLogger.error("RootAccess", "Cancellable root script failed.", error)
+            }
+            throw error
+        } finally {
+            cancellation?.dispose()
+            if (process.isAlive) process.destroyForcibly()
+            reader.join(500)
+        }
+    }
+
     fun execute(command: String, timeoutMs: Long = 30000): String {
         try {
             require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
