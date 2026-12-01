@@ -4683,8 +4683,25 @@ class MainActivity : AppCompatActivity() {
         val session = mcpSessions[accountId] ?: mcpAccountStore.sessionId(accountId)
         try {
             val token = mcpAccountAccessToken(profile, account)
-            val outcome = withContext(Dispatchers.IO) {
-                McpHttpClient(token, mcpAccountHeaders(account)).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
+            val outcome = try {
+                withContext(Dispatchers.IO) {
+                    McpHttpClient(token, mcpAccountHeaders(account)).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
+                }
+            } catch (authError: Exception) {
+                // A 401 is rejected before a tool can execute, so one refresh-and-retry is safe.
+                if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
+                val current = mcpCredentialVault.readTokenSet(accountId)
+                    ?: throw authError
+                val refreshed = withContext(Dispatchers.IO) {
+                    McpOAuthClient().refresh(current, profile.endpoint)
+                }
+                mcpCredentialVault.saveTokenSet(accountId, refreshed)
+                mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
+                    scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                withContext(Dispatchers.IO) {
+                    McpHttpClient(refreshed.accessToken, mcpAccountHeaders(account))
+                        .callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
+                }
             }
             mcpSessions[accountId] = outcome.sessionId
             mcpAccountStore.saveSession(accountId, outcome.sessionId)
