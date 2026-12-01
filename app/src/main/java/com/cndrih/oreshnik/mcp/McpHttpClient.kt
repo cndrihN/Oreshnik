@@ -217,12 +217,15 @@ class McpHttpClient(
                 }
             }
             is String -> {
-                require(value.length <= MAX_STRING_LENGTH) { "$path is longer than the 4096 character safety limit." }
+                require(value.length <= MAX_STRING_LENGTH) { "$path is longer than the 32768 character safety limit." }
                 val min = schema.optInt("minLength", -1)
                 val max = schema.optInt("maxLength", -1)
                 if (min >= 0) require(value.length >= min) { "$path is shorter than $min characters" }
                 if (max >= 0) require(value.length <= max) { "$path is longer than $max characters" }
                 schema.optString("pattern").takeIf { it.isNotBlank() }?.let { pattern ->
+                    require(value.length <= MAX_PATTERN_INPUT_LENGTH) {
+                        "$path is too long for safe pattern validation."
+                    }
                     require(pattern.length <= MAX_PATTERN_LENGTH && !pattern.contains("(?") &&
                         !pattern.contains("|") && !Regex("""\\[1-9]""").containsMatchIn(pattern) &&
                         !pattern.contains("(") && !pattern.contains(")")) {
@@ -432,7 +435,8 @@ class McpHttpClient(
         const val MAX_SCHEMA_DEPTH = 16
         const val MAX_OBJECT_PROPERTIES = 256
         const val MAX_ARRAY_ITEMS = 256
-        const val MAX_STRING_LENGTH = 4_096
+        const val MAX_STRING_LENGTH = 32_768
+        const val MAX_PATTERN_INPUT_LENGTH = 4_096
         const val MAX_PATTERN_LENGTH = 128
     }
 }
