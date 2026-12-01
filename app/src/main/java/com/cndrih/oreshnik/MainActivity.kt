@@ -2468,6 +2468,7 @@ class MainActivity : AppCompatActivity() {
                                 val actualTool = mcpDiscoveredTools[selectedAccount.id].orEmpty()
                                     .firstOrNull { it.name == binding.tool.name } ?: binding.tool
                                 val selectedBinding = binding.copy(
+                                    tool = actualTool,
                                     accounts = listOf(selectedAccount),
                                     defaultAccountId = selectedAccount.id,
                                     accountParameter = ""
