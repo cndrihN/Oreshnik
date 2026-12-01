@@ -103,6 +103,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
             command == "php" -> {
                 installRuntimeDirectory(assetPath, "php", ".php-installed", listOf("php.ini"), onProgress)
+                configurePhpRuntime()
                 require(File(app.applicationInfo.nativeLibraryDir, "libphp.so").isFile &&
                     File(app.applicationInfo.nativeLibraryDir, "libnative-lib.so").isFile) {
                     "Embedded PHP native libraries are missing from the APK for this ABI."
@@ -257,6 +258,18 @@ class WorkspaceRuntimeInstaller(context: Context) {
             // A backup that could not be restored must remain available for recovery.
             staging.deleteRecursively()
         }
+    }
+
+    private fun configurePhpRuntime() {
+        val phpIni = File(root, "php/php.ini")
+        require(phpIni.isFile) { "Bundled PHP configuration is missing." }
+        val temp = File(root, "php/tmp").apply { mkdirs() }
+        val modifiedIni = phpIni.readText()
+            .replace(Regex("(?m)^date\\.timezone\\s*=.*$"), "date.timezone=UTC")
+            .replace(Regex("(?m)^upload_tmp_dir\\s*=.*$"), "upload_tmp_dir = \"${temp.absolutePath}\"")
+            .replace(Regex("(?m)^session\\.save_path\\s*=.*$"), "session.save_path = \"${temp.absolutePath}\"")
+            .replace(Regex("(?m)^sys_temp_dir\\s*=.*$"), "sys_temp_dir = \"${temp.absolutePath}\"")
+        phpIni.writeText(modifiedIni)
     }
 
     private fun installNetworkBundle(
