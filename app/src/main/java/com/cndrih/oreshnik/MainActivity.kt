@@ -1010,7 +1010,7 @@ class MainActivity : AppCompatActivity() {
         }
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.app_background))
+            setBackgroundColor(getColor(R.color.app_canvas))
         }
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
             val bars = insets.getInsets(
@@ -1062,7 +1062,7 @@ class MainActivity : AppCompatActivity() {
         val scroll = ScrollView(this).apply {
             clipToPadding = false
             isFillViewport = true
-            setBackgroundColor(getColor(R.color.app_background))
+            setBackgroundColor(getColor(R.color.app_canvas))
             overScrollMode = View.OVER_SCROLL_NEVER
         }
         body = LinearLayout(this).apply {
