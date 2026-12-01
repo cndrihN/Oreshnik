@@ -384,7 +384,7 @@ class McpOAuthClient(
             .header("Accept", "application/json")
             .header("Authorization", "Bearer $accessToken")
             .get().build()
-        http.newCall(request).execute().use { response ->
+        return http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val json = JSONObject(response.body?.string().orEmpty())
             val verifiedEmail = if (json.optBoolean("email_verified", false)) {
