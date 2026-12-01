@@ -208,12 +208,15 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val apktoolJar = File(destination, "apktool/apktool_3.0.3.jar")
         val javaHome = File(destination, javaRuntimeDirectoryName)
         val javaHomeLauncher = File(javaHome, "bin/java")
-        val javaLauncher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
+        val nativeLibraryDirectory = File(app.applicationInfo.nativeLibraryDir)
+        val javaLauncher = File(nativeLibraryDirectory, "libjava_exec.so")
+        val javaNativeSharedCpp = File(nativeLibraryDirectory, "libc++_shared.so")
         val javaVm = File(javaHome, "lib/server/libjvm.so")
         val javaSharedCpp = File(javaHome, "lib/libc++_shared.so")
         if (archiveUri == null && marker.isFile && marker.readText() == manifest &&
             jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
             javaHomeLauncher.isFile && runCatching { javaHomeLauncher.canonicalFile == javaLauncher.canonicalFile }.getOrDefault(false) &&
+            javaNativeSharedCpp.isFile && javaNativeSharedCpp.length() > 0L &&
             javaVm.isFile && javaSharedCpp.isFile && File(javaHome, "lib/modules").isFile) {
             return
         }
@@ -309,6 +312,14 @@ class WorkspaceRuntimeInstaller(context: Context) {
             require(stagedSharedCpp.isFile && stagedSharedCpp.length() > 0L) {
                 "Android OpenJDK 21 launcher dependency libc++_shared.so is missing from the decompiler bundle"
             }
+            // The executable is loaded by Android's dynamic linker before java.main starts.
+            // Keep libc++_shared.so beside libjava_exec.so in nativeLibraryDir, not only in
+            // the writable runtime directory. This avoids relying on a child ProcessBuilder
+            // environment variable to resolve the launcher's DT_NEEDED dependency.
+            require(javaNativeSharedCpp.isFile && javaNativeSharedCpp.length() > 0L) {
+                "This APK is missing libc++_shared.so beside libjava_exec.so in nativeLibraryDir. " +
+                    "Rebuild with both OpenJDK runtime libraries packaged under jniLibs for this ABI."
+            }
             val releaseInfo = File(stagedJavaHome, "release").takeIf { it.isFile }?.readText().orEmpty()
             require(releaseInfo.contains("JAVA_VERSION=\"21") && releaseInfo.contains("java.desktop")) {
                 "Bundled Android Java runtime is not OpenJDK 21 with java.desktop support"
@@ -361,31 +372,60 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     Integer.toOctalString(launcherMode and 0x1ff) + ")"
             }
             val javaSmokeLog = File(app.cacheDir, "oreshnik-java-smoke-test.txt")
-            val javaSmoke = ProcessBuilder(javaHomeLauncher.absolutePath, "-version")
-                .directory(javaHome)
-                .redirectErrorStream(true)
-                .redirectOutput(javaSmokeLog)
-                .apply {
-                    environment()["JAVA_HOME"] = javaHome.absolutePath
-                    environment()["TMPDIR"] = app.cacheDir.absolutePath
-                    environment()["LD_LIBRARY_PATH"] = listOf(
-                        app.applicationInfo.nativeLibraryDir,
-                        javaHome.resolve("lib").path,
-                        javaHome.resolve("lib/server").path,
-                        javaHome.resolve("lib/jli").path,
-                        System.getenv("LD_LIBRARY_PATH").orEmpty()
-                    ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
-                }
-                .start()
+            val javaLibraryPath = listOf(
+                nativeLibraryDirectory.absolutePath,
+                javaHome.resolve("lib").path,
+                javaHome.resolve("lib/server").path,
+                javaHome.resolve("lib/jli").path,
+                System.getenv("LD_LIBRARY_PATH").orEmpty()
+            ).filter { it.isNotBlank() }.distinct().joinToString(File.pathSeparator)
+            val javaSmoke = try {
+                ProcessBuilder(javaHomeLauncher.absolutePath, "-version")
+                    .directory(javaHome)
+                    .redirectErrorStream(true)
+                    .redirectOutput(javaSmokeLog)
+                    .apply {
+                        environment()["JAVA_HOME"] = javaHome.absolutePath
+                        environment()["TMPDIR"] = app.cacheDir.absolutePath
+                        environment()["LD_LIBRARY_PATH"] = javaLibraryPath
+                    }
+                    .start()
+            } catch (startError: IOException) {
+                javaSmokeLog.delete()
+                throw IOException(
+                    "Android OpenJDK 21 launcher could not start from ${javaLauncher.absolutePath}. " +
+                        "The APK must include libc++_shared.so beside libjava_exec.so in ${nativeLibraryDirectory.absolutePath}. " +
+                        "JAVA_HOME=${javaHome.absolutePath}",
+                    startError
+                )
+            }
             val javaFinished = javaSmoke.waitFor(30, TimeUnit.SECONDS)
             if (!javaFinished) {
                 javaSmoke.destroyForcibly()
-                throw IOException("Android OpenJDK 21 smoke test timed out")
+                javaSmokeLog.delete()
+                throw IOException(
+                    "Android OpenJDK 21 smoke test timed out. Launcher=${javaLauncher.absolutePath}; " +
+                        "nativeLibraryDir=${nativeLibraryDirectory.absolutePath}; LD_LIBRARY_PATH=$javaLibraryPath"
+                )
             }
             val javaVersionOutput = javaSmokeLog.takeIf { it.isFile }?.readText().orEmpty()
             javaSmokeLog.delete()
-            require(javaSmoke.exitValue() == 0 && javaVersionOutput.contains("version \"21")) {
-                "Android OpenJDK 21 failed its on-device smoke test: " + javaVersionOutput.take(1200)
+            val javaExitCode = javaSmoke.exitValue()
+            if (javaExitCode != 0 || !javaVersionOutput.contains("version \"21")) {
+                val lowerOutput = javaVersionOutput.lowercase()
+                val linkerHint = when {
+                    lowerOutput.contains("libc++_shared.so") ->
+                        "The dynamic linker could not resolve libc++_shared.so. Verify it is packaged beside libjava_exec.so in nativeLibraryDir."
+                    lowerOutput.contains("permission denied") ->
+                        "Android denied execution of the native Java launcher. Verify libjava_exec.so is extracted with executable permissions; do not execute a launcher from filesDir."
+                    else -> "Check the Android linker output and the packaged native runtime libraries."
+                }
+                throw IOException(
+                    "Android OpenJDK 21 smoke test failed (exit=$javaExitCode). $linkerHint " +
+                        "Launcher=${javaLauncher.absolutePath}; nativeLibraryDir=${nativeLibraryDirectory.absolutePath}; " +
+                        "JAVA_HOME=${javaHome.absolutePath}; LD_LIBRARY_PATH=$javaLibraryPath. " +
+                        "Output: ${javaVersionOutput.take(1200)}"
+                )
             }
             marker.writeText(manifest)
             backup.deleteRecursively()
