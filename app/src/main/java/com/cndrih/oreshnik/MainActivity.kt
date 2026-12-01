@@ -5204,6 +5204,12 @@ class MainActivity : AppCompatActivity() {
         val details = panel("Details", bottom = 18)
         details.row("Registry publisher", info?.publisher ?: "Custom provider", divided = false, titleSize = 16f, subSize = 13f)
         details.row("Categories", info?.category ?: "Custom integration", titleSize = 16f, subSize = 13f)
+        if (info != null) {
+            details.row("Registry version", info.version, titleSize = 16f, subSize = 13f)
+            info.publishedAt?.let { published ->
+                details.row("Published", published, titleSize = 16f, subSize = 13f)
+            }
+        }
         val signInLabel = when {
             connectedAccount != null -> connectedAccount.identity?.let { "Connected as $it" } ?: "Connected"
             activeAccount?.status == McpAccount.Status.NEEDS_REAUTH -> "Sign in required"
@@ -5476,8 +5482,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun googleWorkspaceConnectorKind(profile: McpServerProfile): String? {
+        if (profile.id == "default-gmail") return "gmail"
+        if (profile.id == "default-gdrive") return "drive"
+        val host = runCatching { java.net.URI(profile.endpoint).host?.lowercase().orEmpty() }.getOrDefault("")
+        if (!host.endsWith("googleapis.com")) return null
+        val name = profile.name.lowercase()
+        return when {
+            name.contains("gmail") || host.contains("gmail") -> "gmail"
+            name.contains("drive") || host.contains("drive") -> "drive"
+            else -> null
+        }
+    }
+
     private fun isGoogleWorkspaceConnector(profile: McpServerProfile): Boolean =
-        profile.id == "default-gmail" || profile.id == "default-gdrive"
+        googleWorkspaceConnectorKind(profile) != null
 
     private fun googleWorkspaceAuthorizationRequest(
         scopes: List<String>,
@@ -5702,9 +5721,9 @@ class MainActivity : AppCompatActivity() {
         val headerValueField = form.input("HTTP header value", "", secret = true)
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
-        val defaultGoogleScopes = when (profile.id) {
-            "default-gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
-            "default-gdrive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+        val defaultGoogleScopes = when (googleWorkspaceConnectorKind(profile)) {
+            "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
             else -> ""
         }
         val scopesField = form.input("OAuth scopes (space-separated)", defaultGoogleScopes)
