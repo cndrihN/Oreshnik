@@ -27,6 +27,48 @@ class WorkspaceRuntimeInstaller(context: Context) {
         "java-21-openjdk"
     }
 
+    /**
+     * Installs only the pieces required by a Java-backed command. This deliberately avoids
+     * coupling Java/Kotlin to unrelated Node, PHP, SSH, network or security runtime installation.
+     */
+    fun installJavaRuntime(
+        command: String,
+        onProgress: ((String, Int, Int, Long) -> Unit)? = null
+    ): String {
+        val supportedCommands = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin")
+        require(command in supportedCommands) { "Unsupported Java runtime command: $command" }
+
+        val decompilerAssets = app.assets.list("decompilers").orEmpty()
+        require(decompilerAssets.contains("decompilers.zip") && decompilerAssets.contains("manifest.txt")) {
+            "The APK does not contain the OpenJDK 21/JADX/Apktool runtime bundle for this build."
+        }
+        val decompilerManifest = app.assets.open("decompilers/manifest.txt")
+            .bufferedReader().use { it.readText().trim() }
+        require(decompilerManifest.isNotBlank()) { "OpenJDK runtime manifest is empty." }
+
+        if (command in setOf("smali", "baksmali", "dexdump")) {
+            require(Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
+                app.assets.list("")?.contains("security-tools.zip") == true) {
+                "$command requires the Android ARM64 Smali/Baksmali bundle, which is not packaged for this ABI."
+            }
+            installSecurityTools("ORESHNIK-HEADLESS-TOOLS-2026-11-29-v2", onProgress)
+        }
+        if (command in setOf("kotlinc", "kotlin")) {
+            require(app.assets.list("kotlin")?.contains("kotlin-compiler.zip") == true) {
+                "The APK does not contain the Kotlin CLI compiler bundle."
+            }
+            installKotlinBundle("ORESHNIK-KOTLIN-CLI-2.4.21", onProgress)
+        }
+
+        installDecompilerBundle(decompilerManifest, onProgress)
+        val launcher = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
+        require(launcher.isFile && launcher.canExecute()) {
+            "OpenJDK 21 launcher is not executable in Android's extracted native library directory: " +
+                launcher.absolutePath + ". Reinstall the APK with android:extractNativeLibs=true and the matching ABI launcher."
+        }
+        return "OpenJDK 21 is installed and its APK-extracted launcher is ready for $command."
+    }
+
     fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
         AppFileLogger.info("RuntimeInstaller", "Starting bundled runtime validation and extraction")
         val abi = Build.SUPPORTED_ABIS.firstOrNull { candidate ->
@@ -149,8 +191,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
             if (hasRadare2Assets) installRadare2(File(root, "radare2"), radare2Manifest, onProgress)
             if (hasSecurityToolsAsset) installSecurityTools(securityToolsManifest, onProgress)
-            if (decompilerBundlePresent) installDecompilerBundle(decompilerManifest, onProgress)
+            // Install Kotlin data before Java's on-device smoke test. A device-specific launcher
+            // denial must not prevent the compiler distribution itself from being extracted.
             if (hasKotlinAssets) installKotlinBundle(kotlinManifest, onProgress)
+            if (decompilerBundlePresent) installDecompilerBundle(decompilerManifest, onProgress)
             require(phpIni.isFile) { "Bundled PHP configuration is missing" }
             require(composerPhar.isFile) { "Bundled Composer PHAR is missing" }
             val temp = File(root, "php/tmp").apply { mkdirs() }
@@ -348,22 +392,36 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     Integer.toOctalString(launcherMode and 0x1ff) + ")"
             }
             val javaSmokeLog = File(app.cacheDir, "oreshnik-java-smoke-test.txt")
-            val javaSmoke = ProcessBuilder(javaLauncher.absolutePath, "-version")
-                .directory(javaHome)
-                .redirectErrorStream(true)
-                .redirectOutput(javaSmokeLog)
-                .apply {
-                    environment()["JAVA_HOME"] = javaHome.absolutePath
-                    environment()["TMPDIR"] = app.cacheDir.absolutePath
-                    environment()["LD_LIBRARY_PATH"] = listOf(
-                        app.applicationInfo.nativeLibraryDir,
-                        javaHome.resolve("lib").path,
-                        javaHome.resolve("lib/server").path,
-                        javaHome.resolve("lib/jli").path,
-                        System.getenv("LD_LIBRARY_PATH").orEmpty()
-                    ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
-                }
-                .start()
+            val javaSmoke = try {
+                ProcessBuilder(javaLauncher.absolutePath, "-version")
+                    .directory(javaHome)
+                    .redirectErrorStream(true)
+                    .redirectOutput(javaSmokeLog)
+                    .apply {
+                        environment()["JAVA_HOME"] = javaHome.absolutePath
+                        environment()["TMPDIR"] = app.cacheDir.absolutePath
+                        environment()["LD_LIBRARY_PATH"] = listOf(
+                            app.applicationInfo.nativeLibraryDir,
+                            javaHome.resolve("lib").path,
+                            javaHome.resolve("lib/server").path,
+                            javaHome.resolve("lib/jli").path,
+                            System.getenv("LD_LIBRARY_PATH").orEmpty()
+                        ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                    }
+                    .start()
+            } catch (error: IOException) {
+                val mode = runCatching {
+                    Integer.toOctalString(Os.stat(javaLauncher.absolutePath).st_mode and 0x1ff)
+                }.getOrDefault("unknown")
+                throw IOException(
+                    "Android refused to execute the APK-extracted OpenJDK launcher at " +
+                        javaLauncher.absolutePath + " (mode=$mode, nativeLibraryDir=" +
+                        app.applicationInfo.nativeLibraryDir + "). The launcher must be extracted by Android " +
+                        "as an executable native library; filesDir may be mounted noexec. Verify " +
+                        "android:extractNativeLibs=true and the ABI-matched libjava_exec.so in the installed APK.",
+                    error
+                )
+            }
             val javaFinished = javaSmoke.waitFor(30, TimeUnit.SECONDS)
             if (!javaFinished) {
                 javaSmoke.destroyForcibly()
