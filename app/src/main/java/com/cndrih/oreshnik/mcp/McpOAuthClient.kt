@@ -387,7 +387,10 @@ class McpOAuthClient(
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val json = JSONObject(response.body?.string().orEmpty())
-            return listOf("email", "preferred_username", "login", "name")
+            val verifiedEmail = if (json.optBoolean("email_verified", false)) {
+                json.optString("email").takeIf { it.isNotBlank() && it != "null" }
+            } else null
+            verifiedEmail ?: listOf("preferred_username", "login", "name")
                 .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() && it != "null" } }
         }
     }
