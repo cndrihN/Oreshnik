@@ -17,8 +17,10 @@ jobs:
           zip -r Oreshnik-source.zip . \
             -x ".git/*" \
                "Oreshnik-debug.apk" \
+               "Oreshnik-release.apk" \
                "Oreshnik-release-unsigned.apk" \
                "AI-CN-debug.apk" \
+               "AI-CN-release.apk" \
                "AI-CN-release-unsigned.apk" \
                "AI-CN-source-claude-ui-v7.zip" \
                "Oreshnik-source-projects-ui-v3_3.zip" \
