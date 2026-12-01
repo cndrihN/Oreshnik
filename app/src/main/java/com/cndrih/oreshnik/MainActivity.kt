@@ -4891,18 +4891,30 @@ class MainActivity : AppCompatActivity() {
                     toast("This chat will use ${account.alias}.")
                     if (!mcpDiscoveredTools.containsKey(account.id)) connectMcp(current, account) else connectorDetails(current)
                 })
-                if (mcpCredentialVault.readTokenSet(account.id) != null) {
+                if (account.authMode == "google_workspace") {
+                    add("Sign in again" to {
+                        startGoogleWorkspaceSignIn(
+                            current, account, account.grantedScopes.ifEmpty { pendingGoogleMcpScopes },
+                            removeAccountIfCancelled = false
+                        )
+                    })
+                } else if (mcpCredentialVault.readTokenSet(account.id) != null) {
                     add("Add permissions" to { requestAdditionalScopes(current, account) })
                     add("Sign in again" to { requestAdditionalScopes(current, account, forceReauthorize = true) })
                 }
                 if (isConnected) add("Disconnect" to { disconnectConnector(current, account) })
-                else add("Connect" to { connectMcp(current, account) })
+                else add("Connect" to {
+                    if (account.authMode == "google_workspace" && account.status == McpAccount.Status.NEEDS_REAUTH) {
+                        startGoogleWorkspaceSignIn(current, account, account.grantedScopes, removeAccountIfCancelled = false)
+                    } else connectMcp(current, account)
+                })
                 add("Remove account" to { removeConnectorAccount(current, account) })
             }
             val rowStatus = when {
                 account.isDefault -> "Default"
                 selectedForChat -> "This chat"
                 isConnected -> "Connected"
+                account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 else -> "Not connected"
             }
             accountPanel.row(
@@ -4915,7 +4927,9 @@ class MainActivity : AppCompatActivity() {
                 subSize = 13f,
                 onClick = {
                     if (isConnected) showAccountToolAccess(current, account)
-                    else connectMcp(current, account)
+                    else if (account.authMode == "google_workspace" && account.status == McpAccount.Status.NEEDS_REAUTH) {
+                        startGoogleWorkspaceSignIn(current, account, account.grantedScopes, removeAccountIfCancelled = false)
+                    } else connectMcp(current, account)
                 }
             )
         }
@@ -5958,11 +5972,14 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Connector connection failed")
                     .setMessage(connectorConnectionError(saved, error))
                     .setPositiveButton(if (status == McpAccount.Status.NEEDS_REAUTH) "Sign in again" else "Edit connector") { _, _ ->
-                        if (status == McpAccount.Status.NEEDS_REAUTH && mcpCredentialVault.readTokenSet(account.id) != null) {
-                            requestAdditionalScopes(saved, account, forceReauthorize = true)
-                        } else if (status == McpAccount.Status.NEEDS_REAUTH) {
-                            addConnectorAccount(saved)
-                        } else addCustomConnector(saved)
+                        when {
+                            status != McpAccount.Status.NEEDS_REAUTH -> addCustomConnector(saved)
+                            account.authMode == "google_workspace" ->
+                                startGoogleWorkspaceSignIn(saved, account, account.grantedScopes, removeAccountIfCancelled = false)
+                            mcpCredentialVault.readTokenSet(account.id) != null ->
+                                requestAdditionalScopes(saved, account, forceReauthorize = true)
+                            else -> addConnectorAccount(saved)
+                        }
                     }
                     .setNegativeButton("Close", null)
                     .show()
