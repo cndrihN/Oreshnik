@@ -798,23 +798,24 @@ class WorkspaceRuntimeInstaller(context: Context) {
             libcxx.copyTo(File(stagedLibraryRoot, "libc++_shared.so"), overwrite = true)
 
             backups.values.forEach { it.deleteRecursively() }
-            backups.forEach { (destination, backup) ->
-                if (destination.exists()) {
-                    require(destination.renameTo(backup)) {
-                        "Could not preserve the existing Radare2 directory: ${destination.absolutePath}"
-                    }
-                    previousDestinations += destination
-                }
-            }
-
+            val installingDestinations = mutableSetOf<File>()
             fun moveOrCopy(source: File, destination: File) {
                 destination.parentFile?.mkdirs()
+                installingDestinations += destination
                 if (!source.renameTo(destination)) {
                     source.copyRecursively(destination, overwrite = true)
                     source.deleteRecursively()
                 }
             }
             try {
+                backups.forEach { (destination, backup) ->
+                    if (destination.exists()) {
+                        require(destination.renameTo(backup)) {
+                            "Could not preserve the existing Radare2 directory: ${destination.absolutePath}"
+                        }
+                        previousDestinations += destination
+                    }
+                }
                 moveOrCopy(stagedR2Root, r2Root)
                 moveOrCopy(stagedPluginRoot, pluginRoot)
                 moveOrCopy(stagedLibraryRoot, libraryRoot)
@@ -835,9 +836,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 configBackup.delete()
                 AppFileLogger.info("Radare2", "Installed Radare2 6.2.6 with r2ghidra/r2dec plugins")
             } catch (error: Exception) {
-                r2Root.deleteRecursively()
-                pluginRoot.deleteRecursively()
-                libraryRoot.deleteRecursively()
+                installingDestinations.forEach { it.deleteRecursively() }
                 previousDestinations.forEach { destination ->
                     val backup = backups.getValue(destination)
                     if (backup.exists()) {
