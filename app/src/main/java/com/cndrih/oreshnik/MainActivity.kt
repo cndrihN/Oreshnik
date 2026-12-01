@@ -1026,7 +1026,7 @@ class MainActivity : AppCompatActivity() {
             isTitleCentered = true
             setTitleTextAppearance(this@MainActivity, R.style.TextAppearance_AICN_ToolbarTitle)
             setTitleTextColor(getColor(R.color.text_primary))
-            setBackgroundColor(getColor(R.color.app_background))
+            setBackgroundColor(getColor(R.color.toolbar_background))
             navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.ic_menu)
             setNavigationOnClickListener { appDrawer.openDrawer(androidx.core.view.GravityCompat.START) }
             inflateMenu(R.menu.main_menu)
