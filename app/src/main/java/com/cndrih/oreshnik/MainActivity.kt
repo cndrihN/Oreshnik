@@ -3548,9 +3548,11 @@ class MainActivity : AppCompatActivity() {
             when (descriptor.id) {
                 "device_use" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
-                        "read_tree", "find_node", "click_node", "long_click_node", "set_node_text", "list_files", "read_file",
+                        "launch_app", "read_tree", "find_node", "click_node", "long_click_node", "set_node_text", "list_files", "read_file",
                         "tap", "swipe", "scroll", "back", "type_text", "screenshot"
                     ))))
+                    properties.put("app_name", JSONObject().put("type", "string")
+                        .put("description", "Visible installed app name or exact package name to launch, for example WhatsApp. The app must be launchable on this device."))
                     properties.put("backend", JSONObject().put("type", "string").put("enum", JSONArray(listOf("auto", "accessibility", "root")))
                         .put("description", "auto prefers Accessibility and falls back to root only when enabled; accessibility/root forces one backend."))
                     properties.put("selector", JSONObject().put("type", "string").put("description", "Visible text, content description, or resource/view ID to find or act on."))
@@ -3692,6 +3694,8 @@ class MainActivity : AppCompatActivity() {
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
             val actionDetail = when {
+                toolId == "device_use" && args["action"] == "launch_app" ->
+                    "Launch the installed Android application: ${args["app_name"].orEmpty()}. This opens the app; any subsequent in-app changes still require screen inspection and appropriate user confirmation."
                 toolId == "device_use" && args["action"] == "screenshot" ->
                     "Capture the current screen and send it to the selected provider's vision model for this request only. The image is deleted from temporary memory after analysis."
                 toolId == "device_use" && args["action"] == "read_file" ->
