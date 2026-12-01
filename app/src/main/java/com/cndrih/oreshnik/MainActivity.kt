@@ -5230,7 +5230,7 @@ class MainActivity : AppCompatActivity() {
             subSize = 13f
         )
         if (info != null) {
-            details.note("Discovered from the official MCP Registry. Review the publisher and website before connecting. If the server supports OAuth, Oreshnik opens its authorization page; provider passwords are never collected in Oreshnik.")
+            details.note("Listed in the official MCP Registry; this is not an Oreshnik security endorsement. Review the publisher, source and endpoint before connecting. New profiles remain disabled and tool calls require approval. If the server supports OAuth, Oreshnik opens the provider's authorization page; passwords are never collected in Oreshnik.")
             fun addProviderLink(label: String, url: String?) {
                 if (url.isNullOrBlank()) return
                 details.row(
