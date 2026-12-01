@@ -54,6 +54,14 @@ class McpHttpClientTest {
     }
 
     @Test
+    fun retriesOnlyExplicitExpiredSessions() {
+        assertEquals(true, client.shouldRenewExpiredSession("session-1", "MCP session expired"))
+        assertEquals(true, client.shouldRenewExpiredSession("session-1", "session not found"))
+        assertEquals(false, client.shouldRenewExpiredSession("session-1", "MCP HTTP 404: Not Found"))
+        assertEquals(false, client.shouldRenewExpiredSession(null, "session expired"))
+    }
+
+    @Test
     fun acceptsValidNestedArguments() {
         val schema = JSONObject()
             .put("type", "object")
