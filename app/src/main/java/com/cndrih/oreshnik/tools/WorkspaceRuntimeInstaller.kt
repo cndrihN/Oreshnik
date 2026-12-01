@@ -79,12 +79,13 @@ class WorkspaceRuntimeInstaller(context: Context) {
         command: String,
         onProgress: ((String, Int, Int, Long) -> Unit)? = null
     ): String {
-        val abi = resolveRuntimeAbi()
         cleanupAbortedRuntimeDebris()
+        if (command in setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin")) {
+            return installJavaRuntime(command, onProgress)
+        }
+        val abi = resolveRuntimeAbi()
         val assetPath = "runtimes/$abi"
         return when {
-            command in setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin") ->
-                installJavaRuntime(command, onProgress)
             command in setOf("r2", "radare2") -> installRadare2Bundle(assetPath, onProgress)
             command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax",
                 "binsider", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
@@ -115,7 +116,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 "Composer PHAR and its embedded PHP runtime are installed."
             }
             command in setOf("ssh", "sftp", "scp", "curl", "ftp", "smb2-ls", "smb2-cp") ->
-                installNetworkBundle(assetPath, onProgress)
+                installNetworkBundle(assetPath, onProgress, command)
             else -> "No additional app-private runtime data is required for $command."
         }
     }
@@ -268,29 +269,30 @@ class WorkspaceRuntimeInstaller(context: Context) {
 
     private fun installNetworkBundle(
         assetPath: String,
-        onProgress: ((String, Int, Int, Long) -> Unit)?
+        onProgress: ((String, Int, Int, Long) -> Unit)?,
+        requestedCommand: String? = null
     ): String {
         val tools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
         installRuntimeDirectory(assetPath, "network", ".network-installed",
             tools.map { "bin/$it" }, onProgress)
         val nativeDir = File(app.applicationInfo.nativeLibraryDir)
-        val missing = tools.filterNot { File(nativeDir, "libexec_net_$it.so").isFile && File(nativeDir, "libexec_net_$it.so").canExecute() }
-        require(missing.isEmpty()) {
-            "Network APK-native launchers are unavailable for this ABI: ${missing.joinToString()}. Reinstall the matching APK; app_data_file executables cannot bypass SELinux."
+        val checks = if (requestedCommand == null) tools else listOf(requestedCommand)
+        val missing = checks.filterNot { command ->
+            val nativeName = if (command == "ftp") "curl" else command
+            File(nativeDir, "libexec_net_$nativeName.so").let { it.isFile && it.canExecute() }
         }
-        return "SSH/SFTP/SCP, curl and SMB2/3 data extracted and verified."
+        require(missing.isEmpty()) {
+            "The requested network APK-native launcher is unavailable for this ABI: ${missing.joinToString()}. Reinstall the matching APK; app_data_file executables cannot bypass SELinux."
+        }
+        return "Network tool data extracted. Each APK-native launcher is validated independently when that command is requested."
     }
 
     private fun installSecurityBundle(onProgress: ((String, Int, Int, Long) -> Unit)?): String {
         val manifest = "ORESHNIK-HEADLESS-TOOLS-2026-11-29-v2"
         installSecurityTools(manifest, onProgress)
-        val nativeDir = File(app.applicationInfo.nativeLibraryDir)
-        val requiredNative = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf")
-        val missing = requiredNative.filterNot { File(nativeDir, "libexec_sec_$it.so").isFile && File(nativeDir, "libexec_sec_$it.so").canExecute() }
-        require(missing.isEmpty()) {
-            "Security APK-native launchers are missing/not executable: ${missing.joinToString()}. Reinstall the APK matching this device ABI."
-        }
-        return "Headless security and reverse-engineering data extracted; native launchers verified."
+        // Validate each requested command in WorkspaceCommandTool.resolve(); one missing
+        // optional APK-native launcher must not block unrelated security tools.
+        return "Headless security and reverse-engineering data extracted; launchers are checked per command."
     }
 
     private fun installRadare2Bundle(
