@@ -110,6 +110,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.selects.onAwait
 import java.util.UUID
 import java.io.File
 import android.Manifest
@@ -157,6 +158,8 @@ class MainActivity : AppCompatActivity() {
     private var removeGoogleMcpAccountOnCancel = true
 
     private val mcpRegistryClient = McpRegistryClient()
+    // Rotates visual-model probe order while still choosing the fastest successful endpoint.
+    private val visionModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
     private val marketplaceSearchHandler = Handler(Looper.getMainLooper())
     private var marketplaceSearchRunnable: Runnable? = null
     private var marketplaceSearchText = ""
@@ -2347,6 +2350,13 @@ class MainActivity : AppCompatActivity() {
         val preview = android.widget.VideoView(this).apply {
             setBackgroundColor(android.graphics.Color.BLACK)
         }
+        val previewHandler = Handler(Looper.getMainLooper())
+        var previewPrepared = false
+        var scrubbing = false
+        var previewRangeMonitor: Runnable? = null
+        fun seekPreviewTo(positionMs: Long) {
+            if (previewPrepared) preview.seekTo(positionMs.toInt().coerceIn(0, maxDuration))
+        }
         val controller = android.widget.MediaController(this)
         controller.setAnchorView(preview)
         preview.setMediaController(controller)
@@ -2383,17 +2393,37 @@ class MainActivity : AppCompatActivity() {
             override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
                 startMs = progress.toLong().coerceAtMost((endMs - 1L).coerceAtLeast(0L))
                 renderRange()
+                if (fromUser) seekPreviewTo(progress.toLong())
             }
-            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
-            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {
+                scrubbing = true
+                if (previewPrepared) preview.pause()
+            }
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {
+                scrubbing = false
+                if (previewPrepared) {
+                    seekPreviewTo(startMs)
+                    preview.start()
+                }
+            }
         })
         endBar.setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(bar: android.widget.SeekBar?, progress: Int, fromUser: Boolean) {
                 endMs = progress.toLong().coerceAtLeast((startMs + 1L).coerceAtMost(durationMs))
                 renderRange()
+                if (fromUser) seekPreviewTo(progress.toLong())
             }
-            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) = Unit
-            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) = Unit
+            override fun onStartTrackingTouch(bar: android.widget.SeekBar?) {
+                scrubbing = true
+                if (previewPrepared) preview.pause()
+            }
+            override fun onStopTrackingTouch(bar: android.widget.SeekBar?) {
+                scrubbing = false
+                if (previewPrepared) {
+                    seekPreviewTo(startMs)
+                    preview.start()
+                }
+            }
         })
         content.addView(startValue)
         content.addView(startBar, LinearLayout.LayoutParams(-1, -2))
@@ -2411,6 +2441,8 @@ class MainActivity : AppCompatActivity() {
         fun complete(result: Attachment?) {
             if (completed) return
             completed = true
+            previewRangeMonitor?.let { previewHandler.removeCallbacks(it) }
+            previewHandler.removeCallbacksAndMessages(null)
             runCatching { preview.stopPlayback() }
             if (result == null) deleteAttachmentFiles(attachment)
             onSelected(result)
@@ -2423,6 +2455,8 @@ class MainActivity : AppCompatActivity() {
             .create()
         dialog.setOnCancelListener { complete(null) }
         dialog.setOnDismissListener {
+            previewRangeMonitor?.let { previewHandler.removeCallbacks(it) }
+            previewHandler.removeCallbacksAndMessages(null)
             runCatching { preview.stopPlayback() }
             if (!completed) complete(null)
         }
@@ -2440,9 +2474,33 @@ class MainActivity : AppCompatActivity() {
                 dialog.dismiss()
             }
         }
-        preview.setOnPreparedListener {
-            it.isLooping = false
+        preview.setOnPreparedListener { player ->
+            previewPrepared = true
+            player.isLooping = false
+            // Use VideoView's listener so its internal playback state remains in sync.
+            preview.setOnCompletionListener {
+                if (!completed) {
+                    seekPreviewTo(startMs)
+                    preview.start()
+                }
+            }
+            // Start at the selected in-point, not at the beginning of the original recording.
+            seekPreviewTo(startMs)
             preview.start()
+            if (previewRangeMonitor == null) {
+                previewRangeMonitor = object : Runnable {
+                    override fun run() {
+                        if (completed || !dialog.isShowing) return
+                        if (previewPrepared && !scrubbing && preview.isPlaying &&
+                            preview.currentPosition.toLong() >= endMs) {
+                            seekPreviewTo(startMs)
+                            preview.start()
+                        }
+                        previewHandler.postDelayed(this, 100L)
+                    }
+                }
+            }
+            previewRangeMonitor?.let { previewHandler.postDelayed(it, 100L) }
         }
         dialog.show()
         preview.setVideoPath(attachment.path)
@@ -2584,26 +2642,29 @@ class MainActivity : AppCompatActivity() {
                 val needsVisualWork = history.any { item ->
                     item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any { it.kind == "image" || it.kind == "video" }
                 } || ("device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use"))
-                // Keep the chosen provider and final-answer model unchanged. In automatic mode, look for a
-                // vision-capable companion exposed by this same provider when the selected model is text-only.
-                val visionModel = when {
-                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel) -> mediaModel
-                    prefs.visionMode == "off" || !needsVisualWork -> ""
-                    else -> withContext(Dispatchers.IO) {
+                // If the user's selected model accepts vision, send its frames directly to that model.
+                // Otherwise discover visual companions from the same configured provider endpoint.
+                val selectedModelSupportsVision =
+                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
+                val companionVisionCandidates = if (!selectedModelSupportsVision &&
+                    prefs.visionMode != "off" && needsVisualWork) {
+                    withContext(Dispatchers.IO) {
                         runCatching {
                             val namespace = mediaModel.substringBefore('/')
                             api.listModels()
                                 .filter { it != mediaModel && com.cndrih.oreshnik.network.ModelCapabilities.detectVision(it) }
                                 .sortedWith(compareByDescending<String> { it.substringBefore('/') == namespace }
                                     .thenByDescending { it.contains("vision", true) || it.contains("-vl", true) || it.contains("vl-") })
-                                .firstOrNull()
-                        }.getOrNull().orEmpty()
+                                .take(6)
+                        }.getOrDefault(emptyList())
                     }
-                }
-                val visionOk = visionModel.isNotBlank()
+                } else emptyList()
+                val visionOk = selectedModelSupportsVision || companionVisionCandidates.isNotEmpty()
                 val audioOk = com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
-                if (visionModel.isNotBlank() && visionModel != mediaModel) {
-                    step("note", "Using $visionModel from the selected provider for image/video analysis; keeping $mediaModel for the answer")
+                if (selectedModelSupportsVision) {
+                    step("note", "Sending visual attachments directly to the selected visual model $mediaModel")
+                } else if (companionVisionCandidates.isNotEmpty()) {
+                    step("note", "Checking the selected provider's visual models and selecting the fastest working one")
                 }
                 if (attachments.any { it.kind != "file" }) step("note", "Preparing your attached media")
                 withContext(Dispatchers.IO) {
@@ -2622,14 +2683,44 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+                // Probe candidate models with one extracted frame in parallel, so the visual route is selected
+                // by actual image acceptance and response time rather than model-name guesses alone.
+                val visionAnalysisModels = if (selectedModelSupportsVision || companionVisionCandidates.isEmpty()) {
+                    emptyList()
+                } else {
+                    val sampleFrame = firstImageDataUrl(runtimeMessages)
+                    when {
+                        sampleFrame != null -> probeFastestVisionModels(companionVisionCandidates, sampleFrame)
+                        "device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use") ->
+                            rotateVisionModels(companionVisionCandidates)
+                        else -> emptyList()
+                    }
+                }
+                if (!selectedModelSupportsVision && companionVisionCandidates.isNotEmpty()) {
+                    if (visionAnalysisModels.isEmpty()) {
+                        val stripped = stripUnanalyzedVisionParts(
+                            runtimeMessages,
+                            "No visual model on the selected provider accepted the image request. The selected text model was kept unchanged."
+                        )
+                        if (stripped > 0) step("note", "Video/image frames were prepared but no working visual model was available; frames were not sent to the text-only model")
+                    } else {
+                        step("note", "Using ${visionAnalysisModels.first()} for visual analysis; ${mediaModel} remains the selected text model")
+                    }
+                }
                 trace("success", "Agent initialized", "Loaded ${selectedSkills.size} enabled skill(s).")
                 var finalText = ""
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
-                    if (visionOk) {
-                        val analyzed = analyzeVisionMessages(runtimeMessages, visionModel)
-                        if (analyzed > 0) step("note", "Analyzed $analyzed visual attachment(s) with $visionModel; temporary frame/image data was released")
+                    // A selected vision model receives its images/frames directly. Only text-only
+                    // selected models need a companion vision pass before their final text response.
+                    if (!selectedModelSupportsVision && visionAnalysisModels.isNotEmpty()) {
+                        val analysis = analyzeVisionMessages(runtimeMessages, visionAnalysisModels)
+                        if (analysis.first > 0) {
+                            step("note", "Analyzed ${analysis.first} visual attachment(s) with ${analysis.second}; the selected text model will now use the descriptions")
+                        } else {
+                            step("note", "The provider's visual models could not complete frame analysis; raw frames were discarded safely")
+                        }
                     }
                     val toolDefs = buildAgentToolDefinitions()
                     trace("model", "Model request", "Round $rounds · ${toolDefs.first.length()} available tool(s)")
@@ -2920,14 +3011,123 @@ class MainActivity : AppCompatActivity() {
 
     internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
 
+    /** Helpers for routing visual attachments through working image-capable models. */
+    /** Return the first data URL from an already-built chat request without copying its payload. */
+    internal fun firstImageDataUrl(runtimeMessages: JSONArray): String? {
+        for (messageIndex in 0 until runtimeMessages.length()) {
+            val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
+            if (message.optString("role") != "user") continue
+            val parts = message.opt("content") as? JSONArray ?: continue
+            for (partIndex in 0 until parts.length()) {
+                val part = parts.optJSONObject(partIndex) ?: continue
+                if (part.optString("type") != "image_url") continue
+                val url = part.optJSONObject("image_url")?.optString("url").orEmpty()
+                if (url.startsWith("data:image/")) return url
+            }
+        }
+        return null
+    }
+
+    /** Rotate the initial candidate on each request; all candidates still belong to the selected provider. */
+    internal fun rotateVisionModels(candidates: List<String>): List<String> {
+        val unique = candidates.distinct()
+        if (unique.size <= 1) return unique
+        val start = Math.floorMod(visionModelRotation.getAndIncrement(), unique.size)
+        return unique.drop(start) + unique.take(start)
+    }
+
     /**
-     * Analyze image parts with the selected provider's vision-capable model, then replace Base64 payloads
-     * in the conversation with text. This lets a text-only selected model reason over the description
-     * without changing the user's active provider/model or retaining large frame strings in the chat context.
+     * Test the provider's visual models concurrently with one real frame.
+     * The first successful response is the fastest working visual model; remaining models stay ordered
+     * behind it as fallbacks if the full multi-frame analysis later fails.
      */
-    internal suspend fun analyzeVisionMessages(runtimeMessages: JSONArray, visionModel: String): Int {
-        if (visionModel.isBlank()) return 0
+    internal suspend fun probeFastestVisionModels(candidates: List<String>, sampleFrame: String): List<String> {
+        if (candidates.isEmpty() || sampleFrame.isBlank()) return emptyList()
+        val rotated = rotateVisionModels(candidates)
+        return kotlinx.coroutines.supervisorScope {
+            val fastestResult = CompletableDeferred<String?>()
+            val allFinished = CompletableDeferred<Unit>()
+            val fastestModel = java.util.concurrent.atomic.AtomicReference<String?>(null)
+            val completed = java.util.concurrent.atomic.AtomicInteger(0)
+            val probes = rotated.map { model ->
+                launch(Dispatchers.IO) {
+                    try {
+                        if (api.testVisionModel(model, sampleFrame) && fastestModel.compareAndSet(null, model)) {
+                            fastestResult.complete(model)
+                        }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        AppFileLogger.warn("MediaAnalysis", "Visual model probe failed for $model (${error.javaClass.simpleName}).")
+                    } finally {
+                        if (completed.incrementAndGet() == rotated.size) allFinished.complete(Unit)
+                    }
+                }
+            }
+            try {
+                val fastest = kotlinx.coroutines.selects.select<String?> {
+                    fastestResult.onAwait { it }
+                    allFinished.onAwait { fastestModel.get() }
+                }
+                if (fastest.isNullOrBlank()) emptyList()
+                else listOf(fastest) + rotated.filter { it != fastest }
+            } finally {
+                probes.forEach { it.cancel() }
+                probes.forEach { it.join() }
+            }
+        }
+    }
+
+    /**
+     * Never send unanalysed image/video payloads to a text-only model. Preserve the user's text and
+     * any audio parts, and replace each image payload with an honest explanation.
+     */
+    internal fun stripUnanalyzedVisionParts(runtimeMessages: JSONArray, reason: String): Int {
+        var removed = 0
+        for (messageIndex in 0 until runtimeMessages.length()) {
+            val message = runtimeMessages.optJSONObject(messageIndex) ?: continue
+            if (message.optString("role") != "user") continue
+            val parts = message.opt("content") as? JSONArray ?: continue
+            val retainedAudio = JSONArray()
+            val text = StringBuilder()
+            var imageParts = 0
+            for (partIndex in 0 until parts.length()) {
+                val part = parts.optJSONObject(partIndex) ?: continue
+                when (part.optString("type")) {
+                    "text" -> {
+                        val value = part.optString("text")
+                        if (value.isNotBlank()) {
+                            if (text.isNotEmpty()) text.append("\n\n")
+                            text.append(value)
+                        }
+                    }
+                    "image_url" -> imageParts++
+                    "input_audio" -> retainedAudio.put(JSONObject(part.toString()))
+                }
+            }
+            if (imageParts == 0) continue
+            removed += imageParts
+            if (text.isNotEmpty()) text.append("\n\n")
+            text.append("[Visual frames were extracted but not analysed. ").append(reason).append("]")
+            if (retainedAudio.length() == 0) {
+                message.put("content", text.toString())
+            } else {
+                val replacement = JSONArray().put(JSONObject().put("type", "text").put("text", text.toString()))
+                for (audioIndex in 0 until retainedAudio.length()) replacement.put(retainedAudio.getJSONObject(audioIndex))
+                message.put("content", replacement)
+            }
+        }
+        return removed
+    }
+
+    /**
+     * Analyze image parts with a visual model from the selected provider, then replace Base64 payloads
+     * with the successful description. Failed visual models are retried before any frame bytes are released.
+     */
+    internal suspend fun analyzeVisionMessages(runtimeMessages: JSONArray, visionModels: List<String>): Pair<Int, String> {
+        if (visionModels.isEmpty()) return 0 to ""
         var analyzedCount = 0
+        val successfulModels = linkedSetOf<String>()
         for (index in 0 until runtimeMessages.length()) {
             currentCoroutineContext().ensureActive()
             val message = runtimeMessages.optJSONObject(index) ?: continue
@@ -2954,7 +3154,6 @@ class MainActivity : AppCompatActivity() {
                     "input_audio" -> retainedAudioParts.put(JSONObject(part.toString()))
                 }
             }
-            // Do not rewrite audio-only requests. The selected model's own audio capability decides their route.
             if (imageCount == 0) continue
 
             val promptParts = JSONArray().put(JSONObject().put("type", "text").put("text",
@@ -2965,16 +3164,34 @@ class MainActivity : AppCompatActivity() {
                     "You are the visual-analysis model for Oreshnik. Inspect all supplied images or ordered video frames carefully. Describe observable entities, text, actions, scene changes and temporal order. Do not guess details that are not visible. Return a concise but useful factual description for another assistant to use."))
                 .put(JSONObject().put("role", "user").put("content", promptParts))
 
-            val description = try {
-                api.completeWithTools(analysisPayload, JSONArray(), visionModel, "none")
-                    .optString("content").trim()
-            } catch (cancelled: CancellationException) {
-                throw cancelled
-            } catch (error: Exception) {
-                AppFileLogger.warn("MediaAnalysis", "Companion vision model failed (" + error.javaClass.simpleName + ").")
-                ""
+            var description = ""
+            var modelUsed = ""
+            try {
+                for (candidate in visionModels) {
+                    currentCoroutineContext().ensureActive()
+                    try {
+                        val response = api.completeWithTools(
+                            analysisPayload,
+                            JSONArray(),
+                            candidate,
+                            "none",
+                            useConfiguredFallbacks = false
+                        )
+                        val candidateText = response.optString("content").trim()
+                        if (candidateText.isNotBlank()) {
+                            description = candidateText
+                            modelUsed = candidate
+                            break
+                        }
+                        AppFileLogger.warn("MediaAnalysis", "Visual model $candidate returned an empty analysis.")
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
+                    } catch (error: Exception) {
+                        AppFileLogger.warn("MediaAnalysis", "Full frame analysis failed on $candidate (${error.javaClass.simpleName}); trying the next visual model.")
+                    }
+                }
             } finally {
-                // Explicitly overwrite Base64 references in the original history message and analysis request.
+                // Release raw frame data only after all candidate models have had their turn.
                 for (partIndex in 0 until sourceParts.length()) {
                     val part = sourceParts.optJSONObject(partIndex) ?: continue
                     if (part.optString("type") == "image_url") {
@@ -2989,13 +3206,14 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            val safeDescription = description.ifBlank {
-                "The selected provider's vision model ($visionModel) could not analyze the attached visual content. The raw image/video frames were discarded from the request context."
-            }
             val result = buildString {
                 if (text.isNotBlank()) append(text.toString()).append("\n\n")
-                append("[Visual analysis from $visionModel on the currently selected provider]\n")
-                append(safeDescription)
+                if (description.isNotBlank()) {
+                    append("[Visual analysis from $modelUsed on the selected provider]\n")
+                    append(description)
+                } else {
+                    append("[Visual analysis could not be completed. Keyframes were extracted, but all available visual models failed to process them. The raw frames were safely discarded and were not sent to the selected text-only model.]")
+                }
             }
             if (retainedAudioParts.length() > 0) {
                 val residual = JSONArray().put(JSONObject().put("type", "text").put("text", result))
@@ -3004,9 +3222,12 @@ class MainActivity : AppCompatActivity() {
             } else {
                 message.put("content", result)
             }
-            analyzedCount++
+            if (description.isNotBlank()) {
+                analyzedCount++
+                successfulModels.add(modelUsed)
+            }
         }
-        return analyzedCount
+        return analyzedCount to successfulModels.joinToString()
     }
 
     /** Build the OpenAI-compatible `content` for a history message, adding vision parts for attachments. */
@@ -7735,8 +7956,16 @@ class MainActivity : AppCompatActivity() {
                 radius = dp(22).toFloat()
                 cardElevation = 0f
                 strokeWidth = 0
-                setCardBackgroundColor(getColor(if (isUser) R.color.user_message else R.color.app_background))
-                setContentPadding(if (isUser) dp(16) else 0, dp(12), if (isUser) dp(16) else 0, dp(12))
+                setCardBackgroundColor(getColor(if (isUser) R.color.user_message else R.color.assistant_message))
+                if (isUser) {
+                    setStrokeWidth(0)
+                    setContentPadding(dp(16), dp(12), dp(16), dp(12))
+                } else {
+                    setStrokeWidth(dp(1))
+                    strokeColor = getColor(R.color.assistant_message_stroke)
+                    // Give Markdown paragraphs, lists and tables a consistent inset from every card edge.
+                    setContentPadding(dp(16), dp(16), dp(16), dp(16))
+                }
                 val column = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
                 addMessageContent(
                     column,
@@ -7748,7 +7977,14 @@ class MainActivity : AppCompatActivity() {
                 addView(column, FrameLayout.LayoutParams(-1, -2))
             }
             val width = if (isUser) (resources.displayMetrics.widthPixels * .82f).toInt() else -1
-            wrap.addView(messageCard, LinearLayout.LayoutParams(width, -2))
+            val cardParams = LinearLayout.LayoutParams(width, -2)
+            if (!isUser) {
+                cardParams.marginStart = dp(2)
+                cardParams.marginEnd = dp(2)
+                cardParams.topMargin = dp(3)
+                cardParams.bottomMargin = dp(3)
+            }
+            wrap.addView(messageCard, cardParams)
         }
         if (!isUser && !live) {
             val sources = sourcesOf(extras.steps)

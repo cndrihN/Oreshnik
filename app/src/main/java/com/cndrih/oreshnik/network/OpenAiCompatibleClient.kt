@@ -41,7 +41,8 @@ class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val ap
         messages: JSONArray,
         tools: JSONArray,
         modelOverride: String = "",
-        reasoningOverride: String = "inherit"
+        reasoningOverride: String = "inherit",
+        useConfiguredFallbacks: Boolean = true
     ): JSONObject {
         val body = JSONObject()
             .put("model", modelOverride.ifBlank { prefs.model })
@@ -53,8 +54,10 @@ class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val ap
         val effort = if (reasoningOverride == "inherit") prefs.reasoningEffort else reasoningOverride
         if (effort != "none") body.put("reasoning_effort", effort)
 
-        val candidates = (listOf(body.optString("model")) +
-            prefs.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
+        val configuredFallbacks = if (useConfiguredFallbacks) {
+            prefs.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() }
+        } else emptyList()
+        val candidates = (listOf(body.optString("model")) + configuredFallbacks)
             .filter { it.isNotBlank() }.distinct().take(5)
         val failures = mutableListOf<String>()
 
@@ -86,6 +89,32 @@ class OpenAiCompatibleClient(private val prefs: AgentPreferences, private val ap
         }
         AppFileLogger.error("Provider", "All configured model requests failed: " + failures.joinToString(" | "))
         error("All configured models failed. " + failures.joinToString(" | "))
+    }
+
+    /**
+     * Verify that one model actually accepts an OpenAI-compatible image_url request.
+     * This deliberately bypasses configured text fallbacks: a fallback success must not
+     * be mistaken for the visual model being tested.
+     */
+    suspend fun testVisionModel(model: String, sampleImageDataUrl: String): Boolean {
+        require(model.isNotBlank()) { "A visual model must be selected before testing image input." }
+        require(sampleImageDataUrl.startsWith("data:image/")) { "The visual capability check requires an image data URL." }
+        val content = JSONArray()
+            .put(JSONObject().put("type", "text").put("text", "Inspect this image and briefly identify one clearly visible object."))
+            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", sampleImageDataUrl)))
+        val payload = JSONObject()
+            .put("model", model)
+            .put("messages", JSONArray()
+                .put(JSONObject().put("role", "system").put("content", "You are checking whether image input works. Answer briefly and factually."))
+                .put(JSONObject().put("role", "user").put("content", content)))
+        val response = executeCompletion(payload)
+        return when (val answer = response.opt("content")) {
+            is String -> answer.isNotBlank()
+            is JSONArray -> (0 until answer.length()).any { index ->
+                answer.optJSONObject(index)?.optString("text").orEmpty().isNotBlank()
+            }
+            else -> false
+        }
     }
 
     data class CompletionProbe(val response: String, val reasoningParameterAccepted: Boolean)
