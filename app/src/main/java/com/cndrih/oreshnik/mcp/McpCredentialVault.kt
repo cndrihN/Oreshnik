@@ -4,6 +4,8 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import org.json.JSONArray
+import org.json.JSONObject
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -32,6 +34,29 @@ class McpCredentialVault(context: Context) {
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed.copyOfRange(0, 12)))
         String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8)
     }.getOrDefault("")
+
+    /** Store OAuth access/refresh tokens as one authenticated encrypted payload per account. */
+    fun saveTokenSet(accountId: String, tokens: McpOAuthTokenSet) {
+        val payload = JSONObject()
+            .put("accessToken", tokens.accessToken)
+            .put("refreshToken", tokens.refreshToken ?: JSONObject.NULL)
+            .put("expiresAt", tokens.expiresAtEpochMs ?: JSONObject.NULL)
+            .put("scopes", JSONArray(tokens.scopes))
+        save("account:$accountId", payload.toString())
+    }
+
+    fun readTokenSet(accountId: String): McpOAuthTokenSet? = runCatching {
+        val payload = JSONObject(read("account:$accountId").takeIf { it.isNotBlank() } ?: return null)
+        val scopes = payload.optJSONArray("scopes") ?: JSONArray()
+        McpOAuthTokenSet(
+            accessToken = payload.getString("accessToken"),
+            refreshToken = payload.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
+            expiresAtEpochMs = if (payload.has("expiresAt") && !payload.isNull("expiresAt")) payload.optLong("expiresAt") else null,
+            scopes = (0 until scopes.length()).map { scopes.optString(it) }
+        )
+    }.getOrNull()
+
+    fun deleteAccount(accountId: String) { delete("account:$accountId") }
 
     fun delete(serverId: String) { prefs.edit().remove(serverId).apply() }
 
