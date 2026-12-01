@@ -2683,29 +2683,34 @@ class MainActivity : AppCompatActivity() {
                 val needsVisualWork = history.any { item ->
                     item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any { it.kind == "image" || it.kind == "video" }
                 } || ("device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use"))
-                // If the user's selected model accepts vision, send its frames directly to that model.
-                // Otherwise discover visual companions from the same configured provider endpoint.
-                val selectedModelSupportsVision =
-                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
-                val companionVisionCandidates = if (!selectedModelSupportsVision &&
-                    prefs.visionMode != "off" && needsVisualWork) {
-                    withContext(Dispatchers.IO) {
-                        runCatching {
-                            val namespace = mediaModel.substringBefore('/')
-                            api.listModels()
-                                .filter { it != mediaModel && com.cndrih.oreshnik.network.ModelCapabilities.detectVision(it) }
-                                .sortedWith(compareByDescending<String> { it.substringBefore('/') == namespace }
-                                    .thenByDescending { it.contains("vision", true) || it.contains("-vl", true) || it.contains("vl-") })
-                                .take(6)
-                        }.getOrDefault(emptyList())
+                val needsAudioWork = history.any { item ->
+                    item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any {
+                        it.kind == "audio" || it.kind == "video"
                     }
+                }
+                // Probe the selected provider first; other saved provider profiles are only used when
+                // the selected provider has no model that accepts the actual image/audio payload.
+                val visionModelCandidates = if (prefs.visionMode != "off" && needsVisualWork) {
+                    discoverMediaModelCandidates("vision", mediaModel)
                 } else emptyList()
-                val visionOk = selectedModelSupportsVision || companionVisionCandidates.isNotEmpty()
-                val audioOk = com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
-                if (selectedModelSupportsVision) {
-                    step("note", "Sending visual attachments directly to the selected visual model $mediaModel")
-                } else if (companionVisionCandidates.isNotEmpty()) {
-                    step("note", "Checking the selected provider's visual models and selecting the fastest working one")
+                val audioModelCandidates = if (prefs.audioMode != "off" && needsAudioWork) {
+                    discoverMediaModelCandidates("audio", mediaModel)
+                } else emptyList()
+                val visionOk = visionModelCandidates.isNotEmpty()
+                val audioOk = audioModelCandidates.isNotEmpty()
+                if (needsVisualWork) {
+                    step("note", if (visionOk) {
+                        "Checking vision models on the selected provider first, then other saved providers if needed."
+                    } else {
+                        "No configured provider currently advertises a vision-capable model; image frames will not be sent to a text-only model."
+                    })
+                }
+                if (needsAudioWork) {
+                    step("note", if (audioOk) {
+                        "Checking audio models on the selected provider first, then other saved providers if needed."
+                    } else {
+                        "No configured provider currently advertises an audio-capable model; raw audio will not be sent to a text-only model."
+                    })
                 }
                 if (attachments.any { it.kind != "file" }) step("note", "Preparing your attached media")
                 withContext(Dispatchers.IO) {
@@ -2724,43 +2729,55 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                // Probe candidate models with one extracted frame in parallel, so the visual route is selected
-                // by actual image acceptance and response time rather than model-name guesses alone.
-                val visionAnalysisModels = if (selectedModelSupportsVision || companionVisionCandidates.isEmpty()) {
-                    emptyList()
-                } else {
-                    val sampleFrame = firstImageDataUrl(runtimeMessages)
-                    when {
-                        sampleFrame != null -> probeFastestVisionModels(companionVisionCandidates, sampleFrame)
-                        "device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use") ->
-                            rotateVisionModels(companionVisionCandidates)
-                        else -> emptyList()
-                    }
+
+                val sampleFrame = firstImageDataUrl(runtimeMessages)
+                val visionAnalysisModels = if (visionModelCandidates.isNotEmpty() && sampleFrame != null) {
+                    probeFastestVisionCandidates(visionModelCandidates, sampleFrame)
+                } else emptyList()
+                if (visionModelCandidates.isNotEmpty() && sampleFrame != null && visionAnalysisModels.isEmpty()) {
+                    val stripped = stripUnanalyzedVisionParts(
+                        runtimeMessages,
+                        "Every vision-capable candidate across the saved providers failed the live frame probe."
+                    )
+                    if (stripped > 0) step("note", "All configured vision models failed. Extracted frames were discarded and were not sent to the selected text model.")
+                } else if (visionAnalysisModels.isNotEmpty()) {
+                    step("note", "Fastest working vision model: ${visionAnalysisModels.first().providerName} · ${visionAnalysisModels.first().model}")
                 }
-                if (!selectedModelSupportsVision && companionVisionCandidates.isNotEmpty()) {
-                    if (visionAnalysisModels.isEmpty()) {
-                        val stripped = stripUnanalyzedVisionParts(
-                            runtimeMessages,
-                            "No visual model on the selected provider accepted the image request. The selected text model was kept unchanged."
-                        )
-                        if (stripped > 0) step("note", "Video/image frames were prepared but no working visual model was available; frames were not sent to the text-only model")
-                    } else {
-                        step("note", "Using ${visionAnalysisModels.first()} for visual analysis; ${mediaModel} remains the selected text model")
-                    }
+
+                val sampleAudio = firstAudioPayload(runtimeMessages)
+                val audioAnalysisModels = if (audioModelCandidates.isNotEmpty() && sampleAudio != null) {
+                    probeFastestAudioCandidates(audioModelCandidates, sampleAudio.first, sampleAudio.second)
+                } else emptyList()
+                if (audioModelCandidates.isNotEmpty() && sampleAudio != null && audioAnalysisModels.isEmpty()) {
+                    val stripped = stripUnanalyzedAudioParts(
+                        runtimeMessages,
+                        "Every audio-capable candidate across the saved providers failed the live audio probe."
+                    )
+                    if (stripped > 0) step("note", "All configured audio models failed. Raw audio was discarded and was not sent to the selected text model.")
+                } else if (audioAnalysisModels.isNotEmpty()) {
+                    step("note", "Fastest working audio model: ${audioAnalysisModels.first().providerName} · ${audioAnalysisModels.first().model}")
                 }
                 trace("success", "Agent initialized", "Loaded ${selectedSkills.size} enabled skill(s).")
                 var finalText = ""
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
-                    // A selected vision model receives its images/frames directly. Only text-only
-                    // selected models need a companion vision pass before their final text response.
-                    if (!selectedModelSupportsVision && visionAnalysisModels.isNotEmpty()) {
+                    // Analyze media before the normal chat model call, even when that selected
+                    // model is multimodal; both results are merged into the conversation context.
+                    if (visionAnalysisModels.isNotEmpty() && firstImageDataUrl(runtimeMessages) != null) {
                         val analysis = analyzeVisionMessages(runtimeMessages, visionAnalysisModels)
                         if (analysis.first > 0) {
-                            step("note", "Analyzed ${analysis.first} visual attachment(s) with ${analysis.second}; the selected text model will now use the descriptions")
+                            step("note", "Analyzed ${analysis.first} visual frame(s) with ${analysis.second}.")
                         } else {
-                            step("note", "The provider's visual models could not complete frame analysis; raw frames were discarded safely")
+                            step("note", "Vision candidates could not complete frame analysis; raw frames were discarded.")
+                        }
+                    }
+                    if (audioAnalysisModels.isNotEmpty() && firstAudioPayload(runtimeMessages) != null) {
+                        val analysis = analyzeAudioMessages(runtimeMessages, audioAnalysisModels)
+                        if (analysis.first > 0) {
+                            step("note", "Transcribed/analyzed audio with ${analysis.second}.")
+                        } else {
+                            step("note", "Audio candidates could not complete audio analysis; raw audio was discarded.")
                         }
                     }
                     val toolDefs = buildAgentToolDefinitions()
