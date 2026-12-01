@@ -2389,7 +2389,17 @@ class MainActivity : AppCompatActivity() {
                         }
                         val binding = toolDefs.second[exposedName]
                         val localId = toolDefs.third[exposedName]
-                        val args = runCatching { JSONObject(fn.optString("arguments", "{}")) }.getOrElse { JSONObject() }
+                        val args = runCatching {
+                            when (val rawArguments = fn.opt("arguments")) {
+                                is JSONObject -> JSONObject(rawArguments.toString())
+                                is String -> JSONObject(rawArguments.ifBlank { "{}" })
+                                null, JSONObject.NULL -> JSONObject()
+                                else -> JSONObject(rawArguments.toString())
+                            }
+                        }.getOrElse {
+                            AppFileLogger.warn("ToolArguments", "Provider returned malformed function arguments for $exposedName; passing an empty object.")
+                            JSONObject()
+                        }
                         val traceToolName = binding?.tool?.name ?: localId ?: exposedName
                         val toolStep = step("tool", "Using $traceToolName")
                         trace("tool", "Tool requested: $traceToolName", "Waiting for required user approval or executing approved tool.")
@@ -3177,28 +3187,39 @@ class MainActivity : AppCompatActivity() {
                 }
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
-                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
+                    properties.put("action", JSONObject().put("type", "string")
+                        .put("enum", JSONArray(listOf("capabilities", "run", "pipeline"))))
                     val availableCommands = workspaceCommandTool.availableCommands()
-                    properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
-                        .put("description", "REQUIRED: always include command. For action=run, set it to the exact command to execute. For action=capabilities or action=pipeline, set command to runtime-doctor (ignored by those actions). Only installed commands in enabled Settings categories are listed. Available now: " +
-                            availableCommands.joinToString(", ").take(1650) + ". Call action=capabilities for full status."))
-                    properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
-                    properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                    // Keep command as a plain string instead of a huge dynamic enum. The backend
+                    // enforces its canonical allow-list and category permissions on every call.
+                    properties.put("command", JSONObject().put("type", "string")
+                        .put("description", "REQUIRED on every call. For action=run, provide one installed command from the available list. For action=capabilities or action=pipeline use runtime-doctor as a placeholder. Installed now: " +
+                            availableCommands.joinToString(", ").take(1200)))
+                    properties.put("project", JSONObject().put("type", "string")
+                        .put("description", "Project folder relative to the selected project root."))
+                    properties.put("args", JSONObject().put("type", "array")
+                        .put("items", JSONObject().put("type", "string"))
+                        .put("description", "REQUIRED. Always include an array; use [] when the command takes no arguments. Keep each CLI argument as a separate string."))
                     properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
                         .put("items", JSONObject().put("type", "object").put("properties", JSONObject()
-                            .put("command", JSONObject().put("type", "string").put("enum", JSONArray(workspaceCommandTool.availableCommands())))
-                            .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                            .put("command", JSONObject().put("type", "string")
+                                .put("description", "Command name from the available installed command list."))
+                            .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
+                                .put("description", "REQUIRED. Always include an array; use [] when no arguments are needed."))
                             .put("label", JSONObject().put("type", "string"))
                             .put("role", JSONObject().put("type", "string").put("enum", JSONArray(listOf("run", "diagnose", "repair", "verify"))))
                             .put("continue_on_error", JSONObject().put("type", "boolean"))
                             .put("recovers_previous_failures", JSONObject().put("type", "boolean")))
-                            .put("required", JSONArray().put("command")).put("additionalProperties", false)))
+                            .put("required", JSONArray().put("command").put("args")).put("additionalProperties", false)))
                     properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 600))
                 }
                 "workspace_files" -> {
-                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("list", "read", "write", "mkdir", "delete"))))
-                    properties.put("path", JSONObject().put("type", "string").put("description", "Relative path inside the currently selected project folder."))
-                    properties.put("content", JSONObject().put("type", "string").put("description", "UTF-8 file contents for write action; max 1 MB."))
+                    properties.put("action", JSONObject().put("type", "string")
+                        .put("enum", JSONArray(listOf("list", "read", "write", "mkdir", "delete", "stage_write", "stage_delete", "changes", "discard_changes"))))
+                    properties.put("path", JSONObject().put("type", "string")
+                        .put("description", "REQUIRED on every call. Relative path inside the selected workspace. Use an empty string only for listing the workspace root or listing/clearing all staged changes."))
+                    properties.put("content", JSONObject().put("type", "string")
+                        .put("description", "Required for write and stage_write; UTF-8 file contents, maximum 1 MB. Omit for other actions."))
                 }
                 "browser_use" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("open", "navigate", "new_tab", "close_tab", "switch_tab", "back", "forward", "reload", "scroll", "tap", "click", "type_text", "find", "extract_page"))))
@@ -3212,8 +3233,8 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files" -> JSONArray().put("action")
-                            "workspace_command" -> JSONArray().put("action").put("command")
+                            "workspace_files" -> JSONArray().put("action").put("path")
+                            "workspace_command" -> JSONArray().put("action").put("command").put("args")
                             else -> JSONArray()
                         })
                         .put("additionalProperties", false))))
