@@ -184,7 +184,7 @@ Each release includes:
 
 - [Download latest Oreshnik APK release](https://github.com/cndrihN/Oreshnik/releases/latest)
 - [Direct debug APK download](https://github.com/cndrihN/Oreshnik/releases/latest/download/Oreshnik-debug.apk)
-- [Direct unsigned release APK download](https://github.com/cndrihN/Oreshnik/releases/latest/download/Oreshnik-release.apk)
+- [Direct signed release APK download](https://github.com/cndrihN/Oreshnik/releases/latest/download/Oreshnik-release.apk)
 - [Android build workflow](https://github.com/cndrihN/Oreshnik/actions/workflows/android-build.yml)
 - [Workflow run history](https://github.com/cndrihN/Oreshnik/actions)
 
