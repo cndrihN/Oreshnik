@@ -5081,7 +5081,12 @@ class MainActivity : AppCompatActivity() {
         val headerValueField = form.input("HTTP header value", "", secret = true)
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
-        val scopesField = form.input("OAuth scopes (space-separated, optional)", "")
+        val defaultGoogleScopes = when (profile.id) {
+            "default-gmail" -> "https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            "default-gdrive" -> "https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+            else -> ""
+        }
+        val scopesField = form.input("OAuth scopes (space-separated)", defaultGoogleScopes)
 
         val bearerContainer = bearerField.parent as View
         val headerNameContainer = headerNameField.parent as View
