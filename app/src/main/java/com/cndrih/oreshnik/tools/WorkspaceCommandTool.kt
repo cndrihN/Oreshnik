@@ -271,7 +271,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val javaExecutable = javaLauncherFile()
             val executable = if (command in JAVA_LAUNCHER_COMMANDS) {
                 javaExecutable.takeIf { it.isFile && it.canExecute() }
-            } else resolve(command)
+            } else resolve(command)?.takeIf { isCommandRuntimeReady(command) }
             executable ?: return@withContext ToolResult(
                 false,
                 command + " is not bundled for this device or is unavailable.\n\n" + runtimeDetails(),
