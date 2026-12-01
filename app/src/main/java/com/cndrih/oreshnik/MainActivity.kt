@@ -2,6 +2,11 @@ package com.cndrih.oreshnik
 
 
 import android.os.Bundle
+import com.google.android.gms.auth.api.identity.Identity
+import com.google.android.gms.auth.api.identity.AuthorizationRequest
+import com.google.android.gms.auth.api.identity.AuthorizationResult
+import com.google.android.gms.common.api.Scope
+import com.google.android.gms.tasks.Tasks
 import android.animation.ValueAnimator
 import android.graphics.LinearGradient
 import android.graphics.Shader
@@ -135,6 +140,11 @@ class MainActivity : AppCompatActivity() {
     internal val connectorShareMenuItemId = 62002
     internal val requestConnectorLocationPermission = 6124
     internal val requestConnectorCalendarPermission = 6125
+    private val requestGoogleWorkspaceAuthorization = 6126
+    private var pendingGoogleMcpProfile: McpServerProfile? = null
+    private var pendingGoogleMcpAccount: McpAccount? = null
+    private var pendingGoogleMcpScopes: List<String> = emptyList()
+    private var removeGoogleMcpAccountOnCancel = true
     internal lateinit var permissionStore: ToolPermissionStore
     internal lateinit var toolRegistry: ToolRegistry
     internal lateinit var workspaceChangeSet: WorkspaceChangeSetStore
