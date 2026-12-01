@@ -117,8 +117,10 @@ class McpHttpClientTest {
 
     @Test
     fun acceptsLargeButBoundedStringArguments() {
-        val schema = JSONObject().put("type", "string").put("maxLength", 10_000)
-        client.validateArguments(JSONObject().put("value", "x".repeat(8_000)).getJSONObject("value"), schema)
+        val schema = JSONObject().put("type", "object")
+            .put("properties", JSONObject().put("value",
+                JSONObject().put("type", "string").put("maxLength", 10_000)))
+        client.validateArguments(JSONObject().put("value", "x".repeat(8_000)), schema)
     }
 
     @Test
