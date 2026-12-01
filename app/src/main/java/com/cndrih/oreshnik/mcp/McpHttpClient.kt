@@ -122,10 +122,9 @@ class McpHttpClient(
             )
         } catch (error: IllegalStateException) {
             val message = error.message.orEmpty()
-            val expiredSession = sessionId != null &&
-                (message.contains("MCP HTTP 404") || message.contains("MCP HTTP 410") ||
-                 message.contains("session not found", ignoreCase = true) ||
-                 message.contains("session expired", ignoreCase = true))
+            // Do not replay a potentially side-effecting tool call just because it returned
+            // HTTP 404/410. Retry only when the server explicitly identifies a stale session.
+            val expiredSession = shouldRenewExpiredSession(sessionId, message)
             if (!expiredSession) {
                 AppFileLogger.error("MCP", "Remote tool call failed for ${profile.name}/$toolName", error)
                 throw error
@@ -140,6 +139,13 @@ class McpHttpClient(
         val refreshedProfile = profile.copy(protocolVersion = refreshed.protocolVersion)
         val result = callTool(refreshedProfile, refreshed.sessionId, toolName, arguments, refreshedTool.inputSchema)
         return McpToolCallOutcome(result, refreshed.sessionId, refreshed.tools, refreshed.protocolVersion)
+    }
+
+    internal fun shouldRenewExpiredSession(sessionId: String?, message: String): Boolean {
+        if (sessionId.isNullOrBlank()) return false
+        return message.contains("session not found", ignoreCase = true) ||
+            message.contains("session expired", ignoreCase = true) ||
+            message.contains("invalid session", ignoreCase = true)
     }
 
     internal fun validateArguments(arguments: JSONObject, schema: JSONObject) {
