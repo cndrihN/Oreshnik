@@ -4388,9 +4388,9 @@ class MainActivity : AppCompatActivity() {
                             val dialog = MaterialAlertDialogBuilder(this@MainActivity)
                                 .setTitle("Connect GitHub")
                                 .setMessage(
-                                    "Enter this one-time code on GitHub:\\n\\n" + device.userCode +
-                                        "\\n\\nVerification page: " + device.verificationUri +
-                                        "\\n\\nKeep Oreshnik open while it checks for approval."
+                                    "Enter this one-time code on GitHub:\n\n" + device.userCode +
+                                        "\n\nVerification page: " + device.verificationUri +
+                                        "\n\nKeep Oreshnik open while it checks for approval."
                                 )
                                 .setNegativeButton("Cancel", null)
                                 .setPositiveButton("Open GitHub", null)
@@ -4404,11 +4404,11 @@ class MainActivity : AppCompatActivity() {
                                 }
                             }
                             dialog.setOnShowListener {
-                                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                                dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                                     runCatching { launchOAuthBrowser(device.verificationUri) }
                                         .onFailure { toast("Open github.com/login/device and enter the code shown here.") }
                                 }
-                                dialog.getButton(androidx.appcompat.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
+                                dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
                                     (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
                                         ClipData.newPlainText("GitHub device code", device.userCode)
                                     )
