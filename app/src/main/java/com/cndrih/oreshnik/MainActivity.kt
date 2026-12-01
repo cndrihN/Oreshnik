@@ -304,8 +304,7 @@ class MainActivity : AppCompatActivity() {
                     currentRuntimeBuildVersion()
                 )
                 // Restore live MCP sessions for accounts that were connected before the app closed.
-                var remoteToolBudget = 64
-        mcpStore.list().filter { it.enabled }.forEach { profile ->
+                mcpStore.list().filter { it.enabled }.forEach { profile ->
                     mcpAccountStore.list(profile.id)
                         .filter { it.status == McpAccount.Status.CONNECTED }
                         .forEach { account -> connectMcp(profile, account) }
@@ -3291,6 +3290,7 @@ class MainActivity : AppCompatActivity() {
                         .put("additionalProperties", false))))
             localBindings[name] = descriptor.id
         }
+        var remoteToolBudget = 64
         mcpStore.list().filter { it.enabled }.forEach { profile ->
             val knownAccounts = mcpAccountStore.list(profile.id)
             val chatSelection = mcpConversationAccountStore.selected(sessionStore.activeId(), profile.id)
