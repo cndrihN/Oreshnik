@@ -4794,9 +4794,7 @@ class MainActivity : AppCompatActivity() {
                     // initialize is safe to retry: a 401 happens before a session is established.
                     if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
                     val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
-                    val refreshed = withContext(Dispatchers.IO) {
-                        McpOAuthClient().refresh(currentTokens, connecting.endpoint)
-                    }
+                    val refreshed = refreshMcpTokens(currentTokens, connecting.endpoint)
                     mcpCredentialVault.saveTokenSet(account.id, refreshed)
                     mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
                         scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
@@ -4845,6 +4843,17 @@ class MainActivity : AppCompatActivity() {
         return mapOf(name to value)
     }
 
+    private suspend fun refreshMcpTokens(
+        current: com.cndrih.oreshnik.mcp.McpOAuthTokenSet,
+        resource: String
+    ): com.cndrih.oreshnik.mcp.McpOAuthTokenSet = withContext(Dispatchers.IO) {
+        if (current.authorizationServer == "https://github.com") {
+            McpGitHubDeviceAuthClient().refresh(current)
+        } else {
+            McpOAuthClient().refresh(current, resource)
+        }
+    }
+
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
         if (account.authMode == "none" || account.authMode == "header") return ""
         val stored = mcpCredentialVault.readTokenSet(account.id)
@@ -4852,7 +4861,7 @@ class MainActivity : AppCompatActivity() {
             val expiresSoon = stored.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
             val tokens = if (expiresSoon) {
                 try {
-                    val refreshed = withContext(Dispatchers.IO) { McpOAuthClient().refresh(stored, profile.endpoint) }
+                    val refreshed = refreshMcpTokens(stored, profile.endpoint)
                     mcpCredentialVault.saveTokenSet(account.id, refreshed)
                     mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED,
                         scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
@@ -4894,9 +4903,7 @@ class MainActivity : AppCompatActivity() {
                 if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
                 val current = mcpCredentialVault.readTokenSet(accountId)
                     ?: throw authError
-                val refreshed = withContext(Dispatchers.IO) {
-                    McpOAuthClient().refresh(current, profile.endpoint)
-                }
+                val refreshed = refreshMcpTokens(current, profile.endpoint)
                 mcpCredentialVault.saveTokenSet(accountId, refreshed)
                 mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
                     scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
