@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.mcp
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
@@ -399,7 +400,7 @@ class McpOAuthClient(
         val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("Metadata HTTP " + response.code)
-            return JSONObject(response.body?.string().orEmpty())
+            return JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth metadata response"))
         }
     }
 
@@ -412,7 +413,7 @@ class McpOAuthClient(
             .post(body.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
             .build()
         http.newCall(request).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
+            val responseText = McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth token response")
             if (!response.isSuccessful) {
                 val description = runCatching { JSONObject(responseText).optString("error_description") }.getOrNull().orEmpty()
                 throw IllegalStateException("OAuth token exchange failed (HTTP " + response.code + ")" +
@@ -466,4 +467,8 @@ class McpOAuthClient(
         SecureRandom().nextBytes(bytes)
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
+    private companion object {
+        const val MAX_AUTH_RESPONSE_BYTES = 64 * 1024
+    }
+
 }
