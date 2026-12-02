@@ -7109,7 +7109,7 @@ class MainActivity : AppCompatActivity() {
 
         val form = panel("Account details", bottom = 18)
         val accountNumber = mcpAccountStore.list(profile.id).size + 1
-        val aliasField = form.input("Account name", if (accountNumber == 1) profile.name else "${profile.name} account $accountNumber")
+        val aliasField = form.input("Account name / identity (e.g. Casper Ndrih)", if (accountNumber == 1) profile.name else "${profile.name} account $accountNumber")
         val authOptions = mutableListOf(
             if (isGoogleWorkspaceConnector(profile)) "Sign in with Google account" else "Sign in on provider website (OAuth 2.1)",
             "Bearer token (advanced)",
