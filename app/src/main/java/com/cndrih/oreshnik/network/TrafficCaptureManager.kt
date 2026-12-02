@@ -24,7 +24,7 @@ import kotlinx.coroutines.withContext
  */
 internal fun parseTrafficPackageUidInventory(output: String): Map<Int, List<String>> {
     val namesByUid = linkedMapOf<Int, MutableSet<String>>()
-    val pattern = Regex("""^package:([A-Za-z0-9_.]+)\\s+uid:(\\d+)\\s*$""")
+    val pattern = Regex("""^package:([A-Za-z0-9_.]+)\s+uid:(\d+)\s*$""")
     output.lineSequence().forEach { line ->
         val match = pattern.find(line.trim()) ?: return@forEach
         val packageName = match.groupValues[1]
@@ -37,11 +37,13 @@ internal fun parseTrafficPackageUidInventory(output: String): Map<Int, List<Stri
 /**
  * Opt-in rooted traffic inspector.
  *
- * The metadata path logs IPv4/IPv6 INPUT, OUTPUT and FORWARD headers with UID where the kernel
- * provides it. If tcpdump is installed, a bounded 2 x 4 MiB ring captures packet snapshots on
- * all visible interfaces; tcpdump decodes DNS and TLS handshake metadata and prints plaintext
- * HTTP bytes for inspection. TLS application data remains encrypted without a user-trusted MITM
- * certificate, and certificate pinning/QUIC protections are not bypassed.
+ * The opt-in root path captures IPv4/IPv6 INPUT, OUTPUT and FORWARD metadata, plus packet
+ * snapshots on interfaces visible to the root shell. PCAP and packet-event text rings have
+ * user-configurable, validated retention limits. Kernel packet UID tags, socket ownership,
+ * Android per-UID accounting and eBPF/netd visibility are reported separately where exposed.
+ * DNS and visible TLS ClientHello metadata can be decoded; plaintext HTTP may be visible.
+ * TLS application data remains encrypted. No CA is installed and no pinning/QUIC protection
+ * is bypassed.
  *
  * Packet snapshots live in /data/local/tmp and are rotated on the next capture start. They are
  * not copied into the app diagnostic log. The AI reader redacts common credential fields and
