@@ -22,8 +22,17 @@ python3 "$SOURCE_ROOT/tools/prepare_sources.py"
 
 # Current NDK Clang rejects reinterpret_cast inside C++ constexpr functions.
 # Preserve constexpr evaluation by converting each byte directly from char.
-LOCALE_HEADER="$(find "$SOURCE_ROOT" -type f -path '*/LocaleDataLookup.h' -print -quit)"
-test -n "$LOCALE_HEADER"
+# Some published source bundles omit this generated-tree header even though the
+# pinned AOSP revision requires it. Restore it from the exact immutable AOSP commit.
+LOCALE_HEADER="$SOURCE_ROOT/src/base/libs/androidfw/include/androidfw/LocaleDataLookup.h"
+if [[ ! -s "$LOCALE_HEADER" ]]; then
+  echo "::notice::Restoring LocaleDataLookup.h from pinned AOSP source commit"
+  mkdir -p "$(dirname "$LOCALE_HEADER")"
+  curl -fL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 120 \
+    "https://raw.githubusercontent.com/aosp-mirror/platform_frameworks_base/94b4c163b7dfe5ce3607f7bb8456f9573f7de57d/libs/androidfw/include/androidfw/LocaleDataLookup.h" \
+    -o "$LOCALE_HEADER"
+fi
+test -s "$LOCALE_HEADER" || { echo "::error::Pinned AOSP LocaleDataLookup.h is missing"; exit 1; }
 python3 - "$LOCALE_HEADER" <<'PY'
 from pathlib import Path
 import sys
@@ -48,11 +57,14 @@ for old, new in replacements.items():
         source = source.replace(old, new)
 if "reinterpret_cast<const unsigned char*>(language)" in source or "reinterpret_cast<const unsigned char*>(region)" in source:
     raise SystemExit("LocaleDataLookup constexpr locale conversion was not patched")
-if "lang[" in source or "reg[" in source:
+if "reinterpret_cast<const unsigned char*>(script)" in source or any(token in source for token in ("lang[", "reg[", "s[")):
     raise SystemExit("LocaleDataLookup still contains unconverted locale byte references")
 path.write_text(source)
 PY
-test -s "$SOURCE_ROOT/portable/generated/ndk_compat.h"
+test -s "$SOURCE_ROOT/portable/generated/ndk_compat.h" || {
+  echo "::error::Pinned Android SDK sources are missing portable/generated/ndk_compat.h"
+  exit 1
+}
 
 # The upstream portable recipe normally expects host helpers beneath host-tools/.
 # Use the CI Ubuntu host tools only for build-time code generation, never inside the APK.
