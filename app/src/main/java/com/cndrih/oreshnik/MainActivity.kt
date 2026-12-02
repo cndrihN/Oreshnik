@@ -7985,7 +7985,7 @@ class MainActivity : AppCompatActivity() {
             "Android build environment",
             chips = listOf(if (androidSdkStatus.installed) "SDK ready" else "SDK not installed")
         )
-        androidBuild.note("Install Google's official Android SDK platform packages 35/36 and Build Tools 36.0.0 into Oreshnik's private storage. Android/Bionic AAPT2, AIDL, zipalign and related native tools are bundled in the APK; D8 and apksigner run on the bundled Java 21 runtime. This supports Java/Kotlin Android Gradle projects. Native C/C++ NDK builds still require desktop CI.")
+        androidBuild.note("Install Google's official Android SDK platform packages 35/36 and Build Tools 36.0.0 into Oreshnik's private storage. Android/Bionic AAPT2, AIDL, zipalign, split-select and a javac launcher are bundled in the APK. Java source compilation uses Eclipse ECJ 3.46.100 on the bundled Java 21 runtime; D8 and apksigner run as Java tools. This supports Java/Kotlin Android Gradle projects. Native C/C++ NDK builds still require desktop CI.")
         androidBuild.row(
             "Android SDK · API 35/36",
             androidSdkStatus.message,
