@@ -61,6 +61,35 @@ class McpAccountStoreMigrationTest {
     }
 
     @Test
+    fun prunesOnlyFailedAccountsWithoutCredentials() {
+        val failed = McpAccount(
+            id = "failed",
+            connectorId = "figma",
+            alias = "Figma",
+            status = McpAccount.Status.ERROR
+        )
+        val connectedBearer = McpAccount(
+            id = "connected",
+            connectorId = "composio",
+            alias = "Casper Ndrih",
+            status = McpAccount.Status.ERROR
+        )
+        val noAuth = McpAccount(
+            id = "public",
+            connectorId = "public",
+            alias = "Public",
+            status = McpAccount.Status.ERROR,
+            authMode = "none"
+        )
+
+        val result = pruneFailedMcpAccountList(listOf(failed, connectedBearer, noAuth)) {
+            it.id == "connected"
+        }
+
+        assertEquals(listOf("connected", "public"), result.map { it.id })
+    }
+
+    @Test
     fun oldEmptyLegacyPlaceholdersAreRemovedButRealMigratedAccountsRemain() {
         val emptyPlaceholder = McpAccount(
             id = "legacy-figma",
