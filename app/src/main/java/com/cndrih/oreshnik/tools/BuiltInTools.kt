@@ -528,6 +528,7 @@ class TrafficCaptureTool(
                     appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump). ${manager.captureLimitsSummary()}" else "PCAP packet snapshot: unavailable.")
                     appendLine(if (manager.hasEventLog()) "Timestamped packet event log: active/recent (header-only metadata ring)." else "Timestamped packet event log: unavailable on this device.")
                     appendLine(if (manager.hasHeaderCapture()) "Kernel header logging: available (iptables LOG)." else "Kernel header logging: unavailable on this device/kernel.")
+                    appendLine(if (manager.hasUsageStatsAccess()) "Android Usage Access: granted (aggregate per-UID byte accounting available)." else "Android Usage Access: not granted (optional aggregate accounting unavailable).")
                     appendLine(manager.captureLimitsSummary())
                     appendLine("Socket UID/inode fallback: attempted where /proc/net exposes it; connection-level only.")
                     appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
