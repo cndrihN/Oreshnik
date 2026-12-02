@@ -46,6 +46,30 @@ data class McpOAuthResult(
 )
 
 /**
+ * Extract a human-readable provider identity without treating an unverified email address
+ * as an account name. This is stored as display metadata only, never as an authentication claim.
+ */
+internal fun mcpOAuthIdentityLabel(json: JSONObject): String? {
+    fun value(key: String): String? = json.optString(key)
+        .replace(Regex("[\\u0000-\\u001F]"), " ")
+        .replace(Regex("\\s+"), " ")
+        .trim()
+        .takeIf { it.isNotBlank() && it != "null" }
+        ?.take(120)
+
+    val displayName = value("name")
+        ?: listOfNotNull(value("given_name"), value("family_name"))
+            .joinToString(" ")
+            .takeIf { it.isNotBlank() }
+    val identity = displayName
+        ?: value("preferred_username")
+        ?: value("login")
+        ?: value("username")
+        ?: if (json.optBoolean("email_verified", false)) value("email") else null
+    return identity?.takeIf { it.isNotBlank() }
+}
+
+/**
  * OAuth 2.1 authorization client for remote MCP resource servers.
  *
  * Network calls are synchronous by design; callers must invoke these methods from
@@ -394,11 +418,7 @@ class McpOAuthClient(
         return http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
             val json = JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth identity response"))
-            val verifiedEmail = if (json.optBoolean("email_verified", false)) {
-                json.optString("email").takeIf { it.isNotBlank() && it != "null" }
-            } else null
-            verifiedEmail ?: listOf("preferred_username", "login", "name")
-                .firstNotNullOfOrNull { key -> json.optString(key).takeIf { it.isNotBlank() && it != "null" } }
+            mcpOAuthIdentityLabel(json)
         }
     }
 
