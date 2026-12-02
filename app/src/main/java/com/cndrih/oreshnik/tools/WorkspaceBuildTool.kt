@@ -178,6 +178,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 }
                 if (!buildTools.resolve("lib/d8.jar").isFile) missing += "lib/d8.jar"
                 if (!buildTools.resolve("lib/apksigner.jar").isFile) missing += "lib/apksigner.jar"
+                if (!buildTools.resolve("source.properties").isFile) missing += "Build Tools source.properties"
             }
             val nativeChecks = if (buildTools == null) emptyList() else listOf(
                 Triple("aapt2", buildTools.resolve("aapt2"), "version"),
@@ -187,8 +188,14 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             nativeChecks.filter { !canLaunchAndroidExecutable(it.second, it.third) }.forEach {
                 missing += it.first + " is not executable on this Android ABI"
             }
-            if (buildTools != null && !buildTools.resolve("lib/core-lambda-stubs.jar").isFile) {
-                missing += "lib/core-lambda-stubs.jar"
+            if (buildTools != null) {
+                if (!buildTools.resolve("lib/core-lambda-stubs.jar").isFile) missing += "lib/core-lambda-stubs.jar"
+                if (!canRunJavaTool(buildTools.resolve("lib/d8.jar"), "com.android.tools.r8.D8", "--version")) {
+                    missing += "D8 Java tool cannot run with bundled JDK"
+                }
+                if (!canRunJavaTool(buildTools.resolve("lib/apksigner.jar"), "com.android.apksigner.ApkSignerTool", "version")) {
+                    missing += "apksigner Java tool cannot run with bundled JDK"
+                }
             }
             AndroidSdkCandidate(sdk, buildTools, missing, "platform=" + (platform?.name ?: "missing") +
                 ", build-tools=" + (buildTools?.name ?: "missing") +
@@ -204,6 +211,18 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 if (chosen.missing.isEmpty()) "required files present" else "missing/unusable: " + chosen.missing.joinToString()
         }
         return AndroidSdkInspection(chosen?.root, chosen?.buildTools, ready != null, summary)
+    }
+
+    private fun canRunJavaTool(jar: File, mainClass: String, argument: String): Boolean {
+        if (!jar.isFile || !isJavaRuntimeReady()) return false
+        return runCatching {
+            val process = ProcessBuilder(
+                File(javaHome, "bin/java").absolutePath, "-cp", jar.absolutePath, mainClass, argument
+            ).redirectErrorStream(true).start()
+            val completed = process.waitFor(5, TimeUnit.SECONDS)
+            if (!completed) process.destroyForcibly()
+            completed && process.exitValue() == 0
+        }.getOrDefault(false)
     }
 
     private fun canLaunchAndroidExecutable(executable: File, probeArgument: String): Boolean {
