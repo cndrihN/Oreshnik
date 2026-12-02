@@ -61,6 +61,11 @@ new_foreach = "foreach(tool protoc aapt2 zipalign aidl aapt split-select)"
 if text.count(old_foreach) != 1:
     raise SystemExit("Expected the optional platform-tool target list")
 text = text.replace(old_foreach, new_foreach)
+old_aidl_version = "target_compile_definitions(aidl PRIVATE PLATFORM_SDK_VERSION=37)"
+new_aidl_version = "target_compile_definitions(aidl PRIVATE PLATFORM_SDK_VERSION=36)"
+if text.count(old_aidl_version) != 1:
+    raise SystemExit("Expected exactly one AIDL platform SDK version declaration")
+text = text.replace(old_aidl_version, new_aidl_version)
 abi_definition = """if(ANDROID_ABI STREQUAL "arm64-v8a")
   set(ORESHNIK_ANDROID_TRIPLE "aarch64-linux-android")
 elseif(ANDROID_ABI STREQUAL "x86_64")
