@@ -480,6 +480,9 @@ class TrafficCaptureManager(
             [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             HEADER_FAMILIES=0
             UID_FAMILIES=0
+            OUTPUT_HOOK_FAMILIES=0
+            INPUT_HOOK_FAMILIES=0
+            FORWARD_HOOK_FAMILIES=0
 
             add_capture_log_rules() {
               IPT_BIN="${'$'}1"
@@ -531,9 +534,25 @@ class TrafficCaptureManager(
                 if [ "${'$'}UID_FAMILY_SUPPORTED" -eq 1 ]; then UID_FAMILIES=$((UID_FAMILIES - 1)); fi
                 continue
               fi
-              "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN 2>/dev/null || true
-              "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN 2>/dev/null || true
-              "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null || "${'$'}IPT" -I FORWARD 1 -j $CHAIN 2>/dev/null || true
+              FAMILY_HOOKS=0
+              if "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN 2>/dev/null; then
+                OUTPUT_HOOK_FAMILIES=$((OUTPUT_HOOK_FAMILIES + 1))
+                FAMILY_HOOKS=$((FAMILY_HOOKS + 1))
+              fi
+              if "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN 2>/dev/null; then
+                INPUT_HOOK_FAMILIES=$((INPUT_HOOK_FAMILIES + 1))
+                FAMILY_HOOKS=$((FAMILY_HOOKS + 1))
+              fi
+              if "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null || "${'$'}IPT" -I FORWARD 1 -j $CHAIN 2>/dev/null; then
+                FORWARD_HOOK_FAMILIES=$((FORWARD_HOOK_FAMILIES + 1))
+                FAMILY_HOOKS=$((FAMILY_HOOKS + 1))
+              fi
+              if [ "${'$'}FAMILY_HOOKS" -eq 0 ]; then
+                "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+                HEADER_FAMILIES=$((HEADER_FAMILIES - 1))
+                if [ "${'$'}UID_FAMILY_SUPPORTED" -eq 1 ]; then UID_FAMILIES=$((UID_FAMILIES - 1)); fi
+                echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (no INPUT/OUTPUT/FORWARD hook could be attached)"
+              fi
             done
             mkdir -p $CAPTURE_DIR
             chmod 700 $CAPTURE_DIR
@@ -604,6 +623,9 @@ class TrafficCaptureManager(
             else
               echo "UID_CAPTURE=OFF (iptables LOG --log-uid unavailable; use socket/UID accounting fallbacks)"
             fi
+            echo "OUTPUT_HOOK_ADDRESS_FAMILIES=${'$'}OUTPUT_HOOK_FAMILIES"
+            echo "INPUT_HOOK_ADDRESS_FAMILIES=${'$'}INPUT_HOOK_FAMILIES"
+            echo "FORWARD_HOOK_ADDRESS_FAMILIES=${'$'}FORWARD_HOOK_FAMILIES"
             if [ "${'$'}HEADER_FAMILIES" -eq 0 ] && [ "${'$'}TCPDUMP_OK" -eq 0 ]; then
               echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
               exit 1
