@@ -250,9 +250,9 @@ object WebSearch {
         } else buildString {
             appendLine("Image search results for \"$query\":")
             rich.forEachIndexed { index, item ->
-                appendLine("\${index + 1}. \${item.title}")
-                appendLine("   \${item.url}")
-                if (item.description.isNotBlank()) appendLine("   \${item.description}")
+                appendLine("${index + 1}. ${item.title}")
+                appendLine("   ${item.url}")
+                if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
         }.trim()
         return WebToolResponse(output, rich)
@@ -313,9 +313,9 @@ object WebSearch {
         } else buildString {
             appendLine("Video search results for \"$query\":")
             rich.forEachIndexed { index, item ->
-                appendLine("\${index + 1}. \${item.title}")
-                appendLine("   \${item.url}")
-                if (item.description.isNotBlank()) appendLine("   \${item.description}")
+                appendLine("${index + 1}. ${item.title}")
+                appendLine("   ${item.url}")
+                if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
         }.trim()
         return WebToolResponse(output, rich)
@@ -328,19 +328,26 @@ object WebSearch {
         val output = search(query + if (type == null) "" else " filetype:$type")
         val results = parseDetailedResults(output).mapNotNull { (title, url, description) ->
             val ext = RichResult.extensionOf(url)
-            if (ext !in allowed && ext !in setOf("doc", "xls", "ppt", "odt", "ods", "odp", "7z", "rar", "tar", "gz")) {
+            if (ext !in allowed && ext !in setOf("doc", "xls", "ppt", "odt", "ods", "odp", "7z", "rar", "tar", "gz") && type == null) {
                 return@mapNotNull null
             }
-            RichResult.remote(title, description, url, source = hostOf(url))
+            val detectedType = ext.ifBlank { type.orEmpty() }
+            RichResult.remote(
+                title,
+                description,
+                url,
+                source = hostOf(url),
+                mimeType = RichResult.mimeFor(detectedType)
+            )?.copy(extension = detectedType)
         }.distinctBy { it.url }.take(12)
         val summary = if (results.isEmpty()) {
             output.ifBlank { "No direct file links were found for \"$query\". Try specifying PDF, MP3, APK or another exact format." }
         } else buildString {
             appendLine("File search results for \"$query\":")
             results.forEachIndexed { index, item ->
-                appendLine("\${index + 1}. \${item.title} (\${item.extension.uppercase()})")
-                appendLine("   \${item.url}")
-                if (item.description.isNotBlank()) appendLine("   \${item.description}")
+                appendLine("${index + 1}. ${item.title} (${item.extension.uppercase()})")
+                appendLine("   ${item.url}")
+                if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
         }.trim()
         return WebToolResponse(summary, results)
@@ -362,7 +369,7 @@ object WebSearch {
             .toList()
 
     private fun attribute(tag: String, name: String): String =
-        Regex("""(?is)\b\${Regex.escape(name)}\s*=\s*(["'])(.*?)\1""")
+        Regex("""(?is)\b${Regex.escape(name)}\s*=\s*(["'])(.*?)\1""")
             .find(tag)?.groupValues?.getOrNull(2)
             ?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim() }
             .orEmpty()

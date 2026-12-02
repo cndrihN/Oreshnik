@@ -3023,7 +3023,7 @@ class MainActivity : AppCompatActivity() {
                                 WebSearch.VIDEO_SEARCH -> "Searching videos for \"$query\""
                                 WebSearch.FILE_SEARCH -> "Searching files for \"$query\""
                                 WebSearch.SEARCH -> "Searching the web for \"$query\""
-                                else -> "Reading \${webArgs.optString("url").take(80)}"
+                                else -> "Reading " + webArgs.optString("url").take(80)
                             }
                             val webStep = step("web", label)
                             trace("tool", "Web tool: $exposedName", webArgs.toString().take(180))
@@ -3034,7 +3034,7 @@ class MainActivity : AppCompatActivity() {
                                 throw cancelled
                             } catch (e: Exception) {
                                 AppFileLogger.error("WebTool", "Web tool $exposedName failed.", e)
-                                WebSearch.WebToolResponse("Tool error: \${e.message}")
+                                WebSearch.WebToolResponse("Tool error: ${e.message}")
                             }
                             val webOutput = webResult.output
                             if (webResult.richResults.isNotEmpty()) {
@@ -3048,11 +3048,11 @@ class MainActivity : AppCompatActivity() {
                             // Record source links and cards from the same search response.
                             if (exposedName != WebSearch.FETCH) {
                                 WebSearch.parseResults(webOutput).forEach { (title, link) ->
-                                    step("source", "\${title.take(90)}\u001f$link")
+                                    step("source", "${title.take(90)}\u001f$link")
                                 }
                                 webResult.richResults.forEach { item ->
                                     val link = item.url.ifBlank { item.sourceUrl }
-                                    if (link.isNotBlank()) step("source", "\${item.title.take(90)}\u001f$link")
+                                    if (link.isNotBlank()) step("source", "${item.title.take(90)}\u001f$link")
                                 }
                             } else if (!webOutput.startsWith("Tool error")) {
                                 val link = webArgs.optString("url").trim()
@@ -4187,6 +4187,30 @@ class MainActivity : AppCompatActivity() {
         setContentPadding(dp(9), dp(9), dp(9), dp(9))
     }
 
+    /** Local image/video thumbnails are decoded only from the selected project workspace. */
+    private fun localRichPreview(item: RichResult): android.graphics.Bitmap? {
+        val path = item.localPath
+        if (path.isBlank()) return null
+        val file = runCatching { java.io.File(path).canonicalFile }.getOrNull() ?: return null
+        val root = runCatching { workspaceFolderAccess.root.canonicalFile }.getOrNull() ?: return null
+        if (!file.isFile || !file.path.startsWith(root.path + java.io.File.separator)) return null
+        if (item.kind == "image") return thumbFor(file.absolutePath)
+        if (item.kind != "video") return null
+        val key = "rich-video:" + file.absolutePath
+        thumbCache.get(key)?.let { return it }
+        val bitmap = runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } finally {
+                retriever.release()
+            }
+        }.getOrNull() ?: return null
+        thumbCache.put(key, bitmap)
+        return bitmap
+    }
+
     private fun richMediaCard(item: RichResult): View {
         val card = richCardBackground()
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -4198,18 +4222,23 @@ class MainActivity : AppCompatActivity() {
             clipToOutline = true
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
         }
+        val localBitmap = localRichPreview(item)
         val preview = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setImageResource(if (item.kind == "video") R.drawable.ic_video else R.drawable.ic_photo)
-            if (item.previewUrl.isBlank() && item.sourceUrl.isBlank()) {
-                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
-                setPadding(dp(32), dp(32), dp(32), dp(32))
+            if (localBitmap != null) {
+                setImageBitmap(localBitmap)
+            } else {
+                setImageResource(if (item.kind == "video") R.drawable.ic_video else R.drawable.ic_photo)
+                if (item.previewUrl.isBlank() && item.sourceUrl.isBlank()) {
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+                    setPadding(dp(32), dp(32), dp(32), dp(32))
+                }
             }
             contentDescription = item.title
         }
         previewFrame.addView(preview, FrameLayout.LayoutParams(-1, -1))
         val imageUrl = item.previewUrl.ifBlank { if (item.kind == "image") item.sourceUrl else "" }
-        if (imageUrl.isNotBlank()) RemotePreviewLoader.load(imageUrl, preview)
+        if (localBitmap == null && imageUrl.isNotBlank()) RemotePreviewLoader.load(imageUrl, preview)
         if (item.kind == "video") {
             previewFrame.addView(ImageView(this).apply {
                 setImageResource(R.drawable.ic_play)
@@ -4288,9 +4317,9 @@ class MainActivity : AppCompatActivity() {
         val icon = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             val iconRes = when {
-                item.kind == "app" || item.extension == "apk" -> R.drawable.ic_file_android
+                item.kind == "app" || item.extension == "apk" || item.mimeType == "application/vnd.android.package-archive" -> R.drawable.ic_file_android
                 item.kind == "audio" -> R.drawable.ic_waveform
-                item.extension == "pdf" -> R.drawable.ic_file_pdf
+                item.extension == "pdf" || item.mimeType == "application/pdf" -> R.drawable.ic_file_pdf
                 item.extension in setOf("zip", "7z", "rar", "tar", "gz", "xz") -> R.drawable.ic_archive
                 else -> R.drawable.ic_file_doc
             }
@@ -4322,9 +4351,9 @@ class MainActivity : AppCompatActivity() {
             append(item.formatLabel)
             if (item.sizeBytes > 0L) {
                 val size = when {
-                    item.sizeBytes >= 1024L * 1024L -> String.format(Locale.getDefault(), "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
-                    item.sizeBytes >= 1024L -> String.format(Locale.getDefault(), "%.0f KB", item.sizeBytes / 1024.0)
-                    else -> "\${item.sizeBytes} B"
+                    item.sizeBytes >= 1024L * 1024L -> String.format(java.util.Locale.getDefault(), "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                    item.sizeBytes >= 1024L -> String.format(java.util.Locale.getDefault(), "%.0f KB", item.sizeBytes / 1024.0)
+                    else -> "${item.sizeBytes} B"
                 }
                 append(" · ").append(size)
             }
@@ -4360,7 +4389,7 @@ class MainActivity : AppCompatActivity() {
             if (launch == null) {
                 toast("This app has no launchable activity")
             } else {
-                runCatching { startActivity(launch) }.onFailure { toast("Unable to open \${item.title}") }
+                runCatching { startActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
             }
             return
         }
@@ -4374,7 +4403,7 @@ class MainActivity : AppCompatActivity() {
             }
             MaterialAlertDialogBuilder(this)
                 .setTitle("Open local file?")
-                .setMessage("The file will be opened by another app on this device. Only continue if you trust the app that handles \${file.name}.")
+                .setMessage("The file will be opened by another app on this device. Only continue if you trust the app that handles ${file.name}.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Open") { _, _ ->
                     runCatching {
@@ -4382,8 +4411,8 @@ class MainActivity : AppCompatActivity() {
                         val mime = item.mimeType.ifBlank { RichResult.mimeFor(file.extension) }
                         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        startActivity(Intent.createChooser(view, "Open \${file.name}"))
-                    }.onFailure { toast("No app can open this file: \${it.message}") }
+                        startActivity(Intent.createChooser(view, "Open ${file.name}"))
+                    }.onFailure { toast("No app can open this file: ${it.message}") }
                 }
                 .show()
             return
