@@ -2914,6 +2914,13 @@ class MainActivity : AppCompatActivity() {
                 toast("The running task belongs to another chat. Return to that conversation to send a follow-up.")
                 return
             }
+            val placeholderAt = taskState.activeAgentPlaceholderTimestamp
+                ?.let { timestamp -> messages.indexOfFirst { it.role == "assistant" && it.createdAt == timestamp } }
+                ?.takeIf { it >= 0 }
+            if (placeholderAt == null) {
+                toast("This task's conversation is not available in the current chat. Return to the original conversation.")
+                return
+            }
             val followUp = ChatMessage("user", text.trim(), taskState.nextChatMessageTimestamp())
             if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
                 AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event for the active task.")
@@ -2921,13 +2928,6 @@ class MainActivity : AppCompatActivity() {
             }
             if (!taskState.agentTaskFollowUpGate.offer(followUp)) {
                 toast("The model is finishing its response. Send your next message after it completes.")
-                return
-            }
-            val placeholderAt = taskState.activeAgentPlaceholderTimestamp
-                ?.let { timestamp -> messages.indexOfFirst { it.role == "assistant" && it.createdAt == timestamp } }
-                ?.takeIf { it >= 0 }
-            if (placeholderAt == null) {
-                toast("This task's conversation is not available in the current chat. Return to the original conversation.")
                 return
             }
             messages.add(placeholderAt, followUp)
@@ -3102,10 +3102,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                suspend fun incorporateQueuedFollowUps() {
-                    var added = 0
-                    while (true) {
-                        val followUp = pendingAgentFollowUps.poll() ?: break
+                suspend fun incorporateQueuedFollowUps(followUps: List<ChatMessage>) {
+                    if (followUps.isEmpty()) return
+                    followUps.forEach { followUp ->
+                        // The follow-up is already in the visible message list. Add it to the model
+                        // context exactly once; do not create another visible bubble here.
                         if (messages.none { it.role == "user" && it.createdAt == followUp.createdAt }) {
                             val placeholderAt = messages.indexOfFirst {
                                 it.role == "assistant" && it.createdAt == placeholder.createdAt
@@ -3115,9 +3116,8 @@ class MainActivity : AppCompatActivity() {
                         runtimeMessages.put(JSONObject().put("role", "user").put("content", followUp.content))
                         trace("info", "Follow-up added to running task", followUp.content.take(180))
                         step("note", "Added your follow-up to the current model context")
-                        added++
                     }
-                    if (added > 0) persist()
+                    persist()
                 }
 
                 val sampleFrame = firstImageDataUrl(runtimeMessages)
@@ -3152,7 +3152,7 @@ class MainActivity : AppCompatActivity() {
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
-                    incorporateQueuedFollowUps()
+                    incorporateQueuedFollowUps(appTaskState.agentTaskFollowUpGate.drain())
                     // Analyze media before the normal chat model call, even when that selected
                     // model is multimodal; both results are merged into the conversation context.
                     if (visionAnalysisModels.isNotEmpty() && firstImageDataUrl(runtimeMessages) != null) {
@@ -3201,12 +3201,12 @@ class MainActivity : AppCompatActivity() {
                     trace("success", "Model response received", "Round $rounds completed.")
                     val calls = assistant.optJSONArray("tool_calls")
                     if (calls == null || calls.length() == 0) {
-                        if (pendingAgentFollowUps.isNotEmpty()) {
-                            incorporateQueuedFollowUps()
+                        val queuedFollowUps = appTaskState.agentTaskFollowUpGate.drain(closeWhenEmpty = true)
+                        if (queuedFollowUps.isNotEmpty()) {
+                            incorporateQueuedFollowUps(queuedFollowUps)
                             finalText = ""
                             continue
                         }
-                        (application as OreshnikApplication).activeAgentAcceptingFollowUps = false
                         finalText = assistant.optString("content")
                         step("note", "Writing the answer")
                         break
@@ -3431,8 +3431,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                if (pendingAgentFollowUps.isNotEmpty()) incorporateQueuedFollowUps()
-                (application as OreshnikApplication).activeAgentAcceptingFollowUps = false
+                // At the step limit, close the gate and preserve any accepted follow-ups in history.
+                // They are not falsely claimed as answered; the safety-limit notice asks the user to continue.
+                incorporateQueuedFollowUps(appTaskState.agentTaskFollowUpGate.closeAndDrain())
                 if (finalText.isBlank()) finalText = "I reached the 12-step tool-call safety limit for this turn. The work so far, including your follow-ups, is preserved; ask me to continue and I will resume."
                 val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
                 if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = finalText)
@@ -3473,8 +3474,7 @@ class MainActivity : AppCompatActivity() {
                     taskState.activeAgentPlaceholderTimestamp = null
                     taskState.activeAgentSessionId = null
                     taskState.activeAgentIncognito = false
-                    taskState.activeAgentAcceptingFollowUps = false
-                    pendingAgentFollowUps.clear()
+                    taskState.agentTaskFollowUpGate.closeAndDrain()
                     com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
                     taskState.refreshForegroundChat()
                 }
