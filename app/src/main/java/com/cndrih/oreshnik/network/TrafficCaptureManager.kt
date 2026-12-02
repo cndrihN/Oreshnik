@@ -401,7 +401,7 @@ class TrafficCaptureManager(
             echo "---- Decoded packet snapshot (chronological ring files) ----"
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
-              for FILE in "\${CAPTURE_BASE}0" "\${CAPTURE_BASE}1"; do
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
                 [ -f "${'$'}FILE" ] || continue
                 echo "### ${'$'}FILE"
                 "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
