@@ -41,6 +41,40 @@ class McpOAuthClientTest {
     }
 
     @Test
+    fun automaticRegistrationPrefersAdvertisedClientIdMetadataDocuments() {
+        val cimd = metadata.copy(
+            registrationEndpoint = "https://auth.example.test/register",
+            clientIdMetadataDocumentSupported = true
+        )
+
+        assertEquals(
+            McpConnectorManifest.Registration.CIMD,
+            selectAutomaticMcpOAuthRegistration(cimd)
+        )
+    }
+
+    @Test
+    fun automaticRegistrationUsesDynamicRegistrationAsCompatibilityFallback() {
+        val dynamic = metadata.copy(
+            registrationEndpoint = "https://auth.example.test/register",
+            clientIdMetadataDocumentSupported = false
+        )
+
+        assertEquals(
+            McpConnectorManifest.Registration.DYNAMIC,
+            selectAutomaticMcpOAuthRegistration(dynamic)
+        )
+    }
+
+    @Test
+    fun automaticRegistrationRequestsProviderClientIdWhenNoAutomaticMethodExists() {
+        assertEquals(
+            McpConnectorManifest.Registration.PRE_REGISTERED,
+            selectAutomaticMcpOAuthRegistration(metadata)
+        )
+    }
+
+    @Test
     fun callbackWithMismatchedStateIsRejectedBeforeTokenExchange() {
         val client = McpOAuthClient()
         val callback = "com.cndrih.oreshnik://oauth/callback?code=not-a-real-code&state=attacker-state"
