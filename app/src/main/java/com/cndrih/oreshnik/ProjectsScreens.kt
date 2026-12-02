@@ -92,6 +92,7 @@ import com.cndrih.oreshnik.notifications.TaskNotificationCenter
 import android.os.Build
 
 internal fun MainActivity.projects() {
+    AppFileLogger.functionEvent("Screen", "projects", "ENTER")
         val activity = this
         resetBody(R.id.nav_projects)
         currentProjectId = null
@@ -341,6 +342,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
     // -------------------------------------------------------------------------------- project detail
 
 internal fun MainActivity.projectDetail(id: String) {
+    AppFileLogger.functionEvent("Screen", "projectDetail", "ENTER", "projectId=$id")
         val activity = this
         val project = projectStore.get(id) ?: run { projects(); return }
         resetBody(R.id.nav_projects)
