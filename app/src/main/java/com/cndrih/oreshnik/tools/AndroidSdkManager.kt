@@ -17,6 +17,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
 import java.util.UUID
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipFile
 
 /**
@@ -100,6 +101,7 @@ class AndroidSdkManager(context: Context) {
                         ". Rebuild Oreshnik with the Android SDK native-tool bundle."
                 }
             }
+            verifyNativeToolLaunches()
 
             val stage = File(app.cacheDir, "oreshnik-sdk-stage-" + UUID.randomUUID()).apply {
                 deleteRecursively()
@@ -244,6 +246,55 @@ class AndroidSdkManager(context: Context) {
                         Os.symlink(source.absolutePath, target.absolutePath)
                     }
                 }
+            }
+        }
+    }
+
+    /** Execute each APK-extracted Bionic SDK tool once before trusting the SDK bundle. */
+    private fun verifyNativeToolLaunches() {
+        val args = mapOf(
+            "aapt" to listOf("version"),
+            "aapt2" to listOf("version"),
+            "aidl" to listOf("--version"),
+            "zipalign" to listOf("-h"),
+            "split-select" to listOf("--help")
+        )
+        args.forEach { (name, arguments) ->
+            val executable = File(app.applicationInfo.nativeLibraryDir, "libexec_android_" + name + ".so")
+            val output = File(app.cacheDir, "android-sdk-" + name + "-smoke.txt")
+            output.delete()
+            val process = try {
+                ProcessBuilder(listOf(executable.absolutePath) + arguments)
+                    .redirectErrorStream(true)
+                    .redirectOutput(output)
+                    .start()
+            } catch (error: IOException) {
+                throw IOException("Android/Bionic " + name + " could not start: " +
+                    (error.message ?: error.javaClass.simpleName), error)
+            }
+            try {
+                require(process.waitFor(15, TimeUnit.SECONDS)) {
+                    process.destroyForcibly()
+                    "Android/Bionic " + name + " did not complete its startup check within 15 seconds."
+                }
+                val log = output.takeIf { it.isFile }?.readText().orEmpty()
+                val lower = log.lowercase()
+                require(!lower.contains("error while loading shared libraries") &&
+                    !lower.contains("cannot link executable") &&
+                    !lower.contains("library not found") &&
+                    !lower.contains("permission denied")) {
+                    "Android/Bionic " + name + " failed its runtime linker check: " + log.take(1200)
+                }
+                require(process.exitValue() in 0..2 || log.isNotBlank()) {
+                    "Android/Bionic " + name + " failed to start (exit " + process.exitValue() + "): " + log.take(1200)
+                }
+                require(log.isNotBlank()) {
+                    "Android/Bionic " + name + " started but produced no version/help output; refusing to mark the SDK verified."
+                }
+                AppFileLogger.info("AndroidSdk", "Android/Bionic " + name + " launch check passed: " +
+                    log.lineSequence().firstOrNull().orEmpty())
+            } finally {
+                output.delete()
             }
         }
     }
