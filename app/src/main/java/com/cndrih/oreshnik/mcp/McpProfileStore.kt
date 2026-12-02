@@ -44,14 +44,18 @@ class McpProfileStore(context: Context) {
      * Other static/marketplace MCPs remain user-added and start with an empty Accounts section.
      */
     @Synchronized fun seedDefaults() {
-        // Run this idempotently on every launch. Older installations may already have the
-        // original seed flag but must still receive newly added curated profiles.
+        // A versioned one-time seed ensures existing installs receive Flowbyte even when
+        // the older defaults flag is already set. Later user deletion remains respected.
+        if (prefs.getBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, false)) return
         val flowbyteId = "builtin-flowbyte-agentshell"
         val current = list()
         if (current.none { it.id == flowbyteId }) {
             persist(current + flowbyteDefaultMcpProfile())
         }
-        prefs.edit().putBoolean(KEY_SEEDED, true).apply()
+        prefs.edit()
+            .putBoolean(KEY_SEEDED, true)
+            .putBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, true)
+            .apply()
     }
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
@@ -86,5 +90,9 @@ class McpProfileStore(context: Context) {
         prefs.edit().putString(KEY_PROFILES, array.toString()).apply()
     }
 
-    companion object { private const val KEY_PROFILES = "profiles_json"; private const val KEY_SEEDED = "defaults_seeded_v1" }
+    companion object {
+        private const val KEY_PROFILES = "profiles_json"
+        private const val KEY_SEEDED = "defaults_seeded_v1"
+        private const val KEY_FLOWBYTE_DEFAULT_SEEDED = "flowbyte_default_seeded_v1"
+    }
 }
