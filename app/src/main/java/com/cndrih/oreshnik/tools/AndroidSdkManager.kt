@@ -62,6 +62,7 @@ class AndroidSdkManager(context: Context) {
             val executable = File(buildTools, name)
             executable.isFile && executable.canExecute()
         }.forEach { missing += "Bionic " + it }
+        if (!File(buildTools, "source.properties").isFile) missing += "Build Tools source.properties"
         listOf("lib/apksigner.jar", "lib/d8.jar").filterNot {
             File(buildTools, it).isFile
         }.forEach { missing += it }
