@@ -149,8 +149,6 @@ class MainActivity : AppCompatActivity() {
     internal var activeTaskRunId: String?
         get() = (application as OreshnikApplication).activeAgentRunId
         set(value) { (application as OreshnikApplication).activeAgentRunId = value }
-    internal val pendingAgentFollowUps: java.util.concurrent.ConcurrentLinkedQueue<ChatMessage>
-        get() = (application as OreshnikApplication).pendingAgentFollowUps
     internal var isAppInForeground: Boolean
         get() = (application as OreshnikApplication).isUiForeground
         set(value) { (application as OreshnikApplication).reportUiForeground(value) }
@@ -2895,14 +2893,20 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun send(text: String, attachments: List<Attachment> = pendingAttachments.toList()) {
+        if (text.isBlank() && attachments.isEmpty()) return
+        val taskState = application as OreshnikApplication
+        val submissionFingerprint = buildString {
+            append(text.trim())
+            attachments.forEach { attachment ->
+                append('\u001f').append(attachment.kind)
+                    .append(':').append(attachment.name)
+                    .append(':').append(attachment.path)
+            }
+        }.ifBlank { "attachments" }
+        val submissionElapsed = android.os.SystemClock.elapsedRealtime()
         if (activeTaskJob?.isActive == true) {
-            val taskState = application as OreshnikApplication
             if (attachments.isNotEmpty()) {
                 toast("Text follow-ups are supported while a task is running. Add media after this task finishes.")
-                return
-            }
-            if (!taskState.activeAgentAcceptingFollowUps) {
-                toast("The model is finishing its response. Send your next message after it completes.")
                 return
             }
             if (text.isBlank()) return
@@ -2910,7 +2914,15 @@ class MainActivity : AppCompatActivity() {
                 toast("The running task belongs to another chat. Return to that conversation to send a follow-up.")
                 return
             }
-            val followUp = ChatMessage("user", text.trim())
+            val followUp = ChatMessage("user", text.trim(), taskState.nextChatMessageTimestamp())
+            if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
+                AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event for the active task.")
+                return
+            }
+            if (!taskState.agentTaskFollowUpGate.offer(followUp)) {
+                toast("The model is finishing its response. Send your next message after it completes.")
+                return
+            }
             val placeholderAt = taskState.activeAgentPlaceholderTimestamp
                 ?.let { timestamp -> messages.indexOfFirst { it.role == "assistant" && it.createdAt == timestamp } }
                 ?.takeIf { it >= 0 }
@@ -2919,15 +2931,9 @@ class MainActivity : AppCompatActivity() {
                 return
             }
             messages.add(placeholderAt, followUp)
-            pendingAgentFollowUps.offer(followUp)
             pendingAttachments.clear()
             draftText = ""
-            // Follow-ups are stored against the original task session; an incognito task remains memory-only.
-            if (!taskState.activeAgentIncognito && !taskState.activeAgentSessionId.isNullOrBlank()) lifecycleScope.launch {
-                runCatching {
-                    sessionStore.saveInRoom(taskState.activeAgentSessionId!!, messages, agentProfileStore.active().id)
-                }.onFailure { AppFileLogger.warn("AgentFollowUp", "Follow-up could not be persisted immediately.", it) }
-            }
+            // The task coroutine persists accepted follow-ups with its own serialized session snapshot.
             chat()
             toast("Follow-up added to the current task")
             return
@@ -2937,16 +2943,20 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Open settings") { _, _ -> settings() }.setNegativeButton("Cancel", null).show()
             return
         }
+        if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
+            AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event.")
+            return
+        }
         val isIncognito = incognito
         val attachmentNames = attachments.joinToString { it.name }
-        val userMessage = ChatMessage("user", text.ifBlank { attachmentNames })
+        val userMessage = ChatMessage("user", text.ifBlank { attachmentNames }, taskState.nextChatMessageTimestamp())
         pendingAttachments.clear()
         draftText = ""
         messages.add(userMessage)
         if (attachments.isNotEmpty()) {
             extrasStore.put("user", userMessage.createdAt, MessageExtras(attachments = attachments), persist = !isIncognito)
         }
-        val placeholder = ChatMessage("assistant", "")
+        val placeholder = ChatMessage("assistant", "", taskState.nextChatMessageTimestamp())
         messages.add(placeholder)
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
@@ -2954,9 +2964,8 @@ class MainActivity : AppCompatActivity() {
         val appTaskState = application as OreshnikApplication
         appTaskState.activeAgentSessionId = taskSessionId
         appTaskState.activeAgentIncognito = isIncognito
-        appTaskState.activeAgentAcceptingFollowUps = true
         appTaskState.activeAgentPlaceholderTimestamp = placeholder.createdAt
-        pendingAgentFollowUps.clear()
+        appTaskState.agentTaskFollowUpGate.begin()
         runCatching { com.cndrih.oreshnik.notifications.AgentTaskForegroundService.start(applicationContext) }
             .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
