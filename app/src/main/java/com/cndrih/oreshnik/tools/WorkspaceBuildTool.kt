@@ -10,7 +10,6 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
-import java.util.regex.Pattern
 
 /**
  * Runs a small allow-list of Gradle tasks in a selected project under the private workspace.
@@ -65,6 +64,13 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 "No Gradle project settings or build file found"
             }
             val androidSdk = findAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
+            if (androidSdk == null && usesAndroidGradlePlugin(project)) {
+                return@withContext ToolResult(
+                    false,
+                    "The app-managed Android SDK is not installed or failed verification. Open Settings > Android build environment and install/repair Android platforms 35/36 and Build Tools 36.0.0 before building this Android project.",
+                    "android_sdk_missing"
+                )
+            }
             if (androidSdk != null && usesNativeNdkBuild(project)) {
                 return@withContext ToolResult(
                     false,
@@ -94,7 +100,6 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                     put("ANDROID_USER_HOME", File(appContext.filesDir, ".android").apply { mkdirs() }.absolutePath)
                     put("PATH", androidSdk.resolve("build-tools/36.0.0").absolutePath + File.pathSeparator +
                         androidSdk.resolve("platform-tools").absolutePath + File.pathSeparator +
-                        androidSdk.resolve("cmdline-tools/latest/bin").absolutePath + File.pathSeparator +
                         appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
                 }
             }
@@ -159,20 +164,28 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         }
     }
 
-    private fun usesNativeNdkBuild(project: File): Boolean {
-        val gradleFiles = listOf("build.gradle", "build.gradle.kts").map { File(project, it) }
-            .filter { it.isFile }
-        val scriptDeclaresNativeBuild = gradleFiles.any { file ->
-            runCatching { Regex("externalNativeBuild|ndkBuild|cmake\\s*\\{", RegexOption.IGNORE_CASE).containsMatchIn(file.readText()) }
-                .getOrDefault(false)
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
         }
-        val nativeBuildFiles = project.walkTopDown()
-            .maxDepth(5)
-            .any { file ->
-                file.isFile && file.name in setOf("CMakeLists.txt", "Android.mk")
-            }
-        return scriptDeclaresNativeBuild || nativeBuildFiles
-    }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
 
     companion object {
         private val ALLOWED_TASKS = setOf(
