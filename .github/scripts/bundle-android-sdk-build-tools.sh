@@ -87,7 +87,7 @@ export BISON_PKGDATADIR="/usr/share/bison"
 # The runner's system protoc can be newer than these headers and generate incompatible .pb.h files.
 HOST_PROTO_BUILD="$RUNNER_TEMP/oreshnik-host-protoc"
 PROTOBUF_DIR="$SOURCE_ROOT/src/protobuf"
-PROTOBUF_CMAKE="$PROTOBUF_DIR/cmake/CMakeLists.txt"
+PROTOBUF_CMAKE="$PROTOBUF_DIR/CMakeLists.txt"
 if [[ ! -s "$PROTOBUF_CMAKE" ]]; then
   echo "::error::Pinned protobuf CMake project is missing: $PROTOBUF_CMAKE"
   echo "Protobuf source root contents:"
@@ -97,7 +97,7 @@ if [[ ! -s "$PROTOBUF_CMAKE" ]]; then
   exit 1
 fi
 echo "Verified pinned protobuf CMake project: $PROTOBUF_CMAKE"
-cmake -S "$PROTOBUF_DIR/cmake" -B "$HOST_PROTO_BUILD" -G Ninja \
+cmake -S "$PROTOBUF_DIR" -B "$HOST_PROTO_BUILD" -G Ninja \
   -DCMAKE_BUILD_TYPE=Release \
   -Dprotobuf_BUILD_TESTS=OFF \
   -Dprotobuf_BUILD_LIBPROTOC=ON \
