@@ -106,8 +106,17 @@ cmake -S "$PROTOBUF_DIR" -B "$HOST_PROTO_BUILD" -G Ninja \
   -Dprotobuf_BUILD_SHARED_LIBS=OFF \
   -Dprotobuf_WITH_ZLIB=OFF
 cmake --build "$HOST_PROTO_BUILD" --target protoc --parallel 2
-HOST_PROTOC="$(find "$HOST_PROTO_BUILD" -type f -name protoc -perm /111 -print -quit)"
-test -n "$HOST_PROTOC"
+# Protobuf 33.5 creates a versioned regular executable (protoc-33.5.0)
+# and a "protoc" symlink. Prefer the symlink, then fall back to the real binary.
+HOST_PROTOC="$HOST_PROTO_BUILD/protoc"
+if [[ ! -x "$HOST_PROTOC" ]]; then
+  HOST_PROTOC="$(find "$HOST_PROTO_BUILD" -type f -name 'protoc-*' -perm /111 -print -quit)"
+fi
+if [[ -z "$HOST_PROTOC" || ! -x "$HOST_PROTOC" ]]; then
+  echo "::error::Pinned protobuf build completed but did not expose an executable protoc."
+  find "$HOST_PROTO_BUILD" -maxdepth 4 \( -type f -o -type l \) -name 'protoc*' -ls || true
+  exit 1
+fi
 "$HOST_PROTOC" --version
 
 PORTABLE_CMAKE="$SOURCE_ROOT/portable/CMakeLists.txt"
