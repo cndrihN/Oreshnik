@@ -95,7 +95,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                         "allprojects {\n" +
                             "  tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {\n" +
                             "    options.fork = true\n" +
-                            "    options.forkOptions.executable = \"\${javacLauncher.absolutePath}\"\n" +
+                            "    options.forkOptions.executable = \"${javacLauncher.absolutePath}\"\n" +
                             "  }\n" +
                             "}\n"
                     )
