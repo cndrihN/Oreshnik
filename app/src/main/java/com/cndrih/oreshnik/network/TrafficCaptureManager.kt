@@ -178,10 +178,10 @@ class TrafficCaptureManager(
     suspend fun storageReport(): String {
         val limits = captureLimitsSummary()
         if (!root.enabled) {
-            return "$limits\\nEnable Device Root (SU) to inspect the root-only capture directory."
+            return "$limits\nEnable Device Root (SU) to inspect the root-only capture directory."
         }
         val actual = root.executeScriptCancellable(STORAGE_SCRIPT, 20000, sensitiveOutput = true)
-        return "$limits\\n$actual"
+        return "$limits\n$actual"
     }
 
     suspend fun read(): String {
@@ -212,7 +212,7 @@ class TrafficCaptureManager(
                 appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate packet tuples and timestamps with available socket-table and kernel data; report uncertainty when multiple apps share a destination.")
                 appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface. Hotspot client identities may not be available on every OEM build.")
                 appendLine("Packet decoding: " + when {
-                    deep && hasHeaderCapture() -> "tcpdump packet snapshot plus iptables header logs (root-only rotating ring capped at 8 MiB, snap length 16 KiB)"
+                    deep && hasHeaderCapture() -> "tcpdump packet snapshot plus iptables header logs (root-only rotating PCAP ring with configured size: ${captureLimits().pcapMaxMiB} MiB, snap length 16 KiB)"
                     deep -> "tcpdump packet snapshot available; this kernel does not support Oreshnik's prefixed iptables LOG rules"
                     hasHeaderCapture() -> "iptables header logs only; tcpdump was not present when capture started"
                     else -> "No packet capture snapshot or prefixed iptables header logs were available"
