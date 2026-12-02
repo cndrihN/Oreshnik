@@ -42,6 +42,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var log: File? = null
         var process: Process? = null
+        var gradleInitScript: File? = null
         try {
             workspaceAccess.syncFromSelected()
             require(request.arguments["action"].orEmpty().ifBlank { "run" } == "run") { "Supported action: run" }
@@ -79,8 +80,30 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 )
             }
             val jdkReady = File(javaHome, "bin/java").isFile && File(javaHome, "lib/modules").isFile
-            log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
-            val builder = ProcessBuilder("sh", wrapper.absolutePath, task)
+            log = File(appContext.cacheDir, "workspace-gradle-\${UUID.randomUUID()}.log")
+            val gradleCommand = mutableListOf("sh", wrapper.absolutePath)
+            if (androidSdk != null) {
+                val javacLauncher = File(appContext.applicationInfo.nativeLibraryDir, "libexec_android_javac.so")
+                require(javacLauncher.isFile && javacLauncher.canExecute()) {
+                    "The APK is missing the Android/Bionic javac launcher required for Java-source Android projects."
+                }
+                require(File(androidSdk, "build-tools/36.0.0/lib/ecj.jar").isFile) {
+                    "The app-managed SDK is missing the Eclipse Java compiler (ECJ). Repair Android build environment in Settings."
+                }
+                gradleInitScript = File(appContext.cacheDir, "oreshnik-android-sdk-java-compiler.init.gradle").apply {
+                    writeText(
+                        "allprojects {\n" +
+                            "  tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {\n" +
+                            "    options.fork = true\n" +
+                            "    options.forkOptions.executable = \"\${javacLauncher.absolutePath}\"\n" +
+                            "  }\n" +
+                            "}\n"
+                    )
+                }
+                gradleCommand += listOf("--no-daemon", "--init-script", gradleInitScript!!.absolutePath)
+            }
+            gradleCommand += task
+            val builder = ProcessBuilder(gradleCommand)
                 .directory(project)
                 .redirectErrorStream(true)
                 .redirectOutput(log)
@@ -148,6 +171,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         } finally {
             activeProcess.compareAndSet(process, null)
             log?.delete()
+            gradleInitScript?.delete()
         }
     }
 
