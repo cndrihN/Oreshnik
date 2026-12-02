@@ -6687,7 +6687,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "Not connected"
             }
             accountPanel.row(
-                if (isConnected) displayIdentity else account.alias,
+                account.alias,
                 status,
                 chip = rowStatus,
                 trailing = listOf(overflowButton(menu)),
@@ -7260,10 +7260,16 @@ class MainActivity : AppCompatActivity() {
                 status = McpAccount.Status.DISCONNECTED,
                 isDefault = mcpAccountStore.list(profile.id).none { it.isDefault }
             )
-            val saved = runCatching { mcpAccountStore.save(account) }
-            if (saved.isFailure) {
-                toast(saved.exceptionOrNull()?.message ?: "Unable to save account.")
-                return@setOnClickListener
+            // OAuth accounts are persisted only after metadata discovery/client registration
+            // succeeds. This prevents rejected provider sign-ins leaving blank saved rows.
+            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7) ||
+                (mode == 0 && isGoogleWorkspaceConnector(profile))
+            if (saveBeforeAuthentication) {
+                val saved = runCatching { mcpAccountStore.save(account) }
+                if (saved.isFailure) {
+                    toast(saved.exceptionOrNull()?.message ?: "Unable to save account.")
+                    return@setOnClickListener
+                }
             }
             when (mode) {
                 1 -> {
@@ -7356,6 +7362,15 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                         started.onSuccess { authorization ->
+                            val saved = runCatching { mcpAccountStore.save(account) }
+                            if (saved.isFailure) {
+                                MaterialAlertDialogBuilder(this@MainActivity)
+                                    .setTitle("Account could not be saved")
+                                    .setMessage("Provider authorization was discovered, but Oreshnik could not save this account. No provider tokens were stored. Details: " + (saved.exceptionOrNull()?.message ?: "Storage error").take(180))
+                                    .setPositiveButton("Close") { _, _ -> connectorDetails(profile) }
+                                    .show()
+                                return@onSuccess
+                            }
                             mcpCredentialVault.savePendingOAuth(account.id, client.serializePending(authorization))
                             mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
                             runCatching { launchOAuthBrowser(authorization.authorizationUrl) }
