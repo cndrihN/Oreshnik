@@ -84,6 +84,7 @@ class TrafficCaptureManager(
                 .putBoolean(KEY_HAS_TCPDUMP, false)
                 .putBoolean(KEY_HAS_HEADER_CAPTURE, false)
                 .putBoolean(KEY_HAS_EVENT_LOG, false)
+                .putBoolean(KEY_HAS_PACKET_UID, false)
                 .remove(KEY_STARTED_AT)
                 .remove(KEY_BOOT_COUNT)
                 .apply()
@@ -425,6 +426,7 @@ class TrafficCaptureManager(
         """.trimIndent()
 
         private val CAPABILITY_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             echo "Oreshnik root traffic-capture capability report"
             echo "---- Superuser identity ----"
             id
