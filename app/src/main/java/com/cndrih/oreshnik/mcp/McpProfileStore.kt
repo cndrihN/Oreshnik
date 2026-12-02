@@ -44,7 +44,8 @@ class McpProfileStore(context: Context) {
      * Other static/marketplace MCPs remain user-added and start with an empty Accounts section.
      */
     @Synchronized fun seedDefaults() {
-        if (prefs.getBoolean(KEY_SEEDED, false)) return
+        // Run this idempotently on every launch. Older installations may already have the
+        // original seed flag but must still receive newly added curated profiles.
         val flowbyteId = "builtin-flowbyte-agentshell"
         val current = list()
         if (current.none { it.id == flowbyteId }) {
