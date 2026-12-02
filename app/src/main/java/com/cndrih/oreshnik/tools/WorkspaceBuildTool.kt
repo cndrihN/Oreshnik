@@ -144,6 +144,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     }
 
     private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
         val candidates = buildList {
             if (requestedPath.isNotBlank()) add(File(requestedPath))
             System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
