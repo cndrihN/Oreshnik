@@ -147,18 +147,20 @@ class TrafficCaptureManager(
             val start = prefs.getLong(KEY_STARTED_AT, 0L)
             val active = isEnabled()
             val deep = hasDeepCapture()
-            val sanitized = redactSensitiveTraffic(raw).take(MAX_MODEL_OUTPUT_CHARS)
+            val headerCapture = hasHeaderCapture()
+            val sanitized = TrafficCaptureRedactor.redact(raw, MAX_MODEL_OUTPUT_CHARS)
             buildString {
                 appendLine("Oreshnik traffic inspection")
                 appendLine("Capture state: ${if (active) "active" else "stopped; recent snapshot"}")
                 appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
-                appendLine(if (hasHeaderCapture()) {
-                    "App attribution: use package-to-UID inventory, UID-tagged iptables logs, live socket/process ownership and conntrack tuples where Android exposes them."
+                appendLine(if (headerCapture) {
+                    "App attribution: kernel packet-header logging is available; use package-to-UID inventory, live sockets, /proc/net socket UID/inode snapshots and conntrack tuples where exposed. The kernel may omit packet UID fields."
                 } else {
-                    "App attribution: this kernel does not expose Oreshnik's prefixed iptables LOG capture; use tcpdump tuples and live socket/process ownership where available. Per-packet UID attribution is unavailable."
+                    "App attribution: this kernel does not expose Oreshnik's prefixed iptables LOG capture. The reader attempts /proc/net socket UID/inode tables plus ss/netstat and conntrack; this is best-effort connection-level correlation only, not per-packet UID attribution."
                 })
-                appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate available UID logs with local/remote IP:port and timestamps; report uncertainty when multiple apps share a destination.")
+                appendLine("Socket UID caveat: /proc/net UID/inode values describe sockets visible at read time. Short-lived sockets may be missed, and a shared endpoint can belong to multiple apps.")
+                appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate packet tuples and timestamps with available socket-table and kernel data; report uncertainty when multiple apps share a destination.")
                 appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface. Hotspot client identities may not be available on every OEM build.")
                 appendLine("Packet decoding: " + when {
                     deep && hasHeaderCapture() -> "tcpdump packet snapshot plus iptables header logs (root-only rotating ring capped at 8 MiB, snap length 16 KiB)"
@@ -177,28 +179,6 @@ class TrafficCaptureManager(
             AppFileLogger.warn("TrafficCapture", "Unable to read traffic snapshot (${error.javaClass.simpleName}); packet content omitted from diagnostics.")
             throw error
         }
-    }
-
-    private fun redactSensitiveTraffic(raw: String): String {
-        var safe = raw
-            .replace(
-                Regex("""(?im)^\s*(Authorization|Proxy-Authorization|Cookie|Set-Cookie|X-Api-Key|Api-Key|X-Auth-Token|X-Access-Token)\s*:\s*[^\r\n]*"""),
-                "$1: [REDACTED]"
-            )
-            .replace(
-                Regex("""(?i)(Bearer\s+)[A-Za-z0-9._~+/-]+=*"""),
-                "$1[REDACTED]"
-            )
-            .replace(
-                Regex("""(?i)([?&](?:access_token|refresh_token|token|api[_-]?key|client_secret|password|passwd|secret)=)[^&\s]+"""),
-                "$1[REDACTED]"
-            )
-            .replace(
-                Regex("""(?i)(["']?(?:password|passwd|passcode|pin|otp|token|access_token|refresh_token|api[_-]?key|client_secret|secret)["']?\s*[:=]\s*["']?)[^"'&,}\s]+"""),
-                "$1[REDACTED]"
-            )
-        if (safe.length > MAX_MODEL_OUTPUT_CHARS) safe = safe.take(MAX_MODEL_OUTPUT_CHARS) + "\n[Capture output truncated at the safe model-context limit.]"
-        return safe
     }
 
     private fun showCaptureNotification(tcpdumpAvailable: Boolean, headerCaptureAvailable: Boolean) {
@@ -344,6 +324,220 @@ class TrafficCaptureManager(
             cmd package list packages -U 2>/dev/null | sort | head -n 600
             echo "---- Live sockets/process ownership (best effort snapshot) ----"
             (ss -tunap 2>/dev/null | head -n 180) || (netstat -tunap 2>/dev/null | head -n 180) || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            for TABLE in tcp tcp6 udp udp6; do
+              FILE="/proc/net/${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}TABLE"
+              [ -r "${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}FILE" ] || continue
+              echo "### /proc/net/${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}TABLE (UID and inode are socket-level, not packet-level)"
+              awk 'NR == 1 { next } { printf "local=%s remote=%s state=%s uid=%s inode=%s\\n", ${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}2, ${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}3, ${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}4, ${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}8, ${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}10 }' "${'
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}FILE" 2>/dev/null | head -n 55
+            done
             echo "---- Conntrack table (best effort; original and reply tuples) ----"
             (conntrack -L -o extended 2>/dev/null | head -n 180) || true
             echo "---- Interface counters ----"
