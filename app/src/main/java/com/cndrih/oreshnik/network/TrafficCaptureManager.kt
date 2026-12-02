@@ -202,7 +202,7 @@ class TrafficCaptureManager(
                 appendLine("Capture state: ${if (active) "active" else "stopped; recent snapshot"}")
                 appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
-                appendLine(if (eventLog) "Packet event log: continuous timestamped tcpdump metadata, four rotating files (2 MiB total)." else "Packet event log: unavailable on this device; PCAP/header status is separate.")
+                appendLine(if (eventLog) "Packet event log: continuous timestamped tcpdump metadata. ${captureLimitsSummary()}" else "Packet event log: unavailable on this device; PCAP/header status is separate.")
                 appendLine(if (headerCapture) {
                     "App attribution: kernel packet-header logging is available. The reader also checks extended socket UID/inode/process data, package-to-UID inventory, xt_qtaguid, Android netd and eBPF visibility when exposed; per-packet UID fields still depend on the OEM kernel."
                 } else {
@@ -410,7 +410,7 @@ class TrafficCaptureManager(
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
               # PCAP ring: two 4 MiB files, full packet snapshots.
-              nohup "${'$'}TCPDUMP" -i any -n -s 16384 -C __PCAP_FILE_MIB__ -W __PCAP_FILE_COUNT__ -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
+              nohup "${'$'}TCPDUMP" -i any -n -s 16384 -C __PCAP_FILE_MIB__m -W __PCAP_FILE_COUNT__ -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
               echo $! > $PID_FILE
               sleep 1
               if kill -0 "$(cat $PID_FILE)" 2>/dev/null; then
