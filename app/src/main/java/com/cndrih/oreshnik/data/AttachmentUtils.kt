@@ -53,6 +53,7 @@ object AttachmentUtils {
             mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS -> "audio"
             else -> "file"
         }
+        AppFileLogger.functionEvent("Attachment", "copyFromUri", "START", "kind=" + kind + " mime=" + mime.take(80))
         val dest = newFile(context, name.substringAfterLast('.', "").take(8))
         val copied = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -144,6 +145,7 @@ object AttachmentUtils {
 
     /** Decode an image with sub-sampling and EXIF rotation applied. */
     fun decodeSampled(path: String, maxSide: Int): Bitmap? {
+        AppFileLogger.functionEvent("Attachment", "decodeSampled", "START", "pathPresent=" + path.isNotBlank() + " maxSide=" + maxSide)
         if (path.isBlank()) return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -173,6 +175,7 @@ object AttachmentUtils {
 
     /** data: URL for an OpenAI-style {"type":"image_url"} content part. */
     fun imageDataUrl(path: String, maxSide: Int = 1280): String? {
+        AppFileLogger.functionEvent("Attachment", "imageDataUrl", "START", "pathPresent=" + path.isNotBlank() + " maxSide=" + maxSide)
         val decoded = decodeSampled(path, maxSide) ?: return null
         var scaled: Bitmap? = null
         try {
@@ -210,6 +213,10 @@ object AttachmentUtils {
         startMs: Long = 0L,
         endMs: Long = -1L
     ): List<String> {
+        AppFileLogger.functionEvent(
+            "MediaAnalysis", "videoFrameDataUrls", "START",
+            "count=" + count + " startMs=" + startMs + " endMs=" + endMs
+        )
         val retriever = MediaMetadataRetriever()
         val frames = linkedSetOf<String>()
         return try {
@@ -250,6 +257,7 @@ object AttachmentUtils {
 
     /** Base64 audio plus the `format` value OpenAI-style `input_audio` parts expect. Only wav and mp3 are universally accepted. */
     fun audioPayload(path: String): Pair<String, String>? {
+        AppFileLogger.functionEvent("MediaAnalysis", "audioPayload", "START", "extension=" + path.substringAfterLast('.', "").lowercase())
         val file = File(path)
         val format = when (path.substringAfterLast('.', "").lowercase()) { "wav" -> "wav"; "mp3" -> "mp3"; else -> return null }
         if (!file.exists() || file.length() == 0L || file.length() > 20L * 1024 * 1024) return null
@@ -333,7 +341,11 @@ object AttachmentUtils {
      * a broken/unsupported secondary stream must not hide a usable primary soundtrack.
      */
     fun videoAudioPayload(path: String, startMs: Long = 0L, endMs: Long = -1L): Pair<String, String>? {
-        if (path.isBlank() || !File(path).isFile) return null
+        AppFileLogger.functionEvent("MediaAnalysis", "videoAudioPayload", "START", "startMs=" + startMs + " endMs=" + endMs)
+        if (path.isBlank() || !File(path).isFile) {
+            AppFileLogger.warn("MediaAnalysis", "videoAudioPayload received a blank or missing video file.")
+            return null
+        }
 
         val scanner = MediaExtractor()
         val audioTracks = try {
