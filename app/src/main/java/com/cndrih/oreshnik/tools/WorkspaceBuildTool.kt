@@ -10,6 +10,7 @@ import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
+import java.util.regex.Pattern
 
 /**
  * Runs a small allow-list of Gradle tasks in a selected project under the private workspace.
@@ -28,7 +29,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     override val descriptor = ToolDescriptor(
         id = "workspace_build",
         name = "Workspace build and test runner",
-        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, installDebug, uninstallAll, dependencies, signingReport, sourceSets, connectedDebugAndroidTest), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic JDK when a valid runtime is installed and automatically detects an installed Android SDK. Reports missing SDK components instead of pretending they are available. Gradle scripts execute code; run only trusted projects.",
+        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, installDebug, uninstallAll, dependencies, signingReport, sourceSets, connectedDebugAndroidTest), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic JDK and Oreshnik's app-managed Android SDK (platforms 35/36, Bionic AAPT2/AIDL/zipalign, D8 and apksigner) when installed. Java/Kotlin Android projects are supported on-device. C/C++ externalNativeBuild/NDK projects require the desktop CI runner because Android-host NDK compilers are not bundled. Gradle scripts execute code; run only trusted projects.",
         permissionLabel = "Execute Gradle build scripts and tests inside the selected project folder"
     )
 
@@ -64,6 +65,13 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 "No Gradle project settings or build file found"
             }
             val androidSdk = findAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
+            if (androidSdk != null && usesNativeNdkBuild(project)) {
+                return@withContext ToolResult(
+                    false,
+                    "This project uses C/C++ externalNativeBuild or ndk-build. Oreshnik's on-device SDK contains Android/Bionic resource, AIDL, DEX and signing tools, but not a runnable Android NDK Clang/CMake host toolchain. Use the GitHub Actions/desktop CI build runner for this project.",
+                    "native_ndk_unavailable"
+                )
+            }
             val jdkReady = File(javaHome, "bin/java").isFile && File(javaHome, "lib/modules").isFile
             log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
             val builder = ProcessBuilder("sh", wrapper.absolutePath, task)
@@ -80,10 +88,14 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                         appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
                 }
                 if (androidSdk != null) {
+                    AndroidSdkManager(appContext).configureGradleAapt2()
                     put("ANDROID_HOME", androidSdk.absolutePath)
                     put("ANDROID_SDK_ROOT", androidSdk.absolutePath)
-                    put("PATH", androidSdk.resolve("platform-tools").absolutePath + File.pathSeparator +
-                        androidSdk.resolve("cmdline-tools/latest/bin").absolutePath + File.pathSeparator + get("PATH").orEmpty())
+                    put("ANDROID_USER_HOME", File(appContext.filesDir, ".android").apply { mkdirs() }.absolutePath)
+                    put("PATH", androidSdk.resolve("build-tools/36.0.0").absolutePath + File.pathSeparator +
+                        androidSdk.resolve("platform-tools").absolutePath + File.pathSeparator +
+                        androidSdk.resolve("cmdline-tools/latest/bin").absolutePath + File.pathSeparator +
+                        appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
                 }
             }
             process = builder.start()
@@ -143,15 +155,23 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         return candidates.asSequence().mapNotNull { candidate ->
             runCatching { candidate.canonicalFile }.getOrNull()
         }.distinctBy { it.path }.firstOrNull { sdk ->
-            val platforms = sdk.resolve("platforms").listFiles().orEmpty().any { platform ->
-                platform.isDirectory && platform.name.matches(Regex("android-[0-9]+")) && platform.resolve("android.jar").isFile
-            }
-            val buildTools = sdk.resolve("build-tools").listFiles().orEmpty().any { tools ->
-                tools.isDirectory && (tools.resolve("aapt2").isFile || tools.resolve("aapt2.exe").isFile) &&
-                    (tools.resolve("d8").isFile || tools.resolve("d8.bat").isFile)
-            }
-            platforms && buildTools
+            AndroidSdkManager.isCompleteSdk(sdk)
         }
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean {
+        val gradleFiles = listOf("build.gradle", "build.gradle.kts").map { File(project, it) }
+            .filter { it.isFile }
+        val scriptDeclaresNativeBuild = gradleFiles.any { file ->
+            runCatching { Regex("externalNativeBuild|ndkBuild|cmake\\s*\\{", RegexOption.IGNORE_CASE).containsMatchIn(file.readText()) }
+                .getOrDefault(false)
+        }
+        val nativeBuildFiles = project.walkTopDown()
+            .maxDepth(5)
+            .any { file ->
+                file.isFile && file.name in setOf("CMakeLists.txt", "Android.mk")
+            }
+        return scriptDeclaresNativeBuild || nativeBuildFiles
     }
 
     companion object {
