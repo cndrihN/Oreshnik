@@ -203,6 +203,8 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var body: LinearLayout
     internal lateinit var chatScroll: ScrollView
     internal lateinit var scrollDownButton: ImageView
+    /** Repositions the floating composer above the dock and keeps the final messages scrollable behind both. */
+    internal var updateChatOverlayInsets: (() -> Unit)? = null
     internal var chatScreenActive = false
     internal var topMoreTitle: String? = null
     internal var readAloudTts: android.speech.tts.TextToSpeech? = null
@@ -1073,6 +1075,7 @@ class MainActivity : AppCompatActivity() {
             composerHost.removeAllViews()
             composerHost.visibility = View.GONE
         }
+        updateChatOverlayInsets?.invoke()
         selectedTab = tab
         navWanted = tab == R.id.nav_chat || tab == R.id.nav_projects
         if (::bottomNavHost.isInitialized) { styleBottomNav(); applyNavVisibility() }
@@ -1168,17 +1171,51 @@ class MainActivity : AppCompatActivity() {
         scrollFrame.addView(scrollDownButton, FrameLayout.LayoutParams(dp(44), dp(44), android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
         scroll.setOnScrollChangeListener { _, _, _, _, _ -> updateScrollDownButton() }
         body.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateScrollDownButton() }
+        // Float the composer and navigation over the conversation, so the last messages can scroll
+        // underneath the translucent surfaces instead of stopping above them.
+        scrollFrame.clipChildren = false
+        scrollFrame.clipToPadding = false
         content.addView(scrollFrame, LinearLayout.LayoutParams(-1, 0, 1f))
-        // The composer lives outside the scroll area so it stays pinned above the keyboard, like the Claude app.
         composerHost = FrameLayout(this).apply {
             setPadding(dp(16), 0, dp(16), 0)
-            // The composer card casts a subtle 1dp shadow; don't clip it at the host's edges.
+            // Preserve the rounded 2dp shadow outside the card bounds.
             clipChildren = false
             clipToPadding = false
             visibility = View.GONE
         }
-        content.addView(composerHost, LinearLayout.LayoutParams(-1, -2))
-        content.addView(buildBottomNav(), LinearLayout.LayoutParams(-1, -2))
+        scrollFrame.addView(buildBottomNav(), FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+        scrollFrame.addView(composerHost, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+
+        updateChatOverlayInsets = {
+            val navHeight = if (bottomNavHost.visibility == View.VISIBLE) bottomNavHost.height else 0
+            val composerHeight = if (composerHost.visibility == View.VISIBLE) composerHost.height else 0
+            val composerParams = composerHost.layoutParams as? FrameLayout.LayoutParams
+            if (composerParams != null && composerParams.bottomMargin != navHeight) {
+                composerParams.bottomMargin = navHeight
+                composerHost.layoutParams = composerParams
+            }
+            val overlayHeight = composerHeight + navHeight
+            val scrollBottomPadding = overlayHeight + dp(16)
+            if (scroll.paddingBottom != scrollBottomPadding) {
+                scroll.setPadding(scroll.paddingLeft, scroll.paddingTop, scroll.paddingRight, scrollBottomPadding)
+            }
+            val downParams = scrollDownButton.layoutParams as? FrameLayout.LayoutParams
+            val downBottomMargin = overlayHeight + dp(12)
+            if (downParams != null && downParams.bottomMargin != downBottomMargin) {
+                downParams.bottomMargin = downBottomMargin
+                scrollDownButton.layoutParams = downParams
+            }
+        }
+        composerHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateChatOverlayInsets?.invoke()
+        }
+        bottomNavHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateChatOverlayInsets?.invoke()
+        }
+        scrollFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            updateChatOverlayInsets?.invoke()
+        }
+        bottomNavHost.post { updateChatOverlayInsets?.invoke() }
         appDrawer.addView(content, androidx.drawerlayout.widget.DrawerLayout.LayoutParams(-1, -1))
 
         fun drawerShape(color: Int, radius: Float = dp(14).toFloat()) =
@@ -1501,25 +1538,16 @@ class MainActivity : AppCompatActivity() {
         // Idle   -> 52dp pill:  [+] [Reply or hold to talk ......] [mic] [waveform]
         // Active -> 100dp card: text on top, then [+] [model pill] ........ [mic] [send/waveform]
         // "Active" = text field focused, has text, or has attachments.
-        // Numbers measured from the reference at 2.75 px/dp: 16dp side margin, 26dp corner radius, 0.75dp #DCDCDC border,
-        // 8dp inner padding, 36dp round buttons, 8dp gap "+" to model pill, 12dp gap mic to send, 16sp text, 14sp model pill.
+        // Claude-style floating composer: translucent surface, no border and a subtle 2dp shadow.
+        // The rounded outline is retained only to shape the elevation shadow; no visible stroke is drawn.
         val btn = dp(36)
         val composer = FrameLayout(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(getColor(R.color.composer_surface))
                 cornerRadius = dp(26).toFloat()
-                if (incognito) {
-                    setStroke(
-                        dp(1),
-                        getColor(R.color.composer_stroke),
-                        dp(4).toFloat(),
-                        dp(4).toFloat()
-                    )
-                }
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            // Claude reference: the composer outline is flat with no drop shadow.
-            elevation = 0f
+            elevation = dp(2).toFloat()
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -1779,6 +1807,7 @@ class MainActivity : AppCompatActivity() {
         })
         composerHost.addView(dock, FrameLayout.LayoutParams(-1, -2))
         composerHost.visibility = View.VISIBLE
+        updateChatOverlayInsets?.invoke()
         // Like the Claude app, the conversation always opens scrolled to the newest message.
         if (messages.isNotEmpty()) chatScroll.post { chatScroll.fullScroll(View.FOCUS_DOWN) }
     }
@@ -9157,15 +9186,9 @@ class MainActivity : AppCompatActivity() {
                 cardElevation = 0f
                 strokeWidth = 0
                 setCardBackgroundColor(getColor(if (isUser) R.color.user_message else R.color.assistant_message))
-                if (isUser) {
-                    setStrokeWidth(0)
-                    setContentPadding(dp(16), dp(12), dp(16), dp(12))
-                } else {
-                    setStrokeWidth(dp(1))
-                    strokeColor = getColor(R.color.assistant_message_stroke)
-                    // Give Markdown paragraphs, lists and tables a consistent inset from every card edge.
-                    setContentPadding(dp(16), dp(16), dp(16), dp(16))
-                }
+                // Both user and assistant bubbles are borderless. Preserve their different vertical insets.
+                setStrokeWidth(0)
+                setContentPadding(dp(16), if (isUser) dp(12) else dp(16), dp(16), if (isUser) dp(12) else dp(16))
                 val column = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
                 addMessageContent(
                     column,
@@ -9845,10 +9868,13 @@ class MainActivity : AppCompatActivity() {
         val pill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.bg_nav_pill)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.button_surface))
+                cornerRadius = dp(40).toFloat()
+            }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            // Claude reference: keep the navigation pill completely flat, with no drop shadow.
-            elevation = 0f
+            // Match the composer: no visible outline, with a restrained 2dp floating shadow.
+            elevation = dp(2).toFloat()
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(2), dp(2), dp(2), dp(2))
@@ -9903,6 +9929,7 @@ class MainActivity : AppCompatActivity() {
     internal fun applyNavVisibility() {
         val allowedSection = selectedTab == R.id.nav_chat || selectedTab == R.id.nav_projects
         bottomNavHost.visibility = if (navWanted && allowedSection && !imeVisible) View.VISIBLE else View.GONE
+        updateChatOverlayInsets?.invoke()
     }
 
     internal fun openTab(id: Int) {
