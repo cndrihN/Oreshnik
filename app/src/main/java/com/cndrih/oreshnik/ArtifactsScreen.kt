@@ -110,6 +110,7 @@ internal fun MainActivity.editedLabel(time: Long): String =
         if (System.currentTimeMillis() - time < 60_000) "Edited now" else "Edited " + relTime(time).replaceFirstChar { it.lowercase() }
 
 internal fun MainActivity.artifacts(sessionId: String? = null) {
+    AppFileLogger.functionEvent("Screen", "artifacts", "ENTER")
         artSession = sessionId
         resetBody(R.id.nav_artifacts)
         setScreenTitle("Artifacts")
