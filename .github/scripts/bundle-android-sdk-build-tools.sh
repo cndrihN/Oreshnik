@@ -116,6 +116,22 @@ build_abi() {
     fi
     install -m 755 "$source" "$ROOT/app/src/main/jniLibs/$abi/libexec_android_${tool}.so"
   done
+
+  local clang
+  case "$abi" in
+    arm64-v8a) clang="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android30-clang" ;;
+    x86_64) clang="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin/x86_64-linux-android30-clang" ;;
+    *) echo "::error::Unsupported javac launcher ABI: $abi"; exit 1 ;;
+  esac
+  local javac_launcher="$ROOT/app/src/main/jniLibs/$abi/libexec_android_javac.so"
+  "$clang" -std=c11 -O2 -fPIE -pie -Wl,--build-id=none \
+    "$ROOT/app/src/main/cpp/android-javac-launcher.c" -o "$javac_launcher"
+  chmod 755 "$javac_launcher"
+  readelf -h "$javac_launcher" | grep -q "Machine:.*$expected" || {
+    echo "::error::Wrong ELF machine for $abi javac launcher"
+    readelf -h "$javac_launcher"
+    exit 1
+  }
   echo "Verified Android/Bionic $abi SDK tools:"
   ls -lh "$ROOT/app/src/main/jniLibs/$abi"/libexec_android_*.so
 }
@@ -124,6 +140,11 @@ build_abi arm64-v8a AArch64
 build_abi x86_64 X86-64
 
 mkdir -p "$ROOT/app/src/main/assets/android-sdk-tools"
+ECJ_VERSION=3.46.100
+ECJ_JAR="$ROOT/app/src/main/assets/android-sdk-tools/ecj.jar"
+curl -fL --retry 4 --retry-all-errors "https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/$ECJ_VERSION/ecj-$ECJ_VERSION.jar" -o "$ECJ_JAR"
+echo "74c93172475fee0cd4e6eefb44233516dd40525642da35d009146d97ea598229  $ECJ_JAR" | sha256sum -c -
+curl -fL --retry 3 "https://www.eclipse.org/legal/epl-2.0/" -o "$ROOT/app/src/main/assets/android-sdk-tools/EPL-2.0.txt"
 cat > "$ROOT/app/src/main/assets/android-sdk-tools/THIRD_PARTY_NOTICES.txt" <<'EOF'
 Oreshnik Android SDK native tools
 aapt, aapt2, aidl, zipalign and split-select are compiled from the AOSP android-17.0.0_r1 source snapshot prepared by amirghm/android-sdk-tools-arm64 v0.1.0.
@@ -133,4 +154,4 @@ The native tools are rebuilt for Android/Bionic with the Android NDK and do not 
 The source project's Apache-2.0 license and the upstream AOSP/third-party notices apply.
 This bundle does not include Google's Android NDK compiler or CMake host executables.
 EOF
-printf 'source=aosp-android-17.0.0_r1\nabi=arm64-v8a,x86_64\napi=30\nruntime=Android-Bionic\nnative_tools=aapt,aapt2,aidl,zipalign,split-select\n' > "$ROOT/app/src/main/assets/android-sdk-tools/manifest.txt"
+printf 'source=aosp-android-17.0.0_r1\nabi=arm64-v8a,x86_64\napi=30\nruntime=Android-Bionic\nnative_tools=aapt,aapt2,aidl,zipalign,split-select,javac\necj=3.46.100\necj_sha256=74c93172475fee0cd4e6eefb44233516dd40525642da35d009146d97ea598229\n' > "$ROOT/app/src/main/assets/android-sdk-tools/manifest.txt"
