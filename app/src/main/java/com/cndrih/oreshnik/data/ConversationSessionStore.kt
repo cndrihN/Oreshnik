@@ -5,6 +5,26 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
+/**
+ * Remove duplicate assistant bubbles from legacy/concurrently-written histories.
+ * Only adjacent, byte-identical, non-empty assistant turns are collapsed; user turns and
+ * distinct assistant replies are never changed.
+ */
+internal fun normalizeConversationHistory(messages: List<ChatMessage>): List<ChatMessage> {
+    val normalized = ArrayList<ChatMessage>(messages.size)
+    messages.forEach { message ->
+        val previous = normalized.lastOrNull()
+        val duplicateAssistant = message.role == "assistant" &&
+            !message.isTransientNotice &&
+            message.content.isNotBlank() &&
+            previous?.role == "assistant" &&
+            !previous.isTransientNotice &&
+            previous.content == message.content
+        if (!duplicateAssistant) normalized += message
+    }
+    return normalized
+}
+
 /** Device-local conversation history with one independently persisted message list per session. */
 class ConversationSessionStore(context: Context, private val roomMirror: RoomStoreMirror? = null) {
     private val prefs = context.getSharedPreferences("conversation_sessions_v1", Context.MODE_PRIVATE)
@@ -26,7 +46,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 id = item.getString("id"),
                 title = item.optString("title", "New conversation"),
                 agentId = item.optString("agentId"),
-                messages = messages,
+                messages = normalizeConversationHistory(messages),
                 createdAt = item.optLong("createdAt", System.currentTimeMillis()),
                 updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
             )
@@ -74,7 +94,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             id = item.getString("id"),
             title = item.optString("title", "New conversation"),
             agentId = item.optString("agentId"),
-            messages = parsedMessages,
+            messages = normalizeConversationHistory(parsedMessages),
             createdAt = item.optLong("createdAt", System.currentTimeMillis()),
             updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
         )
@@ -125,7 +145,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val updated = current.copy(
             title = title,
             agentId = agentId,
-            messages = messages.takeLast(MAX_MESSAGES),
+            messages = normalizeConversationHistory(messages).takeLast(MAX_MESSAGES),
             updatedAt = System.currentTimeMillis()
         )
         persistRoom(items.map { if (it.id == id) updated else it })
@@ -237,7 +257,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val updated = current.copy(
             title = title,
             agentId = agentId,
-            messages = messages.takeLast(MAX_MESSAGES),
+            messages = normalizeConversationHistory(messages).takeLast(MAX_MESSAGES),
             updatedAt = System.currentTimeMillis()
         )
         persist(list().filterNot { it.id == current.id } + updated)
