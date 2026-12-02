@@ -434,7 +434,7 @@ class AndroidSdkManager(context: Context) {
         fun isCompleteSdk(root: File): Boolean {
             if (Build.VERSION.SDK_INT < 30) return false
             val buildTools = File(root, "build-tools/36.0.0")
-            val native = listOf("aapt", "aapt2", "aidl", "zipalign").all { name ->
+            val native = listOf("aapt", "aapt2", "aidl", "zipalign", "split-select").all { name ->
                 File(buildTools, name).let { it.isFile && it.canExecute() }
             }
             val hasPlatforms = listOf("35", "36").all { api ->
@@ -442,7 +442,8 @@ class AndroidSdkManager(context: Context) {
                     it.isFile && it.length() > 0L
                 }
             }
-            return native && hasPlatforms &&
+            val buildToolsMetadata = File(buildTools, "source.properties").isFile
+            return native && hasPlatforms && buildToolsMetadata &&
                 File(buildTools, "lib/apksigner.jar").isFile &&
                 File(buildTools, "lib/d8.jar").isFile
         }
