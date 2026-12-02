@@ -67,6 +67,14 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
 
+      - name: Install host generators for Android/Bionic SDK toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bison flex ninja-build protobuf-compiler
+
+      - name: Build Android/Bionic SDK executables for ARM64 and x86_64
+        run: bash .github/scripts/bundle-android-sdk-build-tools.sh
+
       - name: Reclaim runner disk space for Android and Go cross-compilation
         run: |
           set -euo pipefail
