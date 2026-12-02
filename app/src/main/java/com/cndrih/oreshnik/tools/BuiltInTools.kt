@@ -516,7 +516,7 @@ class TrafficCaptureTool(
     override val descriptor = ToolDescriptor(
         id = "traffic_capture",
         name = "Traffic capture reader",
-        description = "Inspect the device's active or recent network traffic. Use action=apps to list package names and UIDs, then action=read to analyze outgoing/incoming/forwarded connections, DNS, TLS/SSL handshake metadata, destinations, ports, and plaintext HTTP methods/URLs/headers/body snippets when tcpdump is installed. HTTPS/TLS payloads, pinned apps and QUIC/HTTP3 application data remain encrypted; no pinning bypass. It cannot start or stop capture.",
+        description = "Inspect the device's active or recent network traffic. Use action=apps to list package names and UIDs, then action=read to analyze outgoing/incoming/forwarded connections, DNS, TLS/SSL handshake metadata, destinations, ports, packet headers, /proc/net socket UID/inode snapshots, and live socket ownership where Android exposes them. Socket ownership is a best-effort connection snapshot, not guaranteed per-packet attribution. Plaintext HTTP details may be visible when tcpdump is installed; HTTPS/TLS payloads, pinned apps and QUIC/HTTP3 application data remain encrypted. It cannot start or stop capture.",
         permissionLabel = "Read user-authorized packet metadata and available plaintext traffic after capture was explicitly started in Add to chat"
     )
 
@@ -525,7 +525,9 @@ class TrafficCaptureTool(
             when (request.arguments["action"]?.lowercase().orEmpty().ifBlank { "read" }) {
                 "status" -> ToolResult(true, buildString {
                     appendLine(if (manager.isEnabled()) "Traffic capture is active." else "Traffic capture is stopped.")
-                    appendLine(if (manager.hasDeepCapture()) "Deep packet snapshot is available (tcpdump)." else "Header metadata only; no tcpdump snapshot is available.")
+                    appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump)." else "PCAP packet snapshot: unavailable.")
+                    appendLine(if (manager.hasHeaderCapture()) "Kernel header logging: available (iptables LOG)." else "Kernel header logging: unavailable on this device/kernel.")
+                    appendLine("Socket UID/inode fallback: attempted during read where /proc/net exposes it; connection-level only.")
                     appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
                 })
                 "apps" -> ToolResult(true, manager.listApps())
@@ -535,8 +537,13 @@ class TrafficCaptureTool(
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            AppFileLogger.error("TrafficCaptureTool", "Traffic inspection tool failed (${error.javaClass.simpleName}).", error)
-            ToolResult(false, error.message ?: "Unable to read traffic capture.", "TRAFFIC_CAPTURE_READ_FAILED")
+            AppFileLogger.warn("TrafficCaptureTool", "Traffic inspection tool failed (${error.javaClass.simpleName}); packet content was not written to diagnostics.")
+            val safeMessage = if (error is SecurityException) {
+                "Android denied access to the traffic snapshot. Check Device Root (SU) permission and try again."
+            } else {
+                "Unable to read the traffic snapshot (${error.javaClass.simpleName}). Check root access and whether a recent capture is available."
+            }
+            ToolResult(false, safeMessage, "TRAFFIC_CAPTURE_READ_FAILED")
         }
     }
 }
