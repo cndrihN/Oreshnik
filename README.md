@@ -60,8 +60,12 @@ Tool availability depends on installed runtime components, device architecture, 
 - Apply-all confirmation, file snapshot checks, and rollback handling for staged changes.
 - Agent access to workspace files through an approved local tool.
 - Optional Gradle build tool for supported wrapper tasks in trusted projects.
+- Android project workflow tools for creating and editing Kotlin/Java source, manifests, Gradle files and XML resources through the existing workspace tools.
+- Read-only Activity layout preview that resolves `setContentView(R.layout...)` or an explicit XML resource and renders common Android widgets inside the existing assistant message card.
 
-The on-device build runner requires a compatible project wrapper and Java/Gradle/Android SDK environment. Some Android projects will still need Android Studio or CI to build.
+The on-device build runner detects a compatible bundled Java runtime and an already-installed Android SDK (including its platform and Build Tools), configures Gradle environment paths when available, and supports common Android tasks such as `assembleDebug`, `bundleDebug`, `lint`, and unit tests. It does not silently download or bundle the full Android SDK. The SDK, Gradle wrapper, dependency repositories, device architecture and Android Gradle Plugin compatibility still determine whether an on-device build can succeed; some projects will need Android Studio or CI.
+
+The Activity preview is a lightweight XML-derived rendering, not the Android Studio Layoutlib renderer. It supports common Android layouts/widgets and simple ConstraintLayout anchors, while custom views, Compose-only screens, advanced constraints, runtime data, themes and complex drawable resources may be represented approximately or reported as limitations. Preview tokens are rendered as images inside the normal assistant response card; no new screen is added.
 
 ### Data and persistence
 

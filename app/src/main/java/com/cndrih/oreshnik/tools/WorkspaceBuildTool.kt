@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.tools
 
 import android.content.Context
+import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -17,13 +18,17 @@ import java.util.concurrent.atomic.AtomicReference
 class WorkspaceBuildTool(context: Context, private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)) : AgentTool {
     private val appContext = context.applicationContext
     private val root = workspaceAccess.root
+    private val runtimeRoot = File(appContext.filesDir, "runtimes")
+    private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64")
+        "decompilers/java-21-openjdk-x86_64" else "decompilers/java-21-openjdk")
+    private val gradleHome = File(appContext.filesDir, "gradle-user-home").apply { mkdirs() }
     private val activeProcess = AtomicReference<Process?>(null)
     @Volatile var onProgress: ((String) -> Unit)? = null
 
     override val descriptor = ToolDescriptor(
         id = "workspace_build",
         name = "Workspace build and test runner",
-        description = "Run approved Gradle tasks inside the currently selected Oreshnik project folder (or private sandbox when none is selected). Actions: run. Arguments: project (relative folder, optional) and task (tasks, test, check, build, assembleDebug, assembleRelease). A Gradle wrapper is required. Build scripts execute code, so only run trusted projects.",
+        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, installDebug, uninstallAll, dependencies, signingReport, sourceSets, connectedDebugAndroidTest), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic JDK when a valid runtime is installed and automatically detects an installed Android SDK. Reports missing SDK components instead of pretending they are available. Gradle scripts execute code; run only trusted projects.",
         permissionLabel = "Execute Gradle build scripts and tests inside the selected project folder"
     )
 
@@ -58,15 +63,34 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 File(project, "build.gradle").exists() || File(project, "build.gradle.kts").exists()) {
                 "No Gradle project settings or build file found"
             }
+            val androidSdk = findAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
+            val jdkReady = File(javaHome, "bin/java").isFile && File(javaHome, "lib/modules").isFile
             log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
-            process = ProcessBuilder("sh", wrapper.absolutePath, task)
+            val builder = ProcessBuilder("sh", wrapper.absolutePath, task)
                 .directory(project)
                 .redirectErrorStream(true)
                 .redirectOutput(log)
-                .start()
+            builder.environment().apply {
+                put("HOME", File(appContext.filesDir, "runtime-home").absolutePath)
+                put("GRADLE_USER_HOME", gradleHome.absolutePath)
+                put("ANDROID_USER_HOME", File(appContext.filesDir, ".android").apply { mkdirs() }.absolutePath)
+                if (jdkReady) {
+                    put("JAVA_HOME", javaHome.absolutePath)
+                    put("PATH", javaHome.resolve("bin").absolutePath + File.pathSeparator +
+                        appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
+                }
+                if (androidSdk != null) {
+                    put("ANDROID_HOME", androidSdk.absolutePath)
+                    put("ANDROID_SDK_ROOT", androidSdk.absolutePath)
+                    put("PATH", androidSdk.resolve("platform-tools").absolutePath + File.pathSeparator +
+                        androidSdk.resolve("cmdline-tools/latest/bin").absolutePath + File.pathSeparator + get("PATH").orEmpty())
+                }
+            }
+            process = builder.start()
             activeProcess.set(process)
             var reportedLength = 0L
-            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(TIMEOUT_SECONDS)
+            val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 900) ?: TIMEOUT_SECONDS
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
             while (process.isAlive && System.nanoTime() < deadline) {
                 delay(POLL_INTERVAL_MS)
                 val currentLength = log.length()
@@ -81,11 +105,14 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             if (timedOut) cancel()
             val output = if (log.exists()) log.readText(Charsets.UTF_8).takeLast(MAX_OUTPUT_CHARS) else "(no output)"
             workspaceAccess.syncToSelected()
+            val environment = "Android build environment: Java=" + (if (jdkReady) javaHome.absolutePath else "bundled JDK not installed/complete") +
+                "; Android SDK=" + (androidSdk?.absolutePath ?: "not detected (Android Gradle Plugin builds will fail until an SDK is installed or configured)") +
+                "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.isFile == true) "available" else "not detected")
             if (timedOut) {
-                ToolResult(false, "Gradle task timed out after ${TIMEOUT_SECONDS}s and was stopped.\n\n$output", "build_timeout")
+                ToolResult(false, "Gradle task timed out after $timeoutSeconds seconds and was stopped.\n$environment\n\n$output", "build_timeout")
             } else {
                 val code = process.exitValue()
-                ToolResult(code == 0, "Project: ${projectPath.ifBlank { "." }}\nTask: $task\nExit code: $code\n\n$output",
+                ToolResult(code == 0, "Project: ${projectPath.ifBlank { "." }}\nTask: $task\nExit code: $code\n$environment\n\n$output",
                     if (code == 0) null else "build_failed")
             }
         } catch (cancelled: CancellationException) {
@@ -99,9 +126,42 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         }
     }
 
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            val platforms = sdk.resolve("platforms").listFiles().orEmpty().any { platform ->
+                platform.isDirectory && platform.name.matches(Regex("android-[0-9]+")) && platform.resolve("android.jar").isFile
+            }
+            val buildTools = sdk.resolve("build-tools").listFiles().orEmpty().any { tools ->
+                tools.isDirectory && (tools.resolve("aapt2").isFile || tools.resolve("aapt2.exe").isFile) &&
+                    (tools.resolve("d8").isFile || tools.resolve("d8.bat").isFile)
+            }
+            platforms && buildTools
+        }
+    }
+
     companion object {
-        private val ALLOWED_TASKS = setOf("tasks", "test", "check", "build", "assembleDebug", "assembleRelease")
-        private const val TIMEOUT_SECONDS = 180L
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "installDebug", "uninstallAll", "dependencies",
+            "signingReport", "sourceSets", "connectedDebugAndroidTest"
+        )
+        private const val TIMEOUT_SECONDS = 600L
         private const val POLL_INTERVAL_MS = 400L
         private const val PROGRESS_CHARS = 4000
         private const val MAX_OUTPUT_CHARS = 48_000

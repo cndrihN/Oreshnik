@@ -46,6 +46,7 @@ import com.cndrih.oreshnik.artifacts.ArtifactStore
 import com.cndrih.oreshnik.tools.WorkspaceChangeSetStore
 import com.cndrih.oreshnik.tools.WorkspaceBuildTool
 import com.cndrih.oreshnik.tools.WorkspaceCommandTool
+import com.cndrih.oreshnik.tools.AndroidLayoutPreviewTool
 import com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import android.view.View
@@ -328,6 +329,7 @@ class MainActivity : AppCompatActivity() {
             register(BrowserUseTool())
             register(RootShellTool(rootAccessManager))
             register(WorkspaceFileTool(this@MainActivity, workspaceChangeSet, workspaceFolderAccess))
+            register(AndroidLayoutPreviewTool(this@MainActivity, workspaceFolderAccess))
             workspaceBuildTool = WorkspaceBuildTool(this@MainActivity, workspaceFolderAccess)
             register(workspaceBuildTool)
             workspaceCommandTool = WorkspaceCommandTool(this@MainActivity, workspaceFolderAccess, rootAccessManager)
@@ -2659,6 +2661,7 @@ class MainActivity : AppCompatActivity() {
                     append(activeAgent.systemPrompt.ifBlank { prefs.systemPrompt })
                     append("\\n\\n## Shared tools across Chat and Workspace\\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build and workspace_command. The workspace_command choices refresh each model round and include only installed commands whose Settings > Tool categories are enabled. Call action=capabilities when you need full runtime status. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
                     append("\\n\\n## Tool collaboration, recovery and verification\\nTreat tools as a connected workflow, not isolated one-shot commands. After a tool changes a file, library, project or configuration, use an independent tool or method to verify the actual result (for example read the file back with workspace_files, inspect a Git diff, or run workspace_build/tests). Do not report success based only on a tool's success flag or its own completion message. If a tool fails, inspect the error and use a different enabled diagnostic tool where possible; diagnose the cause, repair with an appropriate tool, then run an independent verification step. Do not repeat the same failing call unchanged. For workspace_command pipelines, label steps with role=run, diagnose, repair or verify. Set continue_on_error=true only when a later diagnostic or recovery step is intended. A prior failure is considered recovered only when a final successful verify step explicitly sets recovers_previous_failures=true and its output demonstrates the expected result. If verification is unavailable or inconclusive, say so clearly.")
+                    append("\\n\\n## Android project creation and Activity preview\\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_command action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platform/build-tools may not be installed on this device: inspect actual capability output and never claim an APK was built unless the build tool returns exit code 0 and the output confirms the artifact. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
                     if (prefs.webSearchEnabled) append("\n\nWeb search is enabled. Use the web_search and web_fetch tools when you need current or uncertain information, and mention the source URLs you relied on.")
                     val promptProject = if (isIncognito) null else projectStore.get(chatProjectId)
@@ -4322,10 +4325,30 @@ class MainActivity : AppCompatActivity() {
                             .put("required", JSONArray().put("command")).put("additionalProperties", false)))
                     properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 600))
                 }
+                "workspace_build" -> {
+                    properties.put("task", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
+                        "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+                        "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+                        "bundleDebug", "bundleRelease", "installDebug", "uninstallAll", "dependencies",
+                        "signingReport", "sourceSets", "connectedDebugAndroidTest"
+                    ))).put("description", "Required Gradle task. The selected project's gradlew wrapper must exist and the project must be trusted."))
+                    properties.put("project", JSONObject().put("type", "string").put("description", "Optional relative project folder inside the selected workspace root."))
+                    properties.put("android_sdk", JSONObject().put("type", "string").put("description", "Optional absolute Android SDK root, only when it is already installed and accessible."))
+                    properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 900)
+                        .put("description", "Build timeout in seconds; defaults to 600."))
+                }
                 "workspace_files" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("list", "read", "write", "mkdir", "delete"))))
                     properties.put("path", JSONObject().put("type", "string").put("description", "Relative path inside the currently selected project folder."))
                     properties.put("content", JSONObject().put("type", "string").put("description", "UTF-8 file contents for write action; max 1 MB."))
+                }
+                "android_layout_preview" -> {
+                    properties.put("activity", JSONObject().put("type", "string")
+                        .put("description", "Activity class or file name, for example AboutAct. The tool resolves setContentView(R.layout...) from the selected project's source."))
+                    properties.put("layout", JSONObject().put("type", "string")
+                        .put("description", "Optional Android XML layout resource/path such as activity_about or app/src/main/res/layout/activity_about.xml. Use when the Activity has no direct setContentView reference."))
+                    properties.put("project", JSONObject().put("type", "string")
+                        .put("description", "Optional project folder relative to the selected workspace root."))
                 }
                 "browser_use" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("open", "navigate", "new_tab", "close_tab", "switch_tab", "back", "forward", "reload", "scroll", "tap", "click", "type_text", "find", "extract_page"))))
@@ -4340,6 +4363,7 @@ class MainActivity : AppCompatActivity() {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
                             "workspace_files", "workspace_command" -> JSONArray().put("action")
+                            "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
                         })
                         .put("additionalProperties", false))))
@@ -4624,7 +4648,7 @@ class MainActivity : AppCompatActivity() {
         val prompt = dialogField("System instructions", existing?.systemPrompt ?: prefs.systemPrompt, multiline = true)
         val model = dialogField("Model override (blank uses default)", existing?.model.orEmpty())
         val skills = dialogField("Skill IDs (comma-separated)", existing?.skillIds?.joinToString(",").orEmpty())
-        val tools = dialogField("Allowed tool IDs (comma-separated)", existing?.toolIds?.joinToString(",") ?: "device_info,local_time,workspace_files,location_context,calendar_read")
+        val tools = dialogField("Allowed tool IDs (comma-separated)", existing?.toolIds?.joinToString(",") ?: "device_info,local_time,workspace_files,workspace_build,workspace_command,android_layout_preview,location_context,calendar_read")
         val effort = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("inherit", "none", "minimal", "low", "medium", "high", "xhigh"))
@@ -8317,6 +8341,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun androidLayoutPreviewCard(previewId: String): View? {
+        val file = AndroidLayoutPreviewTool.previewFile(this, previewId) ?: return null
+        val bitmap = android.graphics.BitmapFactory.decodeFile(file.absolutePath) ?: return null
+        val card = MaterialCardView(this).apply {
+            radius = dp(14).toFloat()
+            cardElevation = 0f
+            strokeWidth = dp(1)
+            strokeColor = getColor(R.color.assistant_message_stroke)
+            setCardBackgroundColor(getColor(R.color.code_background))
+            setContentPadding(dp(10), dp(8), dp(10), dp(10))
+        }
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val heading = TextView(this).apply {
+            text = "ANDROID ACTIVITY PREVIEW"
+            textSize = 10f
+            letterSpacing = .08f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            setTextColor(getColor(R.color.purple_500))
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), dp(8))
+        }
+        val image = ImageView(this).apply {
+            setImageBitmap(bitmap)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            adjustViewBounds = true
+            contentDescription = "Rendered Android Activity layout preview"
+        }
+        column.addView(heading, LinearLayout.LayoutParams(-1, -2))
+        column.addView(image, LinearLayout.LayoutParams(-1, -2))
+        card.addView(column, FrameLayout.LayoutParams(-1, -2))
+        return card
+    }
+
     internal fun addMessageContent(
         parent: android.view.ViewGroup,
         rawContent: String,
@@ -8326,7 +8383,7 @@ class MainActivity : AppCompatActivity() {
         artifactKeyPrefix: String? = null
     ) {
         val content = if (markdown) com.cndrih.oreshnik.ui.MarkdownRenderer.tablesToFences(rawContent) else rawContent
-        val pattern = Regex("""(?s)```([A-Za-z0-9_+.-]*)[ \t]*\n(.*?)```""")
+        val pattern = Regex("""(?s)\[\[ORESHNIK_ANDROID_LAYOUT_PREVIEW:([0-9a-fA-F-]{36})\]\]|```([A-Za-z0-9_+.-]*)[ \t]*\n(.*?)```""")
         var cursor = 0
         val matches = pattern.findAll(content).toList()
         if (matches.isEmpty()) {
@@ -8341,9 +8398,20 @@ class MainActivity : AppCompatActivity() {
                     LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
                 )
             }
-            val language = match.groupValues[1].ifBlank { "CODE" }.uppercase()
+            val previewId = match.groupValues[1]
+            if (previewId.isNotBlank()) {
+                val preview = androidLayoutPreviewCard(previewId)
+                if (preview != null) {
+                    parent.addView(preview, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                } else {
+                    parent.addView(proseView("This Android layout preview is no longer available. Generate it again from the current project files.", foreground, false, false))
+                }
+                cursor = match.range.last + 1
+                return@forEach
+            }
+            val language = match.groupValues[2].ifBlank { "CODE" }.uppercase()
             val isTable = language == "TABLE"
-            val source = match.groupValues[2].trimEnd()
+            val source = match.groupValues[3].trimEnd()
             if (artifactKeyPrefix != null && !isTable) {
                 val art = artifactStore.resolve(
                     "$artifactKeyPrefix:${source.hashCode()}", match.groupValues[1], source,
