@@ -8750,7 +8750,7 @@ class MainActivity : AppCompatActivity() {
             .setMessage(
                 "Oreshnik will download official Google Android platform/build-tools packages for APIs 35 and 36, verify their checksums, replace desktop-host AAPT/AIDL/zipalign with packaged Android/Bionic executables, and install the SDK into private app storage.\n\n" +
                     "The download requires internet access and several hundred MB of temporary/storage space. Continuing confirms acceptance of the official Android SDK package terms.\n\n" +
-                    "This on-device toolchain supports Java/Kotlin Android projects. C/C++ NDK projects still use desktop CI."
+                    "This on-device toolchain supports Java/Kotlin Android projects using the bundled ECJ Java compiler. C/C++ NDK projects still use desktop CI."
             )
             .setNegativeButton("Cancel", null)
             .setPositiveButton(if (current.installed) "Repair SDK" else "Install SDK") { _, _ ->
