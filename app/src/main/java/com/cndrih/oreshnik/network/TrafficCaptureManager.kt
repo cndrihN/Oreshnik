@@ -292,6 +292,7 @@ class TrafficCaptureManager(
             .replace("__EVENT_FILE_COUNT__", limits.eventFileCount.toString())
 
         private val APP_INVENTORY_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             echo "---- Installed package to Android UID mapping ----"
             cmd package list packages -U 2>/dev/null | sort | head -n 800
             echo "---- Legacy per-UID network accounting (if exposed) ----"
@@ -349,6 +350,7 @@ class TrafficCaptureManager(
         """.trimIndent()
 
         private val STORAGE_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             echo "Capture directory: $CAPTURE_DIR"
             mkdir -p "$CAPTURE_DIR"
             chmod 700 "$CAPTURE_DIR" 2>/dev/null || true
@@ -362,6 +364,7 @@ class TrafficCaptureManager(
 
         private val START_SCRIPT = """
             set -e
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             FOUND=0
             HEADER_FAMILIES=0
 
@@ -472,6 +475,7 @@ class TrafficCaptureManager(
         """.trimIndent()
 
         private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
               if [ -f "${'$'}PIDFILE" ]; then
                 PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
@@ -492,6 +496,7 @@ class TrafficCaptureManager(
         """.trimIndent()
 
         private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
             iptables -nvxL $CHAIN 2>/dev/null || true
             ip6tables -nvxL $CHAIN 2>/dev/null || true
