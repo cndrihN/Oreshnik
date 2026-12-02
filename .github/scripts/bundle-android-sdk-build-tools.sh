@@ -54,7 +54,7 @@ else()
   message(FATAL_ERROR "Unsupported Oreshnik SDK tool ABI: ${ANDROID_ABI}")
 endif()"""
 old_flags = "add_compile_options(--target=aarch64-linux-android30 -U__ANDROID__ -Wno-deprecated-declarations)"
-new_flags = abi_definition + "\\nadd_compile_options(--target=${ORESHNIK_ANDROID_TRIPLE}30 -U__ANDROID__ -Wno-deprecated-declarations)"
+new_flags = abi_definition + "\nadd_compile_options(--target=${ORESHNIK_ANDROID_TRIPLE}30 -U__ANDROID__ -Wno-deprecated-declarations)"
 if text.count(old_flags) != 1:
     raise SystemExit("Expected the upstream hard-coded Android compile flags")
 text = text.replace(old_flags, new_flags)
