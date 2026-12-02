@@ -42,7 +42,9 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             runCatching {
                 parseSession(
                     JSONObject(row.payloadJson),
-                    messagesBySession[row.id].orEmpty().map { ChatMessage(it.role, it.content, it.createdAt) }
+                    messagesBySession[row.id].orEmpty()
+                        .distinctBy { it.position }
+                        .map { ChatMessage(it.role, it.content, it.createdAt) }
                 )
             }.getOrNull()
         }.sortedByDescending { it.updatedAt }
@@ -52,7 +54,9 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val mirror = roomMirror ?: return list().firstOrNull { it.id == id }
         val row = mirror.loadSessions().firstOrNull { it.id == id }
             ?: return if (mirror.isLegacyImportComplete()) null else list().firstOrNull { it.id == id }
-        val normalized = mirror.loadMessages(id).map { ChatMessage(it.role, it.content, it.createdAt) }
+        val normalized = mirror.loadMessages(id)
+            .distinctBy { it.position }
+            .map { ChatMessage(it.role, it.content, it.createdAt) }
         return runCatching { parseSession(JSONObject(row.payloadJson), normalized) }.getOrNull()
     }
 
