@@ -62,6 +62,7 @@ class TrafficCaptureManager(
                 .putBoolean(KEY_HAS_CAPTURE, false)
                 .putBoolean(KEY_HAS_TCPDUMP, false)
                 .putBoolean(KEY_HAS_HEADER_CAPTURE, false)
+                .putBoolean(KEY_HAS_EVENT_LOG, false)
                 .remove(KEY_STARTED_AT)
                 .remove(KEY_BOOT_COUNT)
                 .apply()
@@ -409,7 +410,7 @@ class TrafficCaptureManager(
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
               # PCAP ring: two 4 MiB files, full packet snapshots.
-              nohup "${'$'}TCPDUMP" -i any -n -s 16384 -C 4 -W 2 -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
+              nohup "${'$'}TCPDUMP" -i any -n -s 16384 -C __PCAP_FILE_MIB__ -W __PCAP_FILE_COUNT__ -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
               echo $! > $PID_FILE
               sleep 1
               if kill -0 "$(cat $PID_FILE)" 2>/dev/null; then
@@ -422,16 +423,18 @@ class TrafficCaptureManager(
               # Header-only event stream: four rotating 512 KiB files (2 MiB total).
               if command -v mkfifo >/dev/null 2>&1 && mkfifo "$EVENT_FIFO" 2>/dev/null; then
                 nohup sh -c '
-                  BASE="${'$'}1"; PIPE="${'$'}2"; MAX_BYTES=524288
+                  BASE="${'$'}1"; PIPE="${'$'}2"; MAX_BYTES=__EVENT_FILE_BYTES__; MAX_FILES=__EVENT_FILE_COUNT__
                   : > "${'$'}{BASE}.0"
                   while IFS= read -r LINE; do
                     printf "%s\n" "${'$'}LINE" >> "${'$'}{BASE}.0"
                     SIZE=$(wc -c < "${'$'}{BASE}.0" 2>/dev/null || echo 0)
                     if [ "${'$'}SIZE" -ge "${'$'}MAX_BYTES" ]; then
-                      rm -f "${'$'}{BASE}.3"
-                      [ ! -f "${'$'}{BASE}.2" ] || mv "${'$'}{BASE}.2" "${'$'}{BASE}.3"
-                      [ ! -f "${'$'}{BASE}.1" ] || mv "${'$'}{BASE}.1" "${'$'}{BASE}.2"
-                      mv "${'$'}{BASE}.0" "${'$'}{BASE}.1"
+                      INDEX=$((MAX_FILES - 1))
+                      while [ "${'$'}INDEX" -gt 0 ]; do
+                        PREVIOUS=$((INDEX - 1))
+                        [ ! -f "${'$'}{BASE}.${'$'}PREVIOUS" ] || mv "${'$'}{BASE}.${'$'}PREVIOUS" "${'$'}{BASE}.${'$'}INDEX"
+                        INDEX="${'$'}PREVIOUS"
+                      done
                       : > "${'$'}{BASE}.0"
                     fi
                   done < "${'$'}PIPE"
