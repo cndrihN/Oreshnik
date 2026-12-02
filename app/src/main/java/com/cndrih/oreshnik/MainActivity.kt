@@ -2381,7 +2381,7 @@ class MainActivity : AppCompatActivity() {
                 val eventCount = numberField("Number of event log files (2–8)", currentLimits.eventFileCount)
                 MaterialAlertDialogBuilder(this)
                     .setTitle("Capture storage limits")
-                    .setMessage("Both rings are local and size-bounded. PCAP stores packet snapshots; the event log stores packet metadata only. Combined storage is capped at 160 MiB. Existing files are kept until the next capture starts.")
+                    .setMessage("Both rings are local and size-bounded. PCAP stores packet snapshots; the event log stores packet metadata only. Combined storage is capped at 128 MiB. Existing files are kept until the next capture starts.")
                     .setView(editor)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Save limits") { _, _ ->
