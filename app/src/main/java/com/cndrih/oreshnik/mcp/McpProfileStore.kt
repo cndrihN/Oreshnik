@@ -25,10 +25,27 @@ class McpProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /**
-     * Retained for compatibility with startup code. The marketplace is remote and must not
-     * seed a hardcoded list of providers into a fresh installation.
+     * Seed only the explicitly curated Flowbyte AgentShell server profile.
+     * Profiles are not accounts: no login, default identity, or credential is created here.
+     * Other static/marketplace MCPs remain user-added and start with an empty Accounts section.
      */
-    fun seedDefaults() = Unit
+    @Synchronized fun seedDefaults() {
+        if (prefs.getBoolean(KEY_SEEDED, false)) return
+        val flowbyteId = "builtin-flowbyte-agentshell"
+        val current = list()
+        if (current.none { it.id == flowbyteId }) {
+            persist(current + McpServerProfile(
+                id = flowbyteId,
+                name = "Flowbyte AgentShell",
+                endpoint = "https://flowbyte.com/wp-json/agentshell-mcp/v1/mcp",
+                transport = "streamable_http",
+                enabled = false,
+                requiresApproval = true,
+                protocolVersion = "2025-03-26"
+            ))
+        }
+        prefs.edit().putBoolean(KEY_SEEDED, true).apply()
+    }
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
     fun saveSession(id: String, sessionId: String?) { prefs.edit().putString("session_$id", sessionId).apply() }
