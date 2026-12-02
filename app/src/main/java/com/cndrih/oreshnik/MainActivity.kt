@@ -332,10 +332,22 @@ class MainActivity : AppCompatActivity() {
         mcpStore.seedDefaults()
         mcpMarketplaceMetadataStore = McpMarketplaceMetadataStore(this)
         mcpAccountStore = com.cndrih.oreshnik.mcp.McpAccountStore(this)
-        mcpAccountStore.migrateLegacyProfiles(mcpStore.list())
         mcpCredentialVault = McpCredentialVault(this)
         mcpToolPolicyStore = McpToolPolicyStore(this)
         mcpConversationAccountStore = McpConversationAccountStore(this)
+        mcpAccountStore.migrateLegacyProfiles(mcpStore.list()) { connectorId ->
+            val legacyId = "legacy-$connectorId"
+            // Pre-account releases stored secrets under the connector ID. A later migration
+            // may already have moved them under legacy-<connector>, so check both locations.
+            mcpCredentialVault.read(connectorId).isNotBlank() ||
+                mcpCredentialVault.readTokenSet(connectorId) != null ||
+                mcpCredentialVault.readAccountBearer(connectorId).isNotBlank() ||
+                mcpCredentialVault.readAccountHeaderValue(connectorId).isNotBlank() ||
+                mcpCredentialVault.readTokenSet(legacyId) != null ||
+                mcpCredentialVault.readAccountBearer(legacyId).isNotBlank() ||
+                mcpCredentialVault.readAccountHeaderValue(legacyId).isNotBlank() ||
+                mcpCredentialVault.readAccountSession(legacyId) != null
+        }
         // Migrate legacy connector-scoped bearer tokens and policies into the first account.
         mcpStore.list().forEach { profile ->
             val legacy = mcpAccountStore.list(profile.id).firstOrNull { it.id == "legacy-" + profile.id }
@@ -6505,10 +6517,22 @@ class MainActivity : AppCompatActivity() {
                     protocolVersion = existing?.protocolVersion ?: "2025-03-26"
                 )
                 mcpStore.save(updated)
-                mcpAccountStore.migrateLegacyProfiles(listOf(updated))
-                val account = mcpAccountStore.defaultFor(id)
                 val token = tokenField.text?.toString()?.trim().orEmpty()
-                if (token.isNotBlank() && account != null) mcpCredentialVault.saveAccountBearer(account.id, token)
+                // A custom connector is only a server profile. Create an account only when
+                // the user explicitly supplies credentials in this form.
+                val account = if (token.isNotBlank()) {
+                    val created = McpAccount(
+                        id = UUID.randomUUID().toString(),
+                        connectorId = id,
+                        alias = mcpAccountStore.uniqueAlias(id, label),
+                        status = McpAccount.Status.DISCONNECTED,
+                        isDefault = mcpAccountStore.list(id).none { it.isDefault },
+                        authMode = "bearer"
+                    )
+                    mcpAccountStore.save(created)
+                    mcpCredentialVault.saveAccountBearer(created.id, token)
+                    created
+                } else null
                 mcpSessions.remove(account?.id ?: id)
                 mcpDiscoveredTools.remove(account?.id ?: id)
                 mcpStore.clearSession(id)
@@ -6615,8 +6639,9 @@ class MainActivity : AppCompatActivity() {
             val tools = mcpDiscoveredTools[account.id]
             val isConnected = tools != null
             val selectedForChat = chatAccountId == account.id
+            val displayIdentity = account.identity?.takeIf { it.isNotBlank() } ?: account.alias
             val status = when {
-                isConnected -> "Connected · ${tools?.size ?: 0} tools"
+                isConnected -> "Connected · $displayIdentity · ${tools?.size ?: 0} tools"
                 account.status == McpAccount.Status.NEEDS_REAUTH -> "Sign-in required"
                 account.status == McpAccount.Status.ERROR -> "Connection error"
                 else -> "Not connected"
@@ -6662,8 +6687,8 @@ class MainActivity : AppCompatActivity() {
                 else -> "Not connected"
             }
             accountPanel.row(
-                account.alias,
-                (account.identity?.takeIf { it.isNotBlank() }?.let { "Connected as $it · " }.orEmpty()) + status,
+                if (isConnected) displayIdentity else account.alias,
+                status,
                 chip = rowStatus,
                 trailing = listOf(overflowButton(menu)),
                 leading = connectorLogo(current, 40),
@@ -7161,7 +7186,7 @@ class MainActivity : AppCompatActivity() {
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
                 isFigmaConnector(profile) && mode == 0 ->
-                    "Continue with Figma OAuth. Figma currently allows only clients in its supported MCP catalog; new MCP clients must request access from Figma."
+                    "Figma's hosted MCP currently accepts only approved clients in its MCP catalog. Oreshnik needs Figma approval before this OAuth flow can succeed; retrying dynamic registration cannot bypass the allowlist."
                 isComposioConnector(profile) && mode == 1 ->
                     "Composio's hosted MCP endpoint uses a Composio API key. Paste that key as the bearer token; authorize individual connected apps in your Composio account."
                 isLinkedInConnector(profile) ->
@@ -7180,7 +7205,7 @@ class MainActivity : AppCompatActivity() {
                 isGoogleWorkspaceConnector(profile) -> "Continue with Google"
                 githubDeviceFlow -> "Continue to GitHub"
                 isDropboxConnector(profile) -> "Continue to Dropbox"
-                isFigmaConnector(profile) -> "Continue to Figma"
+                isFigmaConnector(profile) -> "Check Figma client approval"
                 else -> "Continue to provider"
             }
         }
@@ -7212,6 +7237,22 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val mode = authMode.selectedItemPosition
+            if (isFigmaConnector(profile) && mode in setOf(0, 4, 5, 6)) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Figma client approval required")
+                    .setMessage(
+                        "Figma's hosted MCP server currently accepts OAuth clients from its supported MCP catalog. " +
+                            "Oreshnik is not an approved Figma MCP client, so provider sign-in or dynamic registration " +
+                            "will be rejected until Figma approves it. Retrying with another registration method cannot " +
+                            "bypass that restriction. No account has been saved."
+                    )
+                    .setNegativeButton("Close", null)
+                    .setPositiveButton("Figma MCP guidance") { _, _ ->
+                        openUrl("https://help.figma.com/hc/en-us/articles/39216419318551-Get-started-with-the-Figma-MCP-server")
+                    }
+                    .show()
+                return@setOnClickListener
+            }
             val account = McpAccount(
                 id = UUID.randomUUID().toString(),
                 connectorId = profile.id,
@@ -7319,14 +7360,38 @@ class MainActivity : AppCompatActivity() {
                             mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, account.id)
                             runCatching { launchOAuthBrowser(authorization.authorizationUrl) }
                                 .onFailure {
-                                    mcpCredentialVault.clearPendingOAuth(account.id)
+                                    mcpCredentialVault.deleteAccount(account.id)
+                                    mcpConversationAccountStore.removeAccount(account.id)
                                     mcpAccountStore.remove(account.id)
-                                    toast("No browser is available to complete provider sign-in.")
+                                    MaterialAlertDialogBuilder(this@MainActivity)
+                                        .setTitle("Provider sign-in could not open")
+                                        .setMessage("Oreshnik could not open a browser to continue authorization. No account was kept. Check that a browser is installed, then try again.")
+                                        .setPositiveButton("Retry") { _, _ -> addConnectorAccount(profile) }
+                                        .setNegativeButton("Close") { _, _ -> connectorDetails(profile) }
+                                        .show()
                                 }
                         }.onFailure { error ->
-                            mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR)
-                            toast("Provider sign-in could not start: " + (error.message ?: "Unknown error").take(240))
-                            connectorDetails(profile)
+                            val detail = error.message.orEmpty()
+                            mcpCredentialVault.deleteAccount(account.id)
+                            mcpConversationAccountStore.removeAccount(account.id)
+                            mcpAccountStore.remove(account.id)
+                            val guidance = when {
+                                detail.contains("dynamic client registration", ignoreCase = true) ->
+                                    "This provider does not advertise OAuth dynamic client registration. Ask the provider for an OAuth client ID issued for Oreshnik, then choose 'OAuth · registered client ID'."
+                                detail.contains("client registration failed (HTTP 403)", ignoreCase = true) ||
+                                    detail.contains("client registration failed (HTTP 400)", ignoreCase = true) ->
+                                    "The provider rejected Oreshnik's OAuth client registration. The provider may restrict sign-in to pre-approved clients. Request approval from the provider or use a client ID specifically issued for Oreshnik; do not reuse another app's client ID."
+                                else ->
+                                    "Oreshnik could not start the provider's OAuth flow. Check that the server publishes valid OAuth protected-resource and authorization-server metadata, supports PKCE S256, and accepts the configured redirect URI.\n\nDetails: " + detail.take(240)
+                            }
+                            MaterialAlertDialogBuilder(this@MainActivity)
+                                .setTitle("Provider sign-in could not start")
+                                .setMessage(guidance + "\n\nNo empty account or partial credentials were kept.")
+                                .setPositiveButton("Choose another sign-in method") { _, _ ->
+                                    addConnectorAccount(profile)
+                                }
+                                .setNegativeButton("Close") { _, _ -> connectorDetails(profile) }
+                                .show()
                         }
                     }
                 }
