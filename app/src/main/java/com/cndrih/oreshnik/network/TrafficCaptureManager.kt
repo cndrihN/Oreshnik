@@ -44,6 +44,7 @@ class TrafficCaptureManager(
                 .putBoolean(KEY_HAS_CAPTURE, false)
                 .putBoolean(KEY_HAS_TCPDUMP, false)
                 .putBoolean(KEY_HAS_HEADER_CAPTURE, false)
+                .putBoolean(KEY_HAS_EVENT_LOG, false)
                 .remove(KEY_STARTED_AT)
                 .remove(KEY_BOOT_COUNT)
                 .apply()
@@ -73,6 +74,9 @@ class TrafficCaptureManager(
 
     fun hasHeaderCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_HEADER_CAPTURE, false)
 
+    /** True when bounded, timestamped tcpdump packet-event summaries were captured. */
+    fun hasEventLog(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_EVENT_LOG, false)
+
     private fun currentBootCount(): Int = runCatching {
         Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
     }.getOrDefault(-1)
@@ -89,19 +93,21 @@ class TrafficCaptureManager(
             val output = root.executeScriptCancellable(START_SCRIPT, 45000)
             val tcpdumpAvailable = output.contains("DEEP_CAPTURE=ON")
             val headerCaptureAvailable = output.contains("HEADER_CAPTURE=ON")
+            val eventLogAvailable = output.contains("EVENT_LOG_CAPTURE=ON")
             val bootCount = currentBootCount()
             prefs.edit()
                 .putBoolean(KEY_ENABLED, true)
                 .putBoolean(KEY_HAS_CAPTURE, true)
                 .putBoolean(KEY_HAS_TCPDUMP, tcpdumpAvailable)
                 .putBoolean(KEY_HAS_HEADER_CAPTURE, headerCaptureAvailable)
+                .putBoolean(KEY_HAS_EVENT_LOG, eventLogAvailable)
                 .putLong(KEY_STARTED_AT, System.currentTimeMillis())
                 .putInt(KEY_BOOT_COUNT, bootCount)
                 .apply()
-            showCaptureNotification(tcpdumpAvailable, headerCaptureAvailable)
+            showCaptureNotification(tcpdumpAvailable, headerCaptureAvailable, eventLogAvailable)
             AppFileLogger.info(
                 "TrafficCapture",
-                "User enabled traffic inspection; tcpdump=${if (tcpdumpAvailable) "available" else "unavailable"}, iptablesHeaders=${if (headerCaptureAvailable) "available" else "unavailable"}, interfaces=any, direction=INPUT/OUTPUT/FORWARD."
+                "User enabled traffic inspection; tcpdump=${if (tcpdumpAvailable) "available" else "unavailable"}, packetEvents=${if (eventLogAvailable) "available" else "unavailable"}, iptablesHeaders=${if (headerCaptureAvailable) "available" else "unavailable"}, interfaces=any, direction=INPUT/OUTPUT/FORWARD."
             )
             output
         } catch (error: Exception) {
@@ -148,12 +154,18 @@ class TrafficCaptureManager(
             val active = isEnabled()
             val deep = hasDeepCapture()
             val headerCapture = hasHeaderCapture()
+            val eventLog = hasEventLog()
             val sanitized = TrafficCaptureRedactor.redact(raw, MAX_MODEL_OUTPUT_CHARS)
             buildString {
                 appendLine("Oreshnik traffic inspection")
                 appendLine("Capture state: ${if (active) "active" else "stopped; recent snapshot"}")
                 appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
+                appendLine(if (eventLog) {
+                    "Packet event log: continuous timestamped tcpdump summaries are available in four rotating text files (up to 2 MiB total); text summaries contain packet metadata, not payload bodies."
+                } else {
+                    "Packet event log: unavailable on this device; check tcpdump and mkfifo support. PCAP/header capture status is reported separately."
+                })
                 appendLine(if (headerCapture) {
                     "App attribution: kernel packet-header logging is available; use package-to-UID inventory, live sockets, /proc/net socket UID/inode snapshots and conntrack tuples where exposed. The kernel may omit packet UID fields."
                 } else {
@@ -181,7 +193,11 @@ class TrafficCaptureManager(
         }
     }
 
-    private fun showCaptureNotification(tcpdumpAvailable: Boolean, headerCaptureAvailable: Boolean) {
+    private fun showCaptureNotification(
+        tcpdumpAvailable: Boolean,
+        headerCaptureAvailable: Boolean,
+        eventLogAvailable: Boolean
+    ) {
         if (Build.VERSION.SDK_INT >= 26) {
             notifications.createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "Traffic capture", NotificationManager.IMPORTANCE_LOW)
@@ -196,8 +212,10 @@ class TrafficCaptureManager(
             .setContentTitle("Oreshnik traffic inspection is active")
             .setContentText(
                 when {
-                    tcpdumpAvailable && headerCaptureAvailable -> "Packet snapshots + headers · TLS payloads remain encrypted"
-                    tcpdumpAvailable -> "Packet snapshots active · kernel UID/header logging unavailable"
+                    tcpdumpAvailable && eventLogAvailable && headerCaptureAvailable -> "PCAP + packet event log + kernel headers · TLS stays encrypted"
+                    tcpdumpAvailable && eventLogAvailable -> "PCAP + timestamped event log · TLS stays encrypted"
+                    tcpdumpAvailable && headerCaptureAvailable -> "Packet snapshots + kernel headers · TLS stays encrypted"
+                    tcpdumpAvailable -> "Packet snapshots active · event log unavailable"
                     headerCaptureAvailable -> "Packet headers and counters only · install tcpdump for protocol decoding"
                     else -> "Capture unavailable · this device lacks supported capture backends"
                 }
@@ -215,6 +233,7 @@ class TrafficCaptureManager(
         private const val KEY_HAS_CAPTURE = "has_capture"
         private const val KEY_HAS_TCPDUMP = "has_tcpdump"
         private const val KEY_HAS_HEADER_CAPTURE = "has_header_capture"
+        private const val KEY_HAS_EVENT_LOG = "has_event_log"
         private const val KEY_STARTED_AT = "started_at"
         private const val KEY_BOOT_COUNT = "boot_count"
         private const val CHANNEL_ID = "oreshnik_traffic_capture"
@@ -223,6 +242,10 @@ class TrafficCaptureManager(
         private const val CAPTURE_DIR = "/data/local/tmp/oreshnik-traffic"
         private const val CAPTURE_BASE = "$CAPTURE_DIR/capture.pcap"
         private const val PID_FILE = "$CAPTURE_DIR/tcpdump.pid"
+        private const val EVENT_BASE = "$CAPTURE_DIR/events.log"
+        private const val EVENT_FIFO = "$CAPTURE_DIR/events.pipe"
+        private const val EVENT_PID_FILE = "$CAPTURE_DIR/events-tcpdump.pid"
+        private const val EVENT_LOGGER_PID_FILE = "$CAPTURE_DIR/events-logger.pid"
         private const val MAX_MODEL_OUTPUT_CHARS = 28000
 
         private val START_SCRIPT = """
