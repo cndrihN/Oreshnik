@@ -355,7 +355,7 @@ class TrafficCaptureManager(
             else
               echo "HEADER_CAPTURE=OFF (kernel LOG prefix option unavailable)"
             fi
-            if [ "${'$'}HEADER_FAMILIES" -eq 0 ] && [ "${'$'}TCPDUMP_OK" -eq 0 ]; then
+            if [ "${'
               echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
               exit 1
             fi
@@ -415,50 +415,251 @@ class TrafficCaptureManager(
               (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
             echo "---- Timestamped packet event log (chronological bounded ring) ----"
             for FILE in "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
-              [ -f "${'
-            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
-            if [ -n "${'$'}TCPDUMP" ]; then
-              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
-                [ -f "${'$'}FILE" ] || continue
-                echo "### ${'$'}FILE"
-                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
-              done
-            else
-              echo "tcpdump is unavailable; only iptables header metadata is available."
-            fi
-            echo "---- End of bounded traffic snapshot ----"
-}FILE" ] || continue
-              echo "### ${'
-            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
-            if [ -n "${'$'}TCPDUMP" ]; then
-              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
-                [ -f "${'$'}FILE" ] || continue
-                echo "### ${'$'}FILE"
-                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
-              done
-            else
-              echo "tcpdump is unavailable; only iptables header metadata is available."
-            fi
-            echo "---- End of bounded traffic snapshot ----"
-}FILE"
-              tail -n 100 "${'
-            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
-            if [ -n "${'$'}TCPDUMP" ]; then
-              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
-                [ -f "${'$'}FILE" ] || continue
-                echo "### ${'$'}FILE"
-                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
-              done
-            else
-              echo "tcpdump is unavailable; only iptables header metadata is available."
-            fi
-            echo "---- End of bounded traffic snapshot ----"
-}FILE" 2>/dev/null || true
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
             done
             echo "---- Decoded packet snapshot (chronological ring files) ----"
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
-              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+              for FILE in "\${CAPTURE_BASE}0" "\${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}HEADER_FAMILIES" -eq 0 ] && [ "${'
+              echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
+              exit 1
+            fi
+            echo "Oreshnik capture attached to available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            if [ -f $PID_FILE ]; then
+              PID=$(cat $PID_FILE 2>/dev/null || true)
+              case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+              rm -f $PID_FILE
+            fi
+            # Stop the event tcpdump writer first, then the FIFO reader.
+            for PIDFILE in "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -tunap 2>/dev/null | head -n 180) || (netstat -tunap 2>/dev/null | head -n 180) || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "\${CAPTURE_BASE}0" "\${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}TCPDUMP_OK" -eq 0 ] && [ "${'
+              echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
+              exit 1
+            fi
+            echo "Oreshnik capture attached to available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            if [ -f $PID_FILE ]; then
+              PID=$(cat $PID_FILE 2>/dev/null || true)
+              case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+              rm -f $PID_FILE
+            fi
+            # Stop the event tcpdump writer first, then the FIFO reader.
+            for PIDFILE in "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -tunap 2>/dev/null | head -n 180) || (netstat -tunap 2>/dev/null | head -n 180) || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "\${CAPTURE_BASE}0" "\${CAPTURE_BASE}1"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tcpdump is unavailable; only iptables header metadata is available."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}EVENT_LOG_OK" -eq 0 ]; then
+              echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
+              exit 1
+            fi
+            echo "Oreshnik capture attached to available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            if [ -f $PID_FILE ]; then
+              PID=$(cat $PID_FILE 2>/dev/null || true)
+              case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+              rm -f $PID_FILE
+            fi
+            # Stop the event tcpdump writer first, then the FIFO reader.
+            for PIDFILE in "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -tunap 2>/dev/null | head -n 180) || (netstat -tunap 2>/dev/null | head -n 180) || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "\${CAPTURE_BASE}0" "\${CAPTURE_BASE}1"; do
                 [ -f "${'$'}FILE" ] || continue
                 echo "### ${'$'}FILE"
                 "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
