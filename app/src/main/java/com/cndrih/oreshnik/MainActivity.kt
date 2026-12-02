@@ -2349,8 +2349,137 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        val captureLimitRow = sheetRow(
+            "Capture storage limits",
+            trafficCaptureManager.captureLimitsSummary(),
+            null,
+            {
+                val currentLimits = trafficCaptureManager.captureLimits()
+                val editor = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                }
+                fun numberField(label: String, value: Int): android.widget.EditText {
+                    editor.addView(TextView(this).apply {
+                        text = label
+                        textSize = 12.5f
+                        setTextColor(getColor(R.color.text_secondary))
+                        setPadding(0, dp(8), 0, dp(2))
+                    })
+                    return android.widget.EditText(this).apply {
+                        inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                        setSingleLine(true)
+                        setText(value.toString())
+                        textSize = 15f
+                        selectAll()
+                        editor.addView(this, LinearLayout.LayoutParams(-1, dp(48)))
+                    }
+                }
+                val pcapMiB = numberField("PCAP file size (1–32 MiB each)", currentLimits.pcapFileMiB)
+                val pcapCount = numberField("Number of PCAP files (2–4)", currentLimits.pcapFileCount)
+                val eventMiB = numberField("Event log file size (1–4 MiB each)", currentLimits.eventFileMiB)
+                val eventCount = numberField("Number of event log files (2–8)", currentLimits.eventFileCount)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Capture storage limits")
+                    .setMessage("Both rings are local and size-bounded. PCAP stores packet snapshots; the event log stores packet metadata only. Combined storage is capped at 160 MiB. Existing files are kept until the next capture starts.")
+                    .setView(editor)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save limits") { _, _ ->
+                        val result = runCatching {
+                            com.cndrih.oreshnik.network.TrafficCaptureLimits(
+                                pcapFileMiB = pcapMiB.text.toString().toInt(),
+                                pcapFileCount = pcapCount.text.toString().toInt(),
+                                eventFileMiB = eventMiB.text.toString().toInt(),
+                                eventFileCount = eventCount.text.toString().toInt()
+                            ).also(trafficCaptureManager::updateCaptureLimits)
+                        }
+                        result.onSuccess { limits ->
+                            toast("Capture limits saved · ${limits.totalMiB} MiB maximum")
+                        }.onFailure { error ->
+                            toast("Invalid capture limits: ${error.message}")
+                        }
+                    }
+                    .show()
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(captureLimitRow, LinearLayout.LayoutParams(-1, -2))
+
+        val captureDiagnosticsRow = sheetRow(
+            "Root and kernel capabilities",
+            "Check SU approval, tcpdump, socket UID, xt_qtaguid and eBPF/BTF support",
+            null,
+            {
+                captureChip.text = if (rootAccessManager.enabled) "Checking root…" else "Needs root"
+                lifecycleScope.launch {
+                    val report = withContext(Dispatchers.IO) {
+                        runCatching { trafficCaptureManager.capabilityReport() }
+                    }
+                    report.onSuccess { text ->
+                        val body = TextView(this@MainActivity).apply {
+                            this.text = text
+                            textSize = 12f
+                            setTextColor(getColor(R.color.text_primary))
+                            setPadding(dp(14), dp(10), dp(14), dp(10))
+                            typeface = Typeface.MONOSPACE
+                        }
+                        val scroll = android.widget.ScrollView(this@MainActivity).apply {
+                            addView(body)
+                            layoutParams = LinearLayout.LayoutParams(-1, dp(420))
+                        }
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Root/kernel capability report")
+                            .setView(scroll)
+                            .setPositiveButton("Close", null)
+                            .show()
+                        captureChip.text = if (trafficCaptureManager.isEnabled()) "Capturing" else if (rootAccessManager.enabled) "Off" else "Needs root"
+                    }.onFailure { error ->
+                        captureChip.text = if (rootAccessManager.enabled) "Root error" else "Needs root"
+                        toast("Capability check failed: ${error.message}")
+                    }
+                }
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(captureDiagnosticsRow, LinearLayout.LayoutParams(-1, -2))
+
+        val captureStorageRow = sheetRow(
+            "Current capture storage",
+            "Inspect actual PCAP/event files and free space",
+            null,
+            {
+                lifecycleScope.launch {
+                    val report = withContext(Dispatchers.IO) {
+                        runCatching { trafficCaptureManager.storageReport() }
+                    }
+                    report.onSuccess { text ->
+                        val body = TextView(this@MainActivity).apply {
+                            this.text = text
+                            textSize = 12f
+                            setTextColor(getColor(R.color.text_primary))
+                            setPadding(dp(14), dp(10), dp(14), dp(10))
+                            typeface = Typeface.MONOSPACE
+                        }
+                        val scroll = android.widget.ScrollView(this@MainActivity).apply {
+                            addView(body)
+                            layoutParams = LinearLayout.LayoutParams(-1, dp(300))
+                        }
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Capture storage")
+                            .setView(scroll)
+                            .setPositiveButton("Close", null)
+                            .show()
+                    }.onFailure { error ->
+                        toast("Storage inspection failed: ${error.message}")
+                    }
+                }
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(captureStorageRow, LinearLayout.LayoutParams(-1, -2))
+
         networkPanel.addView(TextView(this).apply {
-            text = "Captures outgoing, incoming and forwarded packet metadata. If tcpdump is installed, the AI can also inspect DNS/TLS handshake details and plaintext HTTP request data. HTTPS/TLS bodies remain encrypted; no certificate pinning is bypassed."
+            text = "Root capture checks actual SU/kernel support and uses rate-limited packet metadata, live socket ownership and per-UID accounting sources where available. HTTPS/TLS application payloads remain encrypted: no CA installation, TLS interception or certificate-pinning bypass. Per-app attribution depends on Android kernel/accounting support. PCAP and metadata logs use separate configurable, size-bounded rings."
             textSize = 11.5f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(dp(4), dp(2), dp(4), dp(4))
