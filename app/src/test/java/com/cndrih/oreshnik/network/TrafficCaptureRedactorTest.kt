@@ -8,7 +8,7 @@ class TrafficCaptureRedactorTest {
     @Test
     fun redactsAuthenticationHeadersAndBearerTokens() {
         val safe = TrafficCaptureRedactor.redact(
-            "Authorization: Bearer secret-token\\nCookie: session=private-cookie\\nX-Api-Key: private-key"
+            "Authorization: Bearer secret-token\nCookie: session=private-cookie\nX-Api-Key: private-key"
         )
 
         assertFalse(safe.contains("secret-token"))
