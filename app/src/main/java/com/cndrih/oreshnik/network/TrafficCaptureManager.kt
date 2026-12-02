@@ -204,11 +204,11 @@ class TrafficCaptureManager(
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
                 appendLine(if (eventLog) "Packet event log: continuous timestamped tcpdump metadata, four rotating files (2 MiB total)." else "Packet event log: unavailable on this device; PCAP/header status is separate.")
                 appendLine(if (headerCapture) {
-                    "App attribution: kernel packet-header logging is available; use package-to-UID inventory, live sockets, /proc/net socket UID/inode snapshots and conntrack tuples where exposed. The kernel may omit packet UID fields."
+                    "App attribution: kernel packet-header logging is available. The reader also checks extended socket UID/inode/process data, package-to-UID inventory, xt_qtaguid, Android netd and eBPF visibility when exposed; per-packet UID fields still depend on the OEM kernel."
                 } else {
-                    "App attribution: this kernel does not expose Oreshnik's prefixed iptables LOG capture. The reader attempts /proc/net socket UID/inode tables plus ss/netstat and conntrack; this is best-effort connection-level correlation only, not per-packet UID attribution."
+                    "App attribution: this kernel does not expose Oreshnik's prefixed iptables LOG capture. The reader attempts ss extended UID/inode/process data, /proc/net, xt_qtaguid, Android netd/eBPF visibility and conntrack; this remains best-effort connection/aggregate correlation, not per-packet UID attribution."
                 })
-                appendLine("Socket UID caveat: /proc/net UID/inode values describe sockets visible at read time. Short-lived sockets may be missed, and a shared endpoint can belong to multiple apps.")
+                appendLine("Socket UID caveat: ss extended output, /proc/net UID/inode, xt_qtaguid (legacy) and netd/eBPF accounting are independent best-effort sources. They describe active sockets or aggregate UID usage, not guaranteed ownership for every packet; short-lived sockets and shared UIDs can remain ambiguous.")
                 appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate packet tuples and timestamps with available socket-table and kernel data; report uncertainty when multiple apps share a destination.")
                 appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface. Hotspot client identities may not be available on every OEM build.")
                 appendLine("Packet decoding: " + when {
@@ -220,7 +220,7 @@ class TrafficCaptureManager(
                 appendLine("Decoded when visible: DNS queries/responses, destination IPs, ports, protocols, TCP flags, TLS/SSL ClientHello SNI/ALPN/version and certificate-handshake metadata, plus plaintext HTTP methods/URLs/headers/body snippets.")
                 appendLine("Encryption: TLS/SSL application data, HTTPS headers/bodies, HTTP/2 over TLS, QUIC/HTTP3 and other encrypted payloads remain ciphertext. No CA is silently installed; no certificate pinning or encryption is bypassed.")
                 appendLine("Credential handling: Authorization, Proxy-Authorization, Cookie, Set-Cookie, bearer tokens, API keys and common JSON/form password/token fields are redacted before model delivery. Plaintext bodies can still contain personal information.")
-                appendLine("Capture storage: ${captureLimitsSummary()} Files are stored in a root-only /data/local/tmp directory, never in diagnostic logs.")
+                appendLine("Capture storage: ${captureLimitsSummary()} Limits are configurable in Add to chat. Files are stored in a root-only /data/local/tmp directory, never in diagnostic logs.")
                 appendLine()
                 append(sanitized)
             }
@@ -499,7 +499,19 @@ class TrafficCaptureManager(
             echo "---- Package to UID inventory ----"
             cmd package list packages -U 2>/dev/null | sort | head -n 600
             echo "---- Live sockets/process ownership (best effort snapshot) ----"
-            (ss -tunap 2>/dev/null | head -n 180) || (netstat -tunap 2>/dev/null | head -n 180) || true
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
             echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
             echo "### /proc/net/tcp"
             head -n 60 /proc/net/tcp 2>/dev/null || true
@@ -517,7 +529,7 @@ class TrafficCaptureManager(
             (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
               (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
             echo "---- Timestamped packet event log (chronological bounded ring) ----"
-            for FILE in "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
               [ -f "${'$'}FILE" ] || continue
               echo "### ${'$'}FILE"
               tail -n 100 "${'$'}FILE" 2>/dev/null || true
