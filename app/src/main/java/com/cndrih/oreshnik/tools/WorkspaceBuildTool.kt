@@ -130,7 +130,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         }
     }
 
-    private data class AndroidSdkInspection(val root: File?, val ready: Boolean, val summary: String)
+    private data class AndroidSdkInspection(val root: File?, val buildTools: File?, val ready: Boolean, val summary: String)
 
     private fun isJavaRuntimeReady(): Boolean {
         val java = File(javaHome, "bin/java")
@@ -178,32 +178,41 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 if (!buildTools.resolve("lib/d8.jar").isFile) missing += "lib/d8.jar"
                 if (!buildTools.resolve("lib/apksigner.jar").isFile) missing += "lib/apksigner.jar"
             }
-            Triple(sdk, missing, "platform=" + (platform?.name ?: "missing") +
+            val nativeChecks = if (buildTools == null) emptyList() else listOf(
+                "aapt2" to buildTools.resolve("aapt2"),
+                "aidl" to buildTools.resolve("aidl"),
+                "zipalign" to buildTools.resolve("zipalign")
+            )
+            nativeChecks.filter { !canLaunchAndroidExecutable(it.second, it.first) }.forEach {
+                missing += it.first + " is not executable on this Android ABI"
+            }
+            if (buildTools != null && !buildTools.resolve("lib/core-lambda-stubs.jar").isFile) {
+                missing += "lib/core-lambda-stubs.jar"
+            }
+            Triple(sdk, buildTools, missing, "platform=" + (platform?.name ?: "missing") +
                 ", build-tools=" + (buildTools?.name ?: "missing") +
-                ", aapt2=" + (buildTools?.resolve("aapt2")?.let { if (isAndroidExecutableUsable(it)) "runs on Android" else "cannot execute on Android" } ?: "missing"))
+                ", aapt2=" + (buildTools?.resolve("aapt2")?.let { if (canLaunchAndroidExecutable(it, "version")) "runs on Android" else "cannot execute on Android" } ?: "missing"))
         }.distinctBy { it.first.path }
-        val ready = inspected.firstOrNull { it.second.isEmpty() &&
-            isAndroidExecutableUsable(it.first.resolve("build-tools").resolve(
-                it.third.substringAfter("build-tools=").substringBefore(",")
-            ).resolve("aapt2")) }
+        val ready = inspected.firstOrNull { it.third.isEmpty() }
         val chosen = ready ?: inspected.firstOrNull()
         val summary = if (chosen == null) {
             "No SDK root found. Expected platforms/<api>/android.jar and a complete Android-compatible Build Tools directory."
         } else {
             (if (ready != null) "ready" else "incomplete/incompatible") + " at " + chosen.first.absolutePath +
-                " (" + chosen.third + "); " +
-                if (chosen.second.isEmpty()) "required files present" else "missing: " + chosen.second.joinToString()
+                " (" + chosen.fourth + "); " +
+                if (chosen.third.isEmpty()) "required files present" else "missing/unusable: " + chosen.third.joinToString()
         }
-        return AndroidSdkInspection(chosen?.first, ready != null, summary)
+        return AndroidSdkInspection(chosen?.first, chosen?.second, ready != null, summary)
     }
 
-    private fun isAndroidExecutableUsable(executable: File): Boolean {
+    private fun canLaunchAndroidExecutable(executable: File, probeArgument: String): Boolean {
         if (!executable.isFile || !executable.canExecute()) return false
         return runCatching {
-            val process = ProcessBuilder(executable.absolutePath, "version").redirectErrorStream(true).start()
+            val process = ProcessBuilder(executable.absolutePath, probeArgument)
+                .redirectErrorStream(true).start()
             val completed = process.waitFor(3, TimeUnit.SECONDS)
             if (!completed) process.destroyForcibly()
-            completed && process.exitValue() == 0
+            completed && process.exitValue() in 0..1
         }.getOrDefault(false)
     }
 
@@ -216,6 +225,8 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             appendLine("Device ABI: " + Build.SUPPORTED_ABIS.joinToString())
             appendLine("Bundled Android/Bionic JDK 21: " + if (javaReady) "verified and executable" else "missing, incomplete, or not executable")
             appendLine("Android SDK: " + inspection.summary)
+            appendLine("Build Tools: " + (inspection.buildTools?.absolutePath ?: "not detected"))
+            appendLine("Required Build Tools checked: aapt2, aidl, zipalign, d8, apksigner, core-lambda-stubs.jar")
             appendLine("Gradle cache: " + if (gradleCache.isDirectory) "present" else "not populated (first build requires network access)")
             appendLine("Gradle wrapper: downloaded into app-private Gradle home by each project's wrapper; not shipped as a complete APK component")
             appendLine("NDK/CMake/Ninja: not bundled as a complete on-device native toolchain")
