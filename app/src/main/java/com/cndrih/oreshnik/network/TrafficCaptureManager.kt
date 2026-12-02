@@ -233,8 +233,10 @@ class TrafficCaptureManager(
     suspend fun listApps(): String {
         require(root.enabled) { "Device Root (SU) is required to read the Android package UID inventory." }
         return try {
-            root.executeScriptCancellable(APP_INVENTORY_SCRIPT, 30000, sensitiveOutput = true)
-                .also { AppFileLogger.info("TrafficCapture", "Read package UID mapping, Android UID accounting and current socket ownership.") }
+            val inventory = root.executeScriptCancellable(APP_INVENTORY_SCRIPT, 30000, sensitiveOutput = true)
+            val usage = perAppUsageReport()
+            AppFileLogger.info("TrafficCapture", "Read package UID mapping, Android aggregate usage accounting and current socket ownership.")
+            inventory + "\n" + usage
         } catch (error: Exception) {
             AppFileLogger.error("TrafficCapture", "Could not read package UID inventory.", error)
             throw error
@@ -246,7 +248,9 @@ class TrafficCaptureManager(
         if (!root.enabled) {
             return "Root setting: disabled. Enable Device Root (SU) in Settings and approve Oreshnik in your root manager."
         }
-        return root.executeScriptCancellable(CAPABILITY_SCRIPT, 30000, sensitiveOutput = true)
+        val rootReport = root.executeScriptCancellable(CAPABILITY_SCRIPT, 30000, sensitiveOutput = true)
+        val usageStatus = if (hasUsageStatsAccess()) "Usage Access granted." else "Usage Access not granted (optional Android aggregate per-UID accounting is unavailable)."
+        return rootReport + "\nAndroid per-app aggregate UID accounting: " + usageStatus
     }
 
     /** Actual on-device ring file sizes and filesystem headroom. */
@@ -271,6 +275,7 @@ class TrafficCaptureManager(
             val deep = hasDeepCapture()
             val headerCapture = hasHeaderCapture()
             val eventLog = hasEventLog()
+            val uidUsage = perAppUsageReport()
             val sanitized = TrafficCaptureRedactor.redact(raw, MAX_MODEL_OUTPUT_CHARS)
             buildString {
                 appendLine("Oreshnik traffic inspection")
@@ -283,7 +288,8 @@ class TrafficCaptureManager(
                 } else {
                     "App attribution: this kernel does not expose Oreshnik's prefixed iptables LOG capture. The reader attempts ss extended UID/inode/process data, /proc/net, xt_qtaguid, Android netd/eBPF visibility and conntrack; this remains best-effort connection/aggregate correlation, not per-packet UID attribution."
                 })
-                appendLine("Socket UID caveat: ss extended output, /proc/net UID/inode, xt_qtaguid (legacy) and netd/eBPF accounting are independent best-effort sources. They describe active sockets or aggregate UID usage, not guaranteed ownership for every packet; short-lived sockets and shared UIDs can remain ambiguous.")
+                appendLine("Socket UID caveat: ss extended output, /proc/net UID/inode, xt_qtaguid (legacy), netd/eBPF and Android UsageStats UID buckets are independent best-effort sources. UsageStats gives bucketed byte totals, not packet/domain ownership; short-lived sockets and shared UIDs can remain ambiguous.")
+                appendLine(uidUsage)
                 appendLine("Correlation caveat: tcpdump PCAP is interface-wide and does not itself store Android package UIDs. Correlate packet tuples and timestamps with available socket-table and kernel data; report uncertainty when multiple apps share a destination.")
                 appendLine("Hotspot: forwarded client traffic can appear when tether traffic traverses a root-visible FORWARD chain/interface. Hotspot client identities may not be available on every OEM build.")
                 appendLine("Packet decoding: " + when {
