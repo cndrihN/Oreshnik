@@ -28,7 +28,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     override val descriptor = ToolDescriptor(
         id = "workspace_build",
         name = "Workspace build and test runner",
-        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, installDebug, uninstallAll, dependencies, signingReport, sourceSets, connectedDebugAndroidTest), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic JDK when a valid runtime is installed and automatically detects an installed Android SDK. Reports missing SDK components instead of pretending they are available. Gradle scripts execute code; run only trusted projects.",
+        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: action=diagnose to inspect the local Android build toolchain without running a project; action=run with task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, installDebug, uninstallAll, dependencies, signingReport, sourceSets, connectedDebugAndroidTest), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Verifies Android/Bionic executable compatibility and required SDK files before Gradle execution. Standard desktop Linux SDK binaries are not assumed runnable on Android. Gradle scripts execute code; run only trusted projects.",
         permissionLabel = "Execute Gradle build scripts and tests inside the selected project folder"
     )
 
@@ -43,8 +43,10 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         var log: File? = null
         var process: Process? = null
         try {
+            val action = request.arguments["action"].orEmpty().ifBlank { "run" }
+            if (action == "diagnose") return@withContext ToolResult(true, diagnoseBuildEnvironment(request.arguments["android_sdk"].orEmpty()))
+            require(action == "run") { "Supported actions: diagnose, run" }
             workspaceAccess.syncFromSelected()
-            require(request.arguments["action"].orEmpty().ifBlank { "run" } == "run") { "Supported action: run" }
             val task = request.arguments["task"].orEmpty().ifBlank { "tasks" }
             require(task in ALLOWED_TASKS) { "Task is not allowed. Choose: ${ALLOWED_TASKS.joinToString()}" }
             val projectPath = request.arguments["project"].orEmpty().trim()
@@ -63,8 +65,9 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 File(project, "build.gradle").exists() || File(project, "build.gradle.kts").exists()) {
                 "No Gradle project settings or build file found"
             }
-            val androidSdk = findAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
-            val jdkReady = File(javaHome, "bin/java").isFile && File(javaHome, "lib/modules").isFile
+            val sdkInspection = inspectAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
+            val androidSdk = sdkInspection.root.takeIf { sdkInspection.ready }
+            val jdkReady = isJavaRuntimeReady()
             log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
             val builder = ProcessBuilder("sh", wrapper.absolutePath, task)
                 .directory(project)
@@ -105,9 +108,10 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             if (timedOut) cancel()
             val output = if (log.exists()) log.readText(Charsets.UTF_8).takeLast(MAX_OUTPUT_CHARS) else "(no output)"
             workspaceAccess.syncToSelected()
-            val environment = "Android build environment: Java=" + (if (jdkReady) javaHome.absolutePath else "bundled JDK not installed/complete") +
-                "; Android SDK=" + (androidSdk?.absolutePath ?: "not detected (Android Gradle Plugin builds will fail until an SDK is installed or configured)") +
-                "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.isFile == true) "available" else "not detected")
+            val environment = "Android build environment: Java=" + (if (jdkReady) "verified Android/Bionic JDK 21" else "bundled JDK not installed/complete") +
+                "; Android SDK=" + (androidSdk?.absolutePath ?: "not build-ready") +
+                "; SDK diagnostics=" + sdkInspection.summary +
+                "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.canExecute() == true) "present (execution depends on Android permissions)" else "not detected")
             if (timedOut) {
                 ToolResult(false, "Gradle task timed out after $timeoutSeconds seconds and was stopped.\n$environment\n\n$output", "build_timeout")
             } else {
@@ -126,7 +130,20 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         }
     }
 
-    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+    private data class AndroidSdkInspection(val root: File?, val ready: Boolean, val summary: String)
+
+    private fun isJavaRuntimeReady(): Boolean {
+        val java = File(javaHome, "bin/java")
+        if (!java.isFile || !java.canExecute() || !File(javaHome, "lib/modules").isFile) return false
+        return runCatching {
+            val process = ProcessBuilder(java.absolutePath, "-version").redirectErrorStream(true).start()
+            val completed = process.waitFor(4, TimeUnit.SECONDS)
+            if (!completed) process.destroyForcibly()
+            completed && process.exitValue() == 0
+        }.getOrDefault(false)
+    }
+
+    private fun inspectAndroidSdk(requestedPath: String, project: File): AndroidSdkInspection {
         val candidates = buildList {
             if (requestedPath.isNotBlank()) add(File(requestedPath))
             System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
@@ -140,17 +157,70 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             add(File("/opt/android-sdk"))
             add(File("/usr/local/lib/android/sdk"))
         }
-        return candidates.asSequence().mapNotNull { candidate ->
-            runCatching { candidate.canonicalFile }.getOrNull()
-        }.distinctBy { it.path }.firstOrNull { sdk ->
-            val platforms = sdk.resolve("platforms").listFiles().orEmpty().any { platform ->
-                platform.isDirectory && platform.name.matches(Regex("android-[0-9]+")) && platform.resolve("android.jar").isFile
+        val inspected = candidates.mapNotNull { candidate ->
+            val sdk = runCatching { candidate.canonicalFile }.getOrNull() ?: return@mapNotNull null
+            if (!sdk.isDirectory) return@mapNotNull null
+            val platform = sdk.resolve("platforms").listFiles().orEmpty()
+                .filter { it.isDirectory && it.name.matches(Regex("android-[0-9]+")) && it.resolve("android.jar").isFile }
+                .maxByOrNull { it.name.removePrefix("android-").toIntOrNull() ?: 0 }
+            val buildTools = sdk.resolve("build-tools").listFiles().orEmpty()
+                .filter { it.isDirectory }
+                .maxByOrNull { it.name.split('.').mapNotNull(String::toIntOrNull).firstOrNull() ?: 0 }
+            val missing = mutableListOf<String>()
+            if (platform == null) missing += "platform android.jar"
+            if (buildTools == null) {
+                missing += "Build Tools directory"
+            } else {
+                listOf("aapt2", "aidl", "zipalign", "d8", "apksigner").forEach { name ->
+                    val file = buildTools.resolve(name)
+                    if (!file.isFile) missing += name
+                }
+                if (!buildTools.resolve("lib/d8.jar").isFile) missing += "lib/d8.jar"
+                if (!buildTools.resolve("lib/apksigner.jar").isFile) missing += "lib/apksigner.jar"
             }
-            val buildTools = sdk.resolve("build-tools").listFiles().orEmpty().any { tools ->
-                tools.isDirectory && (tools.resolve("aapt2").isFile || tools.resolve("aapt2.exe").isFile) &&
-                    (tools.resolve("d8").isFile || tools.resolve("d8.bat").isFile)
-            }
-            platforms && buildTools
+            Triple(sdk, missing, "platform=" + (platform?.name ?: "missing") +
+                ", build-tools=" + (buildTools?.name ?: "missing") +
+                ", aapt2=" + (buildTools?.resolve("aapt2")?.let { if (isAndroidExecutableUsable(it)) "runs on Android" else "cannot execute on Android" } ?: "missing"))
+        }.distinctBy { it.first.path }
+        val ready = inspected.firstOrNull { it.second.isEmpty() &&
+            isAndroidExecutableUsable(it.first.resolve("build-tools").resolve(
+                it.third.substringAfter("build-tools=").substringBefore(",")
+            ).resolve("aapt2")) }
+        val chosen = ready ?: inspected.firstOrNull()
+        val summary = if (chosen == null) {
+            "No SDK root found. Expected platforms/<api>/android.jar and a complete Android-compatible Build Tools directory."
+        } else {
+            (if (ready != null) "ready" else "incomplete/incompatible") + " at " + chosen.first.absolutePath +
+                " (" + chosen.third + "); " +
+                if (chosen.second.isEmpty()) "required files present" else "missing: " + chosen.second.joinToString()
+        }
+        return AndroidSdkInspection(chosen?.first, ready != null, summary)
+    }
+
+    private fun isAndroidExecutableUsable(executable: File): Boolean {
+        if (!executable.isFile || !executable.canExecute()) return false
+        return runCatching {
+            val process = ProcessBuilder(executable.absolutePath, "version").redirectErrorStream(true).start()
+            val completed = process.waitFor(3, TimeUnit.SECONDS)
+            if (!completed) process.destroyForcibly()
+            completed && process.exitValue() == 0
+        }.getOrDefault(false)
+    }
+
+    private fun diagnoseBuildEnvironment(requestedPath: String): String {
+        val inspection = inspectAndroidSdk(requestedPath, root)
+        val javaReady = isJavaRuntimeReady()
+        val gradleCache = File(appContext.filesDir, "gradle-user-home/caches")
+        return buildString {
+            appendLine("Oreshnik Android build environment report")
+            appendLine("Device ABI: " + Build.SUPPORTED_ABIS.joinToString())
+            appendLine("Bundled Android/Bionic JDK 21: " + if (javaReady) "verified and executable" else "missing, incomplete, or not executable")
+            appendLine("Android SDK: " + inspection.summary)
+            appendLine("Gradle cache: " + if (gradleCache.isDirectory) "present" else "not populated (first build requires network access)")
+            appendLine("Gradle wrapper: downloaded into app-private Gradle home by each project's wrapper; not shipped as a complete APK component")
+            appendLine("NDK/CMake/Ninja: not bundled as a complete on-device native toolchain")
+            appendLine("Desktop Linux SDK executables are not accepted based on file presence; AAPT2 must launch successfully on Android.")
+            appendLine("Result: " + if (javaReady && inspection.ready) "SDK/JDK prerequisites passed; project-specific Gradle, AGP and dependency checks remain necessary." else "Not ready for reliable on-device Android APK builds. Use an Android/Bionic-compatible SDK toolchain or the repository's hosted Android build workflow.")
         }
     }
 
