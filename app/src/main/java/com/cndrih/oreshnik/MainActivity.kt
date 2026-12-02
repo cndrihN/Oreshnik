@@ -2478,6 +2478,36 @@ class MainActivity : AppCompatActivity() {
         ) as LinearLayout
         networkPanel.addView(captureStorageRow, LinearLayout.LayoutParams(-1, -2))
 
+        val usageAccessRow = sheetRow(
+            "Android per-app usage access",
+            if (trafficCaptureManager.hasUsageStatsAccess()) {
+                "Granted · aggregate UID byte counts available"
+            } else {
+                "Optional · enable Usage Access for aggregate per-app byte totals"
+            },
+            null,
+            {
+                if (trafficCaptureManager.hasUsageStatsAccess()) {
+                    toast("Android Usage Access is already enabled")
+                } else {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Optional per-app network accounting")
+                        .setMessage("Android can expose bucketed received/transmitted byte totals by app UID after you grant Usage Access. This is aggregate accounting, not a packet-by-packet or domain-level log. Oreshnik will not enable this access automatically.")
+                        .setNegativeButton("Not now", null)
+                        .setPositiveButton("Open Usage Access settings") { _, _ ->
+                            runCatching {
+                                startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            }.onFailure {
+                                toast("Could not open Usage Access settings: ${it.message}")
+                            }
+                        }
+                        .show()
+                }
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(usageAccessRow, LinearLayout.LayoutParams(-1, -2))
+
         networkPanel.addView(TextView(this).apply {
             text = "Root capture checks actual SU/kernel support and uses rate-limited packet metadata, live socket ownership and per-UID accounting sources where available. HTTPS/TLS application payloads remain encrypted: no CA installation, TLS interception or certificate-pinning bypass. Per-app attribution depends on Android kernel/accounting support. PCAP and metadata logs use separate configurable, size-bounded rings."
             textSize = 11.5f
