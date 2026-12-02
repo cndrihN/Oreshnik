@@ -12,8 +12,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import com.cndrih.oreshnik.data.ChatMessage
-import java.util.concurrent.ConcurrentLinkedQueue
+import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
+import com.cndrih.oreshnik.data.ChatSubmissionGate
 
 /** App-private diagnostics. Credentials and authorization headers are redacted before persistence. */
 object AppFileLogger {
@@ -89,8 +89,20 @@ class OreshnikApplication : Application() {
     @Volatile var activeAgentPlaceholderTimestamp: Long? = null
     @Volatile var activeAgentSessionId: String? = null
     @Volatile var activeAgentIncognito: Boolean = false
-    @Volatile var activeAgentAcceptingFollowUps: Boolean = false
-    val pendingAgentFollowUps = ConcurrentLinkedQueue<ChatMessage>()
+
+    /** Shared, synchronized follow-up and composer idempotency gates for the process-scoped task. */
+    val agentTaskFollowUpGate = AgentTaskFollowUpGate()
+    val chatSubmissionGate = ChatSubmissionGate()
+
+    private var lastChatMessageTimestamp: Long = 0L
+
+    /** Message timestamps are also the persisted extras/placeholder keys; never reuse one in-process. */
+    @Synchronized
+    fun nextChatMessageTimestamp(): Long {
+        val now = System.currentTimeMillis()
+        lastChatMessageTimestamp = maxOf(now, lastChatMessageTimestamp + 1L)
+        return lastChatMessageTimestamp
+    }
 
     @Volatile private var foregroundActivity: WeakReference<MainActivity>? = null
 
