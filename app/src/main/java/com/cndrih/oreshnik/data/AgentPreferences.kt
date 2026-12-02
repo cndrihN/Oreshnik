@@ -8,10 +8,10 @@ class AgentPreferences(context: Context) {
         set(v) { p.edit().putString("model", v).apply() }
     var reasoningEffort: String get() = p.getString("reasoning_effort", "medium") ?: "medium"
         set(v) { p.edit().putString("reasoning_effort", v).apply() }
-    /** Maximum model/tool rounds per task. Bounded to prevent runaway agent loops. */
+    /** Maximum model/tool rounds per task. The default is 5,000; users can lower it in Settings. */
     var maxAgentSteps: Int
-        get() = p.getInt("max_agent_steps", 12).coerceIn(12, 100)
-        set(v) { p.edit().putInt("max_agent_steps", v.coerceIn(12, 100)).apply() }
+        get() = p.getInt("max_agent_steps", 5_000).coerceIn(12, 5_000)
+        set(v) { p.edit().putInt("max_agent_steps", v.coerceIn(12, 5_000)).apply() }
     var systemPrompt: String get() = p.getString("system_prompt", "You are a helpful AI assistant.") ?: "You are a helpful AI assistant."
         set(v) { p.edit().putString("system_prompt", v).apply() }
     var fallbackModels: String get() = p.getString("fallback_models", "") ?: ""
