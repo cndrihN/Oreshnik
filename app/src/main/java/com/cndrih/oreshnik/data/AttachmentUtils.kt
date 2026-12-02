@@ -464,9 +464,6 @@ object AttachmentUtils {
                                 // corresponding MediaCodec flag; dropping it can make otherwise valid
                                 // compressed frames fail to decode.
                                 var codecFlags = 0
-                                if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
-                                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
-                                }
                                 if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
                                     codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
                                 }
