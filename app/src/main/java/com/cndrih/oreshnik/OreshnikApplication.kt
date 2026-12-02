@@ -91,8 +91,8 @@ class OreshnikApplication : Application() {
     @Volatile var activeAgentIncognito: Boolean = false
 
     /** Shared, synchronized follow-up and composer idempotency gates for the process-scoped task. */
-    val agentTaskFollowUpGate = AgentTaskFollowUpGate()
-    val chatSubmissionGate = ChatSubmissionGate()
+    internal val agentTaskFollowUpGate = AgentTaskFollowUpGate()
+    internal val chatSubmissionGate = ChatSubmissionGate()
 
     private var lastChatMessageTimestamp: Long = 0L
 
