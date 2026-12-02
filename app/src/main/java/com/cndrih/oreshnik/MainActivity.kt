@@ -47,6 +47,7 @@ import com.cndrih.oreshnik.tools.WorkspaceChangeSetStore
 import com.cndrih.oreshnik.tools.WorkspaceBuildTool
 import com.cndrih.oreshnik.tools.WorkspaceCommandTool
 import com.cndrih.oreshnik.tools.AndroidLayoutPreviewTool
+import com.cndrih.oreshnik.tools.AndroidSdkManager
 import com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import android.view.View
@@ -58,6 +59,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.lifecycleScope
@@ -7977,6 +7979,25 @@ class MainActivity : AppCompatActivity() {
             chip = "Enabled"
         )
 
+        val androidSdkManager = AndroidSdkManager(this)
+        val androidSdkStatus = androidSdkManager.status()
+        val androidBuild = panel(
+            "Android build environment",
+            chips = listOf(if (androidSdkStatus.installed) "SDK ready" else "SDK not installed")
+        )
+        androidBuild.note("Install Google's official Android SDK platform packages 35/36 and Build Tools 36.0.0 into Oreshnik's private storage. Android/Bionic AAPT2, AIDL, zipalign and related native tools are bundled in the APK; D8 and apksigner run on the bundled Java 21 runtime. This supports Java/Kotlin Android Gradle projects. Native C/C++ NDK builds still require desktop CI.")
+        androidBuild.row(
+            "Android SDK · API 35/36",
+            androidSdkStatus.message,
+            chip = if (androidSdkStatus.installed) "Verified" else "Install / repair",
+            onClick = { confirmAndroidSdkInstall() }
+        )
+        androidBuild.row(
+            "On-device build support",
+            "Gradle wrapper + Java 21 + Android Gradle Plugin + Android platforms + Bionic AAPT2/AIDL/zipalign + D8/R8 + apksigner. NDK Clang/CMake host tools are not claimed as available.",
+            chip = if (androidSdkStatus.installed) "Ready" else "After SDK setup"
+        )
+
         // Public proxy discovery is opt-in. A candidate must pass a real HTTPS exit-IP probe from this device.
         val proxyRepository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
         val proxyCard = panel("Proxy / VPN servers", chips = listOf("Public proxy directory", "HTTP · SOCKS5"))
@@ -8721,6 +8742,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun confirmAndroidSdkInstall() {
+        val manager = AndroidSdkManager(this)
+        val current = manager.status()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (current.installed) "Repair Android SDK?" else "Install Android SDK?")
+            .setMessage(
+                "Oreshnik will download official Google Android platform/build-tools packages for APIs 35 and 36, verify their checksums, replace desktop-host AAPT/AIDL/zipalign with packaged Android/Bionic executables, and install the SDK into private app storage.\n\n" +
+                    "The download requires internet access and several hundred MB of temporary/storage space. Continuing confirms acceptance of the official Android SDK package terms.\n\n" +
+                    "This on-device toolchain supports Java/Kotlin Android projects. C/C++ NDK projects still use desktop CI."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(if (current.installed) "Repair SDK" else "Install SDK") { _, _ ->
+                val container = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(12), dp(20), dp(12))
+                }
+                val status = TextView(this).apply {
+                    text = "Preparing Android SDK download…"
+                    textSize = 13.5f
+                    setTextColor(getColor(R.color.text_primary))
+                }
+                val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000
+                    isIndeterminate = true
+                }
+                container.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+                container.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
+                val dialog = MaterialAlertDialogBuilder(this)
+                    .setTitle("Android build environment")
+                    .setView(container)
+                    .setCancelable(false)
+                    .create()
+                dialog.show()
+                lifecycleScope.launch {
+                    val result = runCatching {
+                        withContext(Dispatchers.IO) {
+                            manager.installOrRepair { stage, done, total ->
+                                runOnUiThread {
+                                    if (!isFinishing && dialog.isShowing) {
+                                        status.text = stage
+                                        if (total > 0L) {
+                                            progress.isIndeterminate = false
+                                            progress.progress = ((done.toDouble() / total.toDouble()) * 1000.0)
+                                                .toInt().coerceIn(0, 1000)
+                                        } else {
+                                            progress.isIndeterminate = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    dialog.dismiss()
+                    result.onSuccess { installed ->
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Android SDK verified")
+                            .setMessage(installed.message + "\n\nSDK path: " + installed.root.absolutePath +
+                                "\n\nAndroid NDK/CMake native compilation remains unavailable on-device.")
+                            .setPositiveButton("OK") { _, _ -> settings() }
+                            .show()
+                    }.onFailure { error ->
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Android SDK setup failed")
+                            .setMessage(error.message ?: "Unknown SDK installation error")
+                            .setPositiveButton("OK") { _, _ -> settings() }
+                            .show()
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun selectedRepairClient(): Pair<ProviderProfile, OpenAiCompatibleClient>? {
         val provider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
         if (provider.model.isBlank()) return null
@@ -8853,6 +8946,14 @@ class MainActivity : AppCompatActivity() {
                         .put("enabledAgentToolIds", JSONArray(agentProfileStore.active().toolIds.sorted()))
                         .put("categories", JSONObject(categories as Map<*, *>))
                         .put("runtimeStatus", runtimeStatus))
+                    .put("androidBuildEnvironment", AndroidSdkManager(this@MainActivity).status().let {
+                        JSONObject()
+                            .put("installed", it.installed)
+                            .put("status", it.message)
+                            .put("sdkRoot", it.root.absolutePath)
+                            .put("missing", JSONArray(it.missing))
+                            .put("nativeNdkSupported", it.nativeNdkSupported)
+                    })
                     .put("artifactCount", artifactScanResult)
                     .put("runtimeInstallerResult", runtimeInstall)
                     .put("toolRegistryRepair", registryRepair)
