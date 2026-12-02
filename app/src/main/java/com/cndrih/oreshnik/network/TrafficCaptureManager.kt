@@ -19,6 +19,22 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
+ * Parse the root-readable `cmd package list packages -U` output into UID -> package names.
+ * The same mapping is used to label aggregate Android NetworkStatsManager UID buckets.
+ */
+internal fun parseTrafficPackageUidInventory(output: String): Map<Int, List<String>> {
+    val namesByUid = linkedMapOf<Int, MutableSet<String>>()
+    val pattern = Regex("""^package:([A-Za-z0-9_.]+)\\s+uid:(\\d+)\\s*$""")
+    output.lineSequence().forEach { line ->
+        val match = pattern.find(line.trim()) ?: return@forEach
+        val packageName = match.groupValues[1]
+        val uid = match.groupValues[2].toIntOrNull() ?: return@forEach
+        namesByUid.getOrPut(uid) { linkedSetOf() }.add(packageName)
+    }
+    return namesByUid.mapValues { it.value.sorted() }
+}
+
+/**
  * Opt-in rooted traffic inspector.
  *
  * The metadata path logs IPv4/IPv6 INPUT, OUTPUT and FORWARD headers with UID where the kernel
@@ -118,7 +134,9 @@ class TrafficCaptureManager(
      * UsageStats returns bucketed aggregate UID byte counts, not per-flow or per-domain ownership.
      * The OS may omit partial buckets or deny this source until the user grants Usage Access.
      */
-    private suspend fun perAppUsageReport(): String = withContext(Dispatchers.IO) {
+    private suspend fun perAppUsageReport(
+        packageNamesByUid: Map<Int, List<String>> = emptyMap()
+    ): String = withContext(Dispatchers.IO) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) {
             return@withContext "Android per-app UsageStats: unavailable on this API level."
         }
@@ -168,7 +186,9 @@ class TrafficCaptureManager(
             appendLine("Interval: $start to $end")
             appendLine("UID | package(s) | received bytes | transmitted bytes")
             totals.entries.sortedByDescending { it.value[0] + it.value[1] }.take(100).forEach { (uid, bytes) ->
-                val packages = app.packageManager.getPackagesForUid(uid).orEmpty()
+                val packages = packageNamesByUid[uid].orEmpty().ifEmpty {
+                    app.packageManager.getPackagesForUid(uid).orEmpty().toList()
+                }
                 append(uid).append(" | ")
                     .append(packages.joinToString(",").ifBlank { "system/shared UID" })
                     .append(" | ").append(bytes[0]).append(" | ").append(bytes[1]).appendLine()
@@ -238,7 +258,7 @@ class TrafficCaptureManager(
         require(root.enabled) { "Device Root (SU) is required to read the Android package UID inventory." }
         return try {
             val inventory = root.executeScriptCancellable(APP_INVENTORY_SCRIPT, 30000, sensitiveOutput = true)
-            val usage = perAppUsageReport()
+            val usage = perAppUsageReport(parseTrafficPackageUidInventory(inventory))
             AppFileLogger.info("TrafficCapture", "Read package UID mapping, Android aggregate usage accounting and current socket ownership.")
             inventory + "\n" + usage
         } catch (error: Exception) {
@@ -279,7 +299,7 @@ class TrafficCaptureManager(
             val deep = hasDeepCapture()
             val headerCapture = hasHeaderCapture()
             val eventLog = hasEventLog()
-            val uidUsage = perAppUsageReport()
+            val uidUsage = perAppUsageReport(parseTrafficPackageUidInventory(raw))
             val sanitized = TrafficCaptureRedactor.redact(raw, MAX_MODEL_OUTPUT_CHARS)
             buildString {
                 appendLine("Oreshnik traffic inspection")
@@ -512,7 +532,7 @@ class TrafficCaptureManager(
             EVENT_LOG_OK=0
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
             if [ -n "${'$'}TCPDUMP" ]; then
-              # PCAP ring: two 4 MiB files, full packet snapshots.
+              # User-configured PCAP ring: each file is capped by tcpdump -C MiB, with bounded file count.
               nohup "${'$'}TCPDUMP" -i any -n -s 16384 -C __PCAP_FILE_MIB__m -W __PCAP_FILE_COUNT__ -w $CAPTURE_BASE > "$CAPTURE_DIR/tcpdump.log" 2>&1 </dev/null &
               echo $! > $PID_FILE
               sleep 1
@@ -523,7 +543,7 @@ class TrafficCaptureManager(
                 rm -f $PID_FILE
                 echo "DEEP_CAPTURE=OFF (tcpdump failed to start)"
               fi
-              # Header-only event stream: four rotating 512 KiB files (2 MiB total).
+              # Header-only event stream: user-configured file size and rotation count.
               if command -v mkfifo >/dev/null 2>&1 && mkfifo "$EVENT_FIFO" 2>/dev/null; then
                 nohup sh -c '
                   BASE="${'$'}1"; PIPE="${'$'}2"; MAX_BYTES=__EVENT_FILE_BYTES__; MAX_FILES=__EVENT_FILE_COUNT__
