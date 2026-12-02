@@ -1543,7 +1543,7 @@ class MainActivity : AppCompatActivity() {
         val btn = dp(36)
         val composer = FrameLayout(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.composer_surface), 232))
+                setColor(getColor(R.color.composer_surface))
                 cornerRadius = dp(26).toFloat()
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
@@ -9869,7 +9869,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.button_surface), 232))
+                setColor(getColor(R.color.button_surface))
                 cornerRadius = dp(40).toFloat()
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
