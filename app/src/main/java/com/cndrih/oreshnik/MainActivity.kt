@@ -366,6 +366,21 @@ class MainActivity : AppCompatActivity() {
                 mcpToolPolicyStore.copyPolicies(profile.id, legacy.id)
             }
         }
+        val hasAccountCredentials: (McpAccount) -> Boolean = { account ->
+            mcpCredentialVault.readTokenSet(account.id) != null ||
+                mcpCredentialVault.readAccountBearer(account.id).isNotBlank() ||
+                mcpCredentialVault.readAccountHeaderValue(account.id).isNotBlank() ||
+                mcpCredentialVault.readAccountSession(account.id) != null ||
+                mcpCredentialVault.readPendingOAuth(account.id).isNotBlank()
+        }
+        val staleFailedAccounts = mcpAccountStore.list().filter {
+            it.status == McpAccount.Status.ERROR && it.authMode != "none" && !hasAccountCredentials(it)
+        }
+        staleFailedAccounts.forEach { account ->
+            mcpCredentialVault.deleteAccount(account.id)
+            mcpConversationAccountStore.removeAccount(account.id)
+        }
+        mcpAccountStore.pruneFailedAccounts(hasAccountCredentials)
         rootAccessManager = RootAccessManager(this)
         trafficCaptureManager = TrafficCaptureManager(applicationContext, rootAccessManager)
         workspaceFolderAccess = WorkspaceFolderAccess(this)
