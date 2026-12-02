@@ -13,27 +13,24 @@ for required in "$NDK/build/cmake/android.toolchain.cmake" /usr/bin/cmake /usr/b
 done
 
 mkdir -p "$WORK"
+SOURCE_ROOT="$WORK/android-sdk-tools-arm64"
+git clone --depth 1 --branch v0.1.0 https://github.com/amirghm/android-sdk-tools-arm64.git "$SOURCE_ROOT"
 curl -fL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 900 "$SOURCE_URL" -o "$ARCHIVE"
 echo "$SOURCE_SHA256  $ARCHIVE" | sha256sum -c -
-tar -xzf "$ARCHIVE" -C "$WORK"
-SOURCE_ROOT="$(find "$WORK" -mindepth 1 -maxdepth 3 -type f -path '*/portable/CMakeLists.txt' -printf '%h\n' | sed 's#/portable$##' | head -n 1)"
-test -n "$SOURCE_ROOT"
+tar -xzf "$ARCHIVE" -C "$SOURCE_ROOT"
+python3 "$SOURCE_ROOT/tools/prepare_sources.py"
 test -s "$SOURCE_ROOT/portable/generated/ndk_compat.h"
 
-HOST_PROTO_BUILD="$RUNNER_TEMP/oreshnik-host-protoc"
-PROTOBUF_DIR="$SOURCE_ROOT/src/protobuf"
-test -s "$PROTOBUF_DIR/CMakeLists.txt"
-cmake -S "$PROTOBUF_DIR/cmake" -B "$HOST_PROTO_BUILD" -G Ninja \
-  -DCMAKE_BUILD_TYPE=Release \
-  -Dprotobuf_BUILD_TESTS=OFF \
-  -Dprotobuf_BUILD_LIBPROTOC=ON \
-  -Dprotobuf_BUILD_PROTOC_BINARIES=ON \
-  -Dprotobuf_INSTALL=OFF \
-  -Dprotobuf_BUILD_SHARED_LIBS=OFF \
-  -Dprotobuf_WITH_ZLIB=OFF
-cmake --build "$HOST_PROTO_BUILD" --target protoc --parallel 2
-HOST_PROTOC="$(find "$HOST_PROTO_BUILD" -type f -name protoc -perm /111 -print -quit)"
-test -n "$HOST_PROTOC"
+# The upstream portable recipe normally expects host helpers beneath host-tools/.
+# Use the CI Ubuntu host tools only for build-time code generation, never inside the APK.
+mkdir -p "$SOURCE_ROOT/host-tools/usr/bin"
+ln -sf "$(command -v bison)" "$SOURCE_ROOT/host-tools/usr/bin/bison"
+ln -sf "$(command -v flex)" "$SOURCE_ROOT/host-tools/usr/bin/flex"
+ln -sf "$(command -v m4)" "$SOURCE_ROOT/host-tools/usr/bin/m4"
+export M4="$SOURCE_ROOT/host-tools/usr/bin/m4"
+export BISON_PKGDATADIR="/usr/share/bison"
+
+HOST_PROTOC="$(command -v protoc)"
 "$HOST_PROTOC" --version
 
 PORTABLE_CMAKE="$SOURCE_ROOT/portable/CMakeLists.txt"
@@ -49,11 +46,16 @@ new = f'COMMAND "{host_protoc}" --proto_path='
 if text.count(old) != 1:
     raise SystemExit(f"Expected one host protoc command; found {text.count(old)}")
 text = text.replace(old, new).replace("DEPENDS protoc ${PROTO}", "DEPENDS ${PROTO}")
-old_target = "--target=aarch64-linux-android30"
-new_target = "--target=${ANDROID_LLVM_TRIPLE}${ANDROID_PLATFORM_LEVEL}"
-if text.count(old_target) < 2:
-    raise SystemExit("Expected the upstream hard-coded Android target flags")
-text = text.replace(old_target, new_target)
+old_flags = "add_compile_options(--target=aarch64-linux-android30 -U__ANDROID__ -Wno-deprecated-declarations)"
+new_flags = "add_compile_options(--target=${ANDROID_LLVM_TRIPLE}${ANDROID_PLATFORM_LEVEL} -U__ANDROID__ -Wno-deprecated-declarations)"
+if text.count(old_flags) != 1:
+    raise SystemExit("Expected the upstream hard-coded Android compile flags")
+text = text.replace(old_flags, new_flags)
+old_link = "target_link_options(${tool} PRIVATE --target=aarch64-linux-android30)"
+new_link = "target_link_options(${tool} PRIVATE --target=${ANDROID_LLVM_TRIPLE}${ANDROID_PLATFORM_LEVEL})"
+if text.count(old_link) != 1:
+    raise SystemExit("Expected the upstream hard-coded Android link flags")
+text = text.replace(old_link, new_link)
 path.write_text(text)
 PY
 
