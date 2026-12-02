@@ -92,6 +92,14 @@ jobs:
             echo "At least 6 GiB free disk space is required; only $((AVAILABLE_KB / 1024)) MiB remain."
             exit 1
           fi
+      - name: Install host generators for Android/Bionic SDK toolchain
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake bison flex ninja-build protobuf-compiler
+
+      - name: Build Android/Bionic SDK executables for ARM64 and x86_64
+        run: bash .github/scripts/bundle-android-sdk-build-tools.sh
+
       - name: Prepare embedded Android PHP 8.4 and Composer
         run: |
           set -euo pipefail

@@ -35,7 +35,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. Security assessment is disabled until enabled in Settings and restricted to authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. Java/Kotlin Android APK builds can run on-device; projects declaring externalNativeBuild/ndkBuild require the desktop CI builder because an Android-host NDK Clang/CMake toolchain is not bundled. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -111,6 +111,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) bundled += "Kotlin CLI 2.4.21 · compiler and runner"
         if ("gradle" in available) bundled += "Gradle CLI · installed"
         if ("jadx" in available && "apktool" in available) bundled += "JADX 1.5.7 + Apktool 3.0.3 · Java CLI ready"
+        findAndroidSdkRoot()?.let { sdk ->
+            bundled += "Android SDK API 35/36 + Build Tools 36.0.0 · Android/Bionic"
+            if (File(sdk, "build-tools/36.0.0/lib/apksigner.jar").isFile) bundled += "apksigner · Java CLI"
+            if (File(sdk, "build-tools/36.0.0/lib/d8.jar").isFile) bundled += "D8/R8 · Java CLI"
+            if (File(sdk, "build-tools/36.0.0/lib/ecj.jar").isFile) bundled += "ECJ 3.46.100 · Java compiler"
+        }
         val extras = listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { it in available }
         if (extras.isNotEmpty()) bundled += "Bionic CLI · " + extras.joinToString(", ")
         return bundled.distinct().joinToString(" · ")
@@ -128,7 +134,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nSecurity target scope: " + authorizedSecurityTargets().joinToString(", ").ifBlank { "not configured" } +
         "\nJava: " + (if (File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "OpenJDK 21 Android/Bionic (APK-extracted launcher)" else "not installed") +
         "\nKotlin CLI: " + (if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) "2.4.21 compiler and runner (standalone distribution)" else "not installed") +
-        "\nAndroid SDK: " + (findAndroidSdkRoot()?.absolutePath ?: "not detected; Android Gradle Plugin builds need an installed SDK or a CI build runner") +
+        "\nAndroid SDK: " + (findAndroidSdkRoot()?.let { it.absolutePath + " · API 35/36 · Build Tools 36.0.0 · Android/Bionic" } ?: "not installed; install from Settings > Android build environment") +
+        "\nAndroid Java compiler: Eclipse ECJ 3.46.100 via Android/Bionic launcher" +
+        "\nAndroid NDK/CMake: unavailable on-device; native externalNativeBuild/ndk-build projects require desktop CI" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
         "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
@@ -252,6 +260,19 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "jadx.cli.JadxCLI") + args
                 "apktool" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
                     "-jar", File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").absolutePath) + args
+                "apksigner" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
+                    "-cp", File(findAndroidSdkRoot()!!, "build-tools/36.0.0/lib/apksigner.jar").absolutePath,
+                    "com.android.apksigner.ApkSignerTool") + args
+                "d8" -> listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
+                    "-cp", File(findAndroidSdkRoot()!!, "build-tools/36.0.0/lib/d8.jar").absolutePath,
+                    "com.android.tools.r8.D8") + args
+                "r8" -> {
+                    val sdk = findAndroidSdkRoot()!!
+                    val jar = File(sdk, "build-tools/36.0.0/lib/r8.jar").takeIf { it.isFile }
+                        ?: File(sdk, "build-tools/36.0.0/lib/d8.jar")
+                    listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
+                        "-cp", jar.absolutePath, "com.android.tools.r8.R8") + args
+                }
                 "smali" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
                     "-jar", File(runtimeRoot, "security-tools/reverse/smali.jar").absolutePath) + args
                 "baksmali" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
@@ -277,8 +298,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
                     environment()["PATH"] = path
-                    if (command in JAVA_LAUNCHER_COMMANDS || command == "gradle") {
+                    if (command in JAVA_LAUNCHER_COMMANDS || command == "gradle" || command == "javac") {
                         environment()["JAVA_HOME"] = javaHome.absolutePath
+                        if (command == "javac") environment()["ANDROID_HOME"] =
+                            findAndroidSdkRoot()?.absolutePath.orEmpty()
                         environment()["JAVA_TOOL_OPTIONS"] = "-Djava.awt.headless=true -Duser.home=${home.absolutePath} -Djava.io.tmpdir=${app.cacheDir.absolutePath}"
                     }
                     if (command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider")) {
@@ -741,6 +764,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun resolve(command: String): File? {
+        if (command in ANDROID_SDK_NATIVE_COMMANDS) {
+            val sdk = findAndroidSdkRoot() ?: return null
+            return File(sdk, "build-tools/36.0.0/" + command).takeIf { it.isFile && it.canExecute() }
+        }
         val relative = when (command) {
             "java", "jadx", "apktool", "smali", "baksmali", "dexdump" -> emptyList()
             "python", "python3", "pip", "pip3" -> listOf("python/bin/" + command, "python/bin/python3", "python/bin/python")
@@ -758,7 +785,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "scp" -> listOf("network/bin/scp")
             "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim",
             "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd",
-            "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool" -> listOf("network/bin/$command")
+            "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool" -> listOf("network/bin/$command")
             else -> listOf("$command/bin/$command", "bin/$command")
         }
         if (command in JAVA_LAUNCHER_COMMANDS) {
@@ -770,6 +797,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 "apktool" -> File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile
                 "smali" -> File(runtimeRoot, "security-tools/reverse/smali.jar").isFile
                 "baksmali", "dexdump" -> File(runtimeRoot, "security-tools/reverse/baksmali.jar").isFile
+                "apksigner" -> File(findAndroidSdkRoot() ?: return null, "build-tools/36.0.0/lib/apksigner.jar").isFile
+                "d8" -> File(findAndroidSdkRoot() ?: return null, "build-tools/36.0.0/lib/d8.jar").isFile
+                "r8" -> {
+                    val sdk = findAndroidSdkRoot() ?: return null
+                    File(sdk, "build-tools/36.0.0/lib/r8.jar").isFile ||
+                        File(sdk, "build-tools/36.0.0/lib/d8.jar").isFile
+                }
                 else -> true
             }
             return java.takeIf { toolReady && it.isFile && it.canExecute() }
@@ -782,7 +816,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             command in setOf("ssh", "sftp", "scp", "smb2-ls", "smb2-cp") -> "libexec_net_$command.so"
             command in setOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim",
                 "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat",
-                "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza",
+                "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza",
                 "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps",
                 "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool") -> "libexec_net_$command.so"
             else -> null
@@ -806,6 +840,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun findAndroidSdkRoot(): File? {
+        AndroidSdkManager(app).status()
         val candidates = buildList {
             System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
             System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
@@ -820,13 +855,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return candidates.asSequence().mapNotNull { candidate ->
             runCatching { candidate.canonicalFile }.getOrNull()
         }.distinctBy { it.path }.firstOrNull { sdk ->
-            val hasPlatform = sdk.resolve("platforms").listFiles().orEmpty().any { platform ->
-                platform.isDirectory && platform.name.matches(Regex("android-[0-9]+")) && platform.resolve("android.jar").isFile
-            }
-            val hasBuildTools = sdk.resolve("build-tools").listFiles().orEmpty().any { tools ->
-                tools.isDirectory && tools.resolve("aapt2").isFile && tools.resolve("d8").isFile
-            }
-            hasPlatform && hasBuildTools
+            AndroidSdkManager.isCompleteSdk(sdk)
         }
     }
 
@@ -902,23 +931,24 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun categoryForCommand(command: String): String? = when (command) {
         "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace", "bpftool",
         "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
-        "aapt2", "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
+        "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
         "ngrep", "ncat", "socat", "dig", "dog", "curl", "wget", "openssl", "stunnel", "ssh", "sftp", "scp", "ftp", "smb2-ls", "smb2-cp", "darkhttpd" -> "network"
         "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
         "frida-server" -> "apk_reverse"
         "remote-tool" -> "security_audit"
         "nuclei", "sqlmap", "nikto", "gobuster", "ffuf", "dirsearch", "httpx", "wafw00f", "subfinder", "commix", "xsstrike" -> "security_audit"
         "sqlite3", "rsync", "cpio", "dua", "dust", "eza", "xcp", "find", "fd", "fuser", "xz", "zstd", "funzip", "tar", "zip", "unzip", "7zz" -> "storage"
-        "java" -> "developer"
+        "java", "javac", "aapt", "aapt2", "aidl", "zipalign", "split-select", "apksigner", "d8", "r8" -> "developer"
         "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "kotlinc", "kotlin", "gradle", "git", "make", "cmake", "ninja", "bash", "jq", "rg", "grep", "gawk", "bat", "bc", "nano", "vim", "tmux", "busybox" -> "developer"
         else -> "developer"
     }
 
     companion object {
-        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
-        private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin")
+        private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin", "apksigner", "d8", "r8")
         private val PYTHON_SECURITY_TOOLS = setOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike")
         private val SECURITY_NETWORK_TOOLS = setOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf")
         private val HEADLESS_BUNDLE_COMMANDS = setOf(
@@ -927,7 +957,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
             "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
         )
-        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
+        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
         private const val MAX_OUTPUT = 64000
     }
 }

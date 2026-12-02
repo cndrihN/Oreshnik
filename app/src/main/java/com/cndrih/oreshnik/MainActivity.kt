@@ -27,6 +27,7 @@ import android.content.ClipboardManager
 import android.provider.Settings
 import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
+import com.cndrih.oreshnik.ui.RemotePreviewLoader
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
 import com.cndrih.oreshnik.device.RootAccessManager
 import android.net.Uri
@@ -47,6 +48,7 @@ import com.cndrih.oreshnik.tools.WorkspaceChangeSetStore
 import com.cndrih.oreshnik.tools.WorkspaceBuildTool
 import com.cndrih.oreshnik.tools.WorkspaceCommandTool
 import com.cndrih.oreshnik.tools.AndroidLayoutPreviewTool
+import com.cndrih.oreshnik.tools.AndroidSdkManager
 import com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import android.view.View
@@ -58,6 +60,7 @@ import android.widget.HorizontalScrollView
 import android.widget.ScrollView
 import android.widget.Spinner
 import android.widget.TextView
+import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.lifecycleScope
@@ -2817,10 +2820,11 @@ class MainActivity : AppCompatActivity() {
                 val effectivePrompt = buildString {
                     append(activeAgent.systemPrompt.ifBlank { prefs.systemPrompt })
                     append("\\n\\n## Shared tools across Chat and Workspace\\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build and workspace_command. The workspace_command choices refresh each model round and include only installed commands whose Settings > Tool categories are enabled. Call action=capabilities when you need full runtime status. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
+                    append("\\n\\n## Rich media and file search results\\nFor requests to find or show pictures, call web_image_search rather than ordinary web_search so the reply card can show genuine image thumbnails, descriptions and source links. For video requests use web_video_search. For downloadable or reference documents and archives use web_file_search and choose file_type only when the user requests a format. These tools return typed preview metadata which Oreshnik renders inside the assistant response card. Never invent image previews, thumbnails, download links or results when the search tool did not return them. To list apps installed on this phone, use device_use action=list_apps; cards show the actual launcher icon and package. To list files in the selected project workspace, use workspace_files action=list; returned local file cards are confined to that workspace mirror.")
                     append("\\n\\n## Tool collaboration, recovery and verification\\nTreat tools as a connected workflow, not isolated one-shot commands. After a tool changes a file, library, project or configuration, use an independent tool or method to verify the actual result (for example read the file back with workspace_files, inspect a Git diff, or run workspace_build/tests). Do not report success based only on a tool's success flag or its own completion message. If a tool fails, inspect the error and use a different enabled diagnostic tool where possible; diagnose the cause, repair with an appropriate tool, then run an independent verification step. Do not repeat the same failing call unchanged. For workspace_command pipelines, label steps with role=run, diagnose, repair or verify. Set continue_on_error=true only when a later diagnostic or recovery step is intended. A prior failure is considered recovered only when a final successful verify step explicitly sets recovers_previous_failures=true and its output demonstrates the expected result. If verification is unavailable or inconclusive, say so clearly.")
                     append("\\n\\n## Follow-ups while a task is running\\nThe user may send new text while you are processing a task. Treat each queued follow-up as another user turn in the same conversation and the same task: incorporate it into the current context on the next model round, preserve earlier requirements and project state, and explain conflicts before changing course. Do not discard the original objective or restart from scratch unless the user explicitly asks you to. Media attachments cannot currently be appended to a running task; state that limitation rather than claiming they were processed.")
                     append("\\n\\n## Project artifacts\\nWhen you successfully create or build a real project inside the workspace through workspace_files, workspace_command or workspace_build, Oreshnik records a project entry in the Artifacts section. Do not say it was recorded until the tool succeeded and the project contains a recognizable build manifest or project root.")
-                    append("\\n\\n## Android project creation and Activity preview\\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_command action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platform/build-tools may not be installed on this device: inspect actual capability output and never claim an APK was built unless the build tool returns exit code 0 and the output confirms the artifact. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
+                    append("\\n\\n## Android project creation and Activity preview\\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_command action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platforms/build-tools may not yet be installed: inspect action=capabilities, and direct the user to Settings > Android build environment to install/repair them. Never claim an APK was built unless workspace_build returns exit code 0 and the output confirms the artifact. Java/Kotlin Android Gradle projects can use the app-managed SDK; C/C++ externalNativeBuild/ndk-build projects must use desktop CI because Android-host NDK compilers are not bundled. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
                     if (prefs.webSearchEnabled) append("\n\nWeb search is enabled. Use the web_search and web_fetch tools when you need current or uncertain information, and mention the source URLs you relied on.")
                     val promptProject = if (isIncognito) null else projectStore.get(chatProjectId)
@@ -3013,21 +3017,43 @@ class MainActivity : AppCompatActivity() {
                         val exposedName = fn.optString("name")
                         if (WebSearch.isWebTool(exposedName)) {
                             val webArgs = runCatching { JSONObject(fn.optString("arguments", "{}")) }.getOrElse { JSONObject() }
-                            val webStep = step("web", if (exposedName == WebSearch.SEARCH) "Searching the web for \"${webArgs.optString("query").take(80)}\"" else "Reading ${webArgs.optString("url").take(80)}")
+                            val query = webArgs.optString("query").take(80)
+                            val label = when (exposedName) {
+                                WebSearch.IMAGE_SEARCH -> "Searching images for \"$query\""
+                                WebSearch.VIDEO_SEARCH -> "Searching videos for \"$query\""
+                                WebSearch.FILE_SEARCH -> "Searching files for \"$query\""
+                                WebSearch.SEARCH -> "Searching the web for \"$query\""
+                                else -> "Reading " + webArgs.optString("url").take(80)
+                            }
+                            val webStep = step("web", label)
                             trace("tool", "Web tool: $exposedName", webArgs.toString().take(180))
                             // Never swallow cancellation: Stop must interrupt a running search or page fetch.
-                            val webOutput = try {
-                                WebSearch.run(exposedName, webArgs)
+                            val webResult = try {
+                                WebSearch.runWithResults(exposedName, webArgs)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (e: Exception) {
                                 AppFileLogger.error("WebTool", "Web tool $exposedName failed.", e)
-                                "Tool error: ${e.message}"
+                                WebSearch.WebToolResponse("Tool error: ${e.message}")
+                            }
+                            val webOutput = webResult.output
+                            if (webResult.richResults.isNotEmpty()) {
+                                extrasStore.update("assistant", placeholder.createdAt, !isIncognito) { current ->
+                                    current.copy(richResults = (current.richResults + webResult.richResults)
+                                        .distinctBy { it.kind + "|" + it.url + "|" + it.sourceUrl + "|" + it.packageName }
+                                        .take(24))
+                                }
                             }
                             setStepDetail(webStep, "$exposedName\n" + prettyArgs(webArgs.keys().asSequence().associateWith { webArgs.optString(it) }), webOutput)
-                            // Remember where the information came from so the UI can show each site's icon.
-                            if (exposedName == WebSearch.SEARCH) {
-                                WebSearch.parseResults(webOutput).forEach { (title, link) -> step("source", "${title.take(90)}\u001f$link") }
+                            // Record source links and cards from the same search response.
+                            if (exposedName != WebSearch.FETCH) {
+                                WebSearch.parseResults(webOutput).forEach { (title, link) ->
+                                    step("source", "${title.take(90)}\u001f$link")
+                                }
+                                webResult.richResults.forEach { item ->
+                                    val link = item.url.ifBlank { item.sourceUrl }
+                                    if (link.isNotBlank()) step("source", "${item.title.take(90)}\u001f$link")
+                                }
                             } else if (!webOutput.startsWith("Tool error")) {
                                 val link = webArgs.optString("url").trim()
                                 FaviconLoader.hostOf(link)?.let { step("source", "$it\u001f$link") }
@@ -3101,6 +3127,7 @@ class MainActivity : AppCompatActivity() {
                             "Tool unavailable: this tool is no longer connected."
                         }
                         var completedImageDataUrl: String? = null
+                        var completedRichResults: List<RichResult> = emptyList()
                         val completedText = if (binding == null && localId != null) {
                             if (localId == "root_shell") {
                                 if (approveRootCommand(argsMap)) {
@@ -3147,12 +3174,20 @@ class MainActivity : AppCompatActivity() {
                                     }
                                 }
                                 completedImageDataUrl = result.imageDataUrl
+                                completedRichResults = result.richResults
                                 if (result.success) result.output else {
                                     AppFileLogger.warn("LocalTool", "Local tool $localId returned failure (${result.errorCode ?: "no error code"}).")
                                     "Tool error: ${result.output}"
                                 }
                             } else "Call denied by the user."
                         } else if (binding == null) "Tool unavailable: this tool is no longer connected." else resultText
+                        if (completedRichResults.isNotEmpty()) {
+                            extrasStore.update("assistant", placeholder.createdAt, !isIncognito) { current ->
+                                current.copy(richResults = (current.richResults + completedRichResults)
+                                    .distinctBy { it.kind + "|" + it.url + "|" + it.sourceUrl + "|" + it.packageName + "|" + it.localPath }
+                                    .take(24))
+                            }
+                        }
                         externalToolRunId?.let { runId ->
                             val elapsedMs = (android.os.SystemClock.elapsedRealtime() - externalToolStartedAt).coerceAtLeast(0L)
                             val cancelled = completedText.contains("cancelled", ignoreCase = true)
@@ -4098,6 +4133,296 @@ class MainActivity : AppCompatActivity() {
         return box
     }
 
+    private fun addRichResults(parent: LinearLayout, rawItems: List<RichResult>) {
+        val items = rawItems.distinctBy {
+            it.kind + "|" + it.url + "|" + it.sourceUrl + "|" + it.packageName + "|" + it.localPath
+        }.take(24)
+        if (items.isEmpty()) return
+        val media = items.filter { it.kind == "image" || it.kind == "video" }.take(10)
+        if (media.isNotEmpty()) {
+            parent.addView(TextView(this).apply {
+                text = "Images and videos"
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(getColor(R.color.text_secondary))
+                setPadding(0, dp(10), 0, dp(7))
+            })
+            media.chunked(2).forEach { group ->
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.TOP
+                }
+                group.forEach { item ->
+                    row.addView(richMediaCard(item), LinearLayout.LayoutParams(0, -2, 1f).apply {
+                        marginEnd = dp(6)
+                    })
+                }
+                if (group.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+                parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+            }
+        }
+        val filesAndApps = items.filterNot { it.kind == "image" || it.kind == "video" }
+        if (filesAndApps.isNotEmpty()) {
+            parent.addView(TextView(this).apply {
+                text = "Files and apps"
+                textSize = 12.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(getColor(R.color.text_secondary))
+                setPadding(0, dp(if (media.isEmpty()) 8 else 4), 0, dp(7))
+            })
+            filesAndApps.forEach { item ->
+                parent.addView(richFileCard(item), LinearLayout.LayoutParams(-1, -2).apply {
+                    bottomMargin = dp(7)
+                })
+            }
+        }
+    }
+
+    private fun richCardBackground(): MaterialCardView = MaterialCardView(this).apply {
+        radius = dp(14).toFloat()
+        cardElevation = 0f
+        strokeWidth = dp(1)
+        strokeColor = getColor(R.color.assistant_message_stroke)
+        setCardBackgroundColor(getColor(R.color.sheet_card_background))
+        setContentPadding(dp(9), dp(9), dp(9), dp(9))
+    }
+
+    /** Local image/video thumbnails are decoded only from the selected project workspace. */
+    private fun localRichPreview(item: RichResult): android.graphics.Bitmap? {
+        val path = item.localPath
+        if (path.isBlank()) return null
+        val file = runCatching { java.io.File(path).canonicalFile }.getOrNull() ?: return null
+        val root = runCatching { workspaceFolderAccess.root.canonicalFile }.getOrNull() ?: return null
+        if (!file.isFile || !file.path.startsWith(root.path + java.io.File.separator)) return null
+        if (item.kind == "image") return thumbFor(file.absolutePath)
+        if (item.kind != "video") return null
+        val key = "rich-video:" + file.absolutePath
+        thumbCache.get(key)?.let { return it }
+        val bitmap = runCatching {
+            val retriever = android.media.MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.getFrameAtTime(0L, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            } finally {
+                retriever.release()
+            }
+        }.getOrNull() ?: return null
+        thumbCache.put(key, bitmap)
+        return bitmap
+    }
+
+    private fun richMediaCard(item: RichResult): View {
+        val card = richCardBackground()
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val previewFrame = FrameLayout(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.icon_circle))
+                cornerRadius = dp(10).toFloat()
+            }
+            clipToOutline = true
+            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
+        }
+        val localBitmap = localRichPreview(item)
+        val preview = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP
+            if (localBitmap != null) {
+                setImageBitmap(localBitmap)
+            } else {
+                setImageResource(if (item.kind == "video") R.drawable.ic_video else R.drawable.ic_photo)
+                if (item.previewUrl.isBlank() && item.sourceUrl.isBlank()) {
+                    imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+                    setPadding(dp(32), dp(32), dp(32), dp(32))
+                }
+            }
+            contentDescription = item.title
+        }
+        previewFrame.addView(preview, FrameLayout.LayoutParams(-1, -1))
+        val imageUrl = item.previewUrl.ifBlank { if (item.kind == "image") item.sourceUrl else "" }
+        if (localBitmap == null && imageUrl.isNotBlank()) RemotePreviewLoader.load(imageUrl, preview)
+        if (item.kind == "video") {
+            previewFrame.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_play)
+                imageTintList = android.content.res.ColorStateList.valueOf(android.graphics.Color.WHITE)
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(0x99000000.toInt())
+                }
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                contentDescription = "Play video preview"
+            }, FrameLayout.LayoutParams(dp(38), dp(38), android.view.Gravity.CENTER))
+        }
+        column.addView(previewFrame, LinearLayout.LayoutParams(-1, dp(112)).apply {
+            bottomMargin = dp(7)
+        })
+        column.addView(TextView(this).apply {
+            text = item.title
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        if (item.description.isNotBlank()) column.addView(TextView(this).apply {
+            text = item.description
+            textSize = 11.5f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 3
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(3), 0, 0)
+        })
+        val host = item.source.ifBlank {
+            runCatching { Uri.parse(item.url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+        }
+        if (host.isNotBlank()) column.addView(TextView(this).apply {
+            text = host
+            textSize = 10.5f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(4), 0, 0)
+        })
+        val actions = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        fun addLink(label: String, action: () -> Unit) {
+            actions.addView(TextView(this).apply {
+                text = label
+                textSize = 11.5f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                setTextColor(getColor(R.color.accent_blue))
+                isClickable = true
+                isFocusable = true
+                setOnClickListener { action() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        addLink(if (item.kind == "video") "Watch" else "View image") {
+            openRichResult(item, preview = true)
+        }
+        if (item.kind == "image" && item.url.isNotBlank() && item.url != item.sourceUrl) {
+            addLink("Source") { openRichResult(item, preview = false) }
+        }
+        column.addView(actions)
+        card.addView(column, FrameLayout.LayoutParams(-1, -2))
+        return card
+    }
+
+    private fun richFileCard(item: RichResult): View {
+        val card = richCardBackground()
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val icon = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            val iconRes = when {
+                item.kind == "app" || item.extension == "apk" || item.mimeType == "application/vnd.android.package-archive" -> R.drawable.ic_file_android
+                item.kind == "audio" -> R.drawable.ic_waveform
+                item.extension == "pdf" || item.mimeType == "application/pdf" -> R.drawable.ic_file_pdf
+                item.extension in setOf("zip", "7z", "rar", "tar", "gz", "xz") -> R.drawable.ic_archive
+                else -> R.drawable.ic_file_doc
+            }
+            if (item.kind == "app" && item.packageName.isNotBlank()) {
+                val appIcon = runCatching { packageManager.getApplicationIcon(item.packageName) }.getOrNull()
+                if (appIcon != null) setImageDrawable(appIcon) else setImageResource(iconRes)
+            } else {
+                setImageResource(iconRes)
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
+            }
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.icon_circle))
+                cornerRadius = dp(11).toFloat()
+            }
+            setPadding(dp(9), dp(9), dp(9), dp(9))
+            contentDescription = item.formatLabel + " icon"
+        }
+        row.addView(icon, LinearLayout.LayoutParams(dp(46), dp(46)).apply { marginEnd = dp(11) })
+        val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        textColumn.addView(TextView(this).apply {
+            text = item.title
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        })
+        val detail = buildString {
+            append(item.formatLabel)
+            if (item.sizeBytes > 0L) {
+                val size = when {
+                    item.sizeBytes >= 1024L * 1024L -> String.format(java.util.Locale.getDefault(), "%.1f MB", item.sizeBytes / (1024.0 * 1024.0))
+                    item.sizeBytes >= 1024L -> String.format(java.util.Locale.getDefault(), "%.0f KB", item.sizeBytes / 1024.0)
+                    else -> "${item.sizeBytes} B"
+                }
+                append(" · ").append(size)
+            }
+            if (item.source.isNotBlank()) append(" · ").append(item.source)
+        }
+        textColumn.addView(TextView(this).apply {
+            text = detail
+            textSize = 10.5f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(3), 0, 0)
+        })
+        if (item.description.isNotBlank()) textColumn.addView(TextView(this).apply {
+            text = item.description
+            textSize = 11.5f
+            setTextColor(getColor(R.color.text_secondary))
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(0, dp(2), 0, 0)
+        })
+        row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(row, FrameLayout.LayoutParams(-1, -2))
+        card.setOnClickListener { openRichResult(item, preview = false) }
+        card.isClickable = true
+        card.isFocusable = true
+        return card
+    }
+
+    private fun openRichResult(item: RichResult, preview: Boolean) {
+        if (item.kind == "app" && item.packageName.isNotBlank()) {
+            val launch = packageManager.getLaunchIntentForPackage(item.packageName)
+            if (launch == null) {
+                toast("This app has no launchable activity")
+            } else {
+                runCatching { startActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
+            }
+            return
+        }
+        if (item.localPath.isNotBlank()) {
+            val file = runCatching { java.io.File(item.localPath).canonicalFile }.getOrNull()
+            val workspace = runCatching { workspaceFolderAccess.root.canonicalFile }.getOrNull()
+            if (file == null || workspace == null || !file.isFile ||
+                !file.path.startsWith(workspace.path + java.io.File.separator)) {
+                toast("This local workspace file is no longer available")
+                return
+            }
+            MaterialAlertDialogBuilder(this)
+                .setTitle("Open local file?")
+                .setMessage("The file will be opened by another app on this device. Only continue if you trust the app that handles ${file.name}.")
+                .setNegativeButton("Cancel", null)
+                .setPositiveButton("Open") { _, _ ->
+                    runCatching {
+                        val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+                        val mime = item.mimeType.ifBlank { RichResult.mimeFor(file.extension) }
+                        val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
+                            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        startActivity(Intent.createChooser(view, "Open ${file.name}"))
+                    }.onFailure { toast("No app can open this file: ${it.message}") }
+                }
+                .show()
+            return
+        }
+        val destination = if (preview && item.kind == "image" && item.sourceUrl.isNotBlank()) {
+            item.sourceUrl
+        } else item.url.ifBlank { item.sourceUrl }
+        if (destination.isNotBlank()) openUrl(destination) else toast("No preview link is available")
+    }
+
     /**
      * External links are never launched immediately. Show the destination first so the
      * user can inspect it, then explicitly open it in the device's external browser.
@@ -4596,7 +4921,7 @@ class MainActivity : AppCompatActivity() {
             when (descriptor.id) {
                 "device_use" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
-                        "launch_app", "read_tree", "find_node", "click_node", "long_click_node", "set_node_text", "list_files", "read_file",
+                        "list_apps", "launch_app", "read_tree", "find_node", "click_node", "long_click_node", "set_node_text", "list_files", "read_file",
                         "tap", "swipe", "scroll", "back", "type_text", "screenshot"
                     ))))
                     properties.put("app_name", JSONObject().put("type", "string")
@@ -7977,6 +8302,25 @@ class MainActivity : AppCompatActivity() {
             chip = "Enabled"
         )
 
+        val androidSdkManager = AndroidSdkManager(this)
+        val androidSdkStatus = androidSdkManager.status()
+        val androidBuild = panel(
+            "Android build environment",
+            chips = listOf(if (androidSdkStatus.installed) "SDK ready" else "SDK not installed")
+        )
+        androidBuild.note("Install Google's official Android SDK platform packages 35/36 and Build Tools 36.0.0 into Oreshnik's private storage. Android/Bionic AAPT2, AIDL, zipalign, split-select and a javac launcher are bundled in the APK. Java source compilation uses Eclipse ECJ 3.46.100 on the bundled Java 21 runtime; D8 and apksigner run as Java tools. This supports Java/Kotlin Android Gradle projects. Native C/C++ NDK builds still require desktop CI.")
+        androidBuild.row(
+            "Android SDK · API 35/36",
+            androidSdkStatus.message,
+            chip = if (androidSdkStatus.installed) "Verified" else "Install / repair",
+            onClick = { confirmAndroidSdkInstall() }
+        )
+        androidBuild.row(
+            "On-device build support",
+            "Gradle wrapper + Java 21 + Android Gradle Plugin + Android platforms + Bionic AAPT2/AIDL/zipalign + D8/R8 + apksigner. NDK Clang/CMake host tools are not claimed as available.",
+            chip = if (androidSdkStatus.installed) "Ready" else "After SDK setup"
+        )
+
         // Public proxy discovery is opt-in. A candidate must pass a real HTTPS exit-IP probe from this device.
         val proxyRepository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
         val proxyCard = panel("Proxy / VPN servers", chips = listOf("Public proxy directory", "HTTP · SOCKS5"))
@@ -8721,6 +9065,78 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun confirmAndroidSdkInstall() {
+        val manager = AndroidSdkManager(this)
+        val current = manager.status()
+        MaterialAlertDialogBuilder(this)
+            .setTitle(if (current.installed) "Repair Android SDK?" else "Install Android SDK?")
+            .setMessage(
+                "Oreshnik will download official Google Android platform/build-tools packages for APIs 35 and 36, verify their checksums, replace desktop-host AAPT/AIDL/zipalign with packaged Android/Bionic executables, and install the SDK into private app storage.\n\n" +
+                    "The download requires internet access and several hundred MB of temporary/storage space. Continuing confirms acceptance of the official Android SDK package terms.\n\n" +
+                    "This on-device toolchain supports Java/Kotlin Android projects using the bundled ECJ Java compiler. C/C++ NDK projects still use desktop CI."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(if (current.installed) "Repair SDK" else "Install SDK") { _, _ ->
+                val container = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(20), dp(12), dp(20), dp(12))
+                }
+                val status = TextView(this).apply {
+                    text = "Preparing Android SDK download…"
+                    textSize = 13.5f
+                    setTextColor(getColor(R.color.text_primary))
+                }
+                val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                    max = 1000
+                    isIndeterminate = true
+                }
+                container.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+                container.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
+                val dialog = MaterialAlertDialogBuilder(this)
+                    .setTitle("Android build environment")
+                    .setView(container)
+                    .setCancelable(false)
+                    .create()
+                dialog.show()
+                lifecycleScope.launch {
+                    val result = runCatching {
+                        withContext(Dispatchers.IO) {
+                            manager.installOrRepair { stage, done, total ->
+                                runOnUiThread {
+                                    if (!isFinishing && dialog.isShowing) {
+                                        status.text = stage
+                                        if (total > 0L) {
+                                            progress.isIndeterminate = false
+                                            progress.progress = ((done.toDouble() / total.toDouble()) * 1000.0)
+                                                .toInt().coerceIn(0, 1000)
+                                        } else {
+                                            progress.isIndeterminate = true
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    dialog.dismiss()
+                    result.onSuccess { installed ->
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Android SDK verified")
+                            .setMessage(installed.message + "\n\nSDK path: " + installed.root.absolutePath +
+                                "\n\nAndroid NDK/CMake native compilation remains unavailable on-device.")
+                            .setPositiveButton("OK") { _, _ -> settings() }
+                            .show()
+                    }.onFailure { error ->
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Android SDK setup failed")
+                            .setMessage(error.message ?: "Unknown SDK installation error")
+                            .setPositiveButton("OK") { _, _ -> settings() }
+                            .show()
+                    }
+                }
+            }
+            .show()
+    }
+
     private fun selectedRepairClient(): Pair<ProviderProfile, OpenAiCompatibleClient>? {
         val provider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
         if (provider.model.isBlank()) return null
@@ -8853,6 +9269,14 @@ class MainActivity : AppCompatActivity() {
                         .put("enabledAgentToolIds", JSONArray(agentProfileStore.active().toolIds.sorted()))
                         .put("categories", JSONObject(categories as Map<*, *>))
                         .put("runtimeStatus", runtimeStatus))
+                    .put("androidBuildEnvironment", AndroidSdkManager(this@MainActivity).status().let {
+                        JSONObject()
+                            .put("installed", it.installed)
+                            .put("status", it.message)
+                            .put("sdkRoot", it.root.absolutePath)
+                            .put("missing", JSONArray(it.missing))
+                            .put("nativeNdkSupported", it.nativeNdkSupported)
+                    })
                     .put("artifactCount", artifactScanResult)
                     .put("runtimeInstallerResult", runtimeInstall)
                     .put("toolRegistryRepair", registryRepair)
@@ -9197,6 +9621,7 @@ class MainActivity : AppCompatActivity() {
                     serif = !isUser,
                     artifactKeyPrefix = if (isUser) null else "${if (incognito) "incognito" else sessionStore.activeId()}:${m.createdAt}"
                 )
+                if (!isUser && extras.richResults.isNotEmpty()) addRichResults(column, extras.richResults)
                 addView(column, FrameLayout.LayoutParams(-1, -2))
             }
             val width = if (isUser) (resources.displayMetrics.widthPixels * .82f).toInt() else -1

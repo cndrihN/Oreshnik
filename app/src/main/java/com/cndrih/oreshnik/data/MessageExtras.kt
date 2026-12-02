@@ -20,7 +20,8 @@ data class MessageExtras(
     val steps: List<String> = emptyList(),
     val feedback: Int = 0,
     val attachments: List<Attachment> = emptyList(),
-    val seconds: Int = 0
+    val seconds: Int = 0,
+    val richResults: List<RichResult> = emptyList()
 )
 
 class MessageExtrasStore(context: Context) {
@@ -65,13 +66,25 @@ class MessageExtrasStore(context: Context) {
 
     /** Attachment files (and video thumbnails) referenced by a raw persisted record. */
     fun filesIn(raw: String): List<String> = runCatching {
-        parse(JSONObject(raw)).attachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
+        parse(JSONObject(raw)).let { extras ->
+            extras.attachments.flatMap { listOf(it.path, it.thumb) } +
+                extras.richResults.map { it.localPath }
+        }.filter { it.isNotBlank() }
     }.getOrDefault(emptyList())
 
     private fun toJson(e: MessageExtras) = JSONObject()
         .put("steps", JSONArray(e.steps.takeLast(120)))
         .put("feedback", e.feedback)
         .put("seconds", e.seconds)
+        .put("richResults", JSONArray().also { arr ->
+            e.richResults.take(24).forEach { item ->
+                arr.put(JSONObject()
+                    .put("kind", item.kind).put("title", item.title).put("description", item.description)
+                    .put("url", item.url).put("previewUrl", item.previewUrl).put("sourceUrl", item.sourceUrl)
+                    .put("source", item.source).put("mimeType", item.mimeType).put("extension", item.extension)
+                    .put("packageName", item.packageName).put("localPath", item.localPath).put("sizeBytes", item.sizeBytes))
+            }
+        })
         .put("attachments", JSONArray().also { arr ->
             e.attachments.forEach {
                 arr.put(JSONObject().put("path", it.path).put("kind", it.kind).put("name", it.name).put("thumb", it.thumb)
@@ -86,6 +99,26 @@ class MessageExtrasStore(context: Context) {
                 a.optJSONObject(i)?.let { Attachment(it.optString("path"), it.optString("kind"), it.optString("name"), it.optString("thumb"), it.optLong("videoStartMs", 0L), it.optLong("videoEndMs", -1L)) }
             }
         }.orEmpty()
-        return MessageExtras(steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0))
+        val rich = o.optJSONArray("richResults")?.let { a ->
+            (0 until minOf(a.length(), 24)).mapNotNull { i ->
+                a.optJSONObject(i)?.let { item ->
+                    RichResult(
+                        kind = item.optString("kind", "file"),
+                        title = item.optString("title"),
+                        description = item.optString("description"),
+                        url = item.optString("url"),
+                        previewUrl = item.optString("previewUrl"),
+                        sourceUrl = item.optString("sourceUrl"),
+                        source = item.optString("source"),
+                        mimeType = item.optString("mimeType"),
+                        extension = item.optString("extension"),
+                        packageName = item.optString("packageName"),
+                        localPath = item.optString("localPath"),
+                        sizeBytes = item.optLong("sizeBytes")
+                    )
+                }
+            }
+        }.orEmpty()
+        return MessageExtras(steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0), rich)
     }
 }

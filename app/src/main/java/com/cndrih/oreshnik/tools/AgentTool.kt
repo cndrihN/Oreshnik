@@ -7,7 +7,9 @@ data class ToolResult(
     val output: String,
     val errorCode: String? = null,
     /** Ephemeral image data for the current model request only; never persisted in chat history. */
-    val imageDataUrl: String? = null
+    val imageDataUrl: String? = null,
+    /** Typed, user-visible results rendered inside the assistant's reply card. */
+    val richResults: List<com.cndrih.oreshnik.data.RichResult> = emptyList()
 )
 
 data class ToolDescriptor(
