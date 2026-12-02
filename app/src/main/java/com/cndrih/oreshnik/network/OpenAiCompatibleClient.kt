@@ -199,15 +199,30 @@ class OpenAiCompatibleClient(
             })
         }
         // Read the body off the main thread, and cancel the call the instant the coroutine is cancelled (Stop button).
-        return blockingRead(call) {
-            response.use { r ->
-                val body = r.body?.string().orEmpty()
-                if (!r.isSuccessful) error("HTTP ${r.code}: ${body.take(500)}")
-                JSONObject(body).optJSONArray("choices")
-                    ?.optJSONObject(0)?.optJSONObject("message")
-                    ?: error("Provider returned no assistant message")
+        val result = try {
+            blockingRead(call) {
+                response.use { r ->
+                    val body = r.body?.string().orEmpty()
+                    if (!r.isSuccessful) error("HTTP ${r.code}: ${body.take(500)}")
+                    JSONObject(body).optJSONArray("choices")
+                        ?.optJSONObject(0)?.optJSONObject("message")
+                        ?: error("Provider returned no assistant message")
+                }
             }
+        } catch (cancelled: CancellationException) {
+            AppFileLogger.functionEvent("Provider", "executeCompletion", "CANCELLED", "model=" + payload.optString("model"))
+            throw cancelled
+        } catch (failure: Exception) {
+            AppFileLogger.error(
+                "Provider",
+                "function=executeCompletion phase=FAILED model=" + payload.optString("model") +
+                    " type=" + failure.javaClass.simpleName,
+                failure
+            )
+            throw failure
         }
+        AppFileLogger.functionEvent("Provider", "executeCompletion", "SUCCESS", "model=" + payload.optString("model"))
+        return result
     }
 
     // ---------------------------------------------------------------------------------------------
