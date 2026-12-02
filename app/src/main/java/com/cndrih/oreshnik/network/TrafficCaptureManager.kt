@@ -157,12 +157,30 @@ class TrafficCaptureManager(
     suspend fun listApps(): String {
         require(root.enabled) { "Device Root (SU) is required to read the Android package UID inventory." }
         return try {
-            root.executeCancellable("cmd package list packages -U 2>/dev/null | sort | head -n 600")
-                .also { AppFileLogger.info("TrafficCapture", "Read installed package-to-UID inventory for traffic correlation.") }
+            root.executeScriptCancellable(APP_INVENTORY_SCRIPT, 30000, sensitiveOutput = true)
+                .also { AppFileLogger.info("TrafficCapture", "Read package UID mapping, Android UID accounting and current socket ownership.") }
         } catch (error: Exception) {
             AppFileLogger.error("TrafficCapture", "Could not read package UID inventory.", error)
             throw error
         }
+    }
+
+    /** Checks granted SU and actual kernel capture facilities; never assumes support from a model name. */
+    suspend fun capabilityReport(): String {
+        if (!root.enabled) {
+            return "Root setting: disabled. Enable Device Root (SU) in Settings and approve Oreshnik in your root manager."
+        }
+        return root.executeScriptCancellable(CAPABILITY_SCRIPT, 30000, sensitiveOutput = true)
+    }
+
+    /** Actual on-device ring file sizes and filesystem headroom. */
+    suspend fun storageReport(): String {
+        val limits = captureLimitsSummary()
+        if (!root.enabled) {
+            return "$limits\\nEnable Device Root (SU) to inspect the root-only capture directory."
+        }
+        val actual = root.executeScriptCancellable(STORAGE_SCRIPT, 20000, sensitiveOutput = true)
+        return "$limits\\n$actual"
     }
 
     suspend fun read(): String {
@@ -271,6 +289,75 @@ class TrafficCaptureManager(
             .replace("__PCAP_FILE_COUNT__", limits.pcapFileCount.toString())
             .replace("__EVENT_FILE_BYTES__", limits.eventFileBytes.toString())
             .replace("__EVENT_FILE_COUNT__", limits.eventFileCount.toString())
+
+        private val APP_INVENTORY_SCRIPT = """
+            echo "---- Installed package to Android UID mapping ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 800
+            echo "---- Legacy per-UID network accounting (if exposed) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is unavailable; modern Android builds may use eBPF/netd accounting."
+            fi
+            echo "---- Live sockets with UID, inode and process where exposed ----"
+            if command -v ss >/dev/null 2>&1; then
+              ss -H -tunape 2>/dev/null | head -n 320 || ss -tunap 2>/dev/null | head -n 320 || true
+            elif command -v netstat >/dev/null 2>&1; then
+              netstat -tunap 2>/dev/null | head -n 320 || true
+            else
+              echo "ss/netstat unavailable; /proc/net tables are included by the traffic reader."
+            fi
+        """.trimIndent()
+
+        private val CAPABILITY_SCRIPT = """
+            echo "Oreshnik root traffic-capture capability report"
+            echo "---- Superuser identity ----"
+            id
+            echo "UID=$(id -u 2>/dev/null)"
+            echo "---- Android / kernel ----"
+            uname -a
+            getprop ro.build.version.release 2>/dev/null | sed 's/^/Android release: /'
+            getprop ro.build.version.sdk 2>/dev/null | sed 's/^/Android API: /'
+            getprop ro.product.manufacturer 2>/dev/null | sed 's/^/OEM: /'
+            getprop ro.product.model 2>/dev/null | sed 's/^/Device: /'
+            getenforce 2>/dev/null | sed 's/^/SELinux: /' || true
+            echo "---- Capture / attribution tools ----"
+            for TOOL in su iptables ip6tables nft tcpdump tshark dumpcap ss netstat conntrack ip bpftool busybox; do
+              TOOL_PATH=$(command -v "$TOOL" 2>/dev/null || true)
+              if [ -n "$TOOL_PATH" ]; then echo "$TOOL: $TOOL_PATH"; else echo "$TOOL: unavailable"; fi
+            done
+            echo "---- Kernel accounting interfaces ----"
+            [ -r /proc/net/xt_qtaguid/stats ] && echo "xt_qtaguid per-UID accounting: available" || echo "xt_qtaguid per-UID accounting: unavailable"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem: mounted" || echo "BPF filesystem: unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF metadata: available" || echo "Kernel BTF metadata: unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && echo "Android netd BPF maps: visible" || echo "Android netd BPF maps: not visible at standard path"
+            [ -r /proc/net/tcp ] && echo "/proc/net TCP socket table: available" || echo "/proc/net TCP socket table: unavailable"
+            [ -r /proc/net/udp ] && echo "/proc/net UDP socket table: available" || echo "/proc/net UDP socket table: unavailable"
+            echo "---- Root-visible interfaces / firewall ----"
+            ip -br link 2>/dev/null | head -n 50 || true
+            iptables -V 2>/dev/null || true
+            ip6tables -V 2>/dev/null || true
+            nft --version 2>/dev/null || true
+            echo "---- BPF visibility (read-only; no BPF programs are loaded) ----"
+            if command -v bpftool >/dev/null 2>&1; then
+              bpftool prog show 2>/dev/null | head -n 80 || true
+              bpftool map show 2>/dev/null | head -n 80 || true
+            else
+              echo "bpftool unavailable; Oreshnik does not assume eBPF per-packet attribution."
+            fi
+        """.trimIndent()
+
+        private val STORAGE_SCRIPT = """
+            echo "Capture directory: $CAPTURE_DIR"
+            mkdir -p "$CAPTURE_DIR"
+            chmod 700 "$CAPTURE_DIR" 2>/dev/null || true
+            echo "---- Disk usage ----"
+            du -sh "$CAPTURE_DIR" 2>/dev/null || true
+            echo "---- PCAP and event-ring files ----"
+            ls -lh "$CAPTURE_DIR"/capture.pcap* "$CAPTURE_DIR"/events.log.* 2>/dev/null || echo "No capture files currently exist."
+            echo "---- Filesystem free space ----"
+            df -h "$CAPTURE_DIR" 2>/dev/null | head -n 3 || true
+        """.trimIndent()
 
         private val START_SCRIPT = """
             set -e
