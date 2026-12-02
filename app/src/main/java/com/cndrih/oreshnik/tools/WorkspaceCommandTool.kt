@@ -850,13 +850,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return candidates.asSequence().mapNotNull { candidate ->
             runCatching { candidate.canonicalFile }.getOrNull()
         }.distinctBy { it.path }.firstOrNull { sdk ->
-            val hasPlatform = sdk.resolve("platforms").listFiles().orEmpty().any { platform ->
-                platform.isDirectory && platform.name.matches(Regex("android-[0-9]+")) && platform.resolve("android.jar").isFile
-            }
-            val hasBuildTools = sdk.resolve("build-tools").listFiles().orEmpty().any { tools ->
-                tools.isDirectory && tools.resolve("aapt2").isFile && tools.resolve("d8").isFile
-            }
-            hasPlatform && hasBuildTools
+            AndroidSdkManager.isCompleteSdk(sdk)
         }
     }
 
@@ -932,7 +926,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun categoryForCommand(command: String): String? = when (command) {
         "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace", "bpftool",
         "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
-        "aapt2", "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
+        "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
         "ngrep", "ncat", "socat", "dig", "dog", "curl", "wget", "openssl", "stunnel", "ssh", "sftp", "scp", "ftp", "smb2-ls", "smb2-cp", "darkhttpd" -> "network"
         "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
         "frida-server" -> "apk_reverse"
@@ -945,7 +939,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "apksigner", "d8", "r8", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "apksigner", "d8", "r8", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
         private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
@@ -958,7 +952,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
             "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
         )
-        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
+        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
         private const val MAX_OUTPUT = 64000
     }
 }
