@@ -21,6 +21,33 @@ class McpDefaultProfileTest {
     }
 
     @Test
+    fun staticAndMarketplaceProfilesDoNotReceiveAutomaticDefaultAccounts() {
+        val profiles = listOf(
+            flowbyteDefaultMcpProfile(),
+            McpServerProfile(
+                id = "builtin-static-example",
+                name = "Static Example",
+                endpoint = "https://static.example.test/mcp",
+                enabled = false
+            ),
+            McpServerProfile(
+                id = "registry-marketplace-example",
+                name = "Marketplace Example",
+                endpoint = "https://marketplace.example.test/mcp",
+                enabled = false
+            )
+        )
+
+        val accounts = migrateLegacyMcpAccountList(
+            existingAccounts = emptyList(),
+            profiles = profiles,
+            hasLegacyCredentials = { false }
+        )
+
+        assertTrue(accounts.isEmpty())
+    }
+
+    @Test
     fun flowbyteDefaultProfileDoesNotCreateAnyDefaultAccountOrCredential() {
         val profile = flowbyteDefaultMcpProfile()
         val accounts = migrateLegacyMcpAccountList(
