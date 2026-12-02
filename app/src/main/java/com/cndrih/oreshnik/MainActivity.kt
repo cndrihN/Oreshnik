@@ -4055,7 +4055,7 @@ class MainActivity : AppCompatActivity() {
                                 endMs = att.videoEndMs
                             )
                             if (clip != null) audioClips.add(clip)
-                            else text.append("\n\n[No decodable audio track was found in the selected interval of video ${att.name}.]")
+                            else text.append("\n\n[Oreshnik could not extract decodable audio from the selected interval of video ${att.name}. The clip may have no audio stream, a protected stream, or an audio codec unsupported by this Android device.]")
                         } else {
                             text.append("\n\n[No working audio-capable model was found for video ${att.name}; raw audio will not be sent to a text-only model.]")
                         }
