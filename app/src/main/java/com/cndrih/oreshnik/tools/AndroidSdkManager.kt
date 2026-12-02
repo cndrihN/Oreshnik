@@ -50,6 +50,7 @@ class AndroidSdkManager(context: Context) {
     )
 
     fun status(): Status {
+        refreshNativeToolLinks()
         val missing = mutableListOf<String>()
         val installedPlatforms = platforms.filter { api ->
             val jar = File(sdkRoot, "platforms/android-" + api + "/android.jar")
@@ -222,6 +223,29 @@ class AndroidSdkManager(context: Context) {
                 backup.deleteRecursively()
             }
         }
+
+    /**
+     * APK nativeLibraryDir changes across package updates. Repoint the private SDK's
+     * executable symlinks to the current APK-extracted Bionic tools before reporting ready.
+     */
+    private fun refreshNativeToolLinks() {
+        val buildTools = File(sdkRoot, "build-tools/" + buildToolsVersion)
+        if (!buildTools.isDirectory) return
+        nativeTools.forEach { name ->
+            val source = File(app.applicationInfo.nativeLibraryDir, "libexec_android_" + name + ".so")
+            val target = File(buildTools, name)
+            if (source.isFile && source.canExecute()) {
+                val current = runCatching { target.canonicalFile }.getOrNull()
+                val expected = runCatching { source.canonicalFile }.getOrNull()
+                if (current != expected) {
+                    runCatching {
+                        if (target.exists() || java.nio.file.Files.isSymbolicLink(target.toPath())) target.delete()
+                        Os.symlink(source.absolutePath, target.absolutePath)
+                    }
+                }
+            }
+        }
+    }
 
     fun configureGradleAapt2() {
         val gradleHome = File(app.filesDir, "gradle-user-home").apply { mkdirs() }
