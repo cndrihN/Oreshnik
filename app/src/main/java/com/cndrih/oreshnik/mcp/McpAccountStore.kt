@@ -35,6 +35,19 @@ internal fun migrateLegacyMcpAccountList(
     return migrated
 }
 
+/**
+ * Remove orphaned failed-authentication rows left by previous builds. Keep accounts that
+ * still have credentials/pending OAuth, and keep intentionally unauthenticated accounts.
+ */
+internal fun pruneFailedMcpAccountList(
+    existingAccounts: List<McpAccount>,
+    hasAccountCredentials: (account: McpAccount) -> Boolean
+): List<McpAccount> = existingAccounts.filterNot { account ->
+    account.status == McpAccount.Status.ERROR &&
+        account.authMode != "none" &&
+        !hasAccountCredentials(account)
+}
+
 /** Local account metadata. Secrets remain in McpCredentialVault under account-scoped keys. */
 class McpAccountStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcp_accounts_v1", Context.MODE_PRIVATE)
@@ -143,6 +156,10 @@ class McpAccountStore(context: Context) {
         hasLegacyCredentials: (connectorId: String) -> Boolean
     ) {
         persist(migrateLegacyMcpAccountList(list(), profiles, hasLegacyCredentials))
+    }
+
+    @Synchronized fun pruneFailedAccounts(hasAccountCredentials: (McpAccount) -> Boolean) {
+        persist(pruneFailedMcpAccountList(list(), hasAccountCredentials))
     }
 
     private fun persist(accounts: List<McpAccount>) {
