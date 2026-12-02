@@ -71,7 +71,7 @@ class AndroidSdkManager(context: Context) {
         }.forEach { missing += "Bionic " + it }
         if (!File(buildTools, "source.properties").isFile) missing += "Build Tools source.properties"
         listOf("lib/apksigner.jar", "lib/d8.jar", "lib/ecj.jar").filterNot {
-            File(buildTools, it).isFile
+            File(buildTools, it).isFile && File(buildTools, it).length() > 0L
         }.forEach { missing += it }
         nativeTools.filterNot { name ->
             val executable = File(app.applicationInfo.nativeLibraryDir, "libexec_android_" + name + ".so")
@@ -530,7 +530,7 @@ class AndroidSdkManager(context: Context) {
                 }
             }
             val buildToolsMetadata = File(buildTools, "source.properties").isFile
-            val javaCompiler = File(buildTools, "lib/ecj.jar").isFile
+            val javaCompiler = File(buildTools, "lib/ecj.jar").let { it.isFile && it.length() > 0L }
             val javacLauncher = File(buildTools, "javac").let { it.isFile && it.canExecute() }
             return native && javaCompiler && javacLauncher && hasPlatforms && buildToolsMetadata &&
                 File(buildTools, "lib/apksigner.jar").isFile &&
