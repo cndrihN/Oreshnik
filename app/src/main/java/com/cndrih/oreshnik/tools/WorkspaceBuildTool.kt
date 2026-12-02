@@ -153,7 +153,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             if (timedOut) cancel()
             val output = if (log.exists()) log.readText(Charsets.UTF_8).takeLast(MAX_OUTPUT_CHARS) else "(no output)"
             workspaceAccess.syncToSelected()
-            val environment = "Android build environment: Java=" + (if (jdkReady) javaHome.absolutePath else "bundled JDK not installed/complete") +
+            val environment = "Android build environment: Java=" + (if (jdkReady) javaHome.absolutePath else "bundled Java 21 runtime not installed/complete") +
                 "; Android SDK=" + (androidSdk?.absolutePath ?: "not detected (Android Gradle Plugin builds will fail until an SDK is installed or configured)") +
                 "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.isFile == true) "available" else "not detected")
             if (timedOut) {
