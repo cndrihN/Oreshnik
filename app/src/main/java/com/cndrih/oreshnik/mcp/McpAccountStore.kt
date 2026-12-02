@@ -4,6 +4,37 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Pure migration policy so account migration can be regression-tested without Android storage.
+ * A legacy row is retained/created only when the caller confirms that real credentials exist.
+ */
+internal fun migrateLegacyMcpAccountList(
+    existingAccounts: List<McpAccount>,
+    profiles: List<McpServerProfile>,
+    hasLegacyCredentials: (connectorId: String) -> Boolean
+): List<McpAccount> {
+    val migrated = existingAccounts.filterNot { account ->
+        account.id == "legacy-${account.connectorId}" && !hasLegacyCredentials(account.connectorId)
+    }.toMutableList()
+
+    profiles.forEach { profile ->
+        val legacyId = "legacy-${profile.id}"
+        if (hasLegacyCredentials(profile.id) && migrated.none { it.id == legacyId }) {
+            val alreadyHasDefault = migrated.any {
+                it.connectorId == profile.id && it.isDefault
+            }
+            migrated += McpAccount(
+                id = legacyId,
+                connectorId = profile.id,
+                alias = profile.name,
+                status = McpAccount.Status.DISCONNECTED,
+                isDefault = !alreadyHasDefault
+            )
+        }
+    }
+    return migrated
+}
+
 /** Local account metadata. Secrets remain in McpCredentialVault under account-scoped keys. */
 class McpAccountStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcp_accounts_v1", Context.MODE_PRIVATE)
@@ -102,17 +133,16 @@ class McpAccountStore(context: Context) {
     @Synchronized fun defaultFor(connectorId: String): McpAccount? =
         list(connectorId).firstOrNull { it.isDefault } ?: list(connectorId).firstOrNull()
 
-    @Synchronized fun migrateLegacyProfiles(profiles: List<McpServerProfile>) {
-        val current = list().toMutableList()
-        profiles.forEach { profile ->
-            val legacyId = "legacy-" + profile.id
-            if (current.none { it.id == legacyId }) current += McpAccount(
-                id = legacyId, connectorId = profile.id, alias = profile.name,
-                status = McpAccount.Status.DISCONNECTED,
-                isDefault = current.none { it.connectorId == profile.id }
-            )
-        }
-        persist(current)
+    /**
+     * Migrate only accounts that have credentials from the pre-account connector store.
+     * Earlier builds created an empty "legacy-<connector>" row for every profile; those
+     * placeholders are removed instead of being presented as real saved accounts.
+     */
+    @Synchronized fun migrateLegacyProfiles(
+        profiles: List<McpServerProfile>,
+        hasLegacyCredentials: (connectorId: String) -> Boolean
+    ) {
+        persist(migrateLegacyMcpAccountList(list(), profiles, hasLegacyCredentials))
     }
 
     private fun persist(accounts: List<McpAccount>) {
