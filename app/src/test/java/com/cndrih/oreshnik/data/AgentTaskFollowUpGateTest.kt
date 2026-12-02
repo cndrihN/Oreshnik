@@ -58,6 +58,43 @@ class AgentTaskFollowUpGateTest {
     }
 
     @Test
+    fun racingOfferAndFinalDrainNeverLosesAnAcceptedFollowUp() {
+        repeat(100) { iteration ->
+            val gate = AgentTaskFollowUpGate()
+            val followUp = ChatMessage("user", "follow-up-$iteration", (100L + iteration))
+            gate.begin()
+            val ready = java.util.concurrent.CountDownLatch(2)
+            val start = java.util.concurrent.CountDownLatch(1)
+            val offered = java.util.concurrent.atomic.AtomicBoolean(false)
+            val drained = java.util.concurrent.atomic.AtomicReference<List<ChatMessage>>(emptyList())
+
+            val offerThread = Thread {
+                ready.countDown()
+                start.await()
+                offered.set(gate.offer(followUp))
+            }
+            val drainThread = Thread {
+                ready.countDown()
+                start.await()
+                drained.set(gate.drain(closeWhenEmpty = true))
+            }
+            offerThread.start()
+            drainThread.start()
+            ready.await()
+            start.countDown()
+            offerThread.join()
+            drainThread.join()
+
+            if (offered.get()) {
+                val recovered = drained.get() + gate.closeAndDrain()
+                assertTrue("Accepted item was lost in iteration $iteration", followUp in recovered)
+            } else {
+                assertFalse("Rejected item must not appear in the drained batch", followUp in drained.get())
+            }
+        }
+    }
+
+    @Test
     fun rejectsDuplicateComposerEventsButAllowsDifferentFollowUpText() {
         val gate = ChatSubmissionGate(850L)
 
