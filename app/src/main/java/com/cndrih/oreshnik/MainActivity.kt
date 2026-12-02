@@ -973,7 +973,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var appDrawer: androidx.drawerlayout.widget.DrawerLayout
 
     internal fun navigateTo(itemId: Int) = AppFileLogger.trace(
-        "Navigation", "navigateTo", "destinationId=$itemId historyDepth=\${screenHistory.size}"
+        "Navigation", "navigateTo", "destinationId=" + itemId + " historyDepth=" + screenHistory.size
     ) {
         // Keep primary-section transitions on one real back stack. Clearing it here caused
         // Back from Projects/Code/Artifacts/Tools to delegate to Android and finish the Activity.
@@ -6669,7 +6669,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun connectorDetails(profile: McpServerProfile) {
-        AppFileLogger.functionEvent("Screen", "connectorDetails", "ENTER", "profileId=\${profile.id}")
+        AppFileLogger.functionEvent("Screen", "connectorDetails", "ENTER", "profileId=" + profile.id)
         resetBody()
         configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint)
         val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
