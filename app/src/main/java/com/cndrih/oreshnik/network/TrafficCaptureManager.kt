@@ -75,6 +75,30 @@ class TrafficCaptureManager(
     fun hasHeaderCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_HEADER_CAPTURE, false)
     fun hasEventLog(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_EVENT_LOG, false)
 
+    fun captureLimits(): TrafficCaptureLimits = TrafficCaptureLimits(
+        pcapFileMiB = prefs.getInt(KEY_PCAP_FILE_MIB, TrafficCaptureLimits.DEFAULT.pcapFileMiB),
+        pcapFileCount = prefs.getInt(KEY_PCAP_FILE_COUNT, TrafficCaptureLimits.DEFAULT.pcapFileCount),
+        eventFileMiB = prefs.getInt(KEY_EVENT_FILE_MIB, TrafficCaptureLimits.DEFAULT.eventFileMiB),
+        eventFileCount = prefs.getInt(KEY_EVENT_FILE_COUNT, TrafficCaptureLimits.DEFAULT.eventFileCount)
+    )
+
+    fun updateCaptureLimits(limits: TrafficCaptureLimits) {
+        prefs.edit()
+            .putInt(KEY_PCAP_FILE_MIB, limits.pcapFileMiB)
+            .putInt(KEY_PCAP_FILE_COUNT, limits.pcapFileCount)
+            .putInt(KEY_EVENT_FILE_MIB, limits.eventFileMiB)
+            .putInt(KEY_EVENT_FILE_COUNT, limits.eventFileCount)
+            .apply()
+        AppFileLogger.info("TrafficCapture", "Updated bounded capture retention to ${limits.totalMiB} MiB maximum.")
+    }
+
+    fun captureLimitsSummary(): String {
+        val limits = captureLimits()
+        return "PCAP: ${limits.pcapFileCount} × ${limits.pcapFileMiB} MiB = ${limits.pcapMaxMiB} MiB maximum. " +
+            "Packet-event log: ${limits.eventFileCount} × ${limits.eventFileMiB} MiB = ${limits.eventMaxMiB} MiB maximum. " +
+            "Combined ring limit: ${limits.totalMiB} MiB."
+    }
+
     private fun currentBootCount(): Int = runCatching {
         Settings.Global.getInt(app.contentResolver, Settings.Global.BOOT_COUNT, -1)
     }.getOrDefault(-1)
@@ -88,7 +112,7 @@ class TrafficCaptureManager(
     suspend fun enable(): String {
         require(root.enabled) { "Enable Device Root (SU) in Settings before starting traffic inspection." }
         return try {
-            val output = root.executeScriptCancellable(START_SCRIPT, 45000)
+            val output = root.executeScriptCancellable(startScript(captureLimits()), 45000)
             val tcpdumpAvailable = output.contains("DEEP_CAPTURE=ON")
             val headerCaptureAvailable = output.contains("HEADER_CAPTURE=ON")
             val eventLogAvailable = output.contains("EVENT_LOG_CAPTURE=ON")
@@ -177,7 +201,7 @@ class TrafficCaptureManager(
                 appendLine("Decoded when visible: DNS queries/responses, destination IPs, ports, protocols, TCP flags, TLS/SSL ClientHello SNI/ALPN/version and certificate-handshake metadata, plus plaintext HTTP methods/URLs/headers/body snippets.")
                 appendLine("Encryption: TLS/SSL application data, HTTPS headers/bodies, HTTP/2 over TLS, QUIC/HTTP3 and other encrypted payloads remain ciphertext. No CA is silently installed; no certificate pinning or encryption is bypassed.")
                 appendLine("Credential handling: Authorization, Proxy-Authorization, Cookie, Set-Cookie, bearer tokens, API keys and common JSON/form password/token fields are redacted before model delivery. Plaintext bodies can still contain personal information.")
-                appendLine("Capture files are stored in a root-only /data/local/tmp directory, never in diagnostic logs, and rotate at 8 MiB.")
+                appendLine("Capture storage: ${captureLimitsSummary()} Files are stored in a root-only /data/local/tmp directory, never in diagnostic logs.")
                 appendLine()
                 append(sanitized)
             }
@@ -224,6 +248,10 @@ class TrafficCaptureManager(
         private const val KEY_HAS_TCPDUMP = "has_tcpdump"
         private const val KEY_HAS_HEADER_CAPTURE = "has_header_capture"
         private const val KEY_HAS_EVENT_LOG = "has_event_log"
+        private const val KEY_PCAP_FILE_MIB = "pcap_file_mib"
+        private const val KEY_PCAP_FILE_COUNT = "pcap_file_count"
+        private const val KEY_EVENT_FILE_MIB = "event_file_mib"
+        private const val KEY_EVENT_FILE_COUNT = "event_file_count"
         private const val KEY_STARTED_AT = "started_at"
         private const val KEY_BOOT_COUNT = "boot_count"
         private const val CHANNEL_ID = "oreshnik_traffic_capture"
@@ -237,6 +265,12 @@ class TrafficCaptureManager(
         private const val EVENT_PID_FILE = "$CAPTURE_DIR/events-tcpdump.pid"
         private const val EVENT_LOGGER_PID_FILE = "$CAPTURE_DIR/events-logger.pid"
         private const val MAX_MODEL_OUTPUT_CHARS = 28000
+
+        private fun startScript(limits: TrafficCaptureLimits): String = START_SCRIPT
+            .replace("__PCAP_FILE_MIB__", limits.pcapFileMiB.toString())
+            .replace("__PCAP_FILE_COUNT__", limits.pcapFileCount.toString())
+            .replace("__EVENT_FILE_BYTES__", limits.eventFileBytes.toString())
+            .replace("__EVENT_FILE_COUNT__", limits.eventFileCount.toString())
 
         private val START_SCRIPT = """
             set -e
