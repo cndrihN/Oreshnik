@@ -46,6 +46,21 @@ new = f'COMMAND "{host_protoc}" --proto_path='
 if text.count(old) != 1:
     raise SystemExit(f"Expected one host protoc command; found {text.count(old)}")
 text = text.replace(old, new).replace("DEPENDS protoc ${PROTO}", "DEPENDS ${PROTO}")
+# The standalone source tarball omits the legacy Dalvik hprof-conv and etc1tool trees
+# and does not include a full sqlite3 source tree. They are not required by Oreshnik's
+# Android project build flow, so remove those optional CMake subprojects and targets.
+optional_includes = """include(${ROOT}/platform-tools/hprof-conv.cmake)
+include(${ROOT}/platform-tools/etc1tool.cmake)
+include(${ROOT}/platform-tools/sqlite3.cmake)
+"""
+if text.count(optional_includes) != 1:
+    raise SystemExit("Expected the optional hprof-conv/etc1tool/sqlite3 includes")
+text = text.replace(optional_includes, "")
+old_foreach = "foreach(tool protoc aapt2 zipalign aidl aapt split-select hprof-conv etc1tool sqlite3)"
+new_foreach = "foreach(tool protoc aapt2 zipalign aidl aapt split-select)"
+if text.count(old_foreach) != 1:
+    raise SystemExit("Expected the optional platform-tool target list")
+text = text.replace(old_foreach, new_foreach)
 abi_definition = """if(ANDROID_ABI STREQUAL "arm64-v8a")
   set(ORESHNIK_ANDROID_TRIPLE "aarch64-linux-android")
 elseif(ANDROID_ABI STREQUAL "x86_64")
