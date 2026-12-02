@@ -28,7 +28,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     override val descriptor = ToolDescriptor(
         id = "workspace_build",
         name = "Workspace build and test runner",
-        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, installDebug, uninstallAll, dependencies, signingReport, sourceSets, connectedDebugAndroidTest), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic JDK and Oreshnik's app-managed Android SDK (platforms 35/36, Bionic AAPT2/AIDL/zipalign, D8 and apksigner) when installed. Java/Kotlin Android projects are supported on-device. C/C++ externalNativeBuild/NDK projects require the desktop CI runner because Android-host NDK compilers are not bundled. Gradle scripts execute code; run only trusted projects.",
+        description = "Run an allow-listed Gradle task in the selected Android/Gradle project. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, dependencies, signingReport, sourceSets), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic JDK and Oreshnik's app-managed Android SDK (platforms 35/36, Bionic AAPT2/AIDL/zipalign, D8 and apksigner) when installed. Java/Kotlin Android projects are supported on-device. C/C++ externalNativeBuild/NDK projects require the desktop CI runner because Android-host NDK compilers are not bundled. Gradle scripts execute code; run only trusted projects.",
         permissionLabel = "Execute Gradle build scripts and tests inside the selected project folder"
     )
 
@@ -191,8 +191,8 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         private val ALLOWED_TASKS = setOf(
             "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
             "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
-            "bundleDebug", "bundleRelease", "installDebug", "uninstallAll", "dependencies",
-            "signingReport", "sourceSets", "connectedDebugAndroidTest"
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
         )
         private const val TIMEOUT_SECONDS = 600L
         private const val POLL_INTERVAL_MS = 400L
