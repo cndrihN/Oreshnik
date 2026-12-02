@@ -326,34 +326,95 @@ object AttachmentUtils {
      * downmixes to mono 16-bit PCM, resamples to 16 kHz and returns a WAV payload for audio-capable models.
      * The operation is bounded to two minutes and 20 MB so a long recording cannot exhaust app memory.
      */
+
+    /**
+     * Extracts audio from a video track, decodes it with Android MediaCodec, downmixes it to mono
+     * 16-bit PCM, resamples to 16 kHz and returns a WAV payload. Every audio track is attempted:
+     * a broken/unsupported secondary stream must not hide a usable primary soundtrack.
+     */
     fun videoAudioPayload(path: String, startMs: Long = 0L, endMs: Long = -1L): Pair<String, String>? {
+        if (path.isBlank() || !File(path).isFile) return null
+
+        val scanner = MediaExtractor()
+        val audioTracks = try {
+            scanner.setDataSource(path)
+            (0 until scanner.trackCount).mapNotNull { index ->
+                runCatching {
+                    val mime = scanner.getTrackFormat(index).getString(MediaFormat.KEY_MIME).orEmpty()
+                    if (mime.startsWith("audio/", ignoreCase = true)) index to mime else null
+                }.getOrNull()
+            }
+        } catch (error: Exception) {
+            AppFileLogger.warn("Attachment", "Video audio-track discovery failed (${error.javaClass.simpleName}).")
+            return null
+        } finally {
+            runCatching { scanner.release() }
+        }
+
+        if (audioTracks.isEmpty()) {
+            AppFileLogger.warn("Attachment", "Video container exposes no audio tracks.")
+            return null
+        }
+
+        val containerDurationUs = videoDurationMs(path).takeIf { it > 0L }?.let { it * 1_000L } ?: -1L
+        for ((trackIndex, mime) in audioTracks) {
+            try {
+                val payload = decodeVideoAudioTrack(
+                    path = path,
+                    trackIndex = trackIndex,
+                    startMs = startMs,
+                    endMs = endMs,
+                    containerDurationUs = containerDurationUs
+                )
+                if (payload != null) {
+                    AppFileLogger.info("Attachment", "Decoded video audio track $trackIndex ($mime).")
+                    return payload
+                }
+                AppFileLogger.warn("Attachment", "Video audio track $trackIndex ($mime) produced no decodable samples; trying the next track.")
+            } catch (error: Exception) {
+                AppFileLogger.warn(
+                    "Attachment",
+                    "Video audio track $trackIndex ($mime) could not be decoded (${error.javaClass.simpleName}); trying the next track."
+                )
+            }
+        }
+        AppFileLogger.warn("Attachment", "All ${audioTracks.size} video audio track(s) failed to produce PCM audio.")
+        return null
+    }
+
+    /** Decodes one selected audio stream. A fresh extractor/codec is used for every fallback attempt. */
+    private fun decodeVideoAudioTrack(
+        path: String,
+        trackIndex: Int,
+        startMs: Long,
+        endMs: Long,
+        containerDurationUs: Long
+    ): Pair<String, String>? {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
         try {
             extractor.setDataSource(path)
-            val audioTrack = (0 until extractor.trackCount).firstOrNull { index ->
-                runCatching {
-                    extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)
-                        ?.startsWith("audio/", ignoreCase = true) == true
-                }.getOrDefault(false)
-            } ?: return null
-
-            val sourceFormat = extractor.getTrackFormat(audioTrack)
-            val mime = sourceFormat.getString(MediaFormat.KEY_MIME) ?: return null
-            val durationUs = if (sourceFormat.containsKey(MediaFormat.KEY_DURATION)) {
-                sourceFormat.getLong(MediaFormat.KEY_DURATION).coerceAtLeast(0L)
+            if (trackIndex !in 0 until extractor.trackCount) return null
+            val sourceFormat = extractor.getTrackFormat(trackIndex)
+            val mime = sourceFormat.getString(MediaFormat.KEY_MIME)
+                ?.takeIf { it.startsWith("audio/", ignoreCase = true) } ?: return null
+            val trackDurationUs = if (sourceFormat.containsKey(MediaFormat.KEY_DURATION)) {
+                runCatching { sourceFormat.getLong(MediaFormat.KEY_DURATION) }.getOrDefault(-1L).coerceAtLeast(0L)
             } else -1L
-            val startUs = startMs.coerceAtLeast(0L) * 1000L
-            val requestedEndUs = if (endMs < 0L) {
-                if (durationUs > 0L) durationUs else Long.MAX_VALUE
-            } else endMs.coerceAtLeast(startMs) * 1000L
-            val endUs = minOf(requestedEndUs, startUs + MAX_VIDEO_AUDIO_DURATION_US)
+
+            val startUs = startMs.coerceAtLeast(0L) * 1_000L
+            val knownEnds = listOf(trackDurationUs, containerDurationUs).filter { it > 0L }
+            val mediaEndUs = knownEnds.minOrNull() ?: Long.MAX_VALUE
+            val requestedEndUs = if (endMs < 0L) mediaEndUs else endMs.coerceAtLeast(startMs) * 1_000L
+            val endUs = minOf(requestedEndUs, mediaEndUs, startUs + MAX_VIDEO_AUDIO_DURATION_US)
             if (endUs <= startUs) return null
 
             val sourceRate = sourceFormat.integerOrDefault(MediaFormat.KEY_SAMPLE_RATE, 48_000).coerceAtLeast(8_000)
             val sourceChannels = sourceFormat.integerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, 1).coerceIn(1, 8)
-            extractor.selectTrack(audioTrack)
-            extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            extractor.selectTrack(trackIndex)
+            // At zero, starting at the extractor's initial sample avoids a needless seek on providers
+            // whose MP4/WebM indexes or edit lists do not implement an exact zero-time seek correctly.
+            if (startUs > 0L) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
             decoder = MediaCodec.createDecoderByType(mime)
             decoder.configure(sourceFormat, null, null, 0)
@@ -368,25 +429,50 @@ object AttachmentUtils {
             var outputEncoding = AudioFormat.ENCODING_PCM_16BIT
             val deadline = System.nanoTime() + 45_000_000_000L
 
-            while (!outputFinished && decodedMono.size() < MAX_DECODED_MONO_BYTES &&
-                System.nanoTime() < deadline) {
+            while (!outputFinished &&
+                decodedMono.size() < MAX_DECODED_MONO_BYTES &&
+                System.nanoTime() < deadline
+            ) {
                 if (!inputFinished) {
                     val inputIndex = decoder.dequeueInputBuffer(10_000L)
                     if (inputIndex >= 0) {
                         val inputBuffer = decoder.getInputBuffer(inputIndex)
                             ?: throw IllegalStateException("Audio decoder returned no input buffer.")
                         inputBuffer.clear()
+                        val sampleTrackIndex = extractor.sampleTrackIndex
                         val sampleTimeUs = extractor.sampleTime
-                        val sampleSize = extractor.readSampleData(inputBuffer, 0)
-                        if (sampleSize < 0 || sampleTimeUs < 0L || sampleTimeUs > endUs) {
+                        if (sampleTrackIndex < 0 || sampleTimeUs < 0L || sampleTimeUs > endUs) {
                             decoder.queueInputBuffer(
                                 inputIndex, 0, 0, maxOf(0L, sampleTimeUs),
                                 MediaCodec.BUFFER_FLAG_END_OF_STREAM
                             )
                             inputFinished = true
                         } else {
-                            decoder.queueInputBuffer(inputIndex, 0, sampleSize, sampleTimeUs, 0)
-                            extractor.advance()
+                            val sampleFlags = extractor.sampleFlags
+                            if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_ENCRYPTED) != 0) {
+                                throw IllegalStateException("Encrypted audio samples require DRM keys and cannot be decoded as clear audio.")
+                            }
+                            val sampleSize = extractor.readSampleData(inputBuffer, 0)
+                            if (sampleSize < 0) {
+                                decoder.queueInputBuffer(
+                                    inputIndex, 0, 0, maxOf(0L, sampleTimeUs),
+                                    MediaCodec.BUFFER_FLAG_END_OF_STREAM
+                                )
+                                inputFinished = true
+                            } else {
+                                // MediaExtractor marks fragmented access units explicitly. Forward the
+                                // corresponding MediaCodec flag; dropping it can make otherwise valid
+                                // compressed frames fail to decode.
+                                var codecFlags = 0
+                                if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_KEY_FRAME
+                                }
+                                if ((sampleFlags and MediaExtractor.SAMPLE_FLAG_PARTIAL_FRAME) != 0) {
+                                    codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
+                                }
+                                decoder.queueInputBuffer(inputIndex, 0, sampleSize, sampleTimeUs, codecFlags)
+                                extractor.advance()
+                            }
                         }
                     }
                 }
@@ -398,11 +484,15 @@ object AttachmentUtils {
                         outputChannels = decodedFormat.integerOrDefault(MediaFormat.KEY_CHANNEL_COUNT, sourceChannels).coerceIn(1, 8)
                         outputEncoding = decodedFormat.integerOrDefault(MediaFormat.KEY_PCM_ENCODING, AudioFormat.ENCODING_PCM_16BIT)
                     }
-                    MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+                    MediaCodec.INFO_TRY_AGAIN_LATER,
+                    MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED -> Unit
                     else -> if (outputIndex >= 0) {
                         try {
-                            if (bufferInfo.size > 0 && bufferInfo.presentationTimeUs >= startUs &&
-                                bufferInfo.presentationTimeUs <= endUs) {
+                            val isCodecConfig = (bufferInfo.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0
+                            if (bufferInfo.size > 0 && !isCodecConfig &&
+                                bufferInfo.presentationTimeUs >= startUs &&
+                                bufferInfo.presentationTimeUs <= endUs
+                            ) {
                                 val outputBuffer = decoder.getOutputBuffer(outputIndex)
                                     ?: throw IllegalStateException("Audio decoder returned no output buffer.")
                                 appendMonoPcm16(
@@ -421,8 +511,7 @@ object AttachmentUtils {
             }
 
             if (decodedMono.size() == 0) return null
-            val monoAtSourceRate = decodedMono.toByteArray()
-            val pcm16At16k = resampleMonoPcm16(monoAtSourceRate, outputRate, TARGET_AUDIO_SAMPLE_RATE)
+            val pcm16At16k = resampleMonoPcm16(decodedMono.toByteArray(), outputRate, TARGET_AUDIO_SAMPLE_RATE)
             if (pcm16At16k.isEmpty()) return null
             val wav = makeWav(pcm16At16k, TARGET_AUDIO_SAMPLE_RATE, 1)
             if (wav.size > MAX_AUDIO_PAYLOAD_BYTES) {
@@ -430,9 +519,6 @@ object AttachmentUtils {
                 return null
             }
             return android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP) to "wav"
-        } catch (error: Exception) {
-            AppFileLogger.warn("Attachment", "Video audio extraction failed (${error.javaClass.simpleName}).")
-            return null
         } finally {
             runCatching { decoder?.stop() }
             runCatching { decoder?.release() }
@@ -452,8 +538,12 @@ object AttachmentUtils {
         encoding: Int
     ) {
         val buffer = source.duplicate().order(ByteOrder.LITTLE_ENDIAN)
-        buffer.position(offset.coerceAtLeast(0))
-        buffer.limit((offset + size).coerceAtMost(source.capacity()))
+        val validStart = offset.coerceIn(0, source.limit())
+        val validEnd = (offset.toLong() + size.toLong())
+            .coerceIn(validStart.toLong(), source.limit().toLong()).toInt()
+        if (validEnd <= validStart) return
+        buffer.position(validStart)
+        buffer.limit(validEnd)
         val bytesPerSample = when (encoding) {
             AudioFormat.ENCODING_PCM_FLOAT, AudioFormat.ENCODING_PCM_32BIT -> 4
             AudioFormat.ENCODING_PCM_24BIT_PACKED -> 3
