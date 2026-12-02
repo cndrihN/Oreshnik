@@ -293,6 +293,7 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
         type("Design", R.drawable.ic_palette, "design")
         type("Docs", R.drawable.ic_file_doc, "docs")
         type("Slides", R.drawable.ic_slides, "slides")
+        type("Projects", R.drawable.ic_code, "project")
         type("Other", R.drawable.ic_code, "other")
         popup.showAsDropDown(anchor, 0, 0, android.view.Gravity.END)
     }
@@ -423,7 +424,7 @@ internal fun MainActivity.artifactCard(a: Artifact, onOpen: () -> Unit): View {
             setTextColor(getColor(R.color.text_primary)); setPadding(dp(8), dp(12), dp(8), 0)
         })
         column.addView(TextView(this).apply {
-            text = when (a.kind) { "docs" -> "Document · Artifact"; "slides" -> "Slides · Artifact"; else -> "Artifact" }
+            text = when (a.kind) { "docs" -> "Document · Artifact"; "slides" -> "Slides · Artifact"; "project" -> "Created project · Build record"; else -> "Artifact" }
             textSize = 15f; setTextColor(getColor(R.color.text_secondary)); setPadding(dp(8), dp(2), dp(8), 0)
         })
         card.addView(column)
@@ -462,11 +463,44 @@ internal fun MainActivity.viewerWebView(a: Artifact): android.webkit.WebView {
 
     /** Full-screen artifact viewer with Preview / Code toggle. [back] returns to wherever it was opened from. */
 
+internal fun MainActivity.projectArtifactSummary(a: Artifact): String {
+    val metadata = runCatching { JSONObject(a.content) }.getOrNull() ?: return a.content
+    val files = metadata.optJSONArray("topLevelFiles") ?: JSONArray()
+    val apkFiles = metadata.optJSONArray("apkFiles") ?: JSONArray()
+    return buildString {
+        append("# ").appendLine(metadata.optString("projectName", a.title))
+        appendLine()
+        append("**Project folder:** ").appendLine(metadata.optString("projectFolder", "unknown"))
+        append("**Workspace:** ").appendLine(metadata.optString("workspaceFolder", "Oreshnik workspace"))
+        append("**Status:** ").appendLine(metadata.optString("status", "created-or-updated"))
+        append("**Recorded:** ").appendLine(java.text.SimpleDateFormat("yyyy-MM-dd HH:mm", java.util.Locale.getDefault()).format(java.util.Date(metadata.optLong("recordedAt", a.updatedAt))))
+        appendLine()
+        appendLine("## Project files")
+        if (files.length() == 0) appendLine("- No top-level files were indexed")
+        else for (index in 0 until files.length()) append("- ").appendLine(files.optString(index))
+        if (apkFiles.length() > 0) {
+            appendLine()
+            appendLine("## APK outputs")
+            for (index in 0 until apkFiles.length()) append("- ").appendLine(apkFiles.optString(index))
+        }
+        if (metadata.optString("buildOutput").isNotBlank()) {
+            appendLine()
+            appendLine("## Build verification")
+            appendLine()
+            appendLine("```text")
+            appendLine(metadata.optString("buildOutput").take(6000))
+            appendLine("```")
+        }
+        appendLine()
+        appendLine("_Project record generated from successful workspace tool activity. The source files remain in the selected project folder._")
+    }
+}
+
 internal fun MainActivity.openArtifact(artifact: Artifact, back: () -> Unit) {
         val a = if (artifact.transient) artifact else artifactStore.get(artifact.id) ?: artifact
         resetBody(tabHidden)
         setTopBar(a.title, back, artifactMenu(a) { openArtifact(a, back) })
-        var showCode = !(a.isWeb || a.kind == "docs")
+        var showCode = !(a.isWeb || a.kind == "docs" || a.kind == "project")
         val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         fun renderContent() {
             releasePreviews()
@@ -480,7 +514,8 @@ internal fun MainActivity.openArtifact(artifact: Artifact, back: () -> Unit) {
                 frame.addView(viewerWebView(a), FrameLayout.LayoutParams(-1, -1))
                 holder.addView(frame, LinearLayout.LayoutParams(-1, -1))
             } else if (!showCode) {
-                holder.addView(proseView(a.content, getColor(R.color.text_primary), true, true), LinearLayout.LayoutParams(-1, -2))
+                val previewText = if (a.kind == "project") projectArtifactSummary(a) else a.content
+                holder.addView(proseView(previewText, getColor(R.color.text_primary), true, true), LinearLayout.LayoutParams(-1, -2))
             } else {
                 val codeCard = MaterialCardView(this).apply {
                     radius = dp(14).toFloat(); cardElevation = 0f; strokeWidth = 0
@@ -497,7 +532,7 @@ internal fun MainActivity.openArtifact(artifact: Artifact, back: () -> Unit) {
                 holder.addView(codeCard, LinearLayout.LayoutParams(-1, -2))
             }
         }
-        if (a.isWeb || a.kind == "docs") {
+        if (a.isWeb || a.kind == "docs" || a.kind == "project") {
             val toggle = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 background = roundedBg(getColor(R.color.chip_background), 22)
@@ -517,8 +552,8 @@ internal fun MainActivity.openArtifact(artifact: Artifact, back: () -> Unit) {
                 isClickable = true; isFocusable = true
                 setOnClickListener { showCode = code; paintToggle(); renderContent() }
             }
-            previewTab = tab(if (a.kind == "docs") "Document" else "Preview", false)
-            codeTab = tab(if (a.kind == "docs") "Markdown" else "Code", true)
+            previewTab = tab(when (a.kind) { "docs" -> "Document"; "project" -> "Summary"; else -> "Preview" }, false)
+            codeTab = tab(when (a.kind) { "docs" -> "Markdown"; "project" -> "Metadata"; else -> "Code" }, true)
             toggle.addView(previewTab, LinearLayout.LayoutParams(0, dp(36), 1f))
             toggle.addView(codeTab, LinearLayout.LayoutParams(0, dp(36), 1f))
             paintToggle()

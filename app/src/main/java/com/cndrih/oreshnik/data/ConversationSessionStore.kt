@@ -111,6 +111,23 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         return session
     }
 
+    /** Save a task's captured conversation without changing whichever session is currently open. */
+    suspend fun saveInRoom(id: String, messages: List<ChatMessage>, agentId: String): Boolean {
+        val items = listFromRoom()
+        val current = items.firstOrNull { it.id == id } ?: return false
+        val firstUserMessage = messages.firstOrNull { it.role == "user" }?.content
+        val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank())
+            firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48) else current.title
+        val updated = current.copy(
+            title = title,
+            agentId = agentId,
+            messages = messages.takeLast(MAX_MESSAGES),
+            updatedAt = System.currentTimeMillis()
+        )
+        persistRoom(items.map { if (it.id == id) updated else it })
+        return true
+    }
+
     suspend fun saveActiveInRoom(messages: List<ChatMessage>, agentId: String) {
         val items = listFromRoom()
         val currentId = activeId()

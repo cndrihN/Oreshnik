@@ -87,6 +87,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import com.cndrih.oreshnik.mcp.McpServerProfile
 import com.cndrih.oreshnik.skills.AgentSkill
 import com.cndrih.oreshnik.skills.SkillStore
+import com.cndrih.oreshnik.skills.SkillRepairResult
 import com.cndrih.oreshnik.tools.ToolPermissionStore
 import com.cndrih.oreshnik.tools.ToolRegistry
 import com.cndrih.oreshnik.tools.ToolRequest
@@ -139,8 +140,17 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var taskRunStore: TaskRunStore
     internal lateinit var agentDatabase: AgentDatabase
     internal lateinit var roomStoreMirror: RoomStoreMirror
-    internal var activeTaskJob: Job? = null
-    internal var activeTaskRunId: String? = null
+    internal var activeTaskJob: Job?
+        get() = (application as OreshnikApplication).activeAgentTask
+        set(value) { (application as OreshnikApplication).activeAgentTask = value }
+    internal var activeTaskRunId: String?
+        get() = (application as OreshnikApplication).activeAgentRunId
+        set(value) { (application as OreshnikApplication).activeAgentRunId = value }
+    internal val pendingAgentFollowUps: java.util.concurrent.ConcurrentLinkedQueue<ChatMessage>
+        get() = (application as OreshnikApplication).pendingAgentFollowUps
+    internal var isAppInForeground: Boolean
+        get() = (application as OreshnikApplication).isUiForeground
+        set(value) { (application as OreshnikApplication).reportUiForeground(value) }
     internal lateinit var api: OpenAiCompatibleClient
     internal lateinit var skillStore: SkillStore
     internal lateinit var memoryStore: com.cndrih.oreshnik.skills.AgentMemoryStore
@@ -188,8 +198,6 @@ class MainActivity : AppCompatActivity() {
     /** Project the open chat belongs to (null = ordinary chat). */
     internal var chatProjectId: String? = null
     internal lateinit var taskNotifications: TaskNotificationCenter
-    internal var isAppInForeground = true
-    internal var foregroundSignal = CompletableDeferred(Unit)
     internal lateinit var workspaceBuildTool: WorkspaceBuildTool
     internal lateinit var workspaceCommandTool: WorkspaceCommandTool
     internal lateinit var body: LinearLayout
@@ -272,6 +280,29 @@ class MainActivity : AppCompatActivity() {
         prefs = AgentPreferences(this)
         applyThemeMode(prefs.themeMode)
         super.onCreate(savedInstanceState)
+        onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (::appDrawer.isInitialized && appDrawer.isDrawerOpen(androidx.core.view.GravityCompat.START)) {
+                    appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+                    return
+                }
+                val imeVisibleNow = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
+                    ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+                if (imeVisibleNow) {
+                    androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+                    currentFocus?.clearFocus()
+                    return
+                }
+                if (screenHistory.isNotEmpty()) {
+                    val previous = screenHistory.removeAt(screenHistory.lastIndex)
+                    restoreScreen(previous)
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+            }
+        })
         pendingCapturePath = savedInstanceState?.getString("capture_path")
         extrasStore = MessageExtrasStore(this)
         taskNotifications = TaskNotificationCenter(this)
@@ -319,22 +350,7 @@ class MainActivity : AppCompatActivity() {
         projectStore = ProjectStore(this)
         artifactStore = ArtifactStore(this)
         permissionStore = ToolPermissionStore(this)
-        toolRegistry = ToolRegistry(permissionStore).apply {
-            register(DeviceInfoTool(this@MainActivity))
-            register(LocalTimeTool())
-            register(DeviceLocationTool(applicationContext))
-            register(CalendarReadTool(applicationContext))
-            register(DeviceUseTool(applicationContext, rootAccessManager))
-            register(TrafficCaptureTool(trafficCaptureManager))
-            register(BrowserUseTool())
-            register(RootShellTool(rootAccessManager))
-            register(WorkspaceFileTool(this@MainActivity, workspaceChangeSet, workspaceFolderAccess))
-            register(AndroidLayoutPreviewTool(this@MainActivity, workspaceFolderAccess))
-            workspaceBuildTool = WorkspaceBuildTool(this@MainActivity, workspaceFolderAccess)
-            register(workspaceBuildTool)
-            workspaceCommandTool = WorkspaceCommandTool(this@MainActivity, workspaceFolderAccess, rootAccessManager)
-            register(workspaceCommandTool)
-        }
+        initializeToolRegistry()
         OreshnikProxySelector.initialize(applicationContext)
         api = OpenAiCompatibleClient(prefs, apiKey = { vault.read(providerProfileStore.activeId()) })
         agentDatabase = Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
@@ -353,7 +369,7 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 Log.e("AI-CN-Storage", "Legacy Room import failed; original SharedPreferences data was preserved", error)
             }
-            taskRunStore.recoverInterruptedInRoom()
+            if (activeTaskJob?.isActive != true) taskRunStore.recoverInterruptedInRoom()
             sessionStore.ensureInitializedInRoom(agentProfileStore.active().id, store.load())
             messages.addAll(sessionStore.activeFromRoom()?.messages.orEmpty())
             shell()
@@ -574,25 +590,24 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
-        isAppInForeground = true
-        foregroundSignal.complete(Unit)
+        (application as OreshnikApplication).attachForegroundActivity(this)
     }
 
     override fun onResume() {
         super.onResume()
         // Refresh permission status after returning from Android's app-settings screen.
         if (::topBar.isInitialized && topBar.title.toString() == "Connectors") connectors()
+        refreshActiveConversationIfIdle()
     }
 
 
     override fun onStop() {
-        isAppInForeground = false
-        foregroundSignal = CompletableDeferred()
+        (application as OreshnikApplication).detachForegroundActivity(this)
         super.onStop()
     }
 
     internal suspend fun waitUntilForeground() {
-        if (!isAppInForeground) foregroundSignal.await()
+        (application as OreshnikApplication).awaitUiForeground()
     }
 
     override fun onDestroy() {
@@ -930,6 +945,10 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var appDrawer: androidx.drawerlayout.widget.DrawerLayout
 
     internal fun navigateTo(itemId: Int) {
+        // Settings is the one root destination whose return path should remain in the stack:
+        // Chat -> Settings -> Connectors/Plugins -> Back to Settings -> Back to Chat.
+        // Choosing another primary section intentionally establishes a new navigation root.
+        if (itemId != R.id.nav_settings) screenHistory.clear()
         when (itemId) {
             R.id.nav_chat -> chat()
             R.id.nav_agents -> agents()
@@ -948,6 +967,38 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal val drawerRows = mutableMapOf<Int, View>()
+
+    private fun restoreScreen(title: String) {
+        restoringScreenHistory = true
+        try {
+            when (title.lowercase()) {
+                "chat", "oreshnik" -> chat()
+                "settings" -> settings()
+                "connectors", "plugins" -> connectors()
+                "tools", "capabilities" -> tools()
+                "artifacts" -> artifacts(artSession)
+                "projects" -> projects()
+                "skills" -> skills()
+                "agents" -> agents()
+                "sessions", "chats" -> sessions()
+                else -> when {
+                    title.contains("artifact", true) -> artifacts(artSession)
+                    title.contains("connector", true) || title.contains("plugin", true) ||
+                        title.contains("gmail", true) || title.contains("github", true) ||
+                        title.contains("mcp", true) -> connectors()
+                    title.contains("project", true) -> projects()
+                    title.contains("skill", true) -> skills()
+                    title.contains("agent", true) -> agents()
+                    title.contains("session", true) || title.contains("chat", true) -> sessions()
+                    title.contains("tool", true) || title.contains("capabilit", true) -> tools()
+                    title.contains("code", true) || title.contains("workspace", true) -> workspaceFiles()
+                    else -> settings()
+                }
+            }
+        } finally {
+            restoringScreenHistory = false
+        }
+    }
 
     internal fun markDrawer(itemId: Int) {
         drawerRows.forEach { (id, view) ->
@@ -986,6 +1037,12 @@ class MainActivity : AppCompatActivity() {
 
     internal fun setScreenTitle(title: String, showChatActions: Boolean = false) {
         if (!::topBar.isInitialized) return
+        val previousTitle = topBar.title?.toString().orEmpty()
+        if (hasResolvedScreenTitle && !restoringScreenHistory && previousTitle.isNotBlank() && previousTitle != title) {
+            screenHistory.add(previousTitle)
+            if (screenHistory.size > 40) screenHistory.removeAt(0)
+        }
+        hasResolvedScreenTitle = true
         topBar.title = title
         topBar.menu.findItem(R.id.action_ghost)?.isVisible = showChatActions
         topBar.menu.findItem(R.id.action_new_chat)?.isVisible = showChatActions
@@ -2604,7 +2661,40 @@ class MainActivity : AppCompatActivity() {
 
     internal fun send(text: String, attachments: List<Attachment> = pendingAttachments.toList()) {
         if (activeTaskJob?.isActive == true) {
-            toast("An agent task is already running. Stop it before starting another.")
+            val taskState = application as OreshnikApplication
+            if (attachments.isNotEmpty()) {
+                toast("Text follow-ups are supported while a task is running. Add media after this task finishes.")
+                return
+            }
+            if (!taskState.activeAgentAcceptingFollowUps) {
+                toast("The model is finishing its response. Send your next message after it completes.")
+                return
+            }
+            if (text.isBlank()) return
+            if (!taskState.activeAgentIncognito && sessionStore.activeId() != taskState.activeAgentSessionId) {
+                toast("The running task belongs to another chat. Return to that conversation to send a follow-up.")
+                return
+            }
+            val followUp = ChatMessage("user", text.trim())
+            val placeholderAt = taskState.activeAgentPlaceholderTimestamp
+                ?.let { timestamp -> messages.indexOfFirst { it.role == "assistant" && it.createdAt == timestamp } }
+                ?.takeIf { it >= 0 }
+            if (placeholderAt == null) {
+                toast("This task's conversation is not available in the current chat. Return to the original conversation.")
+                return
+            }
+            messages.add(placeholderAt, followUp)
+            pendingAgentFollowUps.offer(followUp)
+            pendingAttachments.clear()
+            draftText = ""
+            // Follow-ups are stored against the original task session; an incognito task remains memory-only.
+            if (!taskState.activeAgentIncognito && !taskState.activeAgentSessionId.isNullOrBlank()) lifecycleScope.launch {
+                runCatching {
+                    sessionStore.saveInRoom(taskState.activeAgentSessionId!!, messages, agentProfileStore.active().id)
+                }.onFailure { AppFileLogger.warn("AgentFollowUp", "Follow-up could not be persisted immediately.", it) }
+            }
+            chat()
+            toast("Follow-up added to the current task")
             return
         }
         if ((agentProfileStore.active().model.ifBlank { prefs.model }).isBlank()) {
@@ -2625,16 +2715,44 @@ class MainActivity : AppCompatActivity() {
         messages.add(placeholder)
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
+        val taskSessionId = if (isIncognito) null else sessionStore.activeId()
+        val appTaskState = application as OreshnikApplication
+        appTaskState.activeAgentSessionId = taskSessionId
+        appTaskState.activeAgentIncognito = isIncognito
+        appTaskState.activeAgentAcceptingFollowUps = true
+        appTaskState.activeAgentPlaceholderTimestamp = placeholder.createdAt
+        pendingAgentFollowUps.clear()
+        runCatching { com.cndrih.oreshnik.notifications.AgentTaskForegroundService.start(applicationContext) }
+            .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
         val taskProjectId = if (isIncognito) null else chatProjectId
         liveSteps.clear()
         streamBuffer.setLength(0)
         liveStartedAt = System.currentTimeMillis()
         step("note", "Reading your message")
-        activeTaskJob = lifecycleScope.launch {
+        activeTaskJob = (application as OreshnikApplication).agentTaskScope.launch {
             var runId = ""
             // Incognito chats are never written to history, memory or the task log.
-            suspend fun persist() { if (!isIncognito) sessionStore.saveActiveInRoom(messages, agentProfileStore.active().id) }
+            suspend fun persist() {
+                if (isIncognito || taskSessionId.isNullOrBlank()) return
+                // Merge follow-ups from the task's original session, never from whichever chat the user
+                // may have opened while this background task was running.
+                val saved = runCatching {
+                    sessionStore.listFromRoom().firstOrNull { it.id == taskSessionId }?.messages.orEmpty()
+                }.getOrDefault(emptyList())
+                if (saved.isNotEmpty()) {
+                    val localByTime = messages.associateBy { it.createdAt }
+                    val savedTimes = saved.mapTo(hashSetOf()) { it.createdAt }
+                    val merged = saved.map { localByTime[it.createdAt] ?: it }.toMutableList()
+                    messages.filterNot { it.createdAt in savedTimes }.forEach { extra ->
+                        val place = merged.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                        if (extra.role == "user" && place >= 0) merged.add(place, extra) else merged.add(extra)
+                    }
+                    messages.clear()
+                    messages.addAll(merged)
+                }
+                sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+            }
             suspend fun trace(kind: String, title: String, detail: String = "") {
                 if (!isIncognito && runId.isNotBlank()) taskRunStore.recordEventInRoom(runId, kind, title, detail)
             }
@@ -2661,6 +2779,8 @@ class MainActivity : AppCompatActivity() {
                     append(activeAgent.systemPrompt.ifBlank { prefs.systemPrompt })
                     append("\\n\\n## Shared tools across Chat and Workspace\\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build and workspace_command. The workspace_command choices refresh each model round and include only installed commands whose Settings > Tool categories are enabled. Call action=capabilities when you need full runtime status. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
                     append("\\n\\n## Tool collaboration, recovery and verification\\nTreat tools as a connected workflow, not isolated one-shot commands. After a tool changes a file, library, project or configuration, use an independent tool or method to verify the actual result (for example read the file back with workspace_files, inspect a Git diff, or run workspace_build/tests). Do not report success based only on a tool's success flag or its own completion message. If a tool fails, inspect the error and use a different enabled diagnostic tool where possible; diagnose the cause, repair with an appropriate tool, then run an independent verification step. Do not repeat the same failing call unchanged. For workspace_command pipelines, label steps with role=run, diagnose, repair or verify. Set continue_on_error=true only when a later diagnostic or recovery step is intended. A prior failure is considered recovered only when a final successful verify step explicitly sets recovers_previous_failures=true and its output demonstrates the expected result. If verification is unavailable or inconclusive, say so clearly.")
+                    append("\\n\\n## Follow-ups while a task is running\\nThe user may send new text while you are processing a task. Treat each queued follow-up as another user turn in the same conversation and the same task: incorporate it into the current context on the next model round, preserve earlier requirements and project state, and explain conflicts before changing course. Do not discard the original objective or restart from scratch unless the user explicitly asks you to. Media attachments cannot currently be appended to a running task; state that limitation rather than claiming they were processed.")
+                    append("\\n\\n## Project artifacts\\nWhen you successfully create or build a real project inside the workspace through workspace_files, workspace_command or workspace_build, Oreshnik records a project entry in the Artifacts section. Do not say it was recorded until the tool succeeded and the project contains a recognizable build manifest or project root.")
                     append("\\n\\n## Android project creation and Activity preview\\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_command action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platform/build-tools may not be installed on this device: inspect actual capability output and never claim an APK was built unless the build tool returns exit code 0 and the output confirms the artifact. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
                     if (prefs.webSearchEnabled) append("\n\nWeb search is enabled. Use the web_search and web_fetch tools when you need current or uncertain information, and mention the source URLs you relied on.")
@@ -2737,6 +2857,24 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
+                suspend fun incorporateQueuedFollowUps() {
+                    var added = 0
+                    while (true) {
+                        val followUp = pendingAgentFollowUps.poll() ?: break
+                        if (messages.none { it.role == "user" && it.createdAt == followUp.createdAt }) {
+                            val placeholderAt = messages.indexOfFirst {
+                                it.role == "assistant" && it.createdAt == placeholder.createdAt
+                            }
+                            if (placeholderAt >= 0) messages.add(placeholderAt, followUp) else messages.add(followUp)
+                        }
+                        runtimeMessages.put(JSONObject().put("role", "user").put("content", followUp.content))
+                        trace("info", "Follow-up added to running task", followUp.content.take(180))
+                        step("note", "Added your follow-up to the current model context")
+                        added++
+                    }
+                    if (added > 0) persist()
+                }
+
                 val sampleFrame = firstImageDataUrl(runtimeMessages)
                 val visionAnalysisModels = if (visionModelCandidates.isNotEmpty() && sampleFrame != null) {
                     probeFastestVisionCandidates(visionModelCandidates, sampleFrame)
@@ -2769,6 +2907,7 @@ class MainActivity : AppCompatActivity() {
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
+                    incorporateQueuedFollowUps()
                     // Analyze media before the normal chat model call, even when that selected
                     // model is multimodal; both results are merged into the conversation context.
                     if (visionAnalysisModels.isNotEmpty() && firstImageDataUrl(runtimeMessages) != null) {
@@ -2817,6 +2956,12 @@ class MainActivity : AppCompatActivity() {
                     trace("success", "Model response received", "Round $rounds completed.")
                     val calls = assistant.optJSONArray("tool_calls")
                     if (calls == null || calls.length() == 0) {
+                        if (pendingAgentFollowUps.isNotEmpty()) {
+                            incorporateQueuedFollowUps()
+                            finalText = ""
+                            continue
+                        }
+                        (application as OreshnikApplication).activeAgentAcceptingFollowUps = false
                         finalText = assistant.optString("content")
                         step("note", "Writing the answer")
                         break
@@ -2949,6 +3094,19 @@ class MainActivity : AppCompatActivity() {
                                     }
                                     else -> toolRegistry.execute(localId, ToolRequest(argsMap))
                                 }
+                                val recordsProjectWork = result.success && when (localId) {
+                                    "workspace_files" -> argsMap["action"] in setOf("write", "mkdir")
+                                    "workspace_build" -> argsMap["task"] in setOf(
+                                        "build", "assembleDebug", "assembleRelease", "bundleDebug", "bundleRelease"
+                                    )
+                                    "workspace_command" -> argsMap["action"] in setOf("run", "pipeline")
+                                    else -> false
+                                }
+                                if (recordsProjectWork && !isIncognito) {
+                                    recordAgentProjectArtifact(localId, argsMap, result.output, taskSessionId, taskProjectId)?.let { artifact ->
+                                        AppFileLogger.info("ProjectArtifact", "Recorded AI project artifact ${artifact.id} for ${artifact.title}")
+                                    }
+                                }
                                 completedImageDataUrl = result.imageDataUrl
                                 if (result.success) result.output else {
                                     AppFileLogger.warn("LocalTool", "Local tool $localId returned failure (${result.errorCode ?: "no error code"}).")
@@ -2997,20 +3155,21 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                if (finalText.isBlank()) finalText = "I reached the 12-step tool-call safety limit for this turn. The work so far is preserved; ask me to continue and I will resume."
-                messages[index] = placeholder.copy(content = finalText)
+                if (pendingAgentFollowUps.isNotEmpty()) incorporateQueuedFollowUps()
+                (application as OreshnikApplication).activeAgentAcceptingFollowUps = false
+                if (finalText.isBlank()) finalText = "I reached the 12-step tool-call safety limit for this turn. The work so far, including your follow-ups, is preserved; ask me to continue and I will resume."
+                val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = finalText)
                 saveSteps()
                 persist()
                 trace("success", "Task completed", "Assistant response saved to conversation.")
                 finishRun("completed", finalText.take(500))
-                activeTaskRunId = null
-                activeTaskJob = null
-                chat()
                 taskProjectId?.let { maybeUpdateProjectMemory(it, messages.toList(), force = false) }
             } catch (e: CancellationException) {
                 // Keep whatever had already streamed in; otherwise show the stop notice (which is kept out of model context).
                 val partial = streamBuffer.toString().trim()
-                messages[index] = placeholder.copy(content = partial.ifEmpty { ChatMessage.TASK_STOPPED })
+                val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = partial.ifEmpty { ChatMessage.TASK_STOPPED })
                 saveSteps()
                 withContext(NonCancellable) {
                     persist()
@@ -3019,24 +3178,30 @@ class MainActivity : AppCompatActivity() {
                         finishRun("cancelled", "Cancelled by user")
                     }
                 }
-                activeTaskRunId = null
-                activeTaskJob = null
-                chat()
             } catch (e: Exception) {
                 AppFileLogger.error("AgentTask", "Chat execution failed (agent=${taskAgent.id}, model=${taskModel}, runId=${runId.ifBlank { "none" }}).", e)
-                messages[index] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + e.message)
+                val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + e.message)
                 saveSteps()
                 persist()
                 if (runId.isNotBlank()) {
                     trace("error", "Task failed", e.message ?: "Unknown error")
                     finishRun("failed", e.message ?: "Unknown error")
                 }
-                activeTaskRunId = null
-                activeTaskJob = null
-                chat()
             } finally {
-                if (activeTaskRunId == runId) activeTaskRunId = null
-                if (activeTaskJob?.isActive == false) activeTaskJob = null
+                val taskState = application as OreshnikApplication
+                val currentJob = currentCoroutineContext()[Job]
+                if (taskState.activeAgentTask === currentJob) {
+                    taskState.activeAgentTask = null
+                    taskState.activeAgentRunId = null
+                    taskState.activeAgentPlaceholderTimestamp = null
+                    taskState.activeAgentSessionId = null
+                    taskState.activeAgentIncognito = false
+                    taskState.activeAgentAcceptingFollowUps = false
+                    pendingAgentFollowUps.clear()
+                    com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
+                    taskState.refreshForegroundChat()
+                }
             }
         }
         chat()
@@ -3047,6 +3212,121 @@ class MainActivity : AppCompatActivity() {
     // ---------- Thinking progress, attachments, retry, incognito and voice ----------
 
     /** Shows the answer text streamed so far in the live bubble (plain text; Markdown is applied when the reply completes). */
+    private suspend fun recordAgentProjectArtifact(
+        toolId: String,
+        args: Map<String, String>,
+        output: String,
+        sessionId: String?,
+        owningProjectId: String?
+    ) =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val workspaceRoot = workspaceFolderAccess.root.canonicalFile
+                val projectArg = args["project"].orEmpty().trim()
+                val requested = if (projectArg.isBlank() || projectArg == ".") workspaceRoot
+                    else File(workspaceRoot, projectArg).canonicalFile
+                require(requested.path == workspaceRoot.path || requested.path.startsWith(workspaceRoot.path + File.separator)) {
+                    "Project artifact path escapes the selected workspace."
+                }
+                val action = args["action"].orEmpty()
+                val pathArg = args["path"].orEmpty().trim()
+                val startingDirectory = if (toolId == "workspace_files" && action == "write" && pathArg.isNotBlank()) {
+                    val target = File(requested, pathArg).canonicalFile
+                    require(target.path.startsWith(requested.path + File.separator)) {
+                        "Written project file escapes the workspace."
+                    }
+                    target.parentFile?.takeIf { it.isDirectory } ?: requested
+                } else requested
+
+                fun isProjectRoot(directory: File): Boolean {
+                    if (!directory.isDirectory) return false
+                    val names = directory.list()?.toSet().orEmpty()
+                    return names.any { it in setOf("settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts",
+                        "pom.xml", "package.json", "pubspec.yaml", "Cargo.toml", "go.mod", "pyproject.toml") } ||
+                        File(directory, "app/src/main/AndroidManifest.xml").isFile ||
+                        File(directory, "src/main/AndroidManifest.xml").isFile
+                }
+
+                var projectRoot: File? = null
+                var nearestProjectRoot: File? = null
+                var cursor: File? = startingDirectory
+                while (cursor != null) {
+                    val directory = cursor ?: break
+                    if (!directory.path.startsWith(workspaceRoot.path + File.separator) && directory != workspaceRoot) break
+                    if (isProjectRoot(directory)) {
+                        if (nearestProjectRoot == null) nearestProjectRoot = directory.canonicalFile
+                        if (listOf("settings.gradle", "settings.gradle.kts").any { File(directory, it).isFile }) {
+                            projectRoot = directory.canonicalFile
+                            break
+                        }
+                    }
+                    if (directory == workspaceRoot) break
+                    cursor = directory.parentFile
+                }
+                if (projectRoot == null) projectRoot = nearestProjectRoot
+                if (projectRoot == null && isProjectRoot(workspaceRoot)) projectRoot = workspaceRoot
+                if (projectRoot == null) {
+                    val skip = setOf(".git", ".gradle", "build", "node_modules", ".idea", ".kotlin")
+                    projectRoot = workspaceRoot.walkTopDown().maxDepth(5).onEnter { dir ->
+                        dir == workspaceRoot || dir.name !in skip
+                    }.firstOrNull { it.isDirectory && isProjectRoot(it) }?.canonicalFile
+                }
+                val resolvedRoot = projectRoot ?: return@runCatching null
+                val relative = resolvedRoot.relativeTo(workspaceRoot).invariantSeparatorsPath.let {
+                    if (it.isBlank()) "." else it
+                }
+                val isBuildSuccess = toolId == "workspace_build" &&
+                    Regex("""(?i)Exit code:\s*0""").containsMatchIn(output)
+                if (toolId == "workspace_build" && !isBuildSuccess) return@runCatching null
+
+                val files = resolvedRoot.listFiles().orEmpty()
+                    .filter { it.name !in setOf(".git", ".gradle", "build", "node_modules") }
+                    .take(80).map { it.name }
+                val apkFiles = resolvedRoot.walkTopDown().maxDepth(7)
+                    .onEnter { dir -> dir == resolvedRoot || dir.name !in setOf(".git", ".gradle", "node_modules") }
+                    .filter { it.isFile && it.extension.equals("apk", true) &&
+                        it.path.replace('\\', '/').contains("/build/outputs/apk/") }
+                    .take(12).map { it.relativeTo(resolvedRoot).invariantSeparatorsPath }.toList()
+                val title = resolvedRoot.name.ifBlank { "AI-created project" }
+                val metadata = JSONObject()
+                    .put("projectName", title)
+                    .put("projectFolder", relative)
+                    .put("workspaceFolder", workspaceFolderAccess.selectedName ?: "Oreshnik workspace")
+                    .put("tool", toolId)
+                    .put("action", action)
+                    .put("status", if (toolId == "workspace_build") "build-success" else "created-or-updated")
+                    .put("buildOutput", if (toolId == "workspace_build") output.takeLast(6000) else "")
+                    .put("topLevelFiles", JSONArray(files))
+                    .put("apkFiles", JSONArray(apkFiles))
+                    .put("recordedAt", System.currentTimeMillis())
+                    .toString(2)
+                if (sessionId.isNullOrBlank()) return@runCatching null
+                val sourceKey = "ai-project:" + sessionId + ":" + resolvedRoot.absolutePath
+                artifactStore.recordProject(title, metadata, sourceKey, sessionId, owningProjectId)
+            }.onFailure {
+                AppFileLogger.warn("ProjectArtifact", "Project artifact could not be recorded.", it)
+            }.getOrNull()
+        }
+
+    internal fun refreshActiveConversationIfIdle() {
+        if (activeTaskJob?.isActive == true || !chatScreenActive || isFinishing || isDestroyed ||
+            !::sessionStore.isInitialized || draftText.isNotBlank() || pendingAttachments.isNotEmpty()) return
+        lifecycleScope.launch {
+            val latest = withContext(Dispatchers.IO) { sessionStore.activeFromRoom() } ?: return@launch
+            val same = latest.messages.size == messages.size &&
+                latest.messages.indices.all { index ->
+                    val stored = latest.messages[index]
+                    val visible = messages[index]
+                    stored.role == visible.role && stored.createdAt == visible.createdAt && stored.content == visible.content
+                }
+            if (!same && activeTaskJob?.isActive != true && !isFinishing && !isDestroyed) {
+                messages.clear()
+                messages.addAll(latest.messages)
+                chat()
+            }
+        }
+    }
+
     internal fun showStreamedText() {
         val view = liveAnswer ?: return
         val child = chatScroll.getChildAt(0)
@@ -7316,7 +7596,11 @@ class MainActivity : AppCompatActivity() {
         topBar.isTitleCentered = !leftTitle
         if (back != null) {
             topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
-            topBar.setNavigationOnClickListener { back() }
+            topBar.setNavigationOnClickListener {
+                if (screenHistory.isNotEmpty()) screenHistory.removeAt(screenHistory.lastIndex)
+                restoringScreenHistory = true
+                try { back() } finally { restoringScreenHistory = false }
+            }
         }
     }
 
@@ -7400,6 +7684,25 @@ class MainActivity : AppCompatActivity() {
     internal var workspaceDirectory = ""
     internal var workspacePickerReturnToChat = false
 
+    private fun initializeToolRegistry() {
+        toolRegistry = ToolRegistry(permissionStore).apply {
+            register(DeviceInfoTool(this@MainActivity))
+            register(LocalTimeTool())
+            register(DeviceLocationTool(applicationContext))
+            register(CalendarReadTool(applicationContext))
+            register(DeviceUseTool(applicationContext, rootAccessManager))
+            register(TrafficCaptureTool(trafficCaptureManager))
+            register(BrowserUseTool())
+            register(RootShellTool(rootAccessManager))
+            register(WorkspaceFileTool(this@MainActivity, workspaceChangeSet, workspaceFolderAccess))
+            register(AndroidLayoutPreviewTool(this@MainActivity, workspaceFolderAccess))
+            workspaceBuildTool = WorkspaceBuildTool(this@MainActivity, workspaceFolderAccess)
+            register(workspaceBuildTool)
+            workspaceCommandTool = WorkspaceCommandTool(this@MainActivity, workspaceFolderAccess, rootAccessManager)
+            register(workspaceCommandTool)
+        }
+    }
+
     internal fun settings() {
         // Settings is a standalone section, not the ChatUI main screen; hide the shared bottom dock.
         resetBody(tabHidden)
@@ -7438,6 +7741,12 @@ class MainActivity : AppCompatActivity() {
                 fallbackModels = prefs.fallbackModels,
                 reasoningEffort = prefs.reasoningEffort
             ))
+        }
+
+        fun saveSelectedProviderForMaintenance(): Boolean {
+            return runCatching { saveProviderFields() }.onFailure {
+                toast("Unable to save selected provider: ${it.message}")
+            }.isSuccess
         }
 
         fun checkDatabaseHealth() {
@@ -7601,6 +7910,33 @@ class MainActivity : AppCompatActivity() {
         capabilityRow("Image input (vision)", prefs.visionMode, com.cndrih.oreshnik.network.ModelCapabilities.detectVision(prefs.model)) { prefs.visionMode = it }
         capabilityRow("Audio input", prefs.audioMode, com.cndrih.oreshnik.network.ModelCapabilities.detectAudio(prefs.model)) { prefs.audioMode = it }
         provider.note("Media is sent only to models that accept it; text-only models receive plain text. API keys are encrypted with Android Keystore and isolated per provider profile.")
+
+        val aiMaintenance = panel(
+            "AI maintenance",
+            chips = listOf(activeProvider.name, prefs.model.ifBlank { "No model selected" })
+        )
+        aiMaintenance.note("Repair and cleanup use the currently selected OpenAI-compatible provider for diagnosis. Local checks and safe bundled-tool recovery happen on-device. The model cannot silently replace the installed APK, bypass Android installation prompts or delete protected user data.")
+        aiMaintenance.row(
+            "AI Repair",
+            "Check this provider, restore missing bundled tools, validate skills and local data, inspect the installed APK, then ask the selected model to explain any remaining issues.",
+            chip = "Diagnose & repair",
+            onClick = {
+                if (saveSelectedProviderForMaintenance()) runAiRepair()
+            }
+        )
+        aiMaintenance.row(
+            "AI Garbage Cleaner",
+            "Ask the selected provider to review a report of old temporary cache files. Only app cache/code-cache files older than 48 hours are eligible, and deletion requires your confirmation.",
+            chip = "Review cache",
+            onClick = {
+                if (saveSelectedProviderForMaintenance()) runAiGarbageCleaner()
+            }
+        )
+        aiMaintenance.row(
+            "Background AI processing",
+            "Running tasks use an ongoing Android foreground notification and a bounded partial wake lock while processing, so they can continue after Oreshnik is backgrounded or swiped from Recents and while the screen is off. The wake lock is released when work ends; this uses extra battery while active. Android force-stop, process death or device shutdown can still interrupt work.",
+            chip = "Enabled"
+        )
 
         // Public proxy discovery is opt-in. A candidate must pass a real HTTPS exit-IP probe from this device.
         val proxyRepository = com.cndrih.oreshnik.network.PublicProxyRepository(this)
@@ -7867,10 +8203,15 @@ class MainActivity : AppCompatActivity() {
         })
 
         val toolCategories = panel("Tool categories", chips = listOf("Per-category controls", "Workspace tools"))
-        toolCategories.note("Enable only the tool groups you need. Security assessment is off by default and is restricted to the domains/IPs you explicitly authorize below.")
+        toolCategories.note("Security assessment is enabled by default and its commands are exposed to compatible AI models. Actual scans remain blocked until you explicitly authorize the target domains/IPs below. You can turn the category off at any time.")
         val categoryStore = getSharedPreferences("tool_categories", MODE_PRIVATE)
-        if (!categoryStore.contains("security_audit")) {
-            categoryStore.edit().putBoolean("security_audit", false).apply()
+        if (!categoryStore.getBoolean("security_audit_default_enabled_v1", false)) {
+            // The old default was written as false on first Settings entry. Enable once on upgrade;
+            // after this migration an explicit user toggle is preserved.
+            categoryStore.edit()
+                .putBoolean("security_audit", true)
+                .putBoolean("security_audit_default_enabled_v1", true)
+                .apply()
         }
         val categories = listOf(
             Triple("memory_debug", "Memory & process debugging", "GDB, gdbserver, strace, ltrace, pmap, pagemon, process monitors and read-only proc-maps/proc-smaps/proc-status inspection"),
@@ -7878,7 +8219,7 @@ class MainActivity : AppCompatActivity() {
             Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets, packet inspection and the local HTTP utility"),
             Triple("security_audit", "Security assessment", "Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike; authorized targets only"),
             Triple("storage", "Storage & filesystem", "Archives (7zz, tar, zip), file search, compression, disk usage, SQLite and transfers"),
-            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Kotlin CLI, Composer, Git, grep/ripgrep, shell, editors and build tools")
+            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Kotlin CLI, Gradle, Composer, Git, grep/ripgrep, shell, editors and Android build tools")
         )
         categories.forEach { (id, title, description) ->
             val toggle = SwitchMaterial(this).apply {
@@ -8338,6 +8679,272 @@ class MainActivity : AppCompatActivity() {
         } else {
             text = content
             setTextIsSelectable(true)
+        }
+    }
+
+    private fun selectedRepairClient(): Pair<ProviderProfile, OpenAiCompatibleClient>? {
+        val provider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
+        if (provider.model.isBlank()) return null
+        return provider to OpenAiCompatibleClient(prefs, { vault.read(provider.id) }, provider.baseUrl)
+    }
+
+    private fun assistantContent(message: JSONObject): String {
+        val value = message.opt("content")
+        if (value is String) return value
+        if (value is JSONArray) {
+            return (0 until value.length()).mapNotNull { value.optJSONObject(it)?.optString("text") }
+                .filter { it.isNotBlank() }.joinToString("\n")
+        }
+        return ""
+    }
+
+    private fun formatStorageBytes(bytes: Long): String = when {
+        bytes >= 1024L * 1024L * 1024L -> String.format(java.util.Locale.US, "%.2f GB", bytes / (1024.0 * 1024.0 * 1024.0))
+        bytes >= 1024L * 1024L -> String.format(java.util.Locale.US, "%.1f MB", bytes / (1024.0 * 1024.0))
+        bytes >= 1024L -> String.format(java.util.Locale.US, "%.1f KB", bytes / 1024.0)
+        else -> "$bytes bytes"
+    }
+
+    internal fun runAiRepair() {
+        if (activeTaskJob?.isActive == true) {
+            toast("Let the current AI task finish before running AI Repair.")
+            return
+        }
+        val selected = selectedRepairClient()
+        if (selected == null) {
+            toast("Configure a model for the selected provider before running AI Repair")
+            return
+        }
+        val (provider, client) = selected
+        val progress = MaterialAlertDialogBuilder(this)
+            .setTitle("AI Repair · ${provider.name}")
+            .setMessage("Checking provider connection, bundled tools, project runtimes, saved skills, local data and installed APK integrity…")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        lifecycleScope.launch {
+            val result = runCatching {
+                val runtimeInstall = runCatching {
+                    withContext(Dispatchers.IO) {
+                        com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled()
+                    }
+                }.getOrElse { "Runtime repair failed: ${it.message ?: "unknown error"}" }
+                val registryRepair = runCatching {
+                    initializeToolRegistry()
+                    "Local tool registry rebuilt"
+                }.getOrElse { "Tool registry rebuild failed: ${it.message ?: "unknown error"}" }
+                val artifactScanResult = runCatching {
+                    scanArtifacts()
+                    artifactStore.list().size
+                }.getOrElse { artifactStore.list().size }
+                val databaseResult = runCatching {
+                    withContext(Dispatchers.IO) {
+                        AgentDatabaseDiagnostics(agentDatabase, roomStoreMirror).inspect()
+                    }
+                }
+                val database = databaseResult.getOrNull()
+                val databaseError = databaseResult.exceptionOrNull()?.message
+                val appInfo = packageManager.getPackageInfo(
+                    packageName,
+                    if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+                )
+                val apk = File(appInfo.applicationInfo?.sourceDir.orEmpty())
+                val signatures = if (Build.VERSION.SDK_INT >= 28) {
+                    appInfo.signingInfo?.apkContentsSigners?.toList().orEmpty()
+                } else appInfo.signatures?.toList().orEmpty()
+                val certificateHashes = signatures.mapNotNull { signature ->
+                    runCatching {
+                        java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
+                            .joinToString("") { byte -> "%02X".format(byte) }
+                    }.getOrNull()
+                }
+                val apkHash = if (apk.isFile) withContext(Dispatchers.IO) {
+                    runCatching {
+                        val digest = java.security.MessageDigest.getInstance("SHA-256")
+                        apk.inputStream().buffered().use { input ->
+                            val buffer = ByteArray(64 * 1024)
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                digest.update(buffer, 0, count)
+                            }
+                        }
+                        digest.digest().joinToString("") { byte -> "%02X".format(byte) }
+                    }.getOrDefault("unavailable")
+                } else "not-readable"
+                val skillRepair = runCatching {
+                    withContext(Dispatchers.IO) { skillStore.repairStorage() }
+                }.getOrElse {
+                    SkillRepairResult(skillStore.list().size, 0, 0, null, "Skill repair failed: ${it.message ?: "unknown error"}")
+                }
+                val skillCount = skillStore.list().size
+                val catalogueProbe = com.cndrih.oreshnik.skills.ProfessionalSkillCatalog
+                    .search("Android", "Mobile Development", 0, 3)
+                val categories = listOf("developer", "apk_reverse", "network", "storage", "memory_debug", "security_audit")
+                    .associateWith { prefs.isToolCategoryEnabled(it) }
+                val runtimeStatus = runCatching { workspaceCommandTool.runtimeStatus() }
+                    .getOrElse { "Runtime status unavailable: ${it.message ?: "unknown error"}" }
+                val report = JSONObject()
+                    .put("app", JSONObject()
+                        .put("package", packageName)
+                        .put("versionName", appInfo.versionName ?: "unknown")
+                        .put("versionCode", if (Build.VERSION.SDK_INT >= 28) appInfo.longVersionCode else appInfo.versionCode.toLong())
+                        .put("apkPresent", apk.isFile)
+                        .put("apkSizeBytes", if (apk.isFile) apk.length() else 0L)
+                        .put("apkSha256", apkHash)
+                        .put("apkSignerSha256", JSONArray(certificateHashes)))
+                    .put("database", database?.let {
+                        JSONObject()
+                            .put("integrity", it.integrity)
+                            .put("schemaVersion", it.schemaVersion)
+                            .put("conversations", it.conversations)
+                            .put("messages", it.messages)
+                            .put("taskRuns", it.taskRuns)
+                            .put("foreignKeyViolations", it.foreignKeyViolations)
+                    } ?: JSONObject().put("error", databaseError ?: "Database diagnostics unavailable"))
+                    .put("skills", JSONObject()
+                        .put("savedSkillCount", skillCount)
+                        .put("repairedEntries", skillRepair.repairedEntries)
+                        .put("skippedCorruptEntries", skillRepair.skippedEntries)
+                        .put("backupPath", skillRepair.backupPath ?: JSONObject.NULL)
+                        .put("repairError", skillRepair.error ?: JSONObject.NULL)
+                        .put("generatedMobileAndroidSkillProbeCount", catalogueProbe.size))
+                    .put("tools", JSONObject()
+                        .put("registeredCount", toolRegistry.list().size)
+                        .put("enabledAgentToolIds", JSONArray(agentProfileStore.active().toolIds.sorted()))
+                        .put("categories", JSONObject(categories as Map<*, *>))
+                        .put("runtimeStatus", runtimeStatus))
+                    .put("artifactCount", artifactScanResult)
+                    .put("runtimeInstallerResult", runtimeInstall)
+                    .put("toolRegistryRepair", registryRepair)
+                    .put("databaseHealthError", databaseError ?: JSONObject.NULL)
+                    .put("recentRedactedLogs", AppFileLogger.latestText(100).takeLast(10000))
+                    .toString(2)
+                val promptMessages = JSONArray()
+                    .put(JSONObject().put("role", "system").put("content",
+                        "You are Oreshnik AI Repair running against the currently selected provider. Analyze the supplied on-device diagnostic report. Separate verified findings from hypotheses. Give precise, minimal, reversible repair steps. The local bundled-runtime repair and tool re-registration have already been performed. Do not claim you installed, replaced, re-signed or modified the APK; Android does not allow an app to replace its own installed package silently. Do not suggest deleting user conversations, saved skills, API credentials, MCP credentials, project files, attachments or app databases. If data is corrupt, recommend backup before any destructive action. Clearly mark anything that requires a user-approved app update/reinstall."))
+                    .put(JSONObject().put("role", "user").put("content",
+                        "Review this completed local repair and diagnostic report for provider ${provider.name} / model ${provider.model}:\n\n$report"))
+                val ai = runCatching {
+                    val response = withContext(Dispatchers.IO) {
+                        client.completeWithTools(promptMessages, JSONArray(), provider.model, provider.reasoningEffort)
+                    }
+                    assistantContent(response).ifBlank { "The selected model returned an empty diagnostic analysis." }
+                }.getOrElse {
+                    "The selected provider could not complete the AI analysis: ${it.message ?: "unknown provider error"}. Local diagnostic and repair steps above still ran."
+                }
+                val apkSummary = if (apk.isFile) "${formatStorageBytes(apk.length())} · APK SHA-256: ${apkHash.take(16)}… · signer fingerprints: ${certificateHashes.size}" else "Installed APK path is not readable"
+                buildString {
+                    appendLine("Selected provider: ${provider.name} · ${provider.model}")
+                    appendLine("Bundled runtime repair: $runtimeInstall")
+                    appendLine("Tool registry: $registryRepair")
+                    appendLine("Saved skills: $skillCount · recovered entries: ${skillRepair.repairedEntries} · skipped corrupt: ${skillRepair.skippedEntries} · catalogue probe: ${catalogueProbe.size}")
+                    skillRepair.error?.let { appendLine("Skill repair note: $it") }
+                    skillRepair.backupPath?.let { appendLine("Skill backup: $it") }
+                    appendLine("Database: ${database?.integrity ?: "not verified"} · foreign-key violations: ${database?.foreignKeyViolations ?: "unknown"}")
+                    databaseError?.let { appendLine("Database diagnostics: $it") }
+                    appendLine("Installed APK: $apkSummary")
+                    appendLine("Project artifacts indexed: ${artifactStore.list().size}")
+                    appendLine()
+                    appendLine("AI diagnostic:")
+                    append(ai)
+                    appendLine()
+                    append("APK update note: AI Repair cannot replace the currently running installed APK. Use a signed, verified release and confirm its installation through Android.")
+                }
+            }
+            progress.dismiss()
+            result.onSuccess { report ->
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("AI Repair report")
+                    .setMessage(report)
+                    .setPositiveButton("Close", null)
+                    .setNeutralButton("Open releases") { _, _ ->
+                        openUrl("https://github.com/cndrihN/Oreshnik/releases/latest")
+                    }
+                    .show()
+            }.onFailure { error ->
+                AppFileLogger.error("AiRepair", "AI Repair failed.", error)
+                MaterialAlertDialogBuilder(this@MainActivity)
+                    .setTitle("AI Repair incomplete")
+                    .setMessage("Local repair or selected-provider analysis failed: ${error.message ?: "Unknown error"}\n\nCheck the provider connection and diagnostic logs. No APK replacement or destructive user-data cleanup was attempted.")
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }
+    }
+
+    internal fun runAiGarbageCleaner() {
+        val selected = selectedRepairClient()
+        if (selected == null) {
+            toast("Configure a model for the selected provider before running AI Garbage Cleaner")
+            return
+        }
+        val (provider, client) = selected
+        val progress = MaterialAlertDialogBuilder(this)
+            .setTitle("AI Garbage Cleaner")
+            .setMessage("Scanning only old app cache and code-cache files. Your conversations, skills, attachments, artifacts, projects, runtimes and APK will be excluded.")
+            .setCancelable(false)
+            .create()
+        progress.show()
+        lifecycleScope.launch {
+            val review = runCatching {
+                val cleaner = AppGarbageCleaner(applicationContext)
+                val scan = withContext(Dispatchers.IO) { cleaner.scan(48) }
+                if (scan.files.isEmpty()) {
+                    scan to "No eligible temporary files older than 48 hours were found."
+                } else {
+                    val reviewedFiles = scan.files.take(300)
+                    val reviewedScan = scan.copy(
+                        files = reviewedFiles,
+                        totalBytes = reviewedFiles.sumOf { it.bytes }
+                    )
+                    val inventory = JSONArray().apply {
+                        reviewedFiles.forEach { file ->
+                            put(JSONObject().put("relativePath", file.relativePath)
+                                .put("bytes", file.bytes).put("modifiedAt", file.modifiedAt))
+                        }
+                    }
+                    val messages = JSONArray()
+                        .put(JSONObject().put("role", "system").put("content",
+                            "You are reviewing a conservative garbage-cleaner inventory. Every supplied path has already been restricted by the app to cacheDir or codeCacheDir, is a regular non-symlink file, and is at least 48 hours old. Do not add paths, do not request deletion outside the supplied inventory, and do not claim that user project files or application data are safe to remove. Summarize likely temporary/cache contents and call out uncertainty. User confirmation is required before deletion."))
+                        .put(JSONObject().put("role", "user").put("content",
+                            "Selected provider: ${provider.name} / ${provider.model}. Candidate count: ${reviewedScan.files.size}. Total size: ${formatStorageBytes(reviewedScan.totalBytes)}. Candidate inventory (complete reviewed set):\n$inventory"))
+                    val response = withContext(Dispatchers.IO) {
+                        client.completeWithTools(messages, JSONArray(), provider.model, provider.reasoningEffort)
+                    }
+                    reviewedScan to assistantContent(response).ifBlank { "The selected provider returned no cleanup assessment." }
+                }
+            }
+            progress.dismiss()
+            review.onSuccess { (scan, advice) ->
+                if (scan.files.isEmpty()) {
+                    MaterialAlertDialogBuilder(this@MainActivity).setTitle("AI Garbage Cleaner")
+                        .setMessage("No eligible temporary files older than 48 hours were found.\n\n$advice")
+                        .setPositiveButton("OK", null).show()
+                } else {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Review temporary cache cleanup")
+                        .setMessage(
+                            "Selected provider: ${provider.name} · ${provider.model}\n" +
+                                "Eligible files: ${scan.files.size}\nPotential space: ${formatStorageBytes(scan.totalBytes)}\n\n" +
+                                "AI assessment:\n$advice\n\n" +
+                                "Only the exact, pre-scanned cache/code-cache files listed above can be deleted. User data, projects, attachments, skills, artifacts, runtimes and the installed APK are excluded."
+                        )
+                        .setNegativeButton("Cancel", null)
+                        .setPositiveButton("Delete eligible cache") { _, _ ->
+                            lifecycleScope.launch {
+                                val deleted = withContext(Dispatchers.IO) { AppGarbageCleaner(applicationContext).delete(scan) }
+                                toast("Removed ${deleted.first} temporary files · ${formatStorageBytes(deleted.second)} freed")
+                            }
+                        }
+                        .show()
+                }
+            }.onFailure { error ->
+                AppFileLogger.error("AiGarbageCleaner", "AI cache review failed.", error)
+                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Cleanup review failed")
+                    .setMessage("The selected provider could not review the cache inventory: ${error.message ?: "Unknown error"}. Nothing was deleted.")
+                    .setPositiveButton("OK", null).show()
+            }
         }
     }
 
@@ -9205,6 +9812,9 @@ class MainActivity : AppCompatActivity() {
     internal var selectedTab = 0
     internal var navWanted = false
     internal var imeVisible = false
+    private val screenHistory = mutableListOf<String>()
+    private var hasResolvedScreenTitle = false
+    private var restoringScreenHistory = false
     internal val previewViews = mutableListOf<android.webkit.WebView>()
     internal var artScope = "all"
     internal var artType = "all"

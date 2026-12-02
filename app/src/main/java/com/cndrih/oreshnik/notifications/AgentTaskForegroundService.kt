@@ -1,0 +1,115 @@
+package com.cndrih.oreshnik.notifications
+
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
+import com.cndrih.oreshnik.MainActivity
+import com.cndrih.oreshnik.R
+
+/**
+ * Keeps the process important while an AI task is running after the Activity is backgrounded
+ * or its task card is removed from Recents. It deliberately does not own model/task state:
+ * the process-scoped agent coroutine is the source of truth.
+ */
+class AgentTaskForegroundService : Service() {
+    private var taskWakeLock: PowerManager.WakeLock? = null
+    override fun onCreate() {
+        super.onCreate()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            getSystemService(NotificationManager::class.java).createNotificationChannel(
+                NotificationChannel(CHANNEL_ID, "AI task in progress", NotificationManager.IMPORTANCE_LOW).apply {
+                    description = "Shows while Oreshnik is processing an AI request in the background."
+                    setShowBadge(false)
+                }
+            )
+        }
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACTION_STOP) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            releaseTaskWakeLock()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+        acquireTaskWakeLock()
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        }
+        val pending = PendingIntent.getActivity(
+            this, NOTIFICATION_ID, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setContentTitle("Oreshnik is working")
+            .setContentText("Your AI task continues while the app is in the background.")
+            .setStyle(NotificationCompat.BigTextStyle().bigText(
+                "Oreshnik is processing your request. Return to the app to send a follow-up or review progress."
+            ))
+            .setContentIntent(pending)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+    }
+
+    private fun acquireTaskWakeLock() {
+        val power = getSystemService(PowerManager::class.java) ?: return
+        val lock = taskWakeLock ?: power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Oreshnik:AgentTask").also {
+            it.setReferenceCounted(false)
+            taskWakeLock = it
+        }
+        if (!lock.isHeld) {
+            // A hard ceiling avoids a stuck service holding the CPU awake indefinitely.
+            lock.acquire(6L * 60L * 60L * 1000L)
+        }
+    }
+
+    private fun releaseTaskWakeLock() {
+        runCatching { taskWakeLock?.takeIf { it.isHeld }?.release() }
+        taskWakeLock = null
+    }
+
+    override fun onDestroy() {
+        releaseTaskWakeLock()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        private const val CHANNEL_ID = "oreshnik_agent_task"
+        private const val NOTIFICATION_ID = 740101
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_AGENT_TASK"
+
+        fun start(context: Context) {
+            val intent = Intent(context, AgentTaskForegroundService::class.java)
+            ContextCompat.startForegroundService(context.applicationContext, intent)
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.stopService(Intent(context, AgentTaskForegroundService::class.java))
+        }
+    }
+}

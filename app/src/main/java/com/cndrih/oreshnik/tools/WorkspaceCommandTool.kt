@@ -47,9 +47,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     /** Commands the agent may safely advertise: built-ins/embedded runtimes plus executables verified on this device. */
     private fun hasSecurityToolsAsset(): Boolean = Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" && app.assets.list("")?.contains("security-tools.zip") == true
 
-    private fun isCategoryEnabled(category: String): Boolean =
-        app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
-            .getBoolean(category, category != "security_audit")
+    private fun isCategoryEnabled(category: String): Boolean {
+        val categories = app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
+        if (category == "security_audit" &&
+            !categories.getBoolean("security_audit_default_enabled_v1", false)) {
+            // Upgrade the old default-off setting once; an explicit toggle after this is respected.
+            categories.edit()
+                .putBoolean("security_audit", true)
+                .putBoolean("security_audit_default_enabled_v1", true)
+                .apply()
+        }
+        return categories.getBoolean(category, true)
+    }
 
     private fun isCommandCategoryEnabled(command: String): Boolean =
         categoryForCommand(command)?.let { isCategoryEnabled(it) } ?: true

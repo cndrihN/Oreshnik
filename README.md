@@ -14,6 +14,8 @@ Oreshnik is designed to be more than a basic AI chat client. Users can configure
 
 - **OpenAI-compatible providers** — configure API base URLs, encrypted API keys, model IDs, fallback models, and reasoning effort. Feature support varies by provider and model.
 - **Streaming chat** — receive model responses as they are generated and keep conversations locally on the device.
+- **In-flight follow-ups** — add text follow-ups while an agent is working; they are queued into the same conversation context at the next model round while preserving the original task and session.
+- **OpenAI-compatible model fallbacks** — reasoning-parameter and function-tool compatibility retries for gateways that support only part of the Chat Completions interface. Models without tool-calling support continue as text chat and cannot invoke local tools for that request.
 - **Agent Hub** — configure agents, run multi-step tasks, and review recent work and execution traces.
 - **Tool registry** — expose enabled local tools to compatible model requests across Chat and agent workflows, subject to tool availability, permissions, and model tool-calling support.
 - **Project workspace** — browse the app-private workspace or select an existing project folder, edit files, stage changes, review diffs, and apply approved changes.
@@ -48,6 +50,7 @@ Oreshnik is designed to be more than a basic AI chat client. Users can configure
 - Explicit confirmation for MCP remote tool calls.
 - Execution traces for model rounds, tool requests, approvals, and outcomes.
 - Notifications for task completion, failure, cancellation, and pending approvals when notification permission is granted.
+- Background task processing through an Android foreground service with an ongoing notification and bounded partial wake lock. Swiping Oreshnik away from Recents does not intentionally stop an active task; Android force-stop, process death, device shutdown and system background restrictions can still interrupt it.
 
 Tool availability depends on installed runtime components, device architecture, Android version, permissions, and configuration. A command appearing in a category or command map does not by itself mean its executable is installed.
 
@@ -62,10 +65,20 @@ Tool availability depends on installed runtime components, device architecture, 
 - Optional Gradle build tool for supported wrapper tasks in trusted projects.
 - Android project workflow tools for creating and editing Kotlin/Java source, manifests, Gradle files and XML resources through the existing workspace tools.
 - Read-only Activity layout preview that resolves `setContentView(R.layout...)` or an explicit XML resource and renders common Android widgets inside the existing assistant message card.
+- Successful workspace project creation and APK build tasks are indexed in the Artifacts section as project records with a readable summary, workspace folder and discovered APK output paths.
 
 The on-device build runner detects a compatible bundled Java runtime and an already-installed Android SDK (including its platform and Build Tools), configures Gradle environment paths when available, and supports common Android tasks such as `assembleDebug`, `bundleDebug`, `lint`, and unit tests. It does not silently download or bundle the full Android SDK. The SDK, Gradle wrapper, dependency repositories, device architecture and Android Gradle Plugin compatibility still determine whether an on-device build can succeed; some projects will need Android Studio or CI.
 
 The Activity preview is a lightweight XML-derived rendering, not the Android Studio Layoutlib renderer. It supports common Android layouts/widgets and simple ConstraintLayout anchors, while custom views, Compose-only screens, advanced constraints, runtime data, themes and complex drawable resources may be represented approximately or reported as limitations. Preview tokens are rendered as images inside the normal assistant response card; no new screen is added.
+
+### AI maintenance
+
+- **AI Repair** uses the currently selected provider to analyze local diagnostics after revalidating/re-extracting bundled runtimes, rebuilding the local tool registry, checking saved skills and the generated skill catalogue, reviewing database health, and inspecting the installed APK's package/signing information.
+- Skill recovery backs up the original skill payload before repairing malformed individual entries. If the entire skill document is malformed or a backup cannot be created, the original is preserved unchanged.
+- **AI Garbage Cleaner** asks the selected provider to review a bounded inventory of temporary cache/code-cache files older than 48 hours. Only the pre-scanned eligible files can be deleted, and the user must confirm. Conversation data, API/MCP credentials, attachments, saved skills, artifacts, projects, bundled runtimes and the installed APK are excluded.
+- An installed Android package cannot silently replace itself. AI Repair can diagnose APK signing/integrity metadata and point to a signed release, but installing an update still requires Android's package installer and user approval.
+
+Security assessment commands are enabled by default in the tool-category settings and exposed through the dynamic `workspace_command` tool when packaged and available. This does **not** authorize any scan target: users must explicitly configure authorized domains/IP addresses, and the runtime validates targets before execution.
 
 ### Data and persistence
 

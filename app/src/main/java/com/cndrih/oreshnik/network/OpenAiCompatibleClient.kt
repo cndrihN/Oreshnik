@@ -75,21 +75,8 @@ class OpenAiCompatibleClient(
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val attempt = JSONObject(body.toString()).put("model", candidate)
             try {
-                val message = try {
-                    executeCompletion(attempt)
-                } catch (firstError: Exception) {
-                    val detail = firstError.message.orEmpty()
-                    val rejectsReasoning = attempt.has("reasoning_effort") &&
-                        detail.contains("reasoning_effort", ignoreCase = true) &&
-                        (detail.contains("unsupported", ignoreCase = true) ||
-                         detail.contains("unknown parameter", ignoreCase = true) ||
-                         detail.contains("unrecognized", ignoreCase = true))
-                    if (!rejectsReasoning) throw firstError
-                    // Compatibility retry: some OpenAI-compatible gateways reject
-                    // reasoning_effort even when the selected model does not use it.
-                    executeCompletion(JSONObject(attempt.toString()).apply { remove("reasoning_effort") })
-                }
-                return message
+                val message = executeCompatibleCompletion(attempt)
+                return normalizeLegacyFunctionCall(message)
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
@@ -232,6 +219,130 @@ class OpenAiCompatibleClient(
                 detail.contains("unknown parameter", ignoreCase = true) ||
                 detail.contains("unrecognized", ignoreCase = true))
 
+    private suspend fun executeCompatibleCompletion(payload: JSONObject): JSONObject {
+        var attempt = JSONObject(payload.toString())
+        var retriedReasoning = false
+        var retriedLegacyFunctions = false
+        var retriedWithoutFunctions = false
+        repeat(4) {
+            try {
+                return executeCompletion(attempt)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val detail = error.message.orEmpty()
+                when {
+                    !retriedReasoning && rejectsReasoning(attempt, detail) -> {
+                        retriedReasoning = true
+                        attempt.remove("reasoning_effort")
+                    }
+                    !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, detail) -> {
+                        retriedLegacyFunctions = true
+                        attempt = legacyFunctionPayload(attempt) ?: JSONObject(attempt.toString()).apply {
+                            remove("tools"); remove("tool_choice")
+                        }
+                    }
+                    !retriedWithoutFunctions && rejectsTools(attempt, detail) -> {
+                        retriedWithoutFunctions = true
+                        attempt.remove("tools")
+                        attempt.remove("tool_choice")
+                        attempt.remove("functions")
+                        attempt.remove("function_call")
+                    }
+                    else -> throw error
+                }
+            }
+        }
+        error("Provider compatibility retries were exhausted.")
+    }
+
+    private fun legacyFunctionPayload(payload: JSONObject): JSONObject? {
+        val tools = payload.optJSONArray("tools") ?: return null
+        val functions = JSONArray()
+        for (index in 0 until tools.length()) {
+            val function = tools.optJSONObject(index)?.optJSONObject("function") ?: continue
+            val name = function.optString("name").trim()
+            if (name.isBlank()) continue
+            functions.put(JSONObject()
+                .put("name", name)
+                .put("description", function.optString("description"))
+                .put("parameters", function.optJSONObject("parameters") ?: JSONObject()
+                    .put("type", "object").put("properties", JSONObject())))
+        }
+        if (functions.length() == 0) return null
+        return JSONObject(payload.toString()).apply {
+            remove("tools")
+            remove("tool_choice")
+            put("functions", functions)
+            put("function_call", "auto")
+        }
+    }
+
+    private fun rejectsTools(payload: JSONObject, detail: String): Boolean {
+        if (!payload.has("tools") && !payload.has("tool_choice") &&
+            !payload.has("functions") && !payload.has("function_call")) return false
+        val message = detail.lowercase()
+        val mentionsToolCalling = message.contains("tool") || message.contains("function_call") ||
+            message.contains("function calling") || message.contains("functions")
+        val rejectsFeature = listOf("unsupported", "not supported", "does not support", "unknown parameter",
+            "unrecognized", "invalid parameter", "not allowed", "not implemented", "disabled").any(message::contains)
+        return mentionsToolCalling && rejectsFeature
+    }
+
+    private suspend fun openCompatibleStream(payload: JSONObject, onNotice: (String) -> Unit): OpenedCall {
+        var attempt = JSONObject(payload.toString())
+        var retriedReasoning = false
+        var retriedLegacyFunctions = false
+        var retriedWithoutFunctions = false
+        repeat(4) {
+            try {
+                return openStream(attempt)
+            } catch (error: Exception) {
+                if (error is CancellationException) throw error
+                val detail = error.message.orEmpty()
+                when {
+                    !retriedReasoning && rejectsReasoning(attempt, detail) -> {
+                        retriedReasoning = true
+                        attempt.remove("reasoning_effort")
+                        onNotice("This provider rejected reasoning_effort. Retrying without that optional parameter.")
+                    }
+                    !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, detail) -> {
+                        retriedLegacyFunctions = true
+                        attempt = legacyFunctionPayload(attempt) ?: JSONObject(attempt.toString()).apply {
+                            remove("tools"); remove("tool_choice")
+                        }
+                        onNotice("This provider rejected the newer tools format. Retrying with legacy OpenAI functions.")
+                    }
+                    !retriedWithoutFunctions && rejectsTools(attempt, detail) -> {
+                        retriedWithoutFunctions = true
+                        attempt.remove("tools")
+                        attempt.remove("tool_choice")
+                        attempt.remove("functions")
+                        attempt.remove("function_call")
+                        onNotice("This endpoint does not support function calling for this model. Continuing in normal chat mode; local tools will not be called in this turn.")
+                    }
+                    else -> throw error
+                }
+            }
+        }
+        error("Provider compatibility retries were exhausted.")
+    }
+
+    private fun normalizeLegacyFunctionCall(message: JSONObject): JSONObject {
+        if (message.optJSONArray("tool_calls")?.length()?.let { it > 0 } == true) return message
+        val legacy = message.optJSONObject("function_call") ?: return message
+        val name = legacy.optString("name").trim()
+        if (name.isBlank()) return message
+        val call = JSONObject()
+            .put("id", "legacy_call_" + System.currentTimeMillis())
+            .put("type", "function")
+            .put("function", JSONObject()
+                .put("name", name)
+                .put("arguments", legacy.optString("arguments").ifBlank { "{}" }))
+        message.put("tool_calls", JSONArray().put(call))
+        message.remove("function_call")
+        return message
+    }
+
     /**
      * Runs a blocking OkHttp read on Dispatchers.IO and cancels the call the moment the calling coroutine is
      * cancelled. A plain blocking read ignores coroutine cancellation, so without this Stop would wait for the network.
@@ -295,7 +406,7 @@ class OpenAiCompatibleClient(
         var emitted = false
         val tracked: (String) -> Unit = { emitted = true; onToken(it) }
         return try {
-            streamOnce(messages, tools, modelOverride, reasoningOverride, tracked, onReasoning)
+            streamOnce(messages, tools, modelOverride, reasoningOverride, tracked, onReasoning, onNotice)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -305,7 +416,7 @@ class OpenAiCompatibleClient(
             if (emitted || !hasMedia(messages) || !isMediaRejection(error.message.orEmpty())) throw error
             AppFileLogger.warn("Provider", "Selected model rejected multimodal input; retrying with media removed.")
             onNotice("This model doesn't accept images or audio, so the request was retried as text only.")
-            streamOnce(stripMedia(messages), tools, modelOverride, reasoningOverride, tracked, onReasoning)
+            streamOnce(stripMedia(messages), tools, modelOverride, reasoningOverride, tracked, onReasoning, onNotice)
         }
     }
 
@@ -352,7 +463,8 @@ class OpenAiCompatibleClient(
         modelOverride: String = "",
         reasoningOverride: String = "inherit",
         onToken: (String) -> Unit,
-        onReasoning: (String) -> Unit = {}
+        onReasoning: (String) -> Unit = {},
+        onNotice: (String) -> Unit = {}
     ): JSONObject {
         val body = JSONObject()
             .put("model", modelOverride.ifBlank { prefs.model })
@@ -374,12 +486,7 @@ class OpenAiCompatibleClient(
             currentCoroutineContext().ensureActive()
             val attempt = JSONObject(body.toString()).put("model", candidate)
             val opened = try {
-                try {
-                    openStream(attempt)
-                } catch (first: Exception) {
-                    if (first is CancellationException || !rejectsReasoning(attempt, first.message.orEmpty())) throw first
-                    openStream(JSONObject(attempt.toString()).apply { remove("reasoning_effort") })
-                }
+                openCompatibleStream(attempt, onNotice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
@@ -387,7 +494,7 @@ class OpenAiCompatibleClient(
                 continue
             }
             // Once tokens have started flowing we cannot switch models; errors from here on are surfaced as-is.
-            return readStream(opened, onToken, onReasoning)
+            return normalizeLegacyFunctionCall(readStream(opened, onToken, onReasoning))
         }
         if (failures.any { it.contains("stream", ignoreCase = true) }) {
             val message = completeWithTools(messages, tools, modelOverride, reasoningOverride)
@@ -419,9 +526,10 @@ class OpenAiCompatibleClient(
                     val message = JSONObject(r.body?.string().orEmpty()).optJSONArray("choices")
                         ?.optJSONObject(0)?.optJSONObject("message")
                         ?: error("Provider returned no assistant message")
-                    val text = message.text("content")
+                    val normalized = normalizeLegacyFunctionCall(message)
+                    val text = normalized.text("content")
                     if (text.isNotEmpty()) onToken(text)
-                    return@blockingRead message
+                    return@blockingRead normalized
                 }
                 val source = r.body?.source() ?: error("Empty response stream")
                 while (true) {
@@ -439,6 +547,13 @@ class OpenAiCompatibleClient(
                     if (piece.isNotEmpty()) { content.append(piece); pendingText.append(piece) }
                     val thought = delta.text("reasoning_content").ifEmpty { delta.text("reasoning") }
                     if (thought.isNotEmpty()) { reasoning.append(thought); pendingReasoning.append(thought) }
+                    val legacyFunction = delta.optJSONObject("function_call")
+                    if (legacyFunction != null) {
+                        val partial = calls.getOrPut(0) { PartialCall() }
+                        val name = legacyFunction.text("name")
+                        if (name.isNotEmpty() && partial.name.isEmpty()) partial.name = name
+                        partial.args.append(legacyFunction.text("arguments"))
+                    }
                     val toolDeltas = delta.optJSONArray("tool_calls")
                     if (toolDeltas != null) {
                         for (i in 0 until toolDeltas.length()) {
@@ -474,7 +589,7 @@ class OpenAiCompatibleClient(
                 message.put("tool_calls", array)
             }
             if (reasoning.isNotEmpty()) message.put("reasoning_content", reasoning.toString())
-            message
+            normalizeLegacyFunctionCall(message)
         }
 }
 

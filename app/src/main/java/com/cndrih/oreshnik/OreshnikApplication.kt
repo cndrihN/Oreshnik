@@ -3,9 +3,17 @@ package com.cndrih.oreshnik
 import android.app.Application
 import android.util.Log
 import java.io.File
+import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import com.cndrih.oreshnik.data.ChatMessage
+import java.util.concurrent.ConcurrentLinkedQueue
 
 /** App-private diagnostics. Credentials and authorization headers are redacted before persistence. */
 object AppFileLogger {
@@ -74,6 +82,55 @@ object AppFileLogger {
 }
 
 class OreshnikApplication : Application() {
+    /** Agent work is process-scoped rather than Activity-scoped so it can continue while the UI is backgrounded. */
+    val agentTaskScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    @Volatile var activeAgentTask: Job? = null
+    @Volatile var activeAgentRunId: String? = null
+    @Volatile var activeAgentPlaceholderTimestamp: Long? = null
+    @Volatile var activeAgentSessionId: String? = null
+    @Volatile var activeAgentIncognito: Boolean = false
+    @Volatile var activeAgentAcceptingFollowUps: Boolean = false
+    val pendingAgentFollowUps = ConcurrentLinkedQueue<ChatMessage>()
+
+    @Volatile private var foregroundActivity: WeakReference<MainActivity>? = null
+
+    @Synchronized
+    fun attachForegroundActivity(activity: MainActivity) {
+        foregroundActivity = WeakReference(activity)
+        reportUiForeground(true)
+    }
+
+    @Synchronized
+    fun detachForegroundActivity(activity: MainActivity) {
+        if (foregroundActivity?.get() === activity) {
+            foregroundActivity = null
+            reportUiForeground(false)
+        }
+    }
+
+    fun refreshForegroundChat() {
+        val activity = foregroundActivity?.get() ?: return
+        activity.runOnUiThread { activity.refreshActiveConversationIfIdle() }
+    }
+
+    @Volatile var isUiForeground: Boolean = false
+        private set
+    @Volatile private var foregroundGate: CompletableDeferred<Unit> = CompletableDeferred()
+
+    @Synchronized
+    fun reportUiForeground(foreground: Boolean) {
+        isUiForeground = foreground
+        if (foreground) {
+            foregroundGate.complete(Unit)
+        } else if (foregroundGate.isCompleted) {
+            foregroundGate = CompletableDeferred()
+        }
+    }
+
+    suspend fun awaitUiForeground() {
+        if (!isUiForeground) foregroundGate.await()
+    }
+
     override fun onCreate() {
         super.onCreate()
         // Install the global crash handler before app logging and services are initialized.

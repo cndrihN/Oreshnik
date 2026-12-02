@@ -8,6 +8,7 @@ import java.util.UUID
 const val KIND_DESIGN = "design"
 const val KIND_DOCS = "docs"
 const val KIND_SLIDES = "slides"
+const val KIND_PROJECT = "project"
 const val KIND_OTHER = "other"
 
 data class Artifact(
@@ -89,6 +90,56 @@ class ArtifactStore(context: Context) {
             all().add(0, artifact)
             all().sortByDescending { it.updatedAt }
         }
+        return artifact
+    }
+
+    /**
+     * Persist a successful AI-created/built project independently of code-fence artifact detection.
+     * sourceKey is stable for a project in a chat, so later successful writes/builds update one record.
+     */
+    @Synchronized
+    fun recordProject(
+        title: String,
+        metadata: String,
+        sourceKey: String,
+        sessionId: String?,
+        projectId: String?,
+        createdAt: Long = System.currentTimeMillis()
+    ): Artifact? {
+        if (sourceKey in dismissed()) return null
+        val existing = all().firstOrNull { it.sourceKey == sourceKey }
+        if (existing != null) {
+            val updated = existing.copy(
+                title = title.take(100).ifBlank { existing.title },
+                kind = KIND_PROJECT,
+                language = "json",
+                content = metadata.take(MAX_CHARS),
+                sessionId = sessionId ?: existing.sessionId,
+                projectId = projectId ?: existing.projectId,
+                updatedAt = System.currentTimeMillis()
+            )
+            val index = all().indexOfFirst { it.id == existing.id }
+            if (index >= 0) all()[index] = updated
+            save(updated)
+            all().sortByDescending { it.updatedAt }
+            return updated
+        }
+        val artifact = Artifact(
+            id = UUID.randomUUID().toString(),
+            title = title.take(100).ifBlank { "Android project" },
+            kind = KIND_PROJECT,
+            language = "json",
+            content = metadata.take(MAX_CHARS),
+            sourceKey = sourceKey,
+            sessionId = sessionId,
+            projectId = projectId,
+            pinned = false,
+            createdAt = createdAt,
+            updatedAt = System.currentTimeMillis()
+        )
+        save(artifact)
+        all().add(0, artifact)
+        all().sortByDescending { it.updatedAt }
         return artifact
     }
 
