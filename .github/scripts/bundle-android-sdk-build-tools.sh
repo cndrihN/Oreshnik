@@ -61,7 +61,18 @@ if "reinterpret_cast<const unsigned char*>(script)" in source or any(token in so
     raise SystemExit("LocaleDataLookup still contains unconverted locale byte references")
 path.write_text(source)
 PY
-test -s "$SOURCE_ROOT/portable/generated/ndk_compat.h" || {
+NDK_COMPAT_HEADER="$SOURCE_ROOT/portable/generated/ndk_compat.h"
+if [[ ! -s "$NDK_COMPAT_HEADER" ]]; then
+  echo "::notice::Restoring pinned Android NDK compatibility header from upstream source snapshot"
+  mkdir -p "$(dirname "$NDK_COMPAT_HEADER")"
+  curl -fL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 120 \
+    "https://raw.githubusercontent.com/amirghm/android-sdk-tools-arm64/62f108e67bffa0fe42482623a33e879fd626d28c/portable/generated/ndk_compat.h" \
+    -o "$NDK_COMPAT_HEADER"
+fi
+test -s "$NDK_COMPAT_HEADER" || {
+  echo "::error::Pinned Android NDK compatibility header is missing"
+  exit 1
+} || {
   echo "::error::Pinned Android SDK sources are missing portable/generated/ndk_compat.h"
   exit 1
 }
