@@ -530,8 +530,7 @@ class AndroidSdkManager(context: Context) {
                 }
             }
             val buildToolsMetadata = File(buildTools, "source.properties").isFile
-            val javaCompiler = File(buildTools, "lib/ecj.jar").isFile &&
-                File(File(root, "unused"), "unused").exists().not() // compiler payload is included below
+            val javaCompiler = File(buildTools, "lib/ecj.jar").isFile
             val javacLauncher = File(buildTools, "javac").let { it.isFile && it.canExecute() }
             return native && javaCompiler && javacLauncher && hasPlatforms && buildToolsMetadata &&
                 File(buildTools, "lib/apksigner.jar").isFile &&
