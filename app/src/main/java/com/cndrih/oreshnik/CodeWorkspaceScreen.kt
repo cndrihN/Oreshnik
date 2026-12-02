@@ -121,6 +121,7 @@ internal fun MainActivity.workspaceFile(relativePath: String): File {
     }
 
 internal fun MainActivity.workspaceFiles() {
+    AppFileLogger.functionEvent("Screen", "workspaceFiles", "ENTER")
         runCatching { workspaceFolderAccess.syncFromSelected() }
             .onFailure { toast("Project folder sync failed: ${it.message}") }
         resetBody(R.id.nav_code)
