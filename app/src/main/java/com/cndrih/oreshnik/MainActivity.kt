@@ -6649,13 +6649,32 @@ class MainActivity : AppCompatActivity() {
             }
             addProviderLink("Website / documentation", info.websiteUrl)
             addProviderLink("Source repository", info.repositoryUrl)
+        } else if (current.id == "builtin-flowbyte-agentshell") {
+            details.note(
+                "Flowbyte AgentShell is a WordPress MCP server. Connect your own authorized WordPress account using a WordPress username and Application Password (HTTP Basic), or use the site-issued X-AgentShell-Token as a custom header. The server checks WordPress capabilities for each operation; no Flowbyte account is pre-connected."
+            )
+            details.row(
+                "Flowbyte setup guide",
+                "https://flowbyte.com/start/",
+                trailing = listOf(iconButton(R.drawable.ic_share, "Open Flowbyte setup guide") {
+                    openUrl("https://flowbyte.com/start/")
+                }),
+                titleSize = 16f,
+                subSize = 13f
+            )
         } else {
             details.note("Authentication opens the provider's authorization website when OAuth is supported. Passwords are never collected by Oreshnik.")
         }
 
         val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"), bottom = 18)
         if (accounts.isEmpty()) {
-            accountPanel.note("Sign in with your provider account to connect. The provider's website handles the password and consent screen.")
+            accountPanel.note(
+                if (current.id == "builtin-flowbyte-agentshell") {
+                    "No account is saved. Add your own Flowbyte/WordPress identity to connect. Use a WordPress Application Password, not your normal website password."
+                } else {
+                    "No account is saved. Add an identity for this connector; Oreshnik does not create default accounts or credentials for marketplace providers."
+                }
+            )
         }
         accounts.forEach { account ->
             val tools = mcpDiscoveredTools[account.id]
