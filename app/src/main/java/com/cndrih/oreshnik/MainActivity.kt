@@ -1687,7 +1687,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // One round button, three jobs: stop (task running), send (has text/attachments), waveform = voice mode (empty).
+        // One round button: send/follow up when text is present, stop when a task is running and input is empty, otherwise voice mode.
         val running = activeTaskJob?.isActive == true
         val primary = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
@@ -1696,28 +1696,38 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                if (running) {
-                    activeTaskJob?.cancel(); toast("Stopping agent task…")
-                } else {
-                    val message = input.text?.toString()?.trim().orEmpty()
-                    if (message.isNotEmpty() || pendingAttachments.isNotEmpty()) send(message) else startVoiceMode()
+                val message = input.text?.toString()?.trim().orEmpty()
+                val taskRunningNow = activeTaskJob?.isActive == true
+                when {
+                    message.isNotEmpty() || pendingAttachments.isNotEmpty() -> send(message)
+                    taskRunningNow -> {
+                        activeTaskJob?.cancel()
+                        toast("Stopping agent task…")
+                    }
+                    else -> startVoiceMode()
                 }
             }
         }
         refreshPrimary = {
             val hasInput = draftText.isNotBlank() || pendingAttachments.isNotEmpty()
+            val taskRunningNow = activeTaskJob?.isActive == true
             primary.setImageResource(when {
-                running -> R.drawable.ic_stop
                 hasInput -> R.drawable.ic_arrow_up
+                taskRunningNow -> R.drawable.ic_stop
                 else -> R.drawable.ic_composer_waveform
             })
-            primary.imageTintList = if (running || !hasInput) null else android.content.res.ColorStateList.valueOf(getColor(R.color.white))
-            // Idle = black waveform button; when text or attachments are ready, use the blue accent for Send.
-            primary.background = if (hasInput && !running) android.graphics.drawable.GradientDrawable().apply {
+            primary.imageTintList = if (hasInput) android.content.res.ColorStateList.valueOf(getColor(R.color.white)) else null
+            // Send remains available during an active task; the stop action is shown when the input is empty.
+            primary.background = if (hasInput) android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.OVAL
                 setColor(getColor(R.color.send_active))
             } else androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.bg_primary_circle)
-            primary.contentDescription = if (running) "Stop" else if (hasInput) "Send" else "Voice mode"
+            primary.contentDescription = when {
+                hasInput && taskRunningNow -> "Send follow-up"
+                hasInput -> "Send"
+                taskRunningNow -> "Stop"
+                else -> "Voice mode"
+            }
         }
         refreshPrimary()
 
