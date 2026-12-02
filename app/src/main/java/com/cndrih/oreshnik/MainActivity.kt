@@ -1073,8 +1073,13 @@ class MainActivity : AppCompatActivity() {
                     title.contains("code", true) || title.contains("workspace", true) -> workspaceFiles()
                     title.contains("provider profile", true) || title.contains("model profile", true) -> providerProfiles()
                     else -> {
+                        val project = projectStore.list().firstOrNull { it.name.equals(title, ignoreCase = true) }
                         val connector = mcpStore.list().firstOrNull { it.name.equals(title, ignoreCase = true) }
-                        if (connector != null) connectorDetails(connector) else chat()
+                        when {
+                            project != null -> projectDetail(project.id)
+                            connector != null -> connectorDetails(connector)
+                            else -> chat()
+                        }
                     }
                 }
             }
@@ -1118,14 +1123,34 @@ class MainActivity : AppCompatActivity() {
         (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
 
+    /** Updates the back-stack identity when a section intentionally keeps a blank toolbar title. */
+    internal fun setLogicalScreenTitle(title: String) {
+        if (title.isBlank()) return
+        AppFileLogger.functionEvent("Navigation", "setLogicalScreenTitle", "ENTER", "titleLength=" + title.length)
+        val previous = currentScreenHistoryTitle.ifBlank { topBar.title?.toString().orEmpty() }
+        if (hasResolvedScreenTitle && !restoringScreenHistory && previous.isNotBlank() && previous != title) {
+            screenHistory.add(previous)
+            if (screenHistory.size > 40) screenHistory.removeAt(0)
+        }
+        currentScreenHistoryTitle = title
+        hasResolvedScreenTitle = true
+    }
+
     internal fun setScreenTitle(title: String, showChatActions: Boolean = false) = AppFileLogger.trace(
         "Navigation", "setScreenTitle", "titleLength=" + title.length + " showChatActions=" + showChatActions + " historyDepth=" + screenHistory.size
     ) {
         if (!::topBar.isInitialized) return@trace
         val previousTitle = topBar.title?.toString().orEmpty()
-        if (hasResolvedScreenTitle && !restoringScreenHistory && previousTitle.isNotBlank() && previousTitle != title) {
-            screenHistory.add(previousTitle)
-            if (screenHistory.size > 40) screenHistory.removeAt(0)
+        val destinationHistoryTitle = if (showChatActions) "Chat" else title.takeIf { it.isNotBlank() }
+        if (destinationHistoryTitle != null) {
+            val previousHistoryTitle = currentScreenHistoryTitle.ifBlank { previousTitle }
+            if (hasResolvedScreenTitle && !restoringScreenHistory &&
+                previousHistoryTitle.isNotBlank() && previousHistoryTitle != destinationHistoryTitle
+            ) {
+                screenHistory.add(previousHistoryTitle)
+                if (screenHistory.size > 40) screenHistory.removeAt(0)
+            }
+            currentScreenHistoryTitle = destinationHistoryTitle
         }
         hasResolvedScreenTitle = true
         topBar.title = title
@@ -10439,6 +10464,7 @@ class MainActivity : AppCompatActivity() {
     internal var navWanted = false
     internal var imeVisible = false
     private val screenHistory = mutableListOf<String>()
+    private var currentScreenHistoryTitle = ""
     private var hasResolvedScreenTitle = false
     private var restoringScreenHistory = false
     internal val previewViews = mutableListOf<android.webkit.WebView>()
