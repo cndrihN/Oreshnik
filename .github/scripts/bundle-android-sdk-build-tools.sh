@@ -151,7 +151,8 @@ aapt, aapt2, aidl, zipalign and split-select are compiled from the AOSP android-
 Source project: https://github.com/amirghm/android-sdk-tools-arm64
 Source archive SHA-256: d6fa11f660142af1e9c6a46cd1383b28c6990f04e87b69a5f5b2b640baf1802a
 The native tools are rebuilt for Android/Bionic with the Android NDK and do not require Termux.
-The source project's Apache-2.0 license and the upstream AOSP/third-party notices apply.
+Eclipse Compiler for Java (ECJ) 3.46.100 is bundled as ecj.jar (SHA-256: 74c93172475fee0cd4e6eefb44233516dd40525642da35d009146d97ea598229) under the Eclipse Public License 2.0.
+The source project's Apache-2.0 license, the upstream AOSP/third-party notices and EPL-2.0 apply.
 This bundle does not include Google's Android NDK compiler or CMake host executables.
 EOF
 printf 'source=aosp-android-17.0.0_r1\nabi=arm64-v8a,x86_64\napi=30\nruntime=Android-Bionic\nnative_tools=aapt,aapt2,aidl,zipalign,split-select,javac\necj=3.46.100\necj_sha256=74c93172475fee0cd4e6eefb44233516dd40525642da35d009146d97ea598229\n' > "$ROOT/app/src/main/assets/android-sdk-tools/manifest.txt"
