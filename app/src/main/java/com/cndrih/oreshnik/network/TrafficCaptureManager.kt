@@ -478,7 +478,6 @@ class TrafficCaptureManager(
         private val START_SCRIPT = """
             set -e
             [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
-            FOUND=0
             HEADER_FAMILIES=0
             UID_FAMILIES=0
 
@@ -503,9 +502,16 @@ class TrafficCaptureManager(
 
             for IPT in iptables ip6tables; do
               command -v "${'$'}IPT" >/dev/null 2>&1 || continue
-              FOUND=1
-              "${'$'}IPT" -N $CHAIN 2>/dev/null || "${'$'}IPT" -F $CHAIN
-              "${'$'}IPT" -F $CHAIN
+              # Firewall logging is optional. Keep tcpdump capture working on rooted OEM
+              # kernels that expose packet sockets but omit compatible iptables LOG support.
+              if ! "${'$'}IPT" -N $CHAIN 2>/dev/null && ! "${'$'}IPT" -F $CHAIN 2>/dev/null; then
+                echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (cannot create or flush capture chain)"
+                continue
+              fi
+              if ! "${'$'}IPT" -F $CHAIN 2>/dev/null; then
+                echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (cannot flush capture chain)"
+                continue
+              fi
               if [ "${'$'}IPT" = "ip6tables" ]; then ICMP_PROTO=icmpv6; else ICMP_PROTO=icmp; fi
 
               # Some OEM legacy iptables builds omit the LOG prefix option or LOG extension.
@@ -514,17 +520,21 @@ class TrafficCaptureManager(
                 HEADER_FAMILIES=$((HEADER_FAMILIES + 1))
                 if [ "${'$'}UID_FAMILY_SUPPORTED" -eq 1 ]; then UID_FAMILIES=$((UID_FAMILIES + 1)); fi
               else
-                "${'$'}IPT" -F $CHAIN
+                "${'$'}IPT" -F $CHAIN 2>/dev/null || true
                 echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (LOG prefix unsupported)"
               fi
 
-              "${'$'}IPT" -A $CHAIN -j RETURN
-              "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN
-              "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN
-              "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null || "${'$'}IPT" -I FORWARD 1 -j $CHAIN
+              if ! "${'$'}IPT" -A $CHAIN -j RETURN 2>/dev/null; then
+                "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+                echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (cannot finish LOG chain)"
+                HEADER_FAMILIES=$((HEADER_FAMILIES - 1))
+                if [ "${'$'}UID_FAMILY_SUPPORTED" -eq 1 ]; then UID_FAMILIES=$((UID_FAMILIES - 1)); fi
+                continue
+              fi
+              "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I OUTPUT 1 -j $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null || "${'$'}IPT" -I INPUT 1 -j $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null || "${'$'}IPT" -I FORWARD 1 -j $CHAIN 2>/dev/null || true
             done
-            [ "${'$'}FOUND" -eq 1 ] || { echo "Neither iptables nor ip6tables is available on this rooted device." >&2; exit 1; }
-
             mkdir -p $CAPTURE_DIR
             chmod 700 $CAPTURE_DIR
             umask 077
