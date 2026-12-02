@@ -33,6 +33,7 @@ class OpenAiCompatibleClient(
         apiKey().takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
     }
     fun listModels(timeoutSeconds: Long = 25L): List<String> {
+        AppFileLogger.functionEvent("Provider", "listModels", "ENTER", "timeoutSeconds=" + timeoutSeconds)
         val timeout = timeoutSeconds.coerceIn(1L, 120L)
         // Discovery needs a finite deadline so an unreachable saved provider cannot stall media routing.
         val discoveryHttp = http.newBuilder()
@@ -54,6 +55,7 @@ class OpenAiCompatibleClient(
         reasoningOverride: String = "inherit",
         useConfiguredFallbacks: Boolean = true
     ): JSONObject {
+        AppFileLogger.functionEvent("Provider", "completeWithTools", "ENTER", "model=" + modelOverride.ifBlank { prefs.model } + " toolCount=" + tools.length() + " configuredFallbacks=" + useConfiguredFallbacks)
         val body = JSONObject()
             .put("model", modelOverride.ifBlank { prefs.model })
             .put("messages", messages)
@@ -94,6 +96,7 @@ class OpenAiCompatibleClient(
      * be mistaken for the visual model being tested.
      */
     suspend fun testVisionModel(model: String, sampleImageDataUrl: String): Boolean {
+        AppFileLogger.functionEvent("MediaAnalysis", "testVisionModel", "ENTER", "model=" + model + " imagePayloadLength=" + sampleImageDataUrl.length)
         require(model.isNotBlank()) { "A visual model must be selected before testing image input." }
         require(sampleImageDataUrl.startsWith("data:image/")) { "The visual capability check requires an image data URL." }
         val content = JSONArray()
@@ -119,6 +122,7 @@ class OpenAiCompatibleClient(
      * The probe uses the selected video's real extracted audio, not a model-name guess.
      */
     suspend fun testAudioModel(model: String, sampleAudioBase64: String, format: String): Boolean {
+        AppFileLogger.functionEvent("MediaAnalysis", "testAudioModel", "ENTER", "model=" + model + " format=" + format + " payloadLength=" + sampleAudioBase64.length)
         require(model.isNotBlank()) { "An audio model must be selected before testing audio input." }
         require(sampleAudioBase64.isNotBlank() && format in setOf("wav", "mp3")) {
             "The audio capability check requires a WAV or MP3 payload."
@@ -176,6 +180,7 @@ class OpenAiCompatibleClient(
     }
 
     private suspend fun executeCompletion(payload: JSONObject): JSONObject {
+        AppFileLogger.functionEvent("Provider", "executeCompletion", "ENTER", "model=" + payload.optString("model") + " messageCount=" + (payload.optJSONArray("messages")?.length() ?: 0))
         val call = http.newCall(
             request(endpoint("chat/completions"))
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
@@ -403,6 +408,7 @@ class OpenAiCompatibleClient(
         onReasoning: (String) -> Unit = {},
         onNotice: (String) -> Unit = {}
     ): JSONObject {
+        AppFileLogger.functionEvent("Provider", "streamWithTools", "ENTER", "model=" + modelOverride.ifBlank { prefs.model } + " toolCount=" + tools.length())
         var emitted = false
         val tracked: (String) -> Unit = { emitted = true; onToken(it) }
         return try {
