@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.tools
 
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.data.RichResult
 
 import android.content.Context
 import java.io.File

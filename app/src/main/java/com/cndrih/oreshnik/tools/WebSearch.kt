@@ -14,6 +14,8 @@ import okhttp3.Request
 import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
+import com.cndrih.oreshnik.data.RichResult
+import android.net.Uri
 import java.io.IOException
 import java.net.InetAddress
 import java.net.URLDecoder
@@ -31,6 +33,9 @@ import kotlin.coroutines.resumeWithException
 object WebSearch {
     const val SEARCH = "web_search"
     const val FETCH = "web_fetch"
+    const val IMAGE_SEARCH = "web_image_search"
+    const val VIDEO_SEARCH = "web_video_search"
+    const val FILE_SEARCH = "web_file_search"
     private const val UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
     private const val MAX_BYTES = 1_500_000L
 
@@ -81,7 +86,7 @@ object WebSearch {
 
     private val ipv4Literal = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
-    fun isWebTool(name: String) = name == SEARCH || name == FETCH
+    fun isWebTool(name: String) = name in setOf(SEARCH, FETCH, IMAGE_SEARCH, VIDEO_SEARCH, FILE_SEARCH)
 
     /** Title/URL pairs from a [SEARCH] result ("1. Title\n   https://..."), used to show site icons next to sources. */
     fun parseResults(output: String): List<Pair<String, String>> =
@@ -101,13 +106,45 @@ object WebSearch {
             .put("parameters", JSONObject().put("type", "object")
                 .put("properties", JSONObject().put("url", JSONObject().put("type", "string").put("description", "Absolute https URL")))
                 .put("required", JSONArray().put("url")))))
+        .put(JSONObject().put("type", "function").put("function", JSONObject()
+            .put("name", IMAGE_SEARCH)
+            .put("description", "Search for images and return visual image results with thumbnails, descriptions and source-page links. Use this for requests to find, show or search for pictures, photographs, drawings, logos or visual examples.")
+            .put("parameters", JSONObject().put("type", "object")
+                .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "What the user wants to see in image results")))
+                .put("required", JSONArray().put("query")))))
+        .put(JSONObject().put("type", "function").put("function", JSONObject()
+            .put("name", VIDEO_SEARCH)
+            .put("description", "Search for videos and return watch-page links with thumbnail previews, titles and descriptions. Use this for requests to find or show videos.")
+            .put("parameters", JSONObject().put("type", "object")
+                .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "What the user wants to watch")))
+                .put("required", JSONArray().put("query")))))
+        .put(JSONObject().put("type", "function").put("function", JSONObject()
+            .put("name", FILE_SEARCH)
+            .put("description", "Search for files such as PDF, MP3, APK, documents, spreadsheets and archives. Returns typed file cards when a direct file link is available.")
+            .put("parameters", JSONObject().put("type", "object")
+                .put("properties", JSONObject()
+                    .put("query", JSONObject().put("type", "string").put("description", "Describe the file or its subject"))
+                    .put("file_type", JSONObject().put("type", "string").put("enum", JSONArray(listOf("any", "pdf", "mp3", "apk", "docx", "xlsx", "pptx", "zip")))
+                        .put("description", "Optional preferred file extension.")))
+                .put("required", JSONArray().put("query")))))
 
-    /** Runs on Dispatchers.IO for the HTML parsing; the network call itself is cancellable (see [get]). */
-    suspend fun run(name: String, args: JSONObject): String = withContext(Dispatchers.IO) {
+    data class WebToolResponse(val output: String, val richResults: List<RichResult> = emptyList())
+
+    /** Compatibility wrapper for callers that only need text. */
+    suspend fun run(name: String, args: JSONObject): String = runWithResults(name, args).output
+
+    /** Text goes to the model; structured items are shown separately in the user's assistant reply card. */
+    suspend fun runWithResults(name: String, args: JSONObject): WebToolResponse = withContext(Dispatchers.IO) {
         when (name) {
-            SEARCH -> search(args.optString("query").trim())
-            FETCH -> fetch(args.optString("url").trim())
-            else -> "Unknown web tool: $name"
+            SEARCH -> {
+                val output = search(args.optString("query").trim())
+                WebToolResponse(output, extractDirectFileResults(output))
+            }
+            FETCH -> WebToolResponse(fetch(args.optString("url").trim()))
+            IMAGE_SEARCH -> imageSearch(args.optString("query").trim())
+            VIDEO_SEARCH -> videoSearch(args.optString("query").trim())
+            FILE_SEARCH -> fileSearch(args.optString("query").trim(), args.optString("file_type", "any"))
+            else -> WebToolResponse("Unknown web tool: $name")
         }
     }
 
@@ -177,6 +214,171 @@ object WebSearch {
             out.append("${i + 1}. $title\n   https://en.wikipedia.org/wiki/${URLEncoder.encode(title.replace(' ', '_'), "UTF-8")}\n   ${clean(item.optString("snippet"))}\n")
         }
         return out.toString().trim()
+    }
+
+    private suspend fun imageSearch(query: String): WebToolResponse {
+        if (query.isBlank()) return WebToolResponse("Tool error: empty image query")
+        val html = try {
+            get("https://www.bing.com/images/search?q=" + URLEncoder.encode(query, "UTF-8"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return WebToolResponse("Image search failed: " + (error.message ?: "network error"))
+        }
+        val anchors = Regex("""(?is)<a\b[^>]*class=["'][^"']*\biusc\b[^"']*["'][^>]*>""").findAll(html)
+        val rich = anchors.mapNotNull { match ->
+            val metadataRaw = attribute(match.value, "m")
+            val decoded = android.text.Html.fromHtml(metadataRaw, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
+            val metadata = runCatching { JSONObject(decoded) }.getOrNull() ?: return@mapNotNull null
+            val imageUrl = metadata.optString("murl").trim()
+            val pageUrl = metadata.optString("purl").trim().takeIf { RichResult.isHttpUrl(it) }.orEmpty()
+            val thumb = metadata.optString("turl").trim()
+            val title = metadata.optString("t").ifBlank { metadata.optString("desc") }
+            val description = metadata.optString("desc")
+            RichResult.remote(
+                title = title,
+                description = description,
+                url = pageUrl.ifBlank { imageUrl },
+                previewUrl = thumb,
+                sourceUrl = imageUrl,
+                source = hostOf(pageUrl.ifBlank { imageUrl }),
+                mimeType = "image/*"
+            )?.takeIf { it.kind == "image" }
+        }.distinctBy { it.sourceUrl.ifBlank { it.url } }.take(12).toList()
+        val output = if (rich.isEmpty()) {
+            "No image previews were returned for \"$query\". Try a more specific description or different search terms."
+        } else buildString {
+            appendLine("Image search results for \"$query\":")
+            rich.forEachIndexed { index, item ->
+                appendLine("\${index + 1}. \${item.title}")
+                appendLine("   \${item.url}")
+                if (item.description.isNotBlank()) appendLine("   \${item.description}")
+            }
+        }.trim()
+        return WebToolResponse(output, rich)
+    }
+
+    private suspend fun videoSearch(query: String): WebToolResponse {
+        if (query.isBlank()) return WebToolResponse("Tool error: empty video query")
+        val html = try {
+            get("https://www.bing.com/videos/search?q=" + URLEncoder.encode(query, "UTF-8"))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            return WebToolResponse("Video search failed: " + (error.message ?: "network error"))
+        }
+        val anchors = Regex("""(?is)<a\b[^>]*>.*?</a>""").findAll(html).toList()
+        val rich = anchors.mapNotNull { match ->
+            val opening = match.value.substringBefore('>')
+            val classes = attribute(opening, "class")
+            if (!classes.contains("mc_vtvc", true) && !match.value.contains("mc_vtvc_title", true)) {
+                return@mapNotNull null
+            }
+            val url = attribute(opening, "href")
+            if (!RichResult.isHttpUrl(url)) return@mapNotNull null
+            val innerText = clean(match.value)
+            val title = attribute(opening, "title").ifBlank { innerText }.ifBlank { Uri.parse(url).host.orEmpty() }
+            val tailStart = match.range.last + 1
+            val tail = html.substring(tailStart, minOf(html.length, tailStart + 3500))
+            val imageTag = Regex("""(?is)<img\b[^>]*>""").find(tail)?.value.orEmpty()
+            val thumb = attribute(imageTag, "src").ifBlank { attribute(imageTag, "data-src") }
+            val description = clean(tail.substringBefore("</div>").take(1200)).take(300)
+            RichResult.remote(
+                title = title,
+                description = description,
+                url = url,
+                previewUrl = thumb,
+                source = hostOf(url),
+                mimeType = "video/*"
+            )?.copy(kind = "video", extension = "video")
+        }.distinctBy { it.url }.take(10).toMutableList()
+
+        if (rich.isEmpty()) {
+            val fallback = search("site:youtube.com/watch OR site:youtu.be $query video")
+            val videos = parseDetailedResults(fallback).mapNotNull { (title, url, description) ->
+                val id = youtubeId(url)
+                RichResult.remote(
+                    title = title,
+                    description = description.ifBlank { "Video result" },
+                    url = url,
+                    previewUrl = id?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }.orEmpty(),
+                    source = hostOf(url),
+                    mimeType = "video/*"
+                )?.copy(kind = "video", extension = "video")
+            }.take(8)
+            rich.addAll(videos)
+        }
+        val output = if (rich.isEmpty()) {
+            "No video previews were returned for \"$query\". Try a different search phrase."
+        } else buildString {
+            appendLine("Video search results for \"$query\":")
+            rich.forEachIndexed { index, item ->
+                appendLine("\${index + 1}. \${item.title}")
+                appendLine("   \${item.url}")
+                if (item.description.isNotBlank()) appendLine("   \${item.description}")
+            }
+        }.trim()
+        return WebToolResponse(output, rich)
+    }
+
+    private suspend fun fileSearch(query: String, requestedType: String): WebToolResponse {
+        if (query.isBlank()) return WebToolResponse("Tool error: empty file query")
+        val allowed = setOf("pdf", "mp3", "apk", "docx", "xlsx", "pptx", "zip")
+        val type = requestedType.lowercase().takeIf { it in allowed }
+        val output = search(query + if (type == null) "" else " filetype:$type")
+        val results = parseDetailedResults(output).mapNotNull { (title, url, description) ->
+            val ext = RichResult.extensionOf(url)
+            if (ext !in allowed && ext !in setOf("doc", "xls", "ppt", "odt", "ods", "odp", "7z", "rar", "tar", "gz")) {
+                return@mapNotNull null
+            }
+            RichResult.remote(title, description, url, source = hostOf(url))
+        }.distinctBy { it.url }.take(12)
+        val summary = if (results.isEmpty()) {
+            output.ifBlank { "No direct file links were found for \"$query\". Try specifying PDF, MP3, APK or another exact format." }
+        } else buildString {
+            appendLine("File search results for \"$query\":")
+            results.forEachIndexed { index, item ->
+                appendLine("\${index + 1}. \${item.title} (\${item.extension.uppercase()})")
+                appendLine("   \${item.url}")
+                if (item.description.isNotBlank()) appendLine("   \${item.description}")
+            }
+        }.trim()
+        return WebToolResponse(summary, results)
+    }
+
+    private fun extractDirectFileResults(output: String): List<RichResult> =
+        parseDetailedResults(output).mapNotNull { (title, url, description) ->
+            val extension = RichResult.extensionOf(url)
+            if (extension !in setOf("pdf", "mp3", "apk", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "zip", "7z", "rar", "csv", "odt", "ods", "odp")) {
+                return@mapNotNull null
+            }
+            RichResult.remote(title, description, url, source = hostOf(url))
+        }.distinctBy { it.url }.take(8)
+
+    private fun parseDetailedResults(output: String): List<Triple<String, String, String>> =
+        Regex("""(?m)^\d+\.\s+([^\r\n]+)\s*\r?\n\s*(https?://\S+)(?:\s*\r?\n\s*([^\r\n]+))?""")
+            .findAll(output)
+            .map { Triple(it.groupValues[1].trim(), it.groupValues[2].trim(), it.groupValues[3].trim()) }
+            .toList()
+
+    private fun attribute(tag: String, name: String): String =
+        Regex("""(?is)\b\${Regex.escape(name)}\s*=\s*(["'])(.*?)\1""")
+            .find(tag)?.groupValues?.getOrNull(2)
+            ?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim() }
+            .orEmpty()
+
+    private fun hostOf(url: String): String =
+        runCatching { Uri.parse(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
+
+    private fun youtubeId(url: String): String? {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return null
+        val host = uri.host.orEmpty().lowercase()
+        return when {
+            host.endsWith("youtu.be") -> uri.lastPathSegment
+            host.contains("youtube.com") -> uri.getQueryParameter("v")
+                ?: uri.pathSegments.dropWhile { it != "embed" && it != "shorts" }.getOrNull(1)
+            else -> null
+        }?.takeIf { it.matches(Regex("[A-Za-z0-9_-]{6,20}")) }
     }
 
     private suspend fun fetch(url: String): String {

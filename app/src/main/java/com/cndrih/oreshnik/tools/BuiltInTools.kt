@@ -14,6 +14,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.data.RichResult
+import android.content.Intent
 import android.os.Build
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -254,7 +256,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "Launch an installed Android app by visible name or package (launch_app). After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
+        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -264,6 +266,39 @@ class DeviceUseTool(
         val service = com.cndrih.oreshnik.device.DeviceUseAccessibilityService.current
         if (backend !in setOf("auto", "accessibility", "root")) {
             return ToolResult(false, "backend must be auto, accessibility or root.", "INVALID_BACKEND")
+        }
+        if (action == "list_apps") {
+            return try {
+                val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                val installed = app.packageManager.queryIntentActivities(launcher, 0)
+                    .mapNotNull { resolve ->
+                        val info = resolve.activityInfo?.applicationInfo ?: return@mapNotNull null
+                        val packageName = info.packageName
+                        if (packageName.isBlank()) return@mapNotNull null
+                        val label = runCatching { resolve.loadLabel(app.packageManager).toString() }
+                            .getOrDefault(packageName)
+                        val version = runCatching {
+                            @Suppress("DEPRECATION")
+                            app.packageManager.getPackageInfo(packageName, 0).versionName.orEmpty()
+                        }.getOrDefault("")
+                        RichResult.installedApp(
+                            packageName,
+                            label,
+                            listOf(packageName, version.takeIf { it.isNotBlank() }?.let { "v$it" })
+                                .filterNotNull().joinToString(" · ")
+                        )
+                    }
+                    .distinctBy { it.packageName }
+                    .sortedBy { it.title.lowercase(Locale.ROOT) }
+                    .take(60)
+                ToolResult(
+                    true,
+                    "Launchable installed applications: ${installed.size}. Select an app card to open it.",
+                    richResults = installed
+                )
+            } catch (error: Exception) {
+                ToolResult(false, error.message ?: "Unable to list installed applications.", "APP_LIST_FAILED")
+            }
         }
         if (backend == "accessibility" && service == null) {
             return ToolResult(false, "Enable Oreshnik under Android Settings > Accessibility first. The requested Accessibility-only action was not routed through root.", "ACCESSIBILITY_DISABLED")
