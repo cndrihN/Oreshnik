@@ -15,6 +15,8 @@ import com.cndrih.oreshnik.device.RootAccessManager
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Opt-in rooted traffic inspector.
@@ -98,6 +100,79 @@ class TrafficCaptureManager(
         return "PCAP: ${limits.pcapFileCount} × ${limits.pcapFileMiB} MiB = ${limits.pcapMaxMiB} MiB maximum. " +
             "Packet-event log: ${limits.eventFileCount} × ${limits.eventFileMiB} MiB = ${limits.eventMaxMiB} MiB maximum. " +
             "Combined ring limit: ${limits.totalMiB} MiB."
+    }
+
+    /** User-granted special access; optional aggregate per-UID byte statistics fallback. */
+    fun hasUsageStatsAccess(): Boolean = runCatching {
+        val appOps = app.getSystemService(Context.APP_OPS_SERVICE) as android.app.AppOpsManager
+        appOps.checkOpNoThrow(
+            android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+            android.os.Process.myUid(),
+            app.packageName
+        ) == android.app.AppOpsManager.MODE_ALLOWED
+    }.getOrDefault(false)
+
+    /**
+     * UsageStats returns bucketed aggregate UID byte counts, not per-flow or per-domain ownership.
+     * The OS may omit partial buckets or deny this source until the user grants Usage Access.
+     */
+    private suspend fun perAppUsageReport(): String = withContext(Dispatchers.IO) {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) {
+            return@withContext "Android per-app UsageStats: unavailable on this API level."
+        }
+        if (!hasUsageStatsAccess()) {
+            return@withContext "Android per-app aggregate UID byte accounting: not enabled. Grant Oreshnik Usage Access in Android Settings to include this optional source."
+        }
+        val statsManager = app.getSystemService(android.app.usage.NetworkStatsManager::class.java)
+            ?: return@withContext "Android NetworkStatsManager is unavailable."
+        val end = System.currentTimeMillis()
+        val start = prefs.getLong(KEY_STARTED_AT, 0L).takeIf { it > 0L }
+            ?: (end - 24L * 60L * 60L * 1000L)
+        val totals = linkedMapOf<Int, LongArray>()
+        val errors = mutableListOf<String>()
+        for (networkType in intArrayOf(
+            android.net.ConnectivityManager.TYPE_WIFI,
+            android.net.ConnectivityManager.TYPE_MOBILE
+        )) {
+            val label = if (networkType == android.net.ConnectivityManager.TYPE_WIFI) "Wi-Fi" else "mobile"
+            val stats = try {
+                statsManager.querySummary(networkType, null, start, end)
+            } catch (failure: Exception) {
+                errors += "$label: ${failure.javaClass.simpleName}"
+                null
+            } ?: continue
+            try {
+                val bucket = android.app.usage.NetworkStats.Bucket()
+                while (stats.hasNextBucket()) {
+                    if (!stats.getNextBucket(bucket)) break
+                    val uid = bucket.uid
+                    if (uid < 0) continue
+                    val bytes = totals.getOrPut(uid) { longArrayOf(0L, 0L) }
+                    bytes[0] += bucket.rxBytes.coerceAtLeast(0L)
+                    bytes[1] += bucket.txBytes.coerceAtLeast(0L)
+                }
+            } finally {
+                runCatching { stats.close() }
+            }
+        }
+        if (totals.isEmpty()) {
+            return@withContext buildString {
+                append("Android per-app aggregate UID byte accounting: no buckets returned for the capture interval.")
+                if (errors.isNotEmpty()) append(" Network errors: ").append(errors.joinToString())
+            }
+        }
+        buildString {
+            appendLine("Android per-app aggregate UID byte accounting (bucketed; not per-flow):")
+            appendLine("Interval: $start to $end")
+            appendLine("UID | package(s) | received bytes | transmitted bytes")
+            totals.entries.sortedByDescending { it.value[0] + it.value[1] }.take(100).forEach { (uid, bytes) ->
+                val packages = app.packageManager.getPackagesForUid(uid).orEmpty()
+                append(uid).append(" | ")
+                    .append(packages.joinToString(",").ifBlank { "system/shared UID" })
+                    .append(" | ").append(bytes[0]).append(" | ").append(bytes[1]).appendLine()
+            }
+            if (errors.isNotEmpty()) appendLine("Some interfaces did not return stats: ${errors.joinToString()}")
+        }
     }
 
     private fun currentBootCount(): Int = runCatching {
