@@ -1062,6 +1062,13 @@ class MainActivity : AppCompatActivity() {
                 "agents" -> agents()
                 "sessions", "chats" -> sessions()
                 else -> when {
+                    title.startsWith("project chat:", true) -> {
+                        val projectId = title.substringAfter(':').trim()
+                        if (projectStore.get(projectId) != null) {
+                            chatProjectId = projectId
+                            chat()
+                        } else chat()
+                    }
                     title.contains("artifact", true) -> artifacts(artSession)
                     title.contains("connector", true) || title.contains("plugin", true) ||
                         title.contains("gmail", true) || title.contains("github", true) ||
@@ -1136,12 +1143,18 @@ class MainActivity : AppCompatActivity() {
         hasResolvedScreenTitle = true
     }
 
-    internal fun setScreenTitle(title: String, showChatActions: Boolean = false) = AppFileLogger.trace(
-        "Navigation", "setScreenTitle", "titleLength=" + title.length + " showChatActions=" + showChatActions + " historyDepth=" + screenHistory.size
+    internal fun setScreenTitle(
+        title: String,
+        showChatActions: Boolean = false,
+        logicalTitle: String? = null
+    ) = AppFileLogger.trace(
+        "Navigation", "setScreenTitle", "titleLength=" + title.length + " showChatActions=" + showChatActions +
+            " logicalTitlePresent=" + !logicalTitle.isNullOrBlank() + " historyDepth=" + screenHistory.size
     ) {
         if (!::topBar.isInitialized) return@trace
         val previousTitle = topBar.title?.toString().orEmpty()
-        val destinationHistoryTitle = if (showChatActions) "Chat" else title.takeIf { it.isNotBlank() }
+        val destinationHistoryTitle = logicalTitle?.takeIf { it.isNotBlank() }
+            ?: if (showChatActions) "Chat" else title.takeIf { it.isNotBlank() }
         if (destinationHistoryTitle != null) {
             val previousHistoryTitle = currentScreenHistoryTitle.ifBlank { previousTitle }
             if (hasResolvedScreenTitle && !restoringScreenHistory &&
@@ -1544,10 +1557,13 @@ class MainActivity : AppCompatActivity() {
         resetBody(if (!incognito && projectStore.get(chatProjectId) != null) R.id.nav_projects else R.id.nav_chat)
         chatScreenActive = true
         updateGhostIcon()
+        val projectRoute = chatProjectId?.takeIf { !incognito && projectStore.get(it) != null }
+            ?.let { "Project chat:$it" }
         setScreenTitle(
             if (incognito) "Incognito chat"
             else messages.firstOrNull { it.role == "user" }?.content?.lineSequence()?.firstOrNull()?.take(30).orEmpty(),
-            showChatActions = true
+            showChatActions = true,
+            logicalTitle = projectRoute ?: "Chat"
         )
         chatProjectId?.let { pid ->
             if (projectStore.get(pid) != null && !incognito) {
