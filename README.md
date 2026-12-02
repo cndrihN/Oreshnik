@@ -98,7 +98,7 @@ The project currently includes or packages these runtime components:
 | Node.js | Node.js 26.13.1 / npm 12.2.3 | Android/Bionic ARM64 build |
 | PHP | PHP 8.4 Android runtime | ARM64 and x86_64; execution enabled on Android API 28+ |
 | Composer | Composer 2.11.3 PHAR | Runs through the embedded PHP runtime |
-| Java | Android-compatible Java execution support | Availability depends on bundled runtime and device architecture |
+| Java | OpenJDK 21 Android/Bionic headless runtime | Java execution plus Eclipse ECJ 3.46.100 compiler for Java source files; ARM64 and x86_64 |
 | Gradle | Project wrapper integration | Requires a compatible Java/Gradle/Android SDK environment |
 | Android SDK | App-managed official platforms 35/36 + Build Tools 36.0.0 | Bionic AAPT/AAPT2/AIDL/zipalign/javac plus ECJ, D8/R8 and apksigner; installed from Settings |
 
