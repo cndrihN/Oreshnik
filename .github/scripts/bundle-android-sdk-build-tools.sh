@@ -72,9 +72,6 @@ fi
 test -s "$NDK_COMPAT_HEADER" || {
   echo "::error::Pinned Android NDK compatibility header is missing"
   exit 1
-} || {
-  echo "::error::Pinned Android SDK sources are missing portable/generated/ndk_compat.h"
-  exit 1
 }
 
 # The upstream portable recipe normally expects host helpers beneath host-tools/.
