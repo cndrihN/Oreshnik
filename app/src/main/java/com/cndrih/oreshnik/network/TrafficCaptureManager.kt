@@ -304,7 +304,7 @@ class TrafficCaptureManager(
                   BASE="${'$'}1"; PIPE="${'$'}2"; MAX_BYTES=524288
                   : > "${'$'}{BASE}.0"
                   while IFS= read -r LINE; do
-                    printf "%s\\n" "${'$'}LINE" >> "${'$'}{BASE}.0"
+                    printf "%s\n" "${'$'}LINE" >> "${'$'}{BASE}.0"
                     SIZE=$(wc -c < "${'$'}{BASE}.0" 2>/dev/null || echo 0)
                     if [ "${'$'}SIZE" -ge "${'$'}MAX_BYTES" ]; then
                       rm -f "${'$'}{BASE}.3"
