@@ -7881,6 +7881,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val (account, pending) = pendingAccount
+        // Distinguish a first-time account placeholder from an existing account being re-authorized.
+        // A denied/cancelled first-time sign-in must not leave an empty row in the Accounts list.
+        val hadExistingOAuthTokens = mcpCredentialVault.readTokenSet(account.id) != null
         lifecycleScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) { McpOAuthClient().complete(pending, callbackUri) }
@@ -7930,12 +7933,24 @@ class MainActivity : AppCompatActivity() {
                     toast("OAuth completed, but the saved connector account could not be found.")
                 }
             }.onFailure { error ->
-                runCatching { mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH) }
                 mcpCredentialVault.clearPendingOAuth(account.id)
+                if (hadExistingOAuthTokens) {
+                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                } else {
+                    // The provider declined or interrupted a first-time sign-in before issuing tokens.
+                    // Remove the placeholder and its conversation selection; keep the account list empty.
+                    mcpCredentialVault.deleteAccount(account.id)
+                    mcpConversationAccountStore.removeAccount(account.id)
+                    mcpAccountStore.remove(account.id)
+                }
                 AppFileLogger.error("McpOAuth", "OAuth authorization could not be completed.", error)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Sign-in failed")
-                    .setMessage(error.message ?: "OAuth authorization could not be completed.")
+                    .setMessage(
+                        (error.message ?: "OAuth authorization could not be completed.") +
+                            if (hadExistingOAuthTokens) "\\n\\nYour existing account was kept and marked for reauthentication."
+                            else "\\n\\nNo incomplete account or credentials were kept."
+                    )
                     .setPositiveButton("Close", null)
                     .show()
                 val profile = mcpStore.list().firstOrNull { it.id == account.connectorId }
