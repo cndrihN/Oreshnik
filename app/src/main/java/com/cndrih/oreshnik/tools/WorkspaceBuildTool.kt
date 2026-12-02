@@ -79,8 +79,17 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                     "native_ndk_unavailable"
                 )
             }
-            val jdkReady = File(javaHome, "bin/java").isFile && File(javaHome, "lib/modules").isFile
-            log = File(appContext.cacheDir, "workspace-gradle-\${UUID.randomUUID()}.log")
+            val nativeJava = File(appContext.applicationInfo.nativeLibraryDir, "libjava_exec.so")
+            val jdkReady = File(javaHome, "bin/java").isFile &&
+                File(javaHome, "lib/modules").isFile && nativeJava.isFile && nativeJava.canExecute()
+            if (androidSdk != null && !jdkReady) {
+                return@withContext ToolResult(
+                    false,
+                    "The Android SDK is installed, but the bundled Android Java 21 runtime is missing or incomplete. Run Oreshnik's bundled workspace runtime repair before building.",
+                    "android_java_runtime_missing"
+                )
+            }
+            log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
             val gradleCommand = mutableListOf("sh", wrapper.absolutePath)
             if (androidSdk != null) {
                 val javacLauncher = File(appContext.applicationInfo.nativeLibraryDir, "libexec_android_javac.so")
