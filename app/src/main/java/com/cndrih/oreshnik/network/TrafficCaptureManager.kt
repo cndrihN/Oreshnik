@@ -324,8 +324,8 @@ class TrafficCaptureManager(
             getenforce 2>/dev/null | sed 's/^/SELinux: /' || true
             echo "---- Capture / attribution tools ----"
             for TOOL in su iptables ip6tables nft tcpdump tshark dumpcap ss netstat conntrack ip bpftool busybox; do
-              TOOL_PATH=$(command -v "$TOOL" 2>/dev/null || true)
-              if [ -n "$TOOL_PATH" ]; then echo "$TOOL: $TOOL_PATH"; else echo "$TOOL: unavailable"; fi
+              TOOL_PATH=$(command -v "${'$'}TOOL" 2>/dev/null || true)
+              if [ -n "${'$'}TOOL_PATH" ]; then echo "${'$'}TOOL: ${'$'}TOOL_PATH"; else echo "${'$'}TOOL: unavailable"; fi
             done
             echo "---- Kernel accounting interfaces ----"
             [ -r /proc/net/xt_qtaguid/stats ] && echo "xt_qtaguid per-UID accounting: available" || echo "xt_qtaguid per-UID accounting: unavailable"
