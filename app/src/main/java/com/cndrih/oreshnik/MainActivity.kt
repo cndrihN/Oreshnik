@@ -370,6 +370,7 @@ class MainActivity : AppCompatActivity() {
             mcpCredentialVault.readTokenSet(account.id) != null ||
                 mcpCredentialVault.readAccountBearer(account.id).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(account.id).isNotBlank() ||
+                mcpCredentialVault.readAccountBasicPassword(account.id).isNotBlank() ||
                 mcpCredentialVault.readAccountSession(account.id) != null ||
                 mcpCredentialVault.readPendingOAuth(account.id).isNotBlank()
         }
@@ -7117,7 +7118,8 @@ class MainActivity : AppCompatActivity() {
             "No authentication",
             "OAuth · registered client ID",
             "OAuth · dynamic registration",
-            "OAuth · client ID metadata URL"
+            "OAuth · client ID metadata URL",
+            "Username + password (HTTP Basic)"
         )
         val githubDeviceFlow = isGitHubMcpConnector(profile) &&
             profile.endpoint.startsWith("https://api.githubcopilot.com/")
@@ -7126,7 +7128,8 @@ class MainActivity : AppCompatActivity() {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
             setSelection(when {
                 isGoogleWorkspaceConnector(profile) -> 0
-                githubDeviceFlow -> 7
+                githubDeviceFlow -> 8
+                profile.id == "builtin-flowbyte-agentshell" -> 7
                 isDropboxConnector(profile) || isFigmaConnector(profile) -> 0
                 isComposioConnector(profile) -> 1
                 isLinkedInConnector(profile) -> 1
@@ -7144,6 +7147,15 @@ class MainActivity : AppCompatActivity() {
         val bearerField = form.input("Bearer token", "", secret = true)
         val headerNameField = form.input("HTTP header name (for example X-API-Key)", "")
         val headerValueField = form.input("HTTP header value", "", secret = true)
+        val basicUsernameField = form.input(
+            if (profile.id == "builtin-flowbyte-agentshell") "WordPress username" else "HTTP Basic username",
+            ""
+        )
+        val basicPasswordField = form.input(
+            if (profile.id == "builtin-flowbyte-agentshell") "WordPress Application Password" else "HTTP Basic password",
+            "",
+            secret = true
+        )
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
         val defaultGoogleScopes = when (googleWorkspaceConnectorKind(profile)) {
@@ -7156,6 +7168,8 @@ class MainActivity : AppCompatActivity() {
         val bearerContainer = bearerField.parent as View
         val headerNameContainer = headerNameField.parent as View
         val headerValueContainer = headerValueField.parent as View
+        val basicUsernameContainer = basicUsernameField.parent as View
+        val basicPasswordContainer = basicPasswordField.parent as View
         val clientIdContainer = clientIdField.parent as View
         val clientSecretContainer = clientSecretField.parent as View
         val scopesContainer = scopesField.parent as View
@@ -7195,15 +7209,21 @@ class MainActivity : AppCompatActivity() {
             bearerContainer.visibility = if (mode == 1) View.VISIBLE else View.GONE
             headerNameContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
             headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
-            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
+            basicUsernameContainer.visibility = if (mode == 7) View.VISIBLE else View.GONE
+            basicPasswordContainer.visibility = if (mode == 7) View.VISIBLE else View.GONE
+            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 8 && githubDeviceFlow)
             clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
-            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 7 && githubDeviceFlow)) View.VISIBLE else View.GONE
-            scopesContainer.visibility = if (mode == 0 || mode >= 4) View.VISIBLE else View.GONE
+            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 8 && githubDeviceFlow)) View.VISIBLE else View.GONE
+            scopesContainer.visibility = if (mode == 0 || mode in 4..6 || (mode == 8 && githubDeviceFlow)) View.VISIBLE else View.GONE
             authHelp.text = when {
                 isGoogleWorkspaceConnector(profile) && mode == 0 ->
                     "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
-                githubDeviceFlow && (mode == 0 || mode == 7) ->
+                githubDeviceFlow && (mode == 0 || mode == 8) ->
                     "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
+                profile.id == "builtin-flowbyte-agentshell" && mode == 7 ->
+                    "Flowbyte AgentShell uses WordPress HTTP Basic authentication. Use your WordPress username and an Application Password created in your WordPress profile (not your normal login password). Alternatively select Custom HTTP header and use the X-AgentShell-Token issued by the site administrator. Credentials are encrypted on this device."
+                mode == 7 ->
+                    "Use HTTP Basic authentication only when the provider explicitly issues a username/password pair. The password is encrypted with Android Keystore and is never sent to the model."
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
                 isFigmaConnector(profile) && mode == 0 ->
@@ -7215,7 +7235,7 @@ class MainActivity : AppCompatActivity() {
                 mode == 1 -> "Paste a provider-issued access token. Oreshnik never asks for the provider account password."
                 mode == 2 -> "Use a provider-issued non-Authorization HTTP header. The value is encrypted on this device."
                 mode == 3 -> "Only select this for a public MCP server that explicitly requires no authentication."
-                mode == 5 -> "Oreshnik will use OAuth Dynamic Client Registration if the provider advertises and permits it."
+                mode == 5 -> "Use legacy OAuth Dynamic Client Registration only when the authorization server advertises it. Automatic provider sign-in tries Client ID Metadata Documents first."
                 mode == 6 -> "Enter the HTTPS Client ID Metadata Document URL supplied by your OAuth client registration."
                 else -> "Oreshnik discovers the provider's OAuth metadata, then opens its official authorization page. PKCE S256 protects the sign-in flow."
             }
@@ -7224,7 +7244,8 @@ class MainActivity : AppCompatActivity() {
                 mode == 2 -> "Connect with header"
                 mode == 3 -> "Connect without sign-in"
                 isGoogleWorkspaceConnector(profile) -> "Continue with Google"
-                githubDeviceFlow -> "Continue to GitHub"
+                githubDeviceFlow && mode == 8 -> "Continue to GitHub"
+                mode == 7 -> "Connect with HTTP Basic"
                 isDropboxConnector(profile) -> "Continue to Dropbox"
                 isFigmaConnector(profile) -> "Check Figma client approval"
                 else -> "Continue to provider"
@@ -7283,7 +7304,7 @@ class MainActivity : AppCompatActivity() {
             )
             // OAuth accounts are persisted only after metadata discovery/client registration
             // succeeds. This prevents rejected provider sign-ins leaving blank saved rows.
-            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7) ||
+            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7, 8) ||
                 (mode == 0 && isGoogleWorkspaceConnector(profile))
             if (saveBeforeAuthentication) {
                 val saved = runCatching { mcpAccountStore.save(account) }
@@ -7323,6 +7344,19 @@ class MainActivity : AppCompatActivity() {
                     connectMcp(profile, noAuthAccount)
                 }
                 7 -> {
+                    val username = basicUsernameField.text?.toString()?.trim().orEmpty()
+                    val password = basicPasswordField.text?.toString().orEmpty()
+                    if (username.isBlank() || password.isBlank()) {
+                        mcpAccountStore.remove(account.id)
+                        toast("Enter the HTTP Basic username and password or Application Password.")
+                        return@setOnClickListener
+                    }
+                    val basicAccount = account.copy(authMode = "basic", authUsername = username)
+                    mcpAccountStore.save(basicAccount)
+                    mcpCredentialVault.saveAccountBasicPassword(account.id, password)
+                    connectMcp(profile, basicAccount)
+                }
+                8 -> {
                     if (!githubDeviceFlow) {
                         mcpAccountStore.remove(account.id)
                         toast("GitHub Device Flow is only available for the official GitHub MCP endpoint.")
@@ -7358,7 +7392,7 @@ class MainActivity : AppCompatActivity() {
                         0 -> if (isGoogleWorkspaceConnector(profile)) {
                             McpConnectorManifest.Registration.BYO_CLIENT
                         } else {
-                            McpConnectorManifest.Registration.DYNAMIC
+                            McpConnectorManifest.Registration.AUTO
                         }
                         4 -> McpConnectorManifest.Registration.BYO_CLIENT
                         5 -> McpConnectorManifest.Registration.DYNAMIC
@@ -7412,8 +7446,10 @@ class MainActivity : AppCompatActivity() {
                             mcpConversationAccountStore.removeAccount(account.id)
                             mcpAccountStore.remove(account.id)
                             val guidance = when {
+                                detail.contains("neither Client ID Metadata Documents nor dynamic client registration", ignoreCase = true) ->
+                                    "This authorization server does not offer automatic client registration. Ask the provider to register Oreshnik and issue a client ID, then choose 'OAuth · registered client ID'."
                                 detail.contains("dynamic client registration", ignoreCase = true) ->
-                                    "This provider does not advertise OAuth dynamic client registration. Ask the provider for an OAuth client ID issued for Oreshnik, then choose 'OAuth · registered client ID'."
+                                    "This provider does not advertise OAuth dynamic client registration. Automatic sign-in uses Client ID Metadata Documents when supported; otherwise ask the provider for an OAuth client ID issued for Oreshnik, then choose 'OAuth · registered client ID'."
                                 detail.contains("client registration failed (HTTP 403)", ignoreCase = true) ||
                                     detail.contains("client registration failed (HTTP 400)", ignoreCase = true) ->
                                     "The provider rejected Oreshnik's OAuth client registration. The provider may restrict sign-in to pre-approved clients. Request approval from the provider or use a client ID specifically issued for Oreshnik; do not reuse another app's client ID."
@@ -7872,7 +7908,7 @@ class MainActivity : AppCompatActivity() {
                 val token = mcpAccountAccessToken(connecting, account)
                 try {
                     withContext(Dispatchers.IO) {
-                        McpHttpClient(token, mcpAccountHeaders(account)).discover(connecting)
+                        mcpHttpClient(account, token).discover(connecting)
                     }
                 } catch (authError: Exception) {
                     // initialize is safe to retry: a 401 happens before a session is established.
@@ -7888,7 +7924,7 @@ class MainActivity : AppCompatActivity() {
                         refreshed.accessToken
                     }
                     withContext(Dispatchers.IO) {
-                        McpHttpClient(refreshedToken, mcpAccountHeaders(account)).discover(connecting)
+                        mcpHttpClient(account, refreshedToken).discover(connecting)
                     }
                 }
             }
@@ -7931,8 +7967,26 @@ class MainActivity : AppCompatActivity() {
         val name = account.headerName?.trim().orEmpty()
         val value = mcpCredentialVault.readAccountHeaderValue(account.id)
         require(name.isNotBlank() && value.isNotBlank()) { "The custom HTTP header is missing. Edit this account and add its value again." }
-        require(!name.equals("Authorization", ignoreCase = true)) { "Use Bearer token authentication for the Authorization header." }
+        require(!name.equals("Authorization", ignoreCase = true)) { "Use Basic or Bearer authentication for the Authorization header." }
         return mapOf(name to value)
+    }
+
+    private fun mcpHttpClient(account: McpAccount, bearerToken: String): McpHttpClient {
+        val basicUsername = account.authUsername?.takeIf { account.authMode == "basic" }
+        val basicPassword = if (basicUsername != null) {
+            mcpCredentialVault.readAccountBasicPassword(account.id)
+        } else ""
+        if (basicUsername != null) {
+            require(basicPassword.isNotBlank()) {
+                "The HTTP Basic password is missing. Edit this account and enter its Application Password again."
+            }
+        }
+        return McpHttpClient(
+            bearerToken = bearerToken,
+            customHeaders = mcpAccountHeaders(account),
+            basicAuthUsername = basicUsername,
+            basicAuthPassword = basicPassword
+        )
     }
 
     private suspend fun refreshMcpTokens(
@@ -7947,7 +8001,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
-        if (account.authMode == "none" || account.authMode == "header") return ""
+        if (account.authMode == "none" || account.authMode == "header" || account.authMode == "basic") return ""
         if (account.authMode == "google_workspace") {
             val bearer = mcpCredentialVault.readAccountBearer(account.id)
             val expiresSoon = account.accessTokenExpiresAtEpochMs?.let {
@@ -7995,7 +8049,7 @@ class MainActivity : AppCompatActivity() {
             val token = mcpAccountAccessToken(profile, account)
             val outcome = try {
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(token, mcpAccountHeaders(account)).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
+                    mcpHttpClient(account, token).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
                 }
             } catch (authError: Exception) {
                 // A 401 is rejected before a tool can execute, so one refresh-and-retry is safe.
@@ -8011,7 +8065,7 @@ class MainActivity : AppCompatActivity() {
                     refreshed.accessToken
                 }
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(refreshedToken, mcpAccountHeaders(account))
+                    mcpHttpClient(account, refreshedToken)
                         .callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
                 }
             }
