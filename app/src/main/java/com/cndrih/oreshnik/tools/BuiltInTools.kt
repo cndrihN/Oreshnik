@@ -516,7 +516,7 @@ class TrafficCaptureTool(
     override val descriptor = ToolDescriptor(
         id = "traffic_capture",
         name = "Traffic capture reader",
-        description = "Inspect the device's active or recent network traffic. Use action=apps to list package names and UIDs, then action=read to analyze outgoing/incoming/forwarded connections, DNS, TLS/SSL handshake metadata, destinations, ports, packet headers, /proc/net socket UID/inode snapshots, and live socket ownership where Android exposes them. Socket ownership is a best-effort connection snapshot, not guaranteed per-packet attribution. Plaintext HTTP details may be visible when tcpdump is installed; HTTPS/TLS payloads, pinned apps and QUIC/HTTP3 application data remain encrypted. It cannot start or stop capture.",
+        description = "Inspect actively captured or recent network traffic. action=status reports PCAP, timestamped packet-event-log and iptables-header availability; action=apps lists package names and UIDs; action=read or action=events returns bounded chronological packet metadata, DNS/TLS handshake details, destinations, ports, socket UID/inode snapshots, conntrack, and local PCAP decoding. Packet events are recorded in a rotating header-only text log; PCAP is a separate root-only rotating ring. App/socket ownership is best-effort and may not provide per-packet attribution. Plaintext HTTP may be visible; HTTPS/TLS, pinned-app and QUIC/HTTP3 application payloads remain encrypted. It cannot start or stop capture.",
         permissionLabel = "Read user-authorized packet metadata and available plaintext traffic after capture was explicitly started in Add to chat"
     )
 
@@ -525,14 +525,15 @@ class TrafficCaptureTool(
             when (request.arguments["action"]?.lowercase().orEmpty().ifBlank { "read" }) {
                 "status" -> ToolResult(true, buildString {
                     appendLine(if (manager.isEnabled()) "Traffic capture is active." else "Traffic capture is stopped.")
-                    appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump)." else "PCAP packet snapshot: unavailable.")
+                    appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump, rotating 8 MiB ring)." else "PCAP packet snapshot: unavailable.")
+                    appendLine(if (manager.hasEventLog()) "Timestamped packet event log: active/recent (rotating 2 MiB header-only log)." else "Timestamped packet event log: unavailable on this device.")
                     appendLine(if (manager.hasHeaderCapture()) "Kernel header logging: available (iptables LOG)." else "Kernel header logging: unavailable on this device/kernel.")
                     appendLine("Socket UID/inode fallback: attempted during read where /proc/net exposes it; connection-level only.")
                     appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
                 })
                 "apps" -> ToolResult(true, manager.listApps())
-                "read" -> ToolResult(true, manager.read())
-                else -> ToolResult(false, "Use action=status to check capture, apps to list package-to-UID mappings, or read to inspect the recent packet/socket evidence. PCAP remains interface-wide; correlate app UIDs with socket tuples and timestamps.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+                "read", "events", "log" -> ToolResult(true, manager.read())
+                else -> ToolResult(false, "Use action=status to check capture, apps to list package-to-UID mappings, or read/events to inspect the timestamped event log, packet snapshots and socket evidence. PCAP remains interface-wide; correlate app UIDs with socket tuples and timestamps.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
