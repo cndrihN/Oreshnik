@@ -393,7 +393,7 @@ class MainActivity : AppCompatActivity() {
         OreshnikProxySelector.initialize(applicationContext)
         api = OpenAiCompatibleClient(prefs, apiKey = { vault.read(providerProfileStore.activeId()) })
         agentDatabase = Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
         roomStoreMirror = RoomStoreMirror(agentDatabase)
         sessionStore = ConversationSessionStore(this, roomStoreMirror)
