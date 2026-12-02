@@ -341,9 +341,11 @@ class MainActivity : AppCompatActivity() {
                 mcpCredentialVault.readTokenSet(connectorId) != null ||
                 mcpCredentialVault.readAccountBearer(connectorId).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(connectorId).isNotBlank() ||
+                mcpCredentialVault.readAccountBasicPassword(connectorId).isNotBlank() ||
                 mcpCredentialVault.readTokenSet(legacyId) != null ||
                 mcpCredentialVault.readAccountBearer(legacyId).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(legacyId).isNotBlank() ||
+                mcpCredentialVault.readAccountBasicPassword(legacyId).isNotBlank() ||
                 mcpCredentialVault.readAccountSession(legacyId) != null ||
                 mcpCredentialVault.readPendingOAuth(legacyId).isNotBlank()
         }
@@ -360,6 +362,11 @@ class MainActivity : AppCompatActivity() {
                 if (oldTokenSet != null && mcpCredentialVault.readTokenSet(legacy.id) == null) {
                     mcpCredentialVault.saveTokenSet(legacy.id, oldTokenSet)
                     mcpCredentialVault.delete("oauth_account:${profile.id}")
+                }
+                val oldBasicPassword = mcpCredentialVault.readAccountBasicPassword(profile.id)
+                if (oldBasicPassword.isNotBlank() && mcpCredentialVault.readAccountBasicPassword(legacy.id).isBlank()) {
+                    mcpCredentialVault.saveAccountBasicPassword(legacy.id, oldBasicPassword)
+                    mcpCredentialVault.deleteAccountBasicPassword(profile.id)
                 }
                 mcpToolPolicyStore.copyPolicies(profile.id, legacy.id)
             }
