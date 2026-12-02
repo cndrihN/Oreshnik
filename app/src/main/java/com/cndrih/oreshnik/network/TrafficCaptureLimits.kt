@@ -44,7 +44,7 @@ data class TrafficCaptureLimits(
         const val MAX_EVENT_FILE_MIB = 4
         const val MIN_EVENT_FILES = 2
         const val MAX_EVENT_FILES = 8
-        const val MAX_TOTAL_MIB = 160
+        const val MAX_TOTAL_MIB = 128
         val DEFAULT = TrafficCaptureLimits()
     }
 }
