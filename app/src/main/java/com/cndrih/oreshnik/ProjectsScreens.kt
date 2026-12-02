@@ -92,10 +92,12 @@ import com.cndrih.oreshnik.notifications.TaskNotificationCenter
 import android.os.Build
 
 internal fun MainActivity.projects() {
+    AppFileLogger.functionEvent("Screen", "projects", "ENTER")
         val activity = this
         resetBody(R.id.nav_projects)
         currentProjectId = null
         setTopBar("", null, null)
+        setLogicalScreenTitle("Projects")
         topBar.menu.findItem(R.id.action_project_more)?.isVisible = true
         topMoreItems = listOf(
             (if (showArchivedProjects) "Show active projects" else "Show archived projects") to { showArchivedProjects = !showArchivedProjects; projects() }
@@ -341,6 +343,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
     // -------------------------------------------------------------------------------- project detail
 
 internal fun MainActivity.projectDetail(id: String) {
+    AppFileLogger.functionEvent("Screen", "projectDetail", "ENTER", "projectId=$id")
         val activity = this
         val project = projectStore.get(id) ?: run { projects(); return }
         resetBody(R.id.nav_projects)
@@ -359,6 +362,7 @@ internal fun MainActivity.projectDetail(id: String) {
                 }
             }
         ))
+        setLogicalScreenTitle(project.name)
         body.addView(TextView(this).apply {
             text = project.name; typeface = Typeface.SERIF; textSize = 36f
             setTextColor(getColor(R.color.text_primary)); setPadding(0, dp(12), 0, dp(6))

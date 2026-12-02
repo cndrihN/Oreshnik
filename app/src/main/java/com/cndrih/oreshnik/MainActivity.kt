@@ -282,28 +282,14 @@ class MainActivity : AppCompatActivity() {
     internal var liveAnswer: TextView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        AppFileLogger.functionEvent("Lifecycle", "MainActivity.onCreate", "START", "restoring=" + (savedInstanceState != null))
         prefs = AgentPreferences(this)
         applyThemeMode(prefs.themeMode)
         super.onCreate(savedInstanceState)
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (::appDrawer.isInitialized && appDrawer.isDrawerOpen(androidx.core.view.GravityCompat.START)) {
-                    appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
-                    return
-                }
-                val imeVisibleNow = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
-                    ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
-                if (imeVisibleNow) {
-                    androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
-                        .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
-                    currentFocus?.clearFocus()
-                    return
-                }
-                if (screenHistory.isNotEmpty()) {
-                    val previous = screenHistory.removeAt(screenHistory.lastIndex)
-                    restoreScreen(previous)
-                    return
-                }
+                if (handleInternalBackNavigation()) return
+                AppFileLogger.functionEvent("Navigation", "MainActivity.handleOnBackPressed", "SYSTEM_EXIT", "currentSection=chat historyDepth=" + screenHistory.size)
                 isEnabled = false
                 onBackPressedDispatcher.onBackPressed()
             }
@@ -627,11 +613,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onStart() {
+        AppFileLogger.functionEvent("Lifecycle", "MainActivity.onStart", "START")
         super.onStart()
         (application as OreshnikApplication).attachForegroundActivity(this)
     }
 
     override fun onResume() {
+        AppFileLogger.functionEvent("Lifecycle", "MainActivity.onResume", "START")
         super.onResume()
         // Refresh permission status after returning from Android's app-settings screen.
         if (::topBar.isInitialized && topBar.title.toString() == "Connectors") connectors()
@@ -640,6 +628,7 @@ class MainActivity : AppCompatActivity() {
 
 
     override fun onStop() {
+        AppFileLogger.functionEvent("Lifecycle", "MainActivity.onStop", "START")
         (application as OreshnikApplication).detachForegroundActivity(this)
         super.onStop()
     }
@@ -649,6 +638,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        AppFileLogger.functionEvent("Lifecycle", "MainActivity.onDestroy", "START", "finishing=$isFinishing changingConfig=$isChangingConfigurations")
         marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
         browserPanel?.dispose()
         browserPanel = null
@@ -982,11 +972,11 @@ class MainActivity : AppCompatActivity() {
 
     internal lateinit var appDrawer: androidx.drawerlayout.widget.DrawerLayout
 
-    internal fun navigateTo(itemId: Int) {
-        // Settings is the one root destination whose return path should remain in the stack:
-        // Chat -> Settings -> Connectors/Plugins -> Back to Settings -> Back to Chat.
-        // Choosing another primary section intentionally establishes a new navigation root.
-        if (itemId != R.id.nav_settings) screenHistory.clear()
+    internal fun navigateTo(itemId: Int) = AppFileLogger.trace(
+        "Navigation", "navigateTo", "destinationId=" + itemId + " historyDepth=" + screenHistory.size
+    ) {
+        // Keep primary-section transitions on one real back stack. Clearing it here caused
+        // Back from Projects/Code/Artifacts/Tools to delegate to Android and finish the Activity.
         when (itemId) {
             R.id.nav_chat -> chat()
             R.id.nav_agents -> agents()
@@ -997,6 +987,7 @@ class MainActivity : AppCompatActivity() {
             R.id.nav_tools -> tools()
             R.id.nav_skills -> skills()
             R.id.nav_settings -> settings()
+            else -> AppFileLogger.warn("Navigation", "navigateTo received unknown destination id=$itemId")
         }
         markDrawer(itemId)
         if (::appDrawer.isInitialized && appDrawer.isDrawerOpen(androidx.core.view.GravityCompat.START)) {
@@ -1004,9 +995,60 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** Consumes Back inside the app before Android is allowed to finish the only Activity. */
+    private fun handleInternalBackNavigation(): Boolean = AppFileLogger.trace(
+        "Navigation", "handleInternalBackNavigation", "historyDepth=" + screenHistory.size + " chatActive=" + chatScreenActive
+    ) {
+        if (::appDrawer.isInitialized && appDrawer.isDrawerOpen(androidx.core.view.GravityCompat.START)) {
+            appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+            return@trace true
+        }
+        val imeVisibleNow = androidx.core.view.ViewCompat.getRootWindowInsets(window.decorView)
+            ?.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime()) == true
+        if (imeVisibleNow) {
+            androidx.core.view.WindowInsetsControllerCompat(window, window.decorView)
+                .hide(androidx.core.view.WindowInsetsCompat.Type.ime())
+            currentFocus?.clearFocus()
+            return@trace true
+        }
+        if (screenHistory.isNotEmpty()) {
+            val previous = screenHistory.removeAt(screenHistory.lastIndex)
+            AppFileLogger.functionEvent("Navigation", "restoreScreen", "BACK_STACK", "targetLength=" + previous.length + " remaining=" + screenHistory.size)
+            restoreScreen(previous)
+            return@trace true
+        }
+        // Chat is the app's home/root. Every other section must return there instead of exiting.
+        if (::topBar.isInitialized && !chatScreenActive) {
+            AppFileLogger.info("Navigation", "Back stack empty on a non-chat section; returning to Chat instead of finishing the Activity.")
+            navigateTo(R.id.nav_chat)
+            return@trace true
+        }
+        false
+    }
+
+    /** Shared handling for toolbar/body back arrows; do not add the screen being left back onto the stack. */
+    internal fun performScreenBack(source: String, action: () -> Unit) {
+        AppFileLogger.trace("Navigation", "performScreenBack", "source=" + source + " historyDepth=" + screenHistory.size) {
+            if (screenHistory.isNotEmpty()) {
+                val previous = screenHistory.removeAt(screenHistory.lastIndex)
+                AppFileLogger.functionEvent("Navigation", "performScreenBack", "POP", "previousTitleLength=" + previous.length + " remaining=" + screenHistory.size)
+            }
+            val wasRestoring = restoringScreenHistory
+            restoringScreenHistory = true
+            try {
+                action()
+            } finally {
+                restoringScreenHistory = wasRestoring
+            }
+        }
+    }
+
     internal val drawerRows = mutableMapOf<Int, View>()
 
-    private fun restoreScreen(title: String) {
+    private fun restoreScreen(title: String) = AppFileLogger.trace(
+        "Navigation", "restoreScreen", "titleLength=" + title.length + " historyDepth=" + screenHistory.size
+    ) {
+        val wasRestoring = restoringScreenHistory
         restoringScreenHistory = true
         try {
             when (title.lowercase()) {
@@ -1020,6 +1062,13 @@ class MainActivity : AppCompatActivity() {
                 "agents" -> agents()
                 "sessions", "chats" -> sessions()
                 else -> when {
+                    title.startsWith("project chat:", true) -> {
+                        val projectId = title.substringAfter(':').trim()
+                        if (projectStore.get(projectId) != null) {
+                            chatProjectId = projectId
+                            chat()
+                        } else chat()
+                    }
                     title.contains("artifact", true) -> artifacts(artSession)
                     title.contains("connector", true) || title.contains("plugin", true) ||
                         title.contains("gmail", true) || title.contains("github", true) ||
@@ -1027,14 +1076,22 @@ class MainActivity : AppCompatActivity() {
                     title.contains("project", true) -> projects()
                     title.contains("skill", true) -> skills()
                     title.contains("agent", true) -> agents()
-                    title.contains("session", true) || title.contains("chat", true) -> sessions()
                     title.contains("tool", true) || title.contains("capabilit", true) -> tools()
                     title.contains("code", true) || title.contains("workspace", true) -> workspaceFiles()
-                    else -> settings()
+                    title.contains("provider profile", true) || title.contains("model profile", true) -> providerProfiles()
+                    else -> {
+                        val project = projectStore.list().firstOrNull { it.name.equals(title, ignoreCase = true) }
+                        val connector = mcpStore.list().firstOrNull { it.name.equals(title, ignoreCase = true) }
+                        when {
+                            project != null -> projectDetail(project.id)
+                            connector != null -> connectorDetails(connector)
+                            else -> chat()
+                        }
+                    }
                 }
             }
         } finally {
-            restoringScreenHistory = false
+            restoringScreenHistory = wasRestoring
         }
     }
 
@@ -1073,18 +1130,45 @@ class MainActivity : AppCompatActivity() {
         (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
 
-    internal fun setScreenTitle(title: String, showChatActions: Boolean = false) {
-        if (!::topBar.isInitialized) return
-        val previousTitle = topBar.title?.toString().orEmpty()
-        if (hasResolvedScreenTitle && !restoringScreenHistory && previousTitle.isNotBlank() && previousTitle != title) {
-            screenHistory.add(previousTitle)
+    /** Updates the back-stack identity when a section intentionally keeps a blank toolbar title. */
+    internal fun setLogicalScreenTitle(title: String) {
+        if (title.isBlank()) return
+        AppFileLogger.functionEvent("Navigation", "setLogicalScreenTitle", "ENTER", "titleLength=" + title.length)
+        val previous = currentScreenHistoryTitle.ifBlank { topBar.title?.toString().orEmpty() }
+        if (hasResolvedScreenTitle && !restoringScreenHistory && previous.isNotBlank() && previous != title) {
+            screenHistory.add(previous)
             if (screenHistory.size > 40) screenHistory.removeAt(0)
+        }
+        currentScreenHistoryTitle = title
+        hasResolvedScreenTitle = true
+    }
+
+    internal fun setScreenTitle(
+        title: String,
+        showChatActions: Boolean = false,
+        logicalTitle: String? = null
+    ) = AppFileLogger.trace(
+        "Navigation", "setScreenTitle", "titleLength=" + title.length + " showChatActions=" + showChatActions +
+            " logicalTitlePresent=" + !logicalTitle.isNullOrBlank() + " historyDepth=" + screenHistory.size
+    ) {
+        if (!::topBar.isInitialized) return@trace
+        val previousTitle = topBar.title?.toString().orEmpty()
+        val destinationHistoryTitle = logicalTitle?.takeIf { it.isNotBlank() }
+            ?: if (showChatActions) "Chat" else title.takeIf { it.isNotBlank() }
+        if (destinationHistoryTitle != null) {
+            val previousHistoryTitle = currentScreenHistoryTitle.ifBlank { previousTitle }
+            if (hasResolvedScreenTitle && !restoringScreenHistory &&
+                previousHistoryTitle.isNotBlank() && previousHistoryTitle != destinationHistoryTitle
+            ) {
+                screenHistory.add(previousHistoryTitle)
+                if (screenHistory.size > 40) screenHistory.removeAt(0)
+            }
+            currentScreenHistoryTitle = destinationHistoryTitle
         }
         hasResolvedScreenTitle = true
         topBar.title = title
         topBar.menu.findItem(R.id.action_ghost)?.isVisible = showChatActions
         topBar.menu.findItem(R.id.action_new_chat)?.isVisible = showChatActions
-        // Project screens swap the hamburger for a back arrow and add an overflow menu; every other screen restores the defaults.
         topBar.menu.findItem(R.id.action_project_more)?.isVisible = false
         topBar.menu.findItem(R.id.action_chat_artifacts)?.isVisible = false
         topBar.menu.findItem(R.id.action_filter)?.isVisible = false
@@ -1467,15 +1551,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun chat() {
+        AppFileLogger.functionEvent("Navigation", "chat", "ENTER", "projectActive=" + (chatProjectId != null) + " incognito=" + incognito)
         liveStepLabel = null
         liveAnswer = null
         resetBody(if (!incognito && projectStore.get(chatProjectId) != null) R.id.nav_projects else R.id.nav_chat)
         chatScreenActive = true
         updateGhostIcon()
+        val projectRoute = chatProjectId?.takeIf { !incognito && projectStore.get(it) != null }
+            ?.let { "Project chat:$it" }
         setScreenTitle(
             if (incognito) "Incognito chat"
             else messages.firstOrNull { it.role == "user" }?.content?.lineSequence()?.firstOrNull()?.take(30).orEmpty(),
-            showChatActions = true
+            showChatActions = true,
+            logicalTitle = projectRoute ?: "Chat"
         )
         chatProjectId?.let { pid ->
             if (projectStore.get(pid) != null && !incognito) {
@@ -2735,6 +2823,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun send(text: String, attachments: List<Attachment> = pendingAttachments.toList()) {
+        AppFileLogger.functionEvent(
+            "AgentTask", "send", "ENTER",
+            "textLength=" + text.length + " attachmentCount=" + attachments.size +
+                " taskAlreadyRunning=" + (activeTaskJob?.isActive == true)
+        )
         if (activeTaskJob?.isActive == true) {
             val taskState = application as OreshnikApplication
             if (attachments.isNotEmpty()) {
@@ -2983,6 +3076,10 @@ class MainActivity : AppCompatActivity() {
                 var rounds = 0
                 while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
+                    AppFileLogger.functionEvent(
+                        "AgentTask", "modelRound", "START",
+                        "runId=" + runId + " round=" + rounds + " maxSteps=" + prefs.maxAgentSteps
+                    )
                     incorporateQueuedFollowUps()
                     // Analyze media before the normal chat model call, even when that selected
                     // model is multimodal; both results are merged into the conversation context.
@@ -4055,7 +4152,7 @@ class MainActivity : AppCompatActivity() {
                                 endMs = att.videoEndMs
                             )
                             if (clip != null) audioClips.add(clip)
-                            else text.append("\n\n[No decodable audio track was found in the selected interval of video ${att.name}.]")
+                            else text.append("\n\n[Oreshnik could not extract decodable audio from the selected interval of video ${att.name}. The clip may have no audio stream, a protected stream, or an audio codec unsupported by this Android device.]")
                         } else {
                             text.append("\n\n[No working audio-capable model was found for video ${att.name}; raw audio will not be sent to a text-only model.]")
                         }
@@ -5245,6 +5342,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun agents() {
+        AppFileLogger.functionEvent("Screen", "agents", "ENTER", "")
         resetBody()
         val active = agentProfileStore.active()
         val all = agentProfileStore.list()
@@ -5371,6 +5469,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun skills() {
+        AppFileLogger.functionEvent("Screen", "skills", "ENTER", "")
         resetBody()
         heading("Skills", "Saved skills are always on. Search the catalogue and add the ones you want.", back = { agents() })
         val saved = skillStore.list()
@@ -5509,6 +5608,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun sessions() {
+        AppFileLogger.functionEvent("Screen", "sessions", "ENTER", "")
         resetBody()
         val active = sessionStore.active()
         heading("Sessions", "Your conversations are saved separately on this device.")
@@ -5646,6 +5746,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun tools() {
+        AppFileLogger.functionEvent("Screen", "tools", "ENTER", "")
         resetBody()
         heading("Tools", "Every tool is on by default. Sensitive actions still ask before they run.")
         val registered = toolRegistry.list()
@@ -5700,7 +5801,7 @@ class MainActivity : AppCompatActivity() {
     ) {
         setScreenTitle(title)
         topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
-        topBar.setNavigationOnClickListener { back() }
+        topBar.setNavigationOnClickListener { performScreenBack("connector-toolbar", back) }
         val addItem = topBar.menu.findItem(connectorAddMenuItemId)
         if (showAdd) {
             val add = addItem ?: topBar.menu.add(android.view.Menu.NONE, connectorAddMenuItemId, android.view.Menu.NONE, "Add connector")
@@ -5970,6 +6071,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun connectors() {
+        AppFileLogger.functionEvent("Screen", "connectors", "ENTER", "")
         resetBody()
         configureConnectorToolbar("Connectors", back = { settings() }, showAdd = true)
         body.addView(TextView(this).apply {
@@ -6136,6 +6238,7 @@ class MainActivity : AppCompatActivity() {
     )
 
     internal fun browseConnectors() {
+        AppFileLogger.functionEvent("Screen", "browseConnectors", "ENTER", "")
         if (!mcpToolPolicyStore.discoveryEnabled()) {
             toast("Connector discovery is turned off. Enable it on the Connectors screen to browse the directory.")
             return
@@ -6566,6 +6669,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun connectorDetails(profile: McpServerProfile) {
+        AppFileLogger.functionEvent("Screen", "connectorDetails", "ENTER", "profileId=" + profile.id)
         resetBody()
         configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint)
         val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
@@ -8061,11 +8165,7 @@ class MainActivity : AppCompatActivity() {
         topBar.isTitleCentered = !leftTitle
         if (back != null) {
             topBar.navigationIcon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_arrow_back)
-            topBar.setNavigationOnClickListener {
-                if (screenHistory.isNotEmpty()) screenHistory.removeAt(screenHistory.lastIndex)
-                restoringScreenHistory = true
-                try { back() } finally { restoringScreenHistory = false }
-            }
+            topBar.setNavigationOnClickListener { performScreenBack("top-bar", back) }
         }
     }
 
@@ -8169,6 +8269,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun settings() {
+        AppFileLogger.functionEvent("Screen", "settings", "ENTER", "")
         // Settings is a standalone section, not the ChatUI main screen; hide the shared bottom dock.
         resetBody(tabHidden)
         val activeProvider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
@@ -8601,22 +8702,28 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val executionSafety = panel("Agent execution safety", chips = listOf("Tool-call loop limit", "Default · 12 steps"))
+        val executionSafety = panel("Agent execution safety", chips = listOf("Tool-call loop limit", "Default · 5,000 steps"))
         executionSafety.note("Controls the maximum number of model/tool rounds Oreshnik may run for one task. A higher limit lets the agent complete longer multi-step work, but can increase API usage and execution time. The limit prevents runaway tool-call loops; individual tool permissions and approval checks remain in force.")
         executionSafety.row(
             "Maximum agent steps",
-            "Increase the limit for longer tasks. Current limit: ${prefs.maxAgentSteps} steps.",
+            "Set the maximum model/tool rounds per task. Current limit: ${prefs.maxAgentSteps} steps (default: 5,000).",
             chip = "${prefs.maxAgentSteps}",
             onClick = {
-                val options = listOf(12, 20, 30, 40, 50, 75, 100)
-                val labels = options.map { if (it == 12) "12 · Recommended default" else "$it steps" }.toTypedArray()
+                val options = listOf(12, 20, 30, 40, 50, 75, 100, 250, 500, 1_000, 2_500, 5_000)
+                val labels = options.map {
+                    when (it) {
+                        5_000 -> "5,000 · Default maximum"
+                        12 -> "12 · Short task limit"
+                        else -> "%,d steps".format(java.util.Locale.US, it)
+                    }
+                }.toTypedArray()
                 MaterialAlertDialogBuilder(this)
-                    .setTitle("Maximum agent steps")
-                    .setMessage("Choose a preset limit or enter your own custom limit. Allowed range: 12–100 steps.")
+                    .setTitle("Maximum agent/tool steps")
+                    .setMessage("Choose a preset or enter a custom limit (12–5,000). A 5,000-step task can make many provider calls and run for a long time; you can stop a running task at any time.")
                     .setSingleChoiceItems(labels, options.indexOf(prefs.maxAgentSteps).coerceAtLeast(0), null)
                     .setNegativeButton("Cancel", null)
                     .setNeutralButton("Custom") { _, _ ->
-                        val customInput = dialogField("Custom limit (12–100)", prefs.maxAgentSteps.toString()).apply {
+                        val customInput = dialogField("Custom limit (12–5,000)", prefs.maxAgentSteps.toString()).apply {
                             inputType = android.text.InputType.TYPE_CLASS_NUMBER
                             setPadding(dp(12), dp(10), dp(12), dp(10))
                             selectAll()
@@ -8625,7 +8732,7 @@ class MainActivity : AppCompatActivity() {
                             orientation = LinearLayout.VERTICAL
                             setPadding(dp(24), dp(4), dp(24), 0)
                             addView(TextView(this@MainActivity).apply {
-                                text = "Set the maximum number of model/tool rounds for one task. Higher limits can increase API usage and execution time."
+                                text = "Set the maximum number of model/tool rounds for one task. Up to 5,000 rounds are allowed; higher limits can increase provider usage and execution time. You can stop a running task."
                                 textSize = 14f
                                 setTextColor(getColor(R.color.text_secondary))
                                 setLineSpacing(dp(2).toFloat(), 1f)
@@ -8639,8 +8746,8 @@ class MainActivity : AppCompatActivity() {
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Save") { _, _ ->
                                 val custom = customInput.text?.toString()?.toIntOrNull()
-                                if (custom == null || custom !in 12..100) {
-                                    toast("Enter a whole number between 12 and 100.")
+                                if (custom == null || custom !in 12..5_000) {
+                                    toast("Enter a whole number between 12 and 5,000.")
                                 } else {
                                     prefs.maxAgentSteps = custom
                                     AppFileLogger.info("AgentSafety", "Custom maximum agent steps set to $custom")
@@ -8999,6 +9106,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun providerProfiles() {
+        AppFileLogger.functionEvent("Screen", "providerProfiles", "ENTER", "")
         resetBody()
         heading("Provider profiles", "Separate endpoints, models and encrypted API keys for each OpenAI-compatible service.", back = { settings() })
         val profiles = providerProfileStore.list()
@@ -9097,7 +9205,7 @@ class MainActivity : AppCompatActivity() {
     internal fun heading(title: String, sub: String, back: (() -> Unit)? = null) {
         setScreenTitle(title)
         val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
-        if (back != null) titleRow.addView(iconButton(R.drawable.ic_arrow_back, "Back") { back() },
+        if (back != null) titleRow.addView(iconButton(R.drawable.ic_arrow_back, "Back") { performScreenBack("heading", back) },
             LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = -dp(10) })
         titleRow.addView(TextView(this).apply {
             text = title
@@ -10372,6 +10480,7 @@ class MainActivity : AppCompatActivity() {
     internal var navWanted = false
     internal var imeVisible = false
     private val screenHistory = mutableListOf<String>()
+    private var currentScreenHistoryTitle = ""
     private var hasResolvedScreenTitle = false
     private var restoringScreenHistory = false
     internal val previewViews = mutableListOf<android.webkit.WebView>()
@@ -10459,6 +10568,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun openTab(id: Int) {
+        AppFileLogger.functionEvent("Navigation", "openTab", "ENTER", "destinationId=" + id + " historyDepth=" + screenHistory.size)
         if (id == R.id.nav_chat) {
             val inProject = !incognito && projectStore.get(chatProjectId) != null
             if (inProject && messages.isEmpty()) {

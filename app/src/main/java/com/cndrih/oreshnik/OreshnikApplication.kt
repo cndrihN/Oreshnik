@@ -2,6 +2,7 @@ package com.cndrih.oreshnik
 
 import android.app.Application
 import android.util.Log
+import android.os.SystemClock
 import java.io.File
 import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
@@ -36,6 +37,38 @@ object AppFileLogger {
     fun warn(component: String, message: String, error: Throwable? = null) = write("WARN", component, message, error)
     fun error(component: String, message: String, error: Throwable? = null) = write("ERROR", component, message, error)
 
+    /** Structured per-function events. Details must never contain prompts, media payloads or credentials. */
+    fun functionEvent(component: String, function: String, phase: String, details: String = "") {
+        val suffix = details.takeIf { it.isNotBlank() }?.let { " details=${it.take(500)}" }.orEmpty()
+        info(component, "function=${function.take(120)} phase=${phase.take(24)}$suffix")
+    }
+
+    /**
+     * Records entry, success, cancellation and uncaught failure for a synchronous feature operation.
+     * Inline keeps existing early returns working when a screen/navigation function is wrapped.
+     */
+    inline fun <T> trace(
+        component: String,
+        function: String,
+        details: String = "",
+        block: () -> T
+    ): T {
+        val startedAt = SystemClock.elapsedRealtime()
+        functionEvent(component, function, "START", details)
+        try {
+            val result = block()
+            functionEvent(component, function, "SUCCESS", "durationMs=${SystemClock.elapsedRealtime() - startedAt}")
+            return result
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            functionEvent(component, function, "CANCELLED", "durationMs=${SystemClock.elapsedRealtime() - startedAt}")
+            throw cancelled
+        } catch (failure: Throwable) {
+            functionEvent(component, function, "FAILED", "durationMs=${SystemClock.elapsedRealtime() - startedAt}")
+            error(component, "function=$function failed", failure)
+            throw failure
+        }
+    }
+
     fun latestText(maxLines: Int = 600): String = synchronized(lock) {
         val dir = directory ?: return@synchronized "Diagnostic logging is not initialized."
         val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }?.sortedBy { it.name }.orEmpty()
@@ -58,7 +91,14 @@ object AppFileLogger {
                 if (file.exists() && file.length() >= MAX_FILE_BYTES) file = File(dir, "oreshnik-$day-${System.currentTimeMillis()}.txt")
                 val safeMessage = redact(message)
                 val detail = error?.let { "\n" + Log.getStackTraceString(it) }?.let(::redact).orEmpty()
-                file.appendText("${stamp.get().format(Date())} [${level}] [${component.take(80)}] [${Thread.currentThread().name}] ${safeMessage}${detail}\n")
+                val line = "${stamp.get().format(Date())} [${level}] [${component.take(80)}] [${Thread.currentThread().name}] ${safeMessage}${detail}"
+                val priority = when (level) {
+                    "ERROR" -> Log.ERROR
+                    "WARN" -> Log.WARN
+                    else -> Log.INFO
+                }
+                Log.println(priority, TAG, line)
+                file.appendText(line + "\n")
             }.onFailure { Log.e(TAG, "Unable to persist diagnostic log", it) }
         }
     }
