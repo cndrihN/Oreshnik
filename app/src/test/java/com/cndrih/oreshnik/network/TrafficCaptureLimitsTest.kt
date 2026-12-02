@@ -32,6 +32,26 @@ class TrafficCaptureLimitsTest {
     }
 
     @Test
+    fun parsesRootPackageUidInventoryAndGroupsSharedUids() {
+        val parsed = parseTrafficPackageUidInventory(
+            """
+            package:com.example.alpha uid:10123
+            package:com.example.beta uid:10123
+            package:com.example.other uid:10124
+            invalid line
+            """.trimIndent()
+        )
+
+        assertEquals(
+            mapOf(
+                10123 to listOf("com.example.alpha", "com.example.beta"),
+                10124 to listOf("com.example.other")
+            ),
+            parsed
+        )
+    }
+
+    @Test
     fun rejectsOutOfRangeFileSizeAndCounts() {
         assertThrows(IllegalArgumentException::class.java) {
             TrafficCaptureLimits(pcapFileMiB = 0)
