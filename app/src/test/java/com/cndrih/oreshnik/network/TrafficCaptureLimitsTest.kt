@@ -21,14 +21,14 @@ class TrafficCaptureLimitsTest {
     @Test
     fun allowsMaximumConfiguredRingWithinCombinedCap() {
         val limits = TrafficCaptureLimits(
-            pcapFileMiB = 32,
+            pcapFileMiB = 30,
             pcapFileCount = 4,
-            eventFileMiB = 4,
+            eventFileMiB = 1,
             eventFileCount = 8
         )
 
         assertEquals(TrafficCaptureLimits.MAX_TOTAL_MIB, limits.totalMiB)
-        assertEquals(4 * 1024 * 1024, limits.eventFileBytes)
+        assertEquals(1024 * 1024, limits.eventFileBytes)
     }
 
     @Test
@@ -53,8 +53,8 @@ class TrafficCaptureLimitsTest {
             TrafficCaptureLimits(
                 pcapFileMiB = 32,
                 pcapFileCount = 4,
-                eventFileMiB = 4,
-                eventFileCount = 9
+                eventFileMiB = 1,
+                eventFileCount = 2
             )
         }
     }
