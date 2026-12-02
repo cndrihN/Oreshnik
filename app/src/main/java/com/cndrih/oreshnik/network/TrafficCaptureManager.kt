@@ -535,15 +535,24 @@ class TrafficCaptureManager(
               tail -n 100 "${'$'}FILE" 2>/dev/null || true
             done
             echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
             TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
-            if [ -n "${'$'}TCPDUMP" ]; then
-              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1"; do
+            if [ -n "${'$'}TSHARK" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              for FILE in "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3"; do
                 [ -f "${'$'}FILE" ] || continue
                 echo "### ${'$'}FILE"
                 "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
               done
             else
-              echo "tcpdump is unavailable; only iptables header metadata is available."
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
             fi
             echo "---- End of bounded traffic snapshot ----"
         """.trimIndent()
