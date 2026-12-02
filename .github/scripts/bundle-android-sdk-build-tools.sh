@@ -63,7 +63,22 @@ ln -sf "$(command -v m4)" "$SOURCE_ROOT/host-tools/usr/bin/m4"
 export M4="$SOURCE_ROOT/host-tools/usr/bin/m4"
 export BISON_PKGDATADIR="/usr/share/bison"
 
-HOST_PROTOC="$(command -v protoc)"
+# Build protoc from the exact protobuf sources in this pinned AOSP bundle.
+# The runner's system protoc can be newer than these headers and generate incompatible .pb.h files.
+HOST_PROTO_BUILD="$RUNNER_TEMP/oreshnik-host-protoc"
+PROTOBUF_DIR="$SOURCE_ROOT/src/protobuf"
+test -s "$PROTOBUF_DIR/cmake/CMakeLists.txt"
+cmake -S "$PROTOBUF_DIR/cmake" -B "$HOST_PROTO_BUILD" -G Ninja \
+  -DCMAKE_BUILD_TYPE=Release \
+  -Dprotobuf_BUILD_TESTS=OFF \
+  -Dprotobuf_BUILD_LIBPROTOC=ON \
+  -Dprotobuf_BUILD_PROTOC_BINARIES=ON \
+  -Dprotobuf_INSTALL=OFF \
+  -Dprotobuf_BUILD_SHARED_LIBS=OFF \
+  -Dprotobuf_WITH_ZLIB=OFF
+cmake --build "$HOST_PROTO_BUILD" --target protoc --parallel 2
+HOST_PROTOC="$(find "$HOST_PROTO_BUILD" -type f -name protoc -perm /111 -print -quit)"
+test -n "$HOST_PROTOC"
 "$HOST_PROTOC" --version
 
 PORTABLE_CMAKE="$SOURCE_ROOT/portable/CMakeLists.txt"
@@ -79,6 +94,12 @@ new = f'COMMAND "{host_protoc}" --proto_path='
 if text.count(old) != 1:
     raise SystemExit(f"Expected one host protoc command; found {text.count(old)}")
 text = text.replace(old, new).replace("DEPENDS protoc ${PROTO}", "DEPENDS ${PROTO}")
+# Protobuf's utf8_range header is a vendored source include in this snapshot.
+utf8_include = "include_directories(${CMAKE_CURRENT_SOURCE_DIR}/generated ${SRC}/libbase/include"
+if text.count(utf8_include) != 1:
+    raise SystemExit("Expected the portable global include directory declaration")
+text = text.replace(utf8_include,
+    "include_directories(${SRC}/protobuf/third_party/utf8_range ${CMAKE_CURRENT_SOURCE_DIR}/generated ${SRC}/libbase/include")
 # The standalone source tarball omits the legacy Dalvik hprof-conv and etc1tool trees
 # and does not include a full sqlite3 source tree. They are not required by Oreshnik's
 # Android project build flow, so remove those optional CMake subprojects and targets.
