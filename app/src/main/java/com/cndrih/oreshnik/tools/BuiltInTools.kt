@@ -516,7 +516,7 @@ class TrafficCaptureTool(
     override val descriptor = ToolDescriptor(
         id = "traffic_capture",
         name = "Traffic capture reader",
-        description = "Inspect actively captured or recent network traffic. action=status reports PCAP, timestamped packet-event-log and iptables-header availability; action=apps lists package names and UIDs; action=read or action=events returns bounded chronological packet metadata, DNS/TLS handshake details, destinations, ports, socket UID/inode snapshots, conntrack, and local PCAP decoding. Packet events are recorded in a rotating header-only text log; PCAP is a separate root-only rotating ring. App/socket ownership is best-effort and may not provide per-packet attribution. Plaintext HTTP may be visible; HTTPS/TLS, pinned-app and QUIC/HTTP3 application payloads remain encrypted. It cannot start or stop capture.",
+        description = "Inspect user-authorized live/recent network capture. action=status reports root-gated capture state and configured bounds; action=capabilities probes granted SU, kernel, iptables/nftables, tcpdump/tshark, BPF/BTF and UID-accounting support; action=storage reports actual ring files and free disk space; action=apps lists package-to-UID, per-UID accounting and socket owners; action=read/events returns bounded packet metadata, DNS/TLS handshake details, endpoints, ports, socket UID/inode/process snapshots, conntrack and local PCAP decoding. PCAP and event logs are separate configurable, hard-bounded rotating rings. Per-app attribution combines kernel packet UID fields, extended sockets, package UIDs and Android accounting where available; it is never guaranteed when the OEM kernel hides those sources. HTTPS/TLS payloads remain encrypted; no CA is installed, no TLS interception or certificate-pinning bypass is performed. It cannot start/stop capture or modify root settings.",
         permissionLabel = "Read user-authorized packet metadata and available plaintext traffic after capture was explicitly started in Add to chat"
     )
 
@@ -528,12 +528,15 @@ class TrafficCaptureTool(
                     appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump, rotating 8 MiB ring)." else "PCAP packet snapshot: unavailable.")
                     appendLine(if (manager.hasEventLog()) "Timestamped packet event log: active/recent (rotating 2 MiB header-only log)." else "Timestamped packet event log: unavailable on this device.")
                     appendLine(if (manager.hasHeaderCapture()) "Kernel header logging: available (iptables LOG)." else "Kernel header logging: unavailable on this device/kernel.")
-                    appendLine("Socket UID/inode fallback: attempted during read where /proc/net exposes it; connection-level only.")
+                    appendLine(manager.captureLimitsSummary())
+                    appendLine("Socket UID/inode fallback: attempted where /proc/net exposes it; connection-level only.")
                     appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
                 })
+                "capabilities" -> ToolResult(true, manager.capabilityReport())
+                "storage" -> ToolResult(true, manager.storageReport())
                 "apps" -> ToolResult(true, manager.listApps())
                 "read", "events", "log" -> ToolResult(true, manager.read())
-                else -> ToolResult(false, "Use action=status to check capture, apps to list package-to-UID mappings, or read/events to inspect the timestamped event log, packet snapshots and socket evidence. PCAP remains interface-wide; correlate app UIDs with socket tuples and timestamps.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+                else -> ToolResult(false, "Use action=status, capabilities, storage, apps, or read/events. Capabilities inspect actual root/kernel support; storage reports the current bounded PCAP/event rings.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
