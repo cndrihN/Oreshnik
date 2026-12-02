@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$PWD"
-NDK="\${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.0.12077973"
+NDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.0.12077973"
 SOURCE_URL="https://github.com/amirghm/android-sdk-tools-arm64/releases/download/v0.1.0/native-tool-sources-v0.1.0.tar.gz"
 SOURCE_SHA256="d6fa11f660142af1e9c6a46cd1383b28c6990f04e87b69a5f5b2b640baf1802a"
 ARCHIVE="$RUNNER_TEMP/oreshnik-android-sdk-tool-sources.tar.gz"
@@ -48,9 +48,9 @@ old = "COMMAND $<TARGET_FILE:protoc> --proto_path="
 new = f'COMMAND "{host_protoc}" --proto_path='
 if text.count(old) != 1:
     raise SystemExit(f"Expected one host protoc command; found {text.count(old)}")
-text = text.replace(old, new).replace("DEPENDS protoc \${PROTO}", "DEPENDS \${PROTO}")
+text = text.replace(old, new).replace("DEPENDS protoc ${PROTO}", "DEPENDS ${PROTO}")
 old_target = "--target=aarch64-linux-android30"
-new_target = "--target=\${ANDROID_LLVM_TRIPLE}\${ANDROID_PLATFORM_LEVEL}"
+new_target = "--target=${ANDROID_LLVM_TRIPLE}${ANDROID_PLATFORM_LEVEL}"
 if text.count(old_target) < 2:
     raise SystemExit("Expected the upstream hard-coded Android target flags")
 text = text.replace(old_target, new_target)
@@ -86,7 +86,7 @@ build_abi() {
       echo "::error::SDK tool $tool unexpectedly depends on libc++_shared.so."
       exit 1
     fi
-    install -m 755 "$source" "$ROOT/app/src/main/jniLibs/$abi/libexec_android_\${tool}.so"
+    install -m 755 "$source" "$ROOT/app/src/main/jniLibs/$abi/libexec_android_${tool}.so"
   done
   echo "Verified Android/Bionic $abi SDK tools:"
   ls -lh "$ROOT/app/src/main/jniLibs/$abi"/libexec_android_*.so
