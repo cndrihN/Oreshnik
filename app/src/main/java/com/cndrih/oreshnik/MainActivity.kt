@@ -346,7 +346,8 @@ class MainActivity : AppCompatActivity() {
                 mcpCredentialVault.readTokenSet(legacyId) != null ||
                 mcpCredentialVault.readAccountBearer(legacyId).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(legacyId).isNotBlank() ||
-                mcpCredentialVault.readAccountSession(legacyId) != null
+                mcpCredentialVault.readAccountSession(legacyId) != null ||
+                mcpCredentialVault.readPendingOAuth(legacyId).isNotBlank()
         }
         // Migrate legacy connector-scoped bearer tokens and policies into the first account.
         mcpStore.list().forEach { profile ->
@@ -356,6 +357,11 @@ class MainActivity : AppCompatActivity() {
                 if (oldToken.isNotBlank() && mcpCredentialVault.readAccountBearer(legacy.id).isBlank()) {
                     mcpCredentialVault.saveAccountBearer(legacy.id, oldToken)
                     mcpCredentialVault.delete(profile.id)
+                }
+                val oldTokenSet = mcpCredentialVault.readTokenSet(profile.id)
+                if (oldTokenSet != null && mcpCredentialVault.readTokenSet(legacy.id) == null) {
+                    mcpCredentialVault.saveTokenSet(legacy.id, oldTokenSet)
+                    mcpCredentialVault.delete("oauth_account:${profile.id}")
                 }
                 mcpToolPolicyStore.copyPolicies(profile.id, legacy.id)
             }
