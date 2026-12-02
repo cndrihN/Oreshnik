@@ -47,6 +47,7 @@ class TrafficCaptureManager(
                 .putBoolean(KEY_HAS_TCPDUMP, false)
                 .putBoolean(KEY_HAS_HEADER_CAPTURE, false)
                 .putBoolean(KEY_HAS_EVENT_LOG, false)
+                .putBoolean(KEY_HAS_PACKET_UID, false)
                 .remove(KEY_STARTED_AT)
                 .remove(KEY_BOOT_COUNT)
                 .apply()
@@ -77,6 +78,7 @@ class TrafficCaptureManager(
 
     fun hasHeaderCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_HEADER_CAPTURE, false)
     fun hasEventLog(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_EVENT_LOG, false)
+    fun hasPacketUidCapture(): Boolean = hasRecentCapture() && prefs.getBoolean(KEY_HAS_PACKET_UID, false)
 
     fun captureLimits(): TrafficCaptureLimits = TrafficCaptureLimits(
         pcapFileMiB = prefs.getInt(KEY_PCAP_FILE_MIB, TrafficCaptureLimits.DEFAULT.pcapFileMiB),
@@ -192,6 +194,7 @@ class TrafficCaptureManager(
             val tcpdumpAvailable = output.contains("DEEP_CAPTURE=ON")
             val headerCaptureAvailable = output.contains("HEADER_CAPTURE=ON")
             val eventLogAvailable = output.contains("EVENT_LOG_CAPTURE=ON")
+            val packetUidAvailable = output.contains("UID_CAPTURE=ON")
             val bootCount = currentBootCount()
             prefs.edit()
                 .putBoolean(KEY_ENABLED, true)
@@ -199,6 +202,7 @@ class TrafficCaptureManager(
                 .putBoolean(KEY_HAS_TCPDUMP, tcpdumpAvailable)
                 .putBoolean(KEY_HAS_HEADER_CAPTURE, headerCaptureAvailable)
                 .putBoolean(KEY_HAS_EVENT_LOG, eventLogAvailable)
+                .putBoolean(KEY_HAS_PACKET_UID, packetUidAvailable)
                 .putLong(KEY_STARTED_AT, System.currentTimeMillis())
                 .putInt(KEY_BOOT_COUNT, bootCount)
                 .apply()
@@ -283,6 +287,11 @@ class TrafficCaptureManager(
                 appendLine("Started: " + if (start > 0L) SimpleDateFormat("yyyy-MM-dd HH:mm:ss z", Locale.getDefault()).format(Date(start)) else "previous session / unknown")
                 appendLine("Directions: outgoing OUTPUT, incoming INPUT, and forwarded FORWARD traffic where the Android kernel/interface exposes it.")
                 appendLine(if (eventLog) "Packet event log: continuous timestamped tcpdump metadata. ${captureLimitsSummary()}" else "Packet event log: unavailable on this device; PCAP/header status is separate.")
+                appendLine(if (hasPacketUidCapture()) {
+                    "Per-packet UID tags: kernel iptables LOG --log-uid is supported for at least one address family. Coverage is still limited to the supported families/protocol rules and can be rate-limited."
+                } else {
+                    "Per-packet UID tags: unavailable from the kernel LOG backend. Oreshnik falls back to socket-owner and Android UID accounting correlation."
+                })
                 appendLine(if (headerCapture) {
                     "App attribution: kernel packet-header logging is available. The reader also checks extended socket UID/inode/process data, package-to-UID inventory, xt_qtaguid, Android netd and eBPF visibility when exposed; per-packet UID fields still depend on the OEM kernel."
                 } else {
@@ -348,6 +357,7 @@ class TrafficCaptureManager(
         private const val KEY_HAS_TCPDUMP = "has_tcpdump"
         private const val KEY_HAS_HEADER_CAPTURE = "has_header_capture"
         private const val KEY_HAS_EVENT_LOG = "has_event_log"
+        private const val KEY_HAS_PACKET_UID = "has_packet_uid"
         private const val KEY_PCAP_FILE_MIB = "pcap_file_mib"
         private const val KEY_PCAP_FILE_COUNT = "pcap_file_count"
         private const val KEY_EVENT_FILE_MIB = "event_file_mib"
@@ -448,16 +458,24 @@ class TrafficCaptureManager(
             [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
             FOUND=0
             HEADER_FAMILIES=0
+            UID_FAMILIES=0
 
             add_capture_log_rules() {
               IPT_BIN="${'$'}1"
               ICMP_PROTO="${'$'}2"
-              "${'$'}IPT_BIN" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6 2>/dev/null ||
+              UID_FAMILY_SUPPORTED=1
+              if ! "${'$'}IPT_BIN" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-uid --log-level 6 2>/dev/null; then
+                UID_FAMILY_SUPPORTED=0
                 "${'$'}IPT_BIN" -A $CHAIN -p tcp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE TCP " --log-level 6 2>/dev/null || return 1
-              "${'$'}IPT_BIN" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6 2>/dev/null ||
+              fi
+              if ! "${'$'}IPT_BIN" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-uid --log-level 6 2>/dev/null; then
+                UID_FAMILY_SUPPORTED=0
                 "${'$'}IPT_BIN" -A $CHAIN -p udp -m limit --limit 12/second --limit-burst 40 -j LOG --log-prefix "ORESHNIK_CAPTURE UDP " --log-level 6 2>/dev/null || return 1
-              "${'$'}IPT_BIN" -A $CHAIN -p "${'$'}ICMP_PROTO" -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6 2>/dev/null ||
+              fi
+              if ! "${'$'}IPT_BIN" -A $CHAIN -p "${'$'}ICMP_PROTO" -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-uid --log-level 6 2>/dev/null; then
+                UID_FAMILY_SUPPORTED=0
                 "${'$'}IPT_BIN" -A $CHAIN -p "${'$'}ICMP_PROTO" -m limit --limit 4/second --limit-burst 12 -j LOG --log-prefix "ORESHNIK_CAPTURE ICMP " --log-level 6 2>/dev/null || return 1
+              fi
               return 0
             }
 
@@ -472,6 +490,7 @@ class TrafficCaptureManager(
               # Treat that as a per-family capability gap instead of aborting all capture.
               if add_capture_log_rules "${'$'}IPT" "${'$'}ICMP_PROTO"; then
                 HEADER_FAMILIES=$((HEADER_FAMILIES + 1))
+                if [ "${'$'}UID_FAMILY_SUPPORTED" -eq 1 ]; then UID_FAMILIES=$((UID_FAMILIES + 1)); fi
               else
                 "${'$'}IPT" -F $CHAIN
                 echo "HEADER_CAPTURE_FAMILY_OFF=${'$'}IPT (LOG prefix unsupported)"
@@ -547,6 +566,11 @@ class TrafficCaptureManager(
               echo "HEADER_CAPTURE=ON"
             else
               echo "HEADER_CAPTURE=OFF (kernel LOG prefix option unavailable)"
+            fi
+            if [ "${'$'}UID_FAMILIES" -gt 0 ]; then
+              echo "UID_CAPTURE=ON"
+            else
+              echo "UID_CAPTURE=OFF (iptables LOG --log-uid unavailable; use socket/UID accounting fallbacks)"
             fi
             if [ "${'$'}HEADER_FAMILIES" -eq 0 ] && [ "${'$'}TCPDUMP_OK" -eq 0 ]; then
               echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
