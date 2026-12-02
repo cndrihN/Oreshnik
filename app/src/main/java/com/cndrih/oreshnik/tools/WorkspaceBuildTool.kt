@@ -131,6 +131,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     }
 
     private data class AndroidSdkInspection(val root: File?, val buildTools: File?, val ready: Boolean, val summary: String)
+    private data class AndroidSdkCandidate(val root: File, val buildTools: File?, val missing: List<String>, val summary: String)
 
     private fun isJavaRuntimeReady(): Boolean {
         val java = File(javaHome, "bin/java")
@@ -179,30 +180,30 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 if (!buildTools.resolve("lib/apksigner.jar").isFile) missing += "lib/apksigner.jar"
             }
             val nativeChecks = if (buildTools == null) emptyList() else listOf(
-                "aapt2" to buildTools.resolve("aapt2"),
-                "aidl" to buildTools.resolve("aidl"),
-                "zipalign" to buildTools.resolve("zipalign")
+                Triple("aapt2", buildTools.resolve("aapt2"), "version"),
+                Triple("aidl", buildTools.resolve("aidl"), "--version"),
+                Triple("zipalign", buildTools.resolve("zipalign"), "-h")
             )
-            nativeChecks.filter { !canLaunchAndroidExecutable(it.second, it.first) }.forEach {
+            nativeChecks.filter { !canLaunchAndroidExecutable(it.second, it.third) }.forEach {
                 missing += it.first + " is not executable on this Android ABI"
             }
             if (buildTools != null && !buildTools.resolve("lib/core-lambda-stubs.jar").isFile) {
                 missing += "lib/core-lambda-stubs.jar"
             }
-            Triple(sdk, buildTools, missing, "platform=" + (platform?.name ?: "missing") +
+            AndroidSdkCandidate(sdk, buildTools, missing, "platform=" + (platform?.name ?: "missing") +
                 ", build-tools=" + (buildTools?.name ?: "missing") +
                 ", aapt2=" + (buildTools?.resolve("aapt2")?.let { if (canLaunchAndroidExecutable(it, "version")) "runs on Android" else "cannot execute on Android" } ?: "missing"))
-        }.distinctBy { it.first.path }
-        val ready = inspected.firstOrNull { it.third.isEmpty() }
+        }.distinctBy { it.root.path }
+        val ready = inspected.firstOrNull { it.missing.isEmpty() }
         val chosen = ready ?: inspected.firstOrNull()
         val summary = if (chosen == null) {
             "No SDK root found. Expected platforms/<api>/android.jar and a complete Android-compatible Build Tools directory."
         } else {
-            (if (ready != null) "ready" else "incomplete/incompatible") + " at " + chosen.first.absolutePath +
-                " (" + chosen.fourth + "); " +
-                if (chosen.third.isEmpty()) "required files present" else "missing/unusable: " + chosen.third.joinToString()
+            (if (ready != null) "ready" else "incomplete/incompatible") + " at " + chosen.root.absolutePath +
+                " (" + chosen.summary + "); " +
+                if (chosen.missing.isEmpty()) "required files present" else "missing/unusable: " + chosen.missing.joinToString()
         }
-        return AndroidSdkInspection(chosen?.first, chosen?.second, ready != null, summary)
+        return AndroidSdkInspection(chosen?.root, chosen?.buildTools, ready != null, summary)
     }
 
     private fun canLaunchAndroidExecutable(executable: File, probeArgument: String): Boolean {
