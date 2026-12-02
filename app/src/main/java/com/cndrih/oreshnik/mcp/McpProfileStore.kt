@@ -4,6 +4,20 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Flowbyte AgentShell is seeded as a connector profile only. Authentication is user-supplied
+ * per account; the profile itself must never manufacture an account or credentials.
+ */
+internal fun flowbyteDefaultMcpProfile(): McpServerProfile = McpServerProfile(
+    id = "builtin-flowbyte-agentshell",
+    name = "Flowbyte AgentShell",
+    endpoint = "https://flowbyte.com/wp-json/agentshell-mcp/v1/mcp",
+    transport = "streamable_http",
+    enabled = false,
+    requiresApproval = true,
+    protocolVersion = "2025-03-26"
+)
+
 /** Stores MCP profiles and their negotiated Streamable HTTP session identifiers. */
 class McpProfileStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcp_profiles", Context.MODE_PRIVATE)
@@ -34,15 +48,7 @@ class McpProfileStore(context: Context) {
         val flowbyteId = "builtin-flowbyte-agentshell"
         val current = list()
         if (current.none { it.id == flowbyteId }) {
-            persist(current + McpServerProfile(
-                id = flowbyteId,
-                name = "Flowbyte AgentShell",
-                endpoint = "https://flowbyte.com/wp-json/agentshell-mcp/v1/mcp",
-                transport = "streamable_http",
-                enabled = false,
-                requiresApproval = true,
-                protocolVersion = "2025-03-26"
-            ))
+            persist(current + flowbyteDefaultMcpProfile())
         }
         prefs.edit().putBoolean(KEY_SEEDED, true).apply()
     }
