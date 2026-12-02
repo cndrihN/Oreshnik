@@ -432,6 +432,7 @@ class AndroidSdkManager(context: Context) {
         private const val REPOSITORY_BASE = "https://dl.google.com/android/repository/"
 
         fun isCompleteSdk(root: File): Boolean {
+            if (Build.VERSION.SDK_INT < 30) return false
             val buildTools = File(root, "build-tools/36.0.0")
             val native = listOf("aapt", "aapt2", "aidl", "zipalign").all { name ->
                 File(buildTools, name).let { it.isFile && it.canExecute() }
