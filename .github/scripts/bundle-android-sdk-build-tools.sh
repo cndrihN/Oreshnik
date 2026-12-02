@@ -19,6 +19,39 @@ curl -fL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 900 "$SOUR
 echo "$SOURCE_SHA256  $ARCHIVE" | sha256sum -c -
 tar -xzf "$ARCHIVE" -C "$SOURCE_ROOT"
 python3 "$SOURCE_ROOT/tools/prepare_sources.py"
+
+# Current NDK Clang rejects reinterpret_cast inside C++ constexpr functions.
+# Preserve constexpr evaluation by converting each byte directly from char.
+LOCALE_HEADER="$(find "$SOURCE_ROOT" -type f -path '*/LocaleDataLookup.h' -print -quit)"
+test -n "$LOCALE_HEADER"
+python3 - "$LOCALE_HEADER" <<'PY'
+from pathlib import Path
+import sys
+
+path = Path(sys.argv[1])
+source = path.read_text()
+replacements = {
+    "const unsigned char* lang = reinterpret_cast<const unsigned char*>(language);": "",
+    "const unsigned char* reg = reinterpret_cast<const unsigned char*>(region);": "",
+    "const unsigned char* s = reinterpret_cast<const unsigned char*>(script);": "",
+    "lang[0]": "static_cast<unsigned char>(language[0])",
+    "lang[1]": "static_cast<unsigned char>(language[1])",
+    "reg[0]": "static_cast<unsigned char>(region[0])",
+    "reg[1]": "static_cast<unsigned char>(region[1])",
+    "s[0]": "static_cast<unsigned char>(script[0])",
+    "s[1]": "static_cast<unsigned char>(script[1])",
+    "s[2]": "static_cast<unsigned char>(script[2])",
+    "s[3]": "static_cast<unsigned char>(script[3])",
+}
+for old, new in replacements.items():
+    if old in source:
+        source = source.replace(old, new)
+if "reinterpret_cast<const unsigned char*>(language)" in source or "reinterpret_cast<const unsigned char*>(region)" in source:
+    raise SystemExit("LocaleDataLookup constexpr locale conversion was not patched")
+if "lang[" in source or "reg[" in source:
+    raise SystemExit("LocaleDataLookup still contains unconverted locale byte references")
+path.write_text(source)
+PY
 test -s "$SOURCE_ROOT/portable/generated/ndk_compat.h"
 
 # The upstream portable recipe normally expects host helpers beneath host-tools/.
