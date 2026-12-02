@@ -100,7 +100,7 @@ The project currently includes or packages these runtime components:
 | Composer | Composer 2.11.3 PHAR | Runs through the embedded PHP runtime |
 | Java | Android-compatible Java execution support | Availability depends on bundled runtime and device architecture |
 | Gradle | Project wrapper integration | Requires a compatible Java/Gradle/Android SDK environment |
-| Android SDK | App-managed official platforms 35/36 + Build Tools 36.0.0 | Bionic AAPT/AAPT2/AIDL/zipalign plus Java D8/R8/apksigner; installed from Settings |
+| Android SDK | App-managed official platforms 35/36 + Build Tools 36.0.0 | Bionic AAPT/AAPT2/AIDL/zipalign/javac plus ECJ, D8/R8 and apksigner; installed from Settings |
 
 Runtime support is architecture- and Android-version-dependent. The on-device SDK build tools require Android API 30 or newer and a supported `arm64-v8a` or `x86_64` APK. The packaged Node runtime remains ARM64-only. Oreshnik does not require Termux for the runtimes described above. It does not bundle Android NDK Clang/CMake host executables, platform-tools/ADB, emulator images or system images. Do not assume desktop Linux binaries or optional command-line utilities are available on every device.
 
