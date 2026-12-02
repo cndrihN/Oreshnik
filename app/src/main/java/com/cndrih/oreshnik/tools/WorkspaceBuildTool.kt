@@ -92,6 +92,14 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                     put("JAVA_HOME", javaHome.absolutePath)
                     put("PATH", javaHome.resolve("bin").absolutePath + File.pathSeparator +
                         appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
+                    put("LD_LIBRARY_PATH", listOf(
+                        appContext.applicationInfo.nativeLibraryDir,
+                        javaHome.resolve("lib").absolutePath,
+                        javaHome.resolve("lib/server").absolutePath,
+                        javaHome.resolve("lib/jli").absolutePath,
+                        get("LD_LIBRARY_PATH").orEmpty()
+                    ).filter { it.isNotBlank() }.joinToString(File.pathSeparator))
+                    put("TMPDIR", appContext.cacheDir.absolutePath)
                 }
                 if (androidSdk != null) {
                     AndroidSdkManager(appContext).configureGradleAapt2()
