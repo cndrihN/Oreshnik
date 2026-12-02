@@ -334,7 +334,7 @@ class MainActivity : AppCompatActivity() {
             register(workspaceCommandTool)
         }
         OreshnikProxySelector.initialize(applicationContext)
-        api = OpenAiCompatibleClient(prefs) { vault.read(providerProfileStore.activeId()) }
+        api = OpenAiCompatibleClient(prefs, apiKey = { vault.read(providerProfileStore.activeId()) })
         agentDatabase = Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
             .addMigrations(MIGRATION_1_2)
             .build()
