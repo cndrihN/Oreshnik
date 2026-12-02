@@ -30,7 +30,13 @@ class AndroidSdkManager(context: Context) {
     val sdkRoot = File(app.filesDir, "android-sdk")
     private val buildToolsVersion = "36.0.0"
     private val platforms = listOf("35", "36")
-    private val nativeTools = listOf("aapt", "aapt2", "aidl", "zipalign", "split-select")
+    private val nativeTools = listOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
+    private val javaRuntimeDirectoryName = if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") {
+        "java-21-openjdk-x86_64"
+    } else {
+        "java-21-openjdk"
+    }
+    private val javaHome = File(app.filesDir, "runtimes/decompilers/" + javaRuntimeDirectoryName)
     private val maxExpandedBytes = 1024L * 1024L * 1024L
 
     data class Status(
@@ -64,7 +70,7 @@ class AndroidSdkManager(context: Context) {
             executable.isFile && executable.canExecute()
         }.forEach { missing += "Bionic " + it }
         if (!File(buildTools, "source.properties").isFile) missing += "Build Tools source.properties"
-        listOf("lib/apksigner.jar", "lib/d8.jar").filterNot {
+        listOf("lib/apksigner.jar", "lib/d8.jar", "lib/ecj.jar").filterNot {
             File(buildTools, it).isFile
         }.forEach { missing += it }
         nativeTools.filterNot { name ->
@@ -101,8 +107,6 @@ class AndroidSdkManager(context: Context) {
                         ". Rebuild Oreshnik with the Android SDK native-tool bundle."
                 }
             }
-            verifyNativeToolLaunches()
-
             val stage = File(app.cacheDir, "oreshnik-sdk-stage-" + UUID.randomUUID()).apply {
                 deleteRecursively()
                 mkdirs()
@@ -158,6 +162,16 @@ class AndroidSdkManager(context: Context) {
                     File(stagedBuildTools, "lib/d8.jar").isFile) {
                     "Build Tools is missing apksigner.jar or d8.jar."
                 }
+                val ecjAsset = File(app.cacheDir, "oreshnik-ecj.jar")
+                app.assets.open("android-sdk-tools/ecj.jar").use { input ->
+                    FileOutputStream(ecjAsset).use { output -> input.copyTo(output) }
+                }
+                require(ecjAsset.isFile && ecjAsset.length() > 0L) {
+                    "The APK is missing the bundled Eclipse Java compiler (ECJ)."
+                }
+                File(stagedBuildTools, "lib").mkdirs()
+                ecjAsset.copyTo(File(stagedBuildTools, "lib/ecj.jar"), overwrite = true)
+                ecjAsset.delete()
                 platforms.forEach { api ->
                     require(File(stagedRoot, "platforms/android-" + api + "/android.jar").isFile) {
                         "Android API " + api + " did not extract a valid android.jar."
@@ -173,9 +187,11 @@ class AndroidSdkManager(context: Context) {
                 }
                 File(stagedBuildTools, "oreshnik-native-tools.txt").writeText(
                     "Oreshnik Android/Bionic tools\nABI=" + abi + "\nAPI=30+\n" +
-                        "aapt,aapt2,aidl,zipalign,split-select are APK-extracted Android ELF executables.\n" +
+                        "aapt,aapt2,aidl,zipalign,split-select,javac are APK-extracted Android ELF executables.\n" +
+                        "javac uses Eclipse Compiler for Java 3.46.100 with the bundled Android Java 21 runtime.\n" +
                         "NDK compilers and CMake host executables are not included in the on-device SDK.\n"
                 )
+                verifyNativeToolLaunches(stagedRoot)
 
                 val targets = listOf(
                     File(sdkRoot, "platforms/android-35"),
@@ -251,13 +267,18 @@ class AndroidSdkManager(context: Context) {
     }
 
     /** Execute each APK-extracted Bionic SDK tool once before trusting the SDK bundle. */
-    private fun verifyNativeToolLaunches() {
+    private fun verifyNativeToolLaunches(sdkRootForSmokeTest: File) {
+        require(File(javaHome, "bin/java").isFile && File(javaHome, "lib/modules").isFile &&
+            File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) {
+            "Android Java 21 runtime is missing. Run the bundled workspace runtime setup before installing the Android SDK."
+        }
         val args = mapOf(
             "aapt" to listOf("version"),
             "aapt2" to listOf("version"),
             "aidl" to listOf("--version"),
             "zipalign" to listOf("-h"),
-            "split-select" to listOf("--help")
+            "split-select" to listOf("--help"),
+            "javac" to listOf("-version")
         )
         args.forEach { (name, arguments) ->
             val executable = File(app.applicationInfo.nativeLibraryDir, "libexec_android_" + name + ".so")
@@ -267,6 +288,20 @@ class AndroidSdkManager(context: Context) {
                 ProcessBuilder(listOf(executable.absolutePath) + arguments)
                     .redirectErrorStream(true)
                     .redirectOutput(output)
+                    .apply {
+                        if (name == "javac") {
+                            environment()["JAVA_HOME"] = javaHome.absolutePath
+                            environment()["ANDROID_HOME"] = sdkRootForSmokeTest.absolutePath
+                            environment()["LD_LIBRARY_PATH"] = listOf(
+                                app.applicationInfo.nativeLibraryDir,
+                                javaHome.resolve("lib").absolutePath,
+                                javaHome.resolve("lib/server").absolutePath,
+                                javaHome.resolve("lib/jli").absolutePath,
+                                environment()["LD_LIBRARY_PATH"].orEmpty()
+                            ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+                            environment()["TMPDIR"] = app.cacheDir.absolutePath
+                        }
+                    }
                     .start()
             } catch (error: IOException) {
                 throw IOException("Android/Bionic " + name + " could not start: " +
@@ -495,7 +530,10 @@ class AndroidSdkManager(context: Context) {
                 }
             }
             val buildToolsMetadata = File(buildTools, "source.properties").isFile
-            return native && hasPlatforms && buildToolsMetadata &&
+            val javaCompiler = File(buildTools, "lib/ecj.jar").isFile &&
+                File(File(root, "unused"), "unused").exists().not() // compiler payload is included below
+            val javacLauncher = File(buildTools, "javac").let { it.isFile && it.canExecute() }
+            return native && javaCompiler && javacLauncher && hasPlatforms && buildToolsMetadata &&
                 File(buildTools, "lib/apksigner.jar").isFile &&
                 File(buildTools, "lib/d8.jar").isFile
         }
