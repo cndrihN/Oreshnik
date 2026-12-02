@@ -46,13 +46,20 @@ new = f'COMMAND "{host_protoc}" --proto_path='
 if text.count(old) != 1:
     raise SystemExit(f"Expected one host protoc command; found {text.count(old)}")
 text = text.replace(old, new).replace("DEPENDS protoc ${PROTO}", "DEPENDS ${PROTO}")
+abi_definition = """if(ANDROID_ABI STREQUAL "arm64-v8a")
+  set(ORESHNIK_ANDROID_TRIPLE "aarch64-linux-android")
+elseif(ANDROID_ABI STREQUAL "x86_64")
+  set(ORESHNIK_ANDROID_TRIPLE "x86_64-linux-android")
+else()
+  message(FATAL_ERROR "Unsupported Oreshnik SDK tool ABI: ${ANDROID_ABI}")
+endif()"""
 old_flags = "add_compile_options(--target=aarch64-linux-android30 -U__ANDROID__ -Wno-deprecated-declarations)"
-new_flags = "add_compile_options(--target=${ANDROID_LLVM_TRIPLE}${ANDROID_PLATFORM_LEVEL} -U__ANDROID__ -Wno-deprecated-declarations)"
+new_flags = abi_definition + "\\nadd_compile_options(--target=${ORESHNIK_ANDROID_TRIPLE}30 -U__ANDROID__ -Wno-deprecated-declarations)"
 if text.count(old_flags) != 1:
     raise SystemExit("Expected the upstream hard-coded Android compile flags")
 text = text.replace(old_flags, new_flags)
 old_link = "target_link_options(${tool} PRIVATE --target=aarch64-linux-android30)"
-new_link = "target_link_options(${tool} PRIVATE --target=${ANDROID_LLVM_TRIPLE}${ANDROID_PLATFORM_LEVEL})"
+new_link = "target_link_options(${tool} PRIVATE --target=${ORESHNIK_ANDROID_TRIPLE}30)"
 if text.count(old_link) != 1:
     raise SystemExit("Expected the upstream hard-coded Android link flags")
 text = text.replace(old_link, new_link)
@@ -63,7 +70,7 @@ build_abi() {
   local abi="$1"
   local expected="$2"
   local build="$RUNNER_TEMP/oreshnik-sdk-tools-$abi"
-  local output="$SOURCE_ROOT/build-$abi/bin"
+  local output="$build/bin"
   cmake -S "$SOURCE_ROOT/portable" -B "$build" -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
     -DANDROID_ABI="$abi" \
@@ -78,12 +85,11 @@ build_abi() {
   for tool in aapt aapt2 aidl zipalign split-select; do
     local source="$output/$tool"
     test -s "$source" || { echo "::error::NDK build did not produce $abi/$tool"; exit 1; }
-    file "$source" | grep -q "ELF 64-bit LSB.*$expected" || {
-      echo "::error::Wrong native architecture for $abi/$tool"
-      file "$source"
+    readelf -h "$source" | grep -q "Machine:.*$expected" || {
+      echo "::error::Wrong ELF machine for $abi/$tool"
+      readelf -h "$source"
       exit 1
     }
-    readelf -h "$source" | grep -q "$expected"
     if readelf -d "$source" | grep -q 'libc++_shared.so'; then
       echo "::error::SDK tool $tool unexpectedly depends on libc++_shared.so."
       exit 1
