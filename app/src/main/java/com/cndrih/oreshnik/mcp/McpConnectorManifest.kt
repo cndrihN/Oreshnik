@@ -22,7 +22,7 @@ data class McpConnectorManifest(
         data class Header(val headerName: String) : Auth
         data class OAuth(val registration: Registration, val clientId: String? = null, val scopes: List<String> = emptyList()) : Auth
     }
-    enum class Registration { CIMD, PRE_REGISTERED, DYNAMIC, BYO_CLIENT }
+    enum class Registration { AUTO, CIMD, PRE_REGISTERED, DYNAMIC, BYO_CLIENT }
     init {
         require(id.isNotBlank() && name.isNotBlank())
         require(endpoint.startsWith("https://")) { "Connector endpoints must use HTTPS." }
@@ -41,7 +41,8 @@ data class McpAccount(
     val grantedScopes: List<String> = emptyList(), val accessTokenExpiresAtEpochMs: Long? = null,
     val isDefault: Boolean = false,
     val authMode: String = "bearer",
-    val headerName: String? = null
+    val headerName: String? = null,
+    val authUsername: String? = null
 ) {
     enum class Status { DISCONNECTED, CONNECTED, NEEDS_REAUTH, ERROR }
     init { require(id.isNotBlank() && connectorId.isNotBlank() && alias.isNotBlank()) }

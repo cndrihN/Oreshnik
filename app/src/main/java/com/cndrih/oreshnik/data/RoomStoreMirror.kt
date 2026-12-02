@@ -85,6 +85,8 @@ class RoomStoreMirror(private val database: AgentDatabase) {
         awaitWrites()
         database.withTransaction {
             val dao = database.dataDao()
+            // Clear normalized children explicitly; don't rely solely on FK cascade on upgraded DBs.
+            dao.deleteAllMessages()
             dao.deleteAllSessions()
             if (items.isNotEmpty()) {
                 dao.putSessions(items)
@@ -97,6 +99,8 @@ class RoomStoreMirror(private val database: AgentDatabase) {
         enqueueWrite {
             database.withTransaction {
                 val dao = database.dataDao()
+                // Clear normalized children explicitly; don't rely solely on FK cascade on upgraded DBs.
+                dao.deleteAllMessages()
                 dao.deleteAllSessions()
                 if (items.isNotEmpty()) {
                     dao.putSessions(items)

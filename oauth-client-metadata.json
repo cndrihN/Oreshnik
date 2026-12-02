@@ -1,0 +1,17 @@
+{
+  "client_id": "https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json",
+  "client_name": "Oreshnik",
+  "client_uri": "https://github.com/cndrihN/Oreshnik",
+  "redirect_uris": [
+    "com.cndrih.oreshnik://oauth/callback"
+  ],
+  "grant_types": [
+    "authorization_code",
+    "refresh_token"
+  ],
+  "response_types": [
+    "code"
+  ],
+  "token_endpoint_auth_method": "none",
+  "application_type": "native"
+}

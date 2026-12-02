@@ -35,7 +35,7 @@ data class ConversationSessionEntity(
         childColumns = ["sessionId"],
         onDelete = ForeignKey.CASCADE
     )],
-    indices = [Index(value = ["sessionId", "position"])]
+    indices = [Index(value = ["sessionId", "position"], unique = true)]
 )
 data class ConversationMessageEntity(
     @PrimaryKey(autoGenerate = true) val rowId: Long = 0,
@@ -75,13 +75,13 @@ interface AgentDataDao {
     @Query("DELETE FROM conversation_messages")
     suspend fun deleteAllMessages()
 
-    @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY position ASC")
+    @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY position ASC, rowId ASC")
     suspend fun messagesForSession(sessionId: String): List<ConversationMessageEntity>
 
-    @Query("SELECT * FROM conversation_messages WHERE sessionId IN (:sessionIds) ORDER BY sessionId ASC, position ASC")
+    @Query("SELECT * FROM conversation_messages WHERE sessionId IN (:sessionIds) ORDER BY sessionId ASC, position ASC, rowId ASC")
     suspend fun messagesForSessions(sessionIds: List<String>): List<ConversationMessageEntity>
 
-    @Query("SELECT * FROM conversation_messages ORDER BY sessionId ASC, position ASC")
+    @Query("SELECT * FROM conversation_messages ORDER BY sessionId ASC, position ASC, rowId ASC")
     suspend fun allMessages(): List<ConversationMessageEntity>
 
     @Query("SELECT COUNT(*) FROM conversation_messages")
@@ -121,6 +121,24 @@ interface AgentDataDao {
     suspend fun taskRunCount(): Int
 }
 
+val MIGRATION_2_3 = object : Migration(2, 3) {
+    override fun migrate(database: SupportSQLiteDatabase) {
+        // Older Room mirror writes could leave duplicate rows at the same logical message position.
+        database.execSQL(
+            """DELETE FROM conversation_messages
+               WHERE rowId NOT IN (
+                   SELECT MIN(rowId) FROM conversation_messages
+                   GROUP BY sessionId, position
+               )"""
+        )
+        database.execSQL("DROP INDEX IF EXISTS index_conversation_messages_sessionId_position")
+        database.execSQL(
+            "CREATE UNIQUE INDEX IF NOT EXISTS index_conversation_messages_sessionId_position " +
+                "ON conversation_messages(sessionId, position)"
+        )
+    }
+}
+
 val MIGRATION_1_2 = object : Migration(1, 2) {
     override fun migrate(database: SupportSQLiteDatabase) {
         database.execSQL(
@@ -149,7 +167,7 @@ val MIGRATION_1_2 = object : Migration(1, 2) {
         TaskRunEntity::class,
         MigrationStateEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = true
 )
 abstract class AgentDatabase : RoomDatabase() {

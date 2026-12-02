@@ -4,6 +4,20 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
+/**
+ * Flowbyte AgentShell is seeded as a connector profile only. Authentication is user-supplied
+ * per account; the profile itself must never manufacture an account or credentials.
+ */
+internal fun flowbyteDefaultMcpProfile(): McpServerProfile = McpServerProfile(
+    id = "builtin-flowbyte-agentshell",
+    name = "Flowbyte AgentShell",
+    endpoint = "https://flowbyte.com/wp-json/agentshell-mcp/v1/mcp",
+    transport = "streamable_http",
+    enabled = false,
+    requiresApproval = true,
+    protocolVersion = "2025-03-26"
+)
+
 /** Stores MCP profiles and their negotiated Streamable HTTP session identifiers. */
 class McpProfileStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcp_profiles", Context.MODE_PRIVATE)
@@ -25,10 +39,24 @@ class McpProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /**
-     * Retained for compatibility with startup code. The marketplace is remote and must not
-     * seed a hardcoded list of providers into a fresh installation.
+     * Seed only the explicitly curated Flowbyte AgentShell server profile.
+     * Profiles are not accounts: no login, default identity, or credential is created here.
+     * Other static/marketplace MCPs remain user-added and start with an empty Accounts section.
      */
-    fun seedDefaults() = Unit
+    @Synchronized fun seedDefaults() {
+        // A versioned one-time seed ensures existing installs receive Flowbyte even when
+        // the older defaults flag is already set. Later user deletion remains respected.
+        if (prefs.getBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, false)) return
+        val flowbyteId = "builtin-flowbyte-agentshell"
+        val current = list()
+        if (current.none { it.id == flowbyteId }) {
+            persist(current + flowbyteDefaultMcpProfile())
+        }
+        prefs.edit()
+            .putBoolean(KEY_SEEDED, true)
+            .putBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, true)
+            .apply()
+    }
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
     fun saveSession(id: String, sessionId: String?) { prefs.edit().putString("session_$id", sessionId).apply() }
@@ -62,5 +90,9 @@ class McpProfileStore(context: Context) {
         prefs.edit().putString(KEY_PROFILES, array.toString()).apply()
     }
 
-    companion object { private const val KEY_PROFILES = "profiles_json"; private const val KEY_SEEDED = "defaults_seeded_v1" }
+    companion object {
+        private const val KEY_PROFILES = "profiles_json"
+        private const val KEY_SEEDED = "defaults_seeded_v1"
+        private const val KEY_FLOWBYTE_DEFAULT_SEEDED = "flowbyte_default_seeded_v1"
+    }
 }
