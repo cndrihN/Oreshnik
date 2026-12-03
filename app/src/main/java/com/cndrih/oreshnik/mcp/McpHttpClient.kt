@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.mcp
 import com.cndrih.oreshnik.AppFileLogger
 
 import okhttp3.Call
+import okhttp3.Credentials
 import okhttp3.Callback
 import okhttp3.Response
 import okhttp3.MediaType.Companion.toMediaType
@@ -39,6 +40,30 @@ data class McpToolCallOutcome(
 )
 
 /**
+ * Build the single Authorization header for an MCP account.
+ * Credentials are never included in URLs, logs, tool arguments, or model-visible metadata.
+ */
+internal fun mcpAuthorizationHeader(
+    bearerToken: String,
+    basicUsername: String?,
+    basicPassword: String
+): String? {
+    val hasBasicUsername = !basicUsername.isNullOrBlank()
+    val hasBasicPassword = basicPassword.isNotBlank()
+    require(hasBasicUsername == hasBasicPassword) {
+        "Both a Basic-auth username and password are required."
+    }
+    require(!(bearerToken.isNotBlank() && hasBasicUsername)) {
+        "Choose either Bearer or HTTP Basic authentication, not both."
+    }
+    return when {
+        hasBasicUsername -> Credentials.basic(basicUsername!!, basicPassword)
+        bearerToken.isNotBlank() -> "Bearer $bearerToken"
+        else -> null
+    }
+}
+
+/**
  * Minimal MCP Streamable HTTP discovery client.
  * It performs initialize + notifications/initialized + tools/list only.
  * Remote calls are exposed as a separate method so the UI can require
@@ -49,8 +74,14 @@ class McpHttpClient(
     private val customHeaders: Map<String, String> = emptyMap(),
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
-        .build()
+        .build(),
+    private val basicAuthUsername: String? = null,
+    private val basicAuthPassword: String = ""
 ) {
+    private val authorizationHeader = mcpAuthorizationHeader(
+        bearerToken, basicAuthUsername, basicAuthPassword
+    )
+
     init {
         val reserved = setOf("authorization", "host", "content-length", "connection",
             "accept", "content-type", "mcp-protocol-version", "mcp-session-id")
@@ -87,7 +118,7 @@ class McpHttpClient(
             .url(profile.endpoint)
             .header("Accept", "application/json, text/event-stream")
             .header("MCP-Protocol-Version", profile.protocolVersion)
-            .apply { if (bearerToken.isNotBlank()) header("Authorization", "Bearer $bearerToken") }
+            .apply { authorizationHeader?.let { header("Authorization", it) } }
             .apply { customHeaders.forEach { (name, value) -> header(name, value) } }
             .apply { sessionId?.let { header("Mcp-Session-Id", it) } }
             .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
@@ -337,7 +368,7 @@ class McpHttpClient(
                 .url(profile.endpoint)
                 .header("Accept", "application/json, text/event-stream")
                 .header("MCP-Protocol-Version", negotiatedProtocolVersion)
-                .apply { if (bearerToken.isNotBlank()) header("Authorization", "Bearer $bearerToken") }
+                .apply { authorizationHeader?.let { header("Authorization", it) } }
                 .apply { customHeaders.forEach { (name, value) -> header(name, value) } }
                 .apply { sessionId?.let { header("Mcp-Session-Id", it) } }
                 .post(payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))

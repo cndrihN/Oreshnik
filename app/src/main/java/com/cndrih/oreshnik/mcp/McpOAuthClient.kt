@@ -22,7 +22,8 @@ data class McpOAuthMetadata(
     val scopesSupported: List<String>,
     val codeChallengeMethods: List<String>,
     val userInfoEndpoint: String? = null,
-    val revocationEndpoint: String? = null
+    val revocationEndpoint: String? = null,
+    val clientIdMetadataDocumentSupported: Boolean = false
 )
 
 data class McpOAuthAuthorization(
@@ -44,6 +45,21 @@ data class McpOAuthResult(
     val tokenEndpoint: String,
     val identity: String? = null
 )
+
+/**
+ * Public HTTPS Client ID Metadata Document hosted with the Oreshnik source.
+ * Authorization servers should fetch it only when they advertise CIMD support.
+ */
+internal const val ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL =
+    "https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json"
+
+internal fun selectAutomaticMcpOAuthRegistration(
+    metadata: McpOAuthMetadata
+): McpConnectorManifest.Registration = when {
+    metadata.clientIdMetadataDocumentSupported -> McpConnectorManifest.Registration.CIMD
+    metadata.registrationEndpoint != null -> McpConnectorManifest.Registration.DYNAMIC
+    else -> McpConnectorManifest.Registration.PRE_REGISTERED
+}
 
 /**
  * Extract a human-readable provider identity without treating an unverified email address
@@ -98,10 +114,19 @@ class McpOAuthClient(
         // Never request every scope advertised by a provider by default; least privilege wins.
         val selectedScopes = requestedScopes.filter { it.isNotBlank() }.distinct()
         val clientId = when (registration) {
+            McpConnectorManifest.Registration.AUTO -> when (selectAutomaticMcpOAuthRegistration(metadata)) {
+                McpConnectorManifest.Registration.CIMD -> ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL
+                McpConnectorManifest.Registration.DYNAMIC ->
+                    registerClient(metadata, redirectUri, selectedScopes)
+                else -> error(
+                    "This authorization server offers neither Client ID Metadata Documents nor dynamic client registration. " +
+                        "Register an OAuth client with the provider, then choose 'OAuth · registered client ID'."
+                )
+            }
             McpConnectorManifest.Registration.DYNAMIC -> registerClient(metadata, redirectUri, selectedScopes)
             McpConnectorManifest.Registration.CIMD -> {
                 val id = suppliedClientId.orEmpty()
-                require(id.startsWith("https://")) { "Client ID Metadata Document must be an HTTPS URL." }
+                require(isHttpsUrl(id)) { "Client ID Metadata Document must be a valid HTTPS URL." }
                 id
             }
             McpConnectorManifest.Registration.PRE_REGISTERED,
@@ -327,7 +352,8 @@ class McpOAuthClient(
             scopesSupported = scopes,
             codeChallengeMethods = methods,
             userInfoEndpoint = auth.optString("userinfo_endpoint").takeIf { isHttpsUrl(it) },
-            revocationEndpoint = auth.optString("revocation_endpoint").takeIf { isHttpsUrl(it) }
+            revocationEndpoint = auth.optString("revocation_endpoint").takeIf { isHttpsUrl(it) },
+            clientIdMetadataDocumentSupported = auth.optBoolean("client_id_metadata_document_supported", false)
         )
     }
 
@@ -351,7 +377,8 @@ class McpOAuthClient(
                 .put("scopesSupported", JSONArray(m.scopesSupported))
                 .put("codeChallengeMethods", JSONArray(m.codeChallengeMethods))
                 .put("userInfoEndpoint", m.userInfoEndpoint ?: JSONObject.NULL)
-                .put("revocationEndpoint", m.revocationEndpoint ?: JSONObject.NULL))
+                .put("revocationEndpoint", m.revocationEndpoint ?: JSONObject.NULL)
+                .put("clientIdMetadataDocumentSupported", m.clientIdMetadataDocumentSupported))
             .toString()
     }
 
@@ -374,7 +401,8 @@ class McpOAuthClient(
                 scopesSupported = strings(m.optJSONArray("scopesSupported")),
                 codeChallengeMethods = strings(m.optJSONArray("codeChallengeMethods")),
                 userInfoEndpoint = m.optString("userInfoEndpoint").takeIf { isHttpsUrl(it) },
-                revocationEndpoint = m.optString("revocationEndpoint").takeIf { isHttpsUrl(it) }
+                revocationEndpoint = m.optString("revocationEndpoint").takeIf { isHttpsUrl(it) },
+                clientIdMetadataDocumentSupported = m.optBoolean("clientIdMetadataDocumentSupported", false)
             ),
             clientId = o.getString("clientId"),
             clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },

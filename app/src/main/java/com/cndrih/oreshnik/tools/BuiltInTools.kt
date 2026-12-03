@@ -516,7 +516,7 @@ class TrafficCaptureTool(
     override val descriptor = ToolDescriptor(
         id = "traffic_capture",
         name = "Traffic capture reader",
-        description = "Inspect the device's active or recent network traffic. Use action=apps to list package names and UIDs, then action=read to analyze outgoing/incoming/forwarded connections, DNS, TLS/SSL handshake metadata, destinations, ports, packet headers, /proc/net socket UID/inode snapshots, and live socket ownership where Android exposes them. Socket ownership is a best-effort connection snapshot, not guaranteed per-packet attribution. Plaintext HTTP details may be visible when tcpdump is installed; HTTPS/TLS payloads, pinned apps and QUIC/HTTP3 application data remain encrypted. It cannot start or stop capture.",
+        description = "Inspect user-authorized live/recent network capture. action=status reports root-gated capture state and configured bounds; action=capabilities probes granted SU, kernel, iptables/nftables, tcpdump/tshark, BPF/BTF and UID-accounting support; action=storage reports actual ring files and free disk space; action=apps lists package-to-UID, per-UID accounting and socket owners; action=read/events returns bounded packet metadata, DNS/TLS handshake details, endpoints, ports, socket UID/inode/process snapshots, conntrack and local PCAP decoding. PCAP and event logs are separate configurable, hard-bounded rotating rings. Per-app attribution combines kernel packet UID fields, extended sockets, package UIDs and Android accounting where available; it is never guaranteed when the OEM kernel hides those sources. HTTPS/TLS payloads remain encrypted; no CA is installed, no TLS interception or certificate-pinning bypass is performed. It cannot start/stop capture or modify root settings.",
         permissionLabel = "Read user-authorized packet metadata and available plaintext traffic after capture was explicitly started in Add to chat"
     )
 
@@ -525,14 +525,20 @@ class TrafficCaptureTool(
             when (request.arguments["action"]?.lowercase().orEmpty().ifBlank { "read" }) {
                 "status" -> ToolResult(true, buildString {
                     appendLine(if (manager.isEnabled()) "Traffic capture is active." else "Traffic capture is stopped.")
-                    appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump)." else "PCAP packet snapshot: unavailable.")
+                    appendLine(if (manager.hasDeepCapture()) "PCAP packet snapshot: available (tcpdump). ${manager.captureLimitsSummary()}" else "PCAP packet snapshot: unavailable.")
+                    appendLine(if (manager.hasEventLog()) "Timestamped packet event log: active/recent (header-only metadata ring)." else "Timestamped packet event log: unavailable on this device.")
                     appendLine(if (manager.hasHeaderCapture()) "Kernel header logging: available (iptables LOG)." else "Kernel header logging: unavailable on this device/kernel.")
-                    appendLine("Socket UID/inode fallback: attempted during read where /proc/net exposes it; connection-level only.")
+                    appendLine(if (manager.hasPacketUidCapture()) "Per-packet UID tags: available on at least one address family." else "Per-packet UID tags: unavailable; socket/aggregate UID fallbacks only.")
+                    appendLine(if (manager.hasUsageStatsAccess()) "Android Usage Access: granted (aggregate per-UID byte accounting available)." else "Android Usage Access: not granted (optional aggregate accounting unavailable).")
+                    appendLine(manager.captureLimitsSummary())
+                    appendLine("Socket UID/inode fallback: attempted where /proc/net exposes it; connection-level only.")
                     appendLine("Recent capture available: ${manager.hasRecentCapture()}.")
                 })
+                "capabilities" -> ToolResult(true, manager.capabilityReport())
+                "storage" -> ToolResult(true, manager.storageReport())
                 "apps" -> ToolResult(true, manager.listApps())
-                "read" -> ToolResult(true, manager.read())
-                else -> ToolResult(false, "Use action=status to check capture, apps to list package-to-UID mappings, or read to inspect the recent packet/socket evidence. PCAP remains interface-wide; correlate app UIDs with socket tuples and timestamps.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
+                "read", "events", "log" -> ToolResult(true, manager.read())
+                else -> ToolResult(false, "Use action=status, capabilities, storage, apps, or read/events. Capabilities inspect actual root/kernel support; storage reports the current bounded PCAP/event rings.", "TRAFFIC_CAPTURE_ACTION_NOT_ALLOWED")
             }
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled

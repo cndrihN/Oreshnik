@@ -80,6 +80,13 @@ class McpCredentialVault(context: Context) {
 
     fun readAccountHeaderValue(accountId: String): String = read("account_header:$accountId")
 
+    /** WordPress Application Passwords and other HTTP Basic secrets remain Keystore-encrypted. */
+    fun saveAccountBasicPassword(accountId: String, value: String) = save("account_basic_password:$accountId", value)
+
+    fun readAccountBasicPassword(accountId: String): String = read("account_basic_password:$accountId")
+
+    fun deleteAccountBasicPassword(accountId: String) = delete("account_basic_password:$accountId")
+
     fun savePendingOAuth(accountId: String, value: String) = save("oauth_pending:$accountId", value)
 
     fun readPendingOAuth(accountId: String): String = read("oauth_pending:$accountId")
@@ -90,6 +97,7 @@ class McpCredentialVault(context: Context) {
         delete("account:$accountId")
         delete("account_bearer:$accountId")
         delete("account_header:$accountId")
+        delete("account_basic_password:$accountId")
         delete("account_session:$accountId")
         delete("oauth_account:$accountId")
         delete("oauth_pending:$accountId")

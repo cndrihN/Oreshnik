@@ -149,8 +149,6 @@ class MainActivity : AppCompatActivity() {
     internal var activeTaskRunId: String?
         get() = (application as OreshnikApplication).activeAgentRunId
         set(value) { (application as OreshnikApplication).activeAgentRunId = value }
-    internal val pendingAgentFollowUps: java.util.concurrent.ConcurrentLinkedQueue<ChatMessage>
-        get() = (application as OreshnikApplication).pendingAgentFollowUps
     internal var isAppInForeground: Boolean
         get() = (application as OreshnikApplication).isUiForeground
         set(value) { (application as OreshnikApplication).reportUiForeground(value) }
@@ -329,9 +327,11 @@ class MainActivity : AppCompatActivity() {
                 mcpCredentialVault.readTokenSet(connectorId) != null ||
                 mcpCredentialVault.readAccountBearer(connectorId).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(connectorId).isNotBlank() ||
+                mcpCredentialVault.readAccountBasicPassword(connectorId).isNotBlank() ||
                 mcpCredentialVault.readTokenSet(legacyId) != null ||
                 mcpCredentialVault.readAccountBearer(legacyId).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(legacyId).isNotBlank() ||
+                mcpCredentialVault.readAccountBasicPassword(legacyId).isNotBlank() ||
                 mcpCredentialVault.readAccountSession(legacyId) != null ||
                 mcpCredentialVault.readPendingOAuth(legacyId).isNotBlank()
         }
@@ -349,6 +349,11 @@ class MainActivity : AppCompatActivity() {
                     mcpCredentialVault.saveTokenSet(legacy.id, oldTokenSet)
                     mcpCredentialVault.delete("oauth_account:${profile.id}")
                 }
+                val oldBasicPassword = mcpCredentialVault.readAccountBasicPassword(profile.id)
+                if (oldBasicPassword.isNotBlank() && mcpCredentialVault.readAccountBasicPassword(legacy.id).isBlank()) {
+                    mcpCredentialVault.saveAccountBasicPassword(legacy.id, oldBasicPassword)
+                    mcpCredentialVault.deleteAccountBasicPassword(profile.id)
+                }
                 mcpToolPolicyStore.copyPolicies(profile.id, legacy.id)
             }
         }
@@ -356,6 +361,7 @@ class MainActivity : AppCompatActivity() {
             mcpCredentialVault.readTokenSet(account.id) != null ||
                 mcpCredentialVault.readAccountBearer(account.id).isNotBlank() ||
                 mcpCredentialVault.readAccountHeaderValue(account.id).isNotBlank() ||
+                mcpCredentialVault.readAccountBasicPassword(account.id).isNotBlank() ||
                 mcpCredentialVault.readAccountSession(account.id) != null ||
                 mcpCredentialVault.readPendingOAuth(account.id).isNotBlank()
         }
@@ -378,7 +384,7 @@ class MainActivity : AppCompatActivity() {
         OreshnikProxySelector.initialize(applicationContext)
         api = OpenAiCompatibleClient(prefs, apiKey = { vault.read(providerProfileStore.activeId()) })
         agentDatabase = Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .build()
         roomStoreMirror = RoomStoreMirror(agentDatabase)
         sessionStore = ConversationSessionStore(this, roomStoreMirror)
@@ -2436,8 +2442,167 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+        val captureLimitRow = sheetRow(
+            "Capture storage limits",
+            trafficCaptureManager.captureLimitsSummary(),
+            null,
+            {
+                val currentLimits = trafficCaptureManager.captureLimits()
+                val editor = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(12), dp(4), dp(12), dp(4))
+                }
+                fun numberField(label: String, value: Int): android.widget.EditText {
+                    editor.addView(TextView(this).apply {
+                        text = label
+                        textSize = 12.5f
+                        setTextColor(getColor(R.color.text_secondary))
+                        setPadding(0, dp(8), 0, dp(2))
+                    })
+                    return android.widget.EditText(this).apply {
+                        inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                        setSingleLine(true)
+                        setText(value.toString())
+                        textSize = 15f
+                        selectAll()
+                        editor.addView(this, LinearLayout.LayoutParams(-1, dp(48)))
+                    }
+                }
+                val pcapMiB = numberField("PCAP file size (1–32 MiB each)", currentLimits.pcapFileMiB)
+                val pcapCount = numberField("Number of PCAP files (2–4)", currentLimits.pcapFileCount)
+                val eventMiB = numberField("Event log file size (1–4 MiB each)", currentLimits.eventFileMiB)
+                val eventCount = numberField("Number of event log files (2–8)", currentLimits.eventFileCount)
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Capture storage limits")
+                    .setMessage("Both rings are local and size-bounded. PCAP stores packet snapshots; the event log stores packet metadata only. Combined storage is capped at 128 MiB. Existing files are kept until the next capture starts.")
+                    .setView(editor)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save limits") { _, _ ->
+                        val result = runCatching {
+                            com.cndrih.oreshnik.network.TrafficCaptureLimits(
+                                pcapFileMiB = pcapMiB.text.toString().toInt(),
+                                pcapFileCount = pcapCount.text.toString().toInt(),
+                                eventFileMiB = eventMiB.text.toString().toInt(),
+                                eventFileCount = eventCount.text.toString().toInt()
+                            ).also(trafficCaptureManager::updateCaptureLimits)
+                        }
+                        result.onSuccess { limits ->
+                            toast("Capture limits saved · ${limits.totalMiB} MiB maximum")
+                        }.onFailure { error ->
+                            toast("Invalid capture limits: ${error.message}")
+                        }
+                    }
+                    .show()
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(captureLimitRow, LinearLayout.LayoutParams(-1, -2))
+
+        val captureDiagnosticsRow = sheetRow(
+            "Root and kernel capabilities",
+            "Check SU approval, tcpdump, socket UID, xt_qtaguid and eBPF/BTF support",
+            null,
+            {
+                captureChip.text = if (rootAccessManager.enabled) "Checking root…" else "Needs root"
+                lifecycleScope.launch {
+                    val report = withContext(Dispatchers.IO) {
+                        runCatching { trafficCaptureManager.capabilityReport() }
+                    }
+                    report.onSuccess { text ->
+                        val body = TextView(this@MainActivity).apply {
+                            this.text = text
+                            textSize = 12f
+                            setTextColor(getColor(R.color.text_primary))
+                            setPadding(dp(14), dp(10), dp(14), dp(10))
+                            typeface = Typeface.MONOSPACE
+                        }
+                        val scroll = android.widget.ScrollView(this@MainActivity).apply {
+                            addView(body)
+                            layoutParams = LinearLayout.LayoutParams(-1, dp(420))
+                        }
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Root/kernel capability report")
+                            .setView(scroll)
+                            .setPositiveButton("Close", null)
+                            .show()
+                        captureChip.text = if (trafficCaptureManager.isEnabled()) "Capturing" else if (rootAccessManager.enabled) "Off" else "Needs root"
+                    }.onFailure { error ->
+                        captureChip.text = if (rootAccessManager.enabled) "Root error" else "Needs root"
+                        toast("Capability check failed: ${error.message}")
+                    }
+                }
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(captureDiagnosticsRow, LinearLayout.LayoutParams(-1, -2))
+
+        val captureStorageRow = sheetRow(
+            "Current capture storage",
+            "Inspect actual PCAP/event files and free space",
+            null,
+            {
+                lifecycleScope.launch {
+                    val report = withContext(Dispatchers.IO) {
+                        runCatching { trafficCaptureManager.storageReport() }
+                    }
+                    report.onSuccess { text ->
+                        val body = TextView(this@MainActivity).apply {
+                            this.text = text
+                            textSize = 12f
+                            setTextColor(getColor(R.color.text_primary))
+                            setPadding(dp(14), dp(10), dp(14), dp(10))
+                            typeface = Typeface.MONOSPACE
+                        }
+                        val scroll = android.widget.ScrollView(this@MainActivity).apply {
+                            addView(body)
+                            layoutParams = LinearLayout.LayoutParams(-1, dp(300))
+                        }
+                        MaterialAlertDialogBuilder(this@MainActivity)
+                            .setTitle("Capture storage")
+                            .setView(scroll)
+                            .setPositiveButton("Close", null)
+                            .show()
+                    }.onFailure { error ->
+                        toast("Storage inspection failed: ${error.message}")
+                    }
+                }
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(captureStorageRow, LinearLayout.LayoutParams(-1, -2))
+
+        val usageAccessRow = sheetRow(
+            "Android per-app usage access",
+            if (trafficCaptureManager.hasUsageStatsAccess()) {
+                "Granted · aggregate UID byte counts available"
+            } else {
+                "Optional · enable Usage Access for aggregate per-app byte totals"
+            },
+            null,
+            {
+                if (trafficCaptureManager.hasUsageStatsAccess()) {
+                    toast("Android Usage Access is already enabled")
+                } else {
+                    MaterialAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Optional per-app network accounting")
+                        .setMessage("Android can expose bucketed received/transmitted byte totals by app UID after you grant Usage Access. This is aggregate accounting, not a packet-by-packet or domain-level log. Oreshnik will not enable this access automatically.")
+                        .setNegativeButton("Not now", null)
+                        .setPositiveButton("Open Usage Access settings") { _, _ ->
+                            runCatching {
+                                startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                            }.onFailure {
+                                toast("Could not open Usage Access settings: ${it.message}")
+                            }
+                        }
+                        .show()
+                }
+            },
+            compact = true
+        ) as LinearLayout
+        networkPanel.addView(usageAccessRow, LinearLayout.LayoutParams(-1, -2))
+
         networkPanel.addView(TextView(this).apply {
-            text = "Captures outgoing, incoming and forwarded packet metadata. If tcpdump is installed, the AI can also inspect DNS/TLS handshake details and plaintext HTTP request data. HTTPS/TLS bodies remain encrypted; no certificate pinning is bypassed."
+            text = "Root capture checks actual SU/kernel support and uses rate-limited packet metadata, live socket ownership and per-UID accounting sources where available. HTTPS/TLS application payloads remain encrypted: no CA installation, TLS interception or certificate-pinning bypass. Per-app attribution depends on Android kernel/accounting support. PCAP and metadata logs use separate configurable, size-bounded rings."
             textSize = 11.5f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(dp(4), dp(2), dp(4), dp(4))
@@ -2828,14 +2993,20 @@ class MainActivity : AppCompatActivity() {
             "textLength=" + text.length + " attachmentCount=" + attachments.size +
                 " taskAlreadyRunning=" + (activeTaskJob?.isActive == true)
         )
+        if (text.isBlank() && attachments.isEmpty()) return
+        val taskState = application as OreshnikApplication
+        val submissionFingerprint = buildString {
+            append(text.trim())
+            attachments.forEach { attachment ->
+                append('\u001f').append(attachment.kind)
+                    .append(':').append(attachment.name)
+                    .append(':').append(attachment.path)
+            }
+        }.ifBlank { "attachments" }
+        val submissionElapsed = android.os.SystemClock.elapsedRealtime()
         if (activeTaskJob?.isActive == true) {
-            val taskState = application as OreshnikApplication
             if (attachments.isNotEmpty()) {
                 toast("Text follow-ups are supported while a task is running. Add media after this task finishes.")
-                return
-            }
-            if (!taskState.activeAgentAcceptingFollowUps) {
-                toast("The model is finishing its response. Send your next message after it completes.")
                 return
             }
             if (text.isBlank()) return
@@ -2843,7 +3014,6 @@ class MainActivity : AppCompatActivity() {
                 toast("The running task belongs to another chat. Return to that conversation to send a follow-up.")
                 return
             }
-            val followUp = ChatMessage("user", text.trim())
             val placeholderAt = taskState.activeAgentPlaceholderTimestamp
                 ?.let { timestamp -> messages.indexOfFirst { it.role == "assistant" && it.createdAt == timestamp } }
                 ?.takeIf { it >= 0 }
@@ -2851,16 +3021,19 @@ class MainActivity : AppCompatActivity() {
                 toast("This task's conversation is not available in the current chat. Return to the original conversation.")
                 return
             }
+            val followUp = ChatMessage("user", text.trim(), taskState.nextChatMessageTimestamp())
+            if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
+                AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event for the active task.")
+                return
+            }
+            if (!taskState.agentTaskFollowUpGate.offer(followUp)) {
+                toast("The model is finishing its response. Send your next message after it completes.")
+                return
+            }
             messages.add(placeholderAt, followUp)
-            pendingAgentFollowUps.offer(followUp)
             pendingAttachments.clear()
             draftText = ""
-            // Follow-ups are stored against the original task session; an incognito task remains memory-only.
-            if (!taskState.activeAgentIncognito && !taskState.activeAgentSessionId.isNullOrBlank()) lifecycleScope.launch {
-                runCatching {
-                    sessionStore.saveInRoom(taskState.activeAgentSessionId!!, messages, agentProfileStore.active().id)
-                }.onFailure { AppFileLogger.warn("AgentFollowUp", "Follow-up could not be persisted immediately.", it) }
-            }
+            // The task coroutine persists accepted follow-ups with its own serialized session snapshot.
             chat()
             toast("Follow-up added to the current task")
             return
@@ -2870,16 +3043,20 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Open settings") { _, _ -> settings() }.setNegativeButton("Cancel", null).show()
             return
         }
+        if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
+            AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event.")
+            return
+        }
         val isIncognito = incognito
         val attachmentNames = attachments.joinToString { it.name }
-        val userMessage = ChatMessage("user", text.ifBlank { attachmentNames })
+        val userMessage = ChatMessage("user", text.ifBlank { attachmentNames }, taskState.nextChatMessageTimestamp())
         pendingAttachments.clear()
         draftText = ""
         messages.add(userMessage)
         if (attachments.isNotEmpty()) {
             extrasStore.put("user", userMessage.createdAt, MessageExtras(attachments = attachments), persist = !isIncognito)
         }
-        val placeholder = ChatMessage("assistant", "")
+        val placeholder = ChatMessage("assistant", "", taskState.nextChatMessageTimestamp())
         messages.add(placeholder)
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
@@ -2887,9 +3064,8 @@ class MainActivity : AppCompatActivity() {
         val appTaskState = application as OreshnikApplication
         appTaskState.activeAgentSessionId = taskSessionId
         appTaskState.activeAgentIncognito = isIncognito
-        appTaskState.activeAgentAcceptingFollowUps = true
         appTaskState.activeAgentPlaceholderTimestamp = placeholder.createdAt
-        pendingAgentFollowUps.clear()
+        appTaskState.agentTaskFollowUpGate.begin()
         runCatching { com.cndrih.oreshnik.notifications.AgentTaskForegroundService.start(applicationContext) }
             .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
@@ -3026,10 +3202,11 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                suspend fun incorporateQueuedFollowUps() {
-                    var added = 0
-                    while (true) {
-                        val followUp = pendingAgentFollowUps.poll() ?: break
+                suspend fun incorporateQueuedFollowUps(followUps: List<ChatMessage>) {
+                    if (followUps.isEmpty()) return
+                    followUps.forEach { followUp ->
+                        // The follow-up is already in the visible message list. Add it to the model
+                        // context exactly once; do not create another visible bubble here.
                         if (messages.none { it.role == "user" && it.createdAt == followUp.createdAt }) {
                             val placeholderAt = messages.indexOfFirst {
                                 it.role == "assistant" && it.createdAt == placeholder.createdAt
@@ -3039,9 +3216,8 @@ class MainActivity : AppCompatActivity() {
                         runtimeMessages.put(JSONObject().put("role", "user").put("content", followUp.content))
                         trace("info", "Follow-up added to running task", followUp.content.take(180))
                         step("note", "Added your follow-up to the current model context")
-                        added++
                     }
-                    if (added > 0) persist()
+                    persist()
                 }
 
                 val sampleFrame = firstImageDataUrl(runtimeMessages)
@@ -3080,7 +3256,7 @@ class MainActivity : AppCompatActivity() {
                         "AgentTask", "modelRound", "START",
                         "runId=" + runId + " round=" + rounds + " maxSteps=" + prefs.maxAgentSteps
                     )
-                    incorporateQueuedFollowUps()
+                    incorporateQueuedFollowUps(appTaskState.agentTaskFollowUpGate.drain())
                     // Analyze media before the normal chat model call, even when that selected
                     // model is multimodal; both results are merged into the conversation context.
                     if (visionAnalysisModels.isNotEmpty() && firstImageDataUrl(runtimeMessages) != null) {
@@ -3129,12 +3305,12 @@ class MainActivity : AppCompatActivity() {
                     trace("success", "Model response received", "Round $rounds completed.")
                     val calls = assistant.optJSONArray("tool_calls")
                     if (calls == null || calls.length() == 0) {
-                        if (pendingAgentFollowUps.isNotEmpty()) {
-                            incorporateQueuedFollowUps()
+                        val queuedFollowUps = appTaskState.agentTaskFollowUpGate.drain(closeWhenEmpty = true)
+                        if (queuedFollowUps.isNotEmpty()) {
+                            incorporateQueuedFollowUps(queuedFollowUps)
                             finalText = ""
                             continue
                         }
-                        (application as OreshnikApplication).activeAgentAcceptingFollowUps = false
                         finalText = assistant.optString("content")
                         step("note", "Writing the answer")
                         break
@@ -3359,8 +3535,9 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
-                if (pendingAgentFollowUps.isNotEmpty()) incorporateQueuedFollowUps()
-                (application as OreshnikApplication).activeAgentAcceptingFollowUps = false
+                // At the step limit, close the gate and preserve any accepted follow-ups in history.
+                // They are not falsely claimed as answered; the safety-limit notice asks the user to continue.
+                incorporateQueuedFollowUps(appTaskState.agentTaskFollowUpGate.closeAndDrain())
                 if (finalText.isBlank()) finalText = "I reached the 12-step tool-call safety limit for this turn. The work so far, including your follow-ups, is preserved; ask me to continue and I will resume."
                 val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
                 if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = finalText)
@@ -3401,8 +3578,7 @@ class MainActivity : AppCompatActivity() {
                     taskState.activeAgentPlaceholderTimestamp = null
                     taskState.activeAgentSessionId = null
                     taskState.activeAgentIncognito = false
-                    taskState.activeAgentAcceptingFollowUps = false
-                    pendingAgentFollowUps.clear()
+                    taskState.agentTaskFollowUpGate.closeAndDrain()
                     com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
                     taskState.refreshForegroundChat()
                 }
@@ -5075,8 +5251,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 "traffic_capture" -> {
                     properties.put("action", JSONObject()
-                        .put("type", "string").put("enum", JSONArray(listOf("status", "apps", "read")))
-                        .put("description", "Read-only network inspection. Use apps to list package names/UIDs; use read to inspect connection and packet evidence. Capture must be explicitly started by the user in Add to chat."))
+                        .put("type", "string").put("enum", JSONArray(listOf("status", "capabilities", "storage", "apps", "read", "events", "log")))
+                        .put("description", "Read-only network inspection. status checks active capture and available data; capabilities reports real SU/kernel support; storage reports actual ring-file sizes and free space; apps lists package UIDs, socket owners and optional aggregate UID usage; read/events/log inspect captured packet metadata. Capture must be explicitly started by the user in Add to chat."))
                 }
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
@@ -6752,13 +6928,32 @@ class MainActivity : AppCompatActivity() {
             }
             addProviderLink("Website / documentation", info.websiteUrl)
             addProviderLink("Source repository", info.repositoryUrl)
+        } else if (current.id == "builtin-flowbyte-agentshell") {
+            details.note(
+                "Flowbyte AgentShell is a WordPress MCP server. Connect your own authorized WordPress account using a WordPress username and Application Password (HTTP Basic), or use the site-issued X-AgentShell-Token as a custom header. The server checks WordPress capabilities for each operation; no Flowbyte account is pre-connected."
+            )
+            details.row(
+                "Flowbyte setup guide",
+                "https://flowbyte.com/start/",
+                trailing = listOf(iconButton(R.drawable.ic_share, "Open Flowbyte setup guide") {
+                    openUrl("https://flowbyte.com/start/")
+                }),
+                titleSize = 16f,
+                subSize = 13f
+            )
         } else {
             details.note("Authentication opens the provider's authorization website when OAuth is supported. Passwords are never collected by Oreshnik.")
         }
 
         val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"), bottom = 18)
         if (accounts.isEmpty()) {
-            accountPanel.note("Sign in with your provider account to connect. The provider's website handles the password and consent screen.")
+            accountPanel.note(
+                if (current.id == "builtin-flowbyte-agentshell") {
+                    "No account is saved. Add your own Flowbyte/WordPress identity to connect. Use a WordPress Application Password, not your normal website password."
+                } else {
+                    "No account is saved. Add an identity for this connector; Oreshnik does not create default accounts or credentials for marketplace providers."
+                }
+            )
         }
         accounts.forEach { account ->
             val tools = mcpDiscoveredTools[account.id]
@@ -7221,7 +7416,8 @@ class MainActivity : AppCompatActivity() {
             "No authentication",
             "OAuth · registered client ID",
             "OAuth · dynamic registration",
-            "OAuth · client ID metadata URL"
+            "OAuth · client ID metadata URL",
+            "Username + password (HTTP Basic)"
         )
         val githubDeviceFlow = isGitHubMcpConnector(profile) &&
             profile.endpoint.startsWith("https://api.githubcopilot.com/")
@@ -7230,7 +7426,8 @@ class MainActivity : AppCompatActivity() {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
             setSelection(when {
                 isGoogleWorkspaceConnector(profile) -> 0
-                githubDeviceFlow -> 7
+                githubDeviceFlow -> 8
+                profile.id == "builtin-flowbyte-agentshell" -> 7
                 isDropboxConnector(profile) || isFigmaConnector(profile) -> 0
                 isComposioConnector(profile) -> 1
                 isLinkedInConnector(profile) -> 1
@@ -7248,6 +7445,15 @@ class MainActivity : AppCompatActivity() {
         val bearerField = form.input("Bearer token", "", secret = true)
         val headerNameField = form.input("HTTP header name (for example X-API-Key)", "")
         val headerValueField = form.input("HTTP header value", "", secret = true)
+        val basicUsernameField = form.input(
+            if (profile.id == "builtin-flowbyte-agentshell") "WordPress username" else "HTTP Basic username",
+            ""
+        )
+        val basicPasswordField = form.input(
+            if (profile.id == "builtin-flowbyte-agentshell") "WordPress Application Password" else "HTTP Basic password",
+            "",
+            secret = true
+        )
         val clientIdField = form.input("OAuth client ID / metadata URL", "")
         val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
         val defaultGoogleScopes = when (googleWorkspaceConnectorKind(profile)) {
@@ -7260,6 +7466,8 @@ class MainActivity : AppCompatActivity() {
         val bearerContainer = bearerField.parent as View
         val headerNameContainer = headerNameField.parent as View
         val headerValueContainer = headerValueField.parent as View
+        val basicUsernameContainer = basicUsernameField.parent as View
+        val basicPasswordContainer = basicPasswordField.parent as View
         val clientIdContainer = clientIdField.parent as View
         val clientSecretContainer = clientSecretField.parent as View
         val scopesContainer = scopesField.parent as View
@@ -7299,15 +7507,21 @@ class MainActivity : AppCompatActivity() {
             bearerContainer.visibility = if (mode == 1) View.VISIBLE else View.GONE
             headerNameContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
             headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
-            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 7 && githubDeviceFlow)
+            basicUsernameContainer.visibility = if (mode == 7) View.VISIBLE else View.GONE
+            basicPasswordContainer.visibility = if (mode == 7) View.VISIBLE else View.GONE
+            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 8 && githubDeviceFlow)
             clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
-            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 7 && githubDeviceFlow)) View.VISIBLE else View.GONE
-            scopesContainer.visibility = if (mode == 0 || mode >= 4) View.VISIBLE else View.GONE
+            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 8 && githubDeviceFlow)) View.VISIBLE else View.GONE
+            scopesContainer.visibility = if (mode == 0 || mode in 4..6 || (mode == 8 && githubDeviceFlow)) View.VISIBLE else View.GONE
             authHelp.text = when {
                 isGoogleWorkspaceConnector(profile) && mode == 0 ->
                     "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
-                githubDeviceFlow && (mode == 0 || mode == 7) ->
+                githubDeviceFlow && (mode == 0 || mode == 8) ->
                     "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
+                profile.id == "builtin-flowbyte-agentshell" && mode == 7 ->
+                    "Flowbyte AgentShell uses WordPress HTTP Basic authentication. Use your WordPress username and an Application Password created in your WordPress profile (not your normal login password). Alternatively select Custom HTTP header and use the X-AgentShell-Token issued by the site administrator. Credentials are encrypted on this device."
+                mode == 7 ->
+                    "Use HTTP Basic authentication only when the provider explicitly issues a username/password pair. The password is encrypted with Android Keystore and is never sent to the model."
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
                 isFigmaConnector(profile) && mode == 0 ->
@@ -7319,7 +7533,7 @@ class MainActivity : AppCompatActivity() {
                 mode == 1 -> "Paste a provider-issued access token. Oreshnik never asks for the provider account password."
                 mode == 2 -> "Use a provider-issued non-Authorization HTTP header. The value is encrypted on this device."
                 mode == 3 -> "Only select this for a public MCP server that explicitly requires no authentication."
-                mode == 5 -> "Oreshnik will use OAuth Dynamic Client Registration if the provider advertises and permits it."
+                mode == 5 -> "Use legacy OAuth Dynamic Client Registration only when the authorization server advertises it. Automatic provider sign-in tries Client ID Metadata Documents first."
                 mode == 6 -> "Enter the HTTPS Client ID Metadata Document URL supplied by your OAuth client registration."
                 else -> "Oreshnik discovers the provider's OAuth metadata, then opens its official authorization page. PKCE S256 protects the sign-in flow."
             }
@@ -7328,7 +7542,8 @@ class MainActivity : AppCompatActivity() {
                 mode == 2 -> "Connect with header"
                 mode == 3 -> "Connect without sign-in"
                 isGoogleWorkspaceConnector(profile) -> "Continue with Google"
-                githubDeviceFlow -> "Continue to GitHub"
+                githubDeviceFlow && mode == 8 -> "Continue to GitHub"
+                mode == 7 -> "Connect with HTTP Basic"
                 isDropboxConnector(profile) -> "Continue to Dropbox"
                 isFigmaConnector(profile) -> "Check Figma client approval"
                 else -> "Continue to provider"
@@ -7387,7 +7602,7 @@ class MainActivity : AppCompatActivity() {
             )
             // OAuth accounts are persisted only after metadata discovery/client registration
             // succeeds. This prevents rejected provider sign-ins leaving blank saved rows.
-            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7) ||
+            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7, 8) ||
                 (mode == 0 && isGoogleWorkspaceConnector(profile))
             if (saveBeforeAuthentication) {
                 val saved = runCatching { mcpAccountStore.save(account) }
@@ -7427,6 +7642,19 @@ class MainActivity : AppCompatActivity() {
                     connectMcp(profile, noAuthAccount)
                 }
                 7 -> {
+                    val username = basicUsernameField.text?.toString()?.trim().orEmpty()
+                    val password = basicPasswordField.text?.toString().orEmpty()
+                    if (username.isBlank() || password.isBlank()) {
+                        mcpAccountStore.remove(account.id)
+                        toast("Enter the HTTP Basic username and password or Application Password.")
+                        return@setOnClickListener
+                    }
+                    val basicAccount = account.copy(authMode = "basic", authUsername = username)
+                    mcpAccountStore.save(basicAccount)
+                    mcpCredentialVault.saveAccountBasicPassword(account.id, password)
+                    connectMcp(profile, basicAccount)
+                }
+                8 -> {
                     if (!githubDeviceFlow) {
                         mcpAccountStore.remove(account.id)
                         toast("GitHub Device Flow is only available for the official GitHub MCP endpoint.")
@@ -7462,7 +7690,7 @@ class MainActivity : AppCompatActivity() {
                         0 -> if (isGoogleWorkspaceConnector(profile)) {
                             McpConnectorManifest.Registration.BYO_CLIENT
                         } else {
-                            McpConnectorManifest.Registration.DYNAMIC
+                            McpConnectorManifest.Registration.AUTO
                         }
                         4 -> McpConnectorManifest.Registration.BYO_CLIENT
                         5 -> McpConnectorManifest.Registration.DYNAMIC
@@ -7516,8 +7744,10 @@ class MainActivity : AppCompatActivity() {
                             mcpConversationAccountStore.removeAccount(account.id)
                             mcpAccountStore.remove(account.id)
                             val guidance = when {
+                                detail.contains("neither Client ID Metadata Documents nor dynamic client registration", ignoreCase = true) ->
+                                    "This authorization server does not offer automatic client registration. Ask the provider to register Oreshnik and issue a client ID, then choose 'OAuth · registered client ID'."
                                 detail.contains("dynamic client registration", ignoreCase = true) ->
-                                    "This provider does not advertise OAuth dynamic client registration. Ask the provider for an OAuth client ID issued for Oreshnik, then choose 'OAuth · registered client ID'."
+                                    "This provider does not advertise OAuth dynamic client registration. Automatic sign-in uses Client ID Metadata Documents when supported; otherwise ask the provider for an OAuth client ID issued for Oreshnik, then choose 'OAuth · registered client ID'."
                                 detail.contains("client registration failed (HTTP 403)", ignoreCase = true) ||
                                     detail.contains("client registration failed (HTTP 400)", ignoreCase = true) ->
                                     "The provider rejected Oreshnik's OAuth client registration. The provider may restrict sign-in to pre-approved clients. Request approval from the provider or use a client ID specifically issued for Oreshnik; do not reuse another app's client ID."
@@ -7762,6 +7992,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val (account, pending) = pendingAccount
+        // Distinguish a first-time account placeholder from an existing account being re-authorized.
+        // A denied/cancelled first-time sign-in must not leave an empty row in the Accounts list.
+        val hadExistingOAuthTokens = mcpCredentialVault.readTokenSet(account.id) != null
         lifecycleScope.launch {
             val result = runCatching {
                 withContext(Dispatchers.IO) { McpOAuthClient().complete(pending, callbackUri) }
@@ -7811,12 +8044,24 @@ class MainActivity : AppCompatActivity() {
                     toast("OAuth completed, but the saved connector account could not be found.")
                 }
             }.onFailure { error ->
-                runCatching { mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH) }
                 mcpCredentialVault.clearPendingOAuth(account.id)
+                if (hadExistingOAuthTokens) {
+                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+                } else {
+                    // The provider declined or interrupted a first-time sign-in before issuing tokens.
+                    // Remove the placeholder and its conversation selection; keep the account list empty.
+                    mcpCredentialVault.deleteAccount(account.id)
+                    mcpConversationAccountStore.removeAccount(account.id)
+                    mcpAccountStore.remove(account.id)
+                }
                 AppFileLogger.error("McpOAuth", "OAuth authorization could not be completed.", error)
                 MaterialAlertDialogBuilder(this@MainActivity)
                     .setTitle("Sign-in failed")
-                    .setMessage(error.message ?: "OAuth authorization could not be completed.")
+                    .setMessage(
+                        (error.message ?: "OAuth authorization could not be completed.") +
+                            if (hadExistingOAuthTokens) "\\n\\nYour existing account was kept and marked for reauthentication."
+                            else "\\n\\nNo incomplete account or credentials were kept."
+                    )
                     .setPositiveButton("Close", null)
                     .show()
                 val profile = mcpStore.list().firstOrNull { it.id == account.connectorId }
@@ -7976,7 +8221,7 @@ class MainActivity : AppCompatActivity() {
                 val token = mcpAccountAccessToken(connecting, account)
                 try {
                     withContext(Dispatchers.IO) {
-                        McpHttpClient(token, mcpAccountHeaders(account)).discover(connecting)
+                        mcpHttpClient(account, token).discover(connecting)
                     }
                 } catch (authError: Exception) {
                     // initialize is safe to retry: a 401 happens before a session is established.
@@ -7992,7 +8237,7 @@ class MainActivity : AppCompatActivity() {
                         refreshed.accessToken
                     }
                     withContext(Dispatchers.IO) {
-                        McpHttpClient(refreshedToken, mcpAccountHeaders(account)).discover(connecting)
+                        mcpHttpClient(account, refreshedToken).discover(connecting)
                     }
                 }
             }
@@ -8035,8 +8280,26 @@ class MainActivity : AppCompatActivity() {
         val name = account.headerName?.trim().orEmpty()
         val value = mcpCredentialVault.readAccountHeaderValue(account.id)
         require(name.isNotBlank() && value.isNotBlank()) { "The custom HTTP header is missing. Edit this account and add its value again." }
-        require(!name.equals("Authorization", ignoreCase = true)) { "Use Bearer token authentication for the Authorization header." }
+        require(!name.equals("Authorization", ignoreCase = true)) { "Use Basic or Bearer authentication for the Authorization header." }
         return mapOf(name to value)
+    }
+
+    private fun mcpHttpClient(account: McpAccount, bearerToken: String): McpHttpClient {
+        val basicUsername = account.authUsername?.takeIf { account.authMode == "basic" }
+        val basicPassword = if (basicUsername != null) {
+            mcpCredentialVault.readAccountBasicPassword(account.id)
+        } else ""
+        if (basicUsername != null) {
+            require(basicPassword.isNotBlank()) {
+                "The HTTP Basic password is missing. Edit this account and enter its Application Password again."
+            }
+        }
+        return McpHttpClient(
+            bearerToken = bearerToken,
+            customHeaders = mcpAccountHeaders(account),
+            basicAuthUsername = basicUsername,
+            basicAuthPassword = basicPassword
+        )
     }
 
     private suspend fun refreshMcpTokens(
@@ -8051,7 +8314,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
-        if (account.authMode == "none" || account.authMode == "header") return ""
+        if (account.authMode == "none" || account.authMode == "header" || account.authMode == "basic") return ""
         if (account.authMode == "google_workspace") {
             val bearer = mcpCredentialVault.readAccountBearer(account.id)
             val expiresSoon = account.accessTokenExpiresAtEpochMs?.let {
@@ -8099,7 +8362,7 @@ class MainActivity : AppCompatActivity() {
             val token = mcpAccountAccessToken(profile, account)
             val outcome = try {
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(token, mcpAccountHeaders(account)).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
+                    mcpHttpClient(account, token).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
                 }
             } catch (authError: Exception) {
                 // A 401 is rejected before a tool can execute, so one refresh-and-retry is safe.
@@ -8115,7 +8378,7 @@ class MainActivity : AppCompatActivity() {
                     refreshed.accessToken
                 }
                 withContext(Dispatchers.IO) {
-                    McpHttpClient(refreshedToken, mcpAccountHeaders(account))
+                    mcpHttpClient(account, refreshedToken)
                         .callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
                 }
             }
