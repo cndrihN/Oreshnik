@@ -57,5 +57,6 @@ data class McpOAuthTokenSet(
     val clientId: String? = null,
     val clientSecret: String? = null,
     val tokenEndpoint: String? = null,
-    val authorizationServer: String? = null
+    val authorizationServer: String? = null,
+    val resource: String? = null
 ) { init { require(accessToken.isNotBlank()) } }
