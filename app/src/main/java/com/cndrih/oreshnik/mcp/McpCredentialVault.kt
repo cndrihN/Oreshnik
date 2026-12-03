@@ -46,6 +46,7 @@ class McpCredentialVault(context: Context) {
             .put("clientSecret", tokens.clientSecret ?: JSONObject.NULL)
             .put("tokenEndpoint", tokens.tokenEndpoint ?: JSONObject.NULL)
             .put("authorizationServer", tokens.authorizationServer ?: JSONObject.NULL)
+            .put("resource", tokens.resource ?: JSONObject.NULL)
         save("oauth_account:$accountId", payload.toString())
     }
 
@@ -60,7 +61,8 @@ class McpCredentialVault(context: Context) {
             clientId = payload.optString("clientId").takeIf { it.isNotBlank() && it != "null" },
             clientSecret = payload.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
             tokenEndpoint = payload.optString("tokenEndpoint").takeIf { it.isNotBlank() && it != "null" },
-            authorizationServer = payload.optString("authorizationServer").takeIf { it.isNotBlank() && it != "null" }
+            authorizationServer = payload.optString("authorizationServer").takeIf { it.isNotBlank() && it != "null" },
+            resource = payload.optString("resource").takeIf { it.isNotBlank() && it != "null" }
         )
     }.getOrNull()
 
