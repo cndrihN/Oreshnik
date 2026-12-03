@@ -23,7 +23,9 @@ data class McpOAuthMetadata(
     val codeChallengeMethods: List<String>,
     val userInfoEndpoint: String? = null,
     val revocationEndpoint: String? = null,
-    val clientIdMetadataDocumentSupported: Boolean = false
+    val clientIdMetadataDocumentSupported: Boolean = false,
+    /** Resource URI advertised by protected-resource metadata; may be a parent URI of the MCP path. */
+    val protectedResourceUri: String? = null
 )
 
 data class McpOAuthAuthorization(
@@ -108,6 +110,7 @@ class McpOAuthClient(
         require(isHttpsUrl(profile.endpoint)) { "OAuth requires a valid HTTPS MCP resource without user-info or fragments." }
         require(redirectUri.startsWith("com.cndrih.oreshnik://")) { "Unexpected OAuth redirect URI." }
         val metadata = discover(profile.endpoint)
+        val protectedResource = metadata.protectedResourceUri ?: profile.endpoint
         require(metadata.codeChallengeMethods.contains("S256")) {
             "The authorization server does not advertise PKCE S256; refusing an insecure OAuth flow."
         }
@@ -147,7 +150,7 @@ class McpOAuthClient(
             "code_challenge" to challenge,
             "code_challenge_method" to "S256",
             "state" to state,
-            "resource" to profile.endpoint
+            "resource" to protectedResource
         )
         if (selectedScopes.isNotEmpty()) query["scope"] = selectedScopes.joinToString(" ")
         // Make the account chooser explicit for Google accounts. Request offline consent so
@@ -165,7 +168,7 @@ class McpOAuthClient(
             metadata = metadata,
             clientId = clientId,
             clientSecret = clientSecret?.takeIf { it.isNotBlank() },
-            resource = profile.endpoint,
+            resource = protectedResource,
             scopes = selectedScopes
         )
     }
@@ -180,6 +183,11 @@ class McpOAuthClient(
         values["error"]?.let { error ->
             throw IllegalStateException("Provider authorization failed: " + error.take(120))
         }
+        values["iss"]?.takeIf { it.isNotBlank() }?.let { responseIssuer ->
+            require(canonicalResource(responseIssuer) == canonicalResource(pending.metadata.authorizationServer)) {
+                "OAuth authorization response issuer did not match the discovered authorization server."
+            }
+        }
         val code = values["code"].orEmpty()
         require(code.isNotBlank()) { "OAuth callback did not contain an authorization code." }
         val form = linkedMapOf(
@@ -192,7 +200,7 @@ class McpOAuthClient(
         )
         pending.clientSecret?.let { form["client_secret"] = it }
         val json = postForm(pending.metadata.tokenEndpoint, form)
-        val tokens = tokensFrom(json, pending.scopes)
+        val tokens = tokensFrom(json, pending.scopes).copy(resource = pending.resource)
         val identity = pending.metadata.userInfoEndpoint?.let { endpoint ->
             runCatching { fetchIdentity(endpoint, tokens.accessToken) }.getOrNull()
         }
@@ -238,11 +246,12 @@ class McpOAuthClient(
         val endpoint = current.tokenEndpoint ?: error("OAuth token endpoint is missing; reconnect this account.")
         val clientId = current.clientId ?: error("OAuth client ID is missing; reconnect this account.")
         val refresh = current.refreshToken ?: error("No refresh token is available; reconnect this account.")
+        val protectedResource = current.resource ?: resource
         val form = linkedMapOf(
             "grant_type" to "refresh_token",
             "refresh_token" to refresh,
             "client_id" to clientId,
-            "resource" to resource
+            "resource" to protectedResource
         )
         current.clientSecret?.let { form["client_secret"] = it }
         val json = postForm(endpoint, form)
@@ -252,7 +261,8 @@ class McpOAuthClient(
             clientId = clientId,
             clientSecret = current.clientSecret,
             tokenEndpoint = endpoint,
-            authorizationServer = current.authorizationServer
+            authorizationServer = current.authorizationServer,
+            resource = protectedResource
         )
     }
 
@@ -305,9 +315,10 @@ class McpOAuthClient(
         val resourceDocument = resourceJson
             ?: throw IllegalStateException("The MCP server did not publish OAuth protected-resource metadata. Add a bearer token or use provider-specific authentication.")
         val advertisedResource = resourceDocument.optString("resource")
+        val protectedResource = advertisedResource.takeIf { it.isNotBlank() } ?: resource
         if (advertisedResource.isNotBlank()) {
-            require(canonicalResource(advertisedResource) == canonicalResource(resource)) {
-                "The protected-resource metadata identifies a different MCP resource; refusing cross-resource authorization."
+            require(isProtectedResourceMatch(advertisedResource, resource)) {
+                "The protected-resource metadata does not identify this MCP endpoint; refusing cross-resource authorization."
             }
         }
         val servers = resourceDocument.optJSONArray("authorization_servers") ?: JSONArray()
@@ -353,7 +364,8 @@ class McpOAuthClient(
             codeChallengeMethods = methods,
             userInfoEndpoint = auth.optString("userinfo_endpoint").takeIf { isHttpsUrl(it) },
             revocationEndpoint = auth.optString("revocation_endpoint").takeIf { isHttpsUrl(it) },
-            clientIdMetadataDocumentSupported = auth.optBoolean("client_id_metadata_document_supported", false)
+            clientIdMetadataDocumentSupported = auth.optBoolean("client_id_metadata_document_supported", false),
+            protectedResourceUri = protectedResource
         )
     }
 
@@ -378,7 +390,8 @@ class McpOAuthClient(
                 .put("codeChallengeMethods", JSONArray(m.codeChallengeMethods))
                 .put("userInfoEndpoint", m.userInfoEndpoint ?: JSONObject.NULL)
                 .put("revocationEndpoint", m.revocationEndpoint ?: JSONObject.NULL)
-                .put("clientIdMetadataDocumentSupported", m.clientIdMetadataDocumentSupported))
+                .put("clientIdMetadataDocumentSupported", m.clientIdMetadataDocumentSupported)
+                .put("protectedResourceUri", m.protectedResourceUri ?: JSONObject.NULL))
             .toString()
     }
 
@@ -402,7 +415,8 @@ class McpOAuthClient(
                 codeChallengeMethods = strings(m.optJSONArray("codeChallengeMethods")),
                 userInfoEndpoint = m.optString("userInfoEndpoint").takeIf { isHttpsUrl(it) },
                 revocationEndpoint = m.optString("revocationEndpoint").takeIf { isHttpsUrl(it) },
-                clientIdMetadataDocumentSupported = m.optBoolean("clientIdMetadataDocumentSupported", false)
+                clientIdMetadataDocumentSupported = m.optBoolean("clientIdMetadataDocumentSupported", false),
+                protectedResourceUri = m.optString("protectedResourceUri").takeIf { it.isNotBlank() && it != "null" }
             ),
             clientId = o.getString("clientId"),
             clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
@@ -511,6 +525,22 @@ class McpOAuthClient(
                     !it.host.isNullOrBlank() && it.userInfo == null && it.fragment == null
             }
         }.getOrDefault(false)
+
+    private fun isProtectedResourceMatch(advertised: String, endpoint: String): Boolean = runCatching {
+        val base = URI(advertised)
+        val target = URI(endpoint)
+        fun effectivePort(uri: URI): Int = if (uri.port == 443) -1 else uri.port
+        val sameOrigin = base.scheme.equals("https", ignoreCase = true) &&
+            target.scheme.equals("https", ignoreCase = true) &&
+            base.host.equals(target.host, ignoreCase = true) &&
+            effectivePort(base) == effectivePort(target) &&
+            base.userInfo == null && target.userInfo == null &&
+            base.fragment == null && target.fragment == null &&
+            base.rawQuery == null && target.rawQuery == null
+        val basePath = base.path.orEmpty().trimEnd('/')
+        val targetPath = target.path.orEmpty().trimEnd('/')
+        sameOrigin && (basePath.isEmpty() || targetPath == basePath || targetPath.startsWith("$basePath/"))
+    }.getOrDefault(false)
 
     private fun canonicalResource(value: String): String = runCatching {
         URI(value).let { uri ->
