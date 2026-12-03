@@ -165,10 +165,10 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
         // Claude's project composer is a near-full-screen modal sheet, not a centered dialog.
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(24), 0, dp(24), dp(28))
+            setPadding(resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), 0, resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_bottom_padding))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_background))
-                val topRadius = dp(44).toFloat()
+                setColor(getColor(R.color.modal_sheet_background))
+                val topRadius = resources.getDimension(R.dimen.modal_sheet_corner_radius)
                 cornerRadii = floatArrayOf(
                     topRadius, topRadius, topRadius, topRadius,
                     0f, 0f, 0f, 0f
@@ -181,7 +181,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(root) { view, windowInsets ->
             val systemBottom = windowInsets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars()).bottom
             val imeBottom = windowInsets.getInsets(androidx.core.view.WindowInsetsCompat.Type.ime()).bottom
-            view.setPadding(dp(24), 0, dp(24), maxOf(dp(24), maxOf(systemBottom, imeBottom) + dp(12)))
+            view.setPadding(resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), 0, resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), maxOf(resources.getDimensionPixelSize(R.dimen.modal_sheet_bottom_padding), maxOf(systemBottom, imeBottom) + dp(12)))
             windowInsets
         }
 
@@ -189,10 +189,10 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
         val handleRow = FrameLayout(this)
         handleRow.addView(View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_handle))
+                setColor(getColor(R.color.modal_handle))
                 cornerRadius = dp(3).toFloat()
             }
-        }, FrameLayout.LayoutParams(dp(36), dp(4), android.view.Gravity.CENTER))
+        }, FrameLayout.LayoutParams(resources.getDimensionPixelSize(R.dimen.modal_handle_width), resources.getDimensionPixelSize(R.dimen.modal_handle_height), android.view.Gravity.CENTER))
         root.addView(handleRow, LinearLayout.LayoutParams(-1, dp(12)))
 
         // Header: close control at the left and a genuinely centered title.
@@ -207,7 +207,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
             text = if (existing == null) "Create a project" else "Edit details"
             textSize = 18f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             gravity = android.view.Gravity.CENTER
             maxLines = 1
         }, FrameLayout.LayoutParams(-1, dp(56), android.view.Gravity.CENTER))
@@ -217,7 +217,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
             this.text = text
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
 
@@ -241,7 +241,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
                 this.hint = hint
                 textSize = 17f
                 setTextColor(getColor(R.color.text_primary))
-                setHintTextColor(getColor(R.color.text_secondary))
+                setHintTextColor(getColor(R.color.modal_secondary_text))
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 if (multiline) {
                     minLines = 3
@@ -323,15 +323,12 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
             dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
 
             dialog.window?.let { window ->
-                window.setDimAmount(0.38f)
+                applyModalScrim(window)
+                applyModalNavigationBar(window)
                 window.setSoftInputMode(
                     android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
                         android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN
                 )
-                window.navigationBarColor = android.graphics.Color.WHITE
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or
-                    View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
             }
         }
         dialog.show()
@@ -458,15 +455,14 @@ internal fun MainActivity.editInstructions(id: String) {
             setText(project.instructions); setSelection(text.length)
             gravity = android.view.Gravity.TOP or android.view.Gravity.START
             hint = "Tone, format, rules or background for this project"
-            setTextColor(getColor(R.color.text_primary))
-            setHintTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_primary_text))
+            setHintTextColor(getColor(R.color.modal_secondary_text))
             textSize = 16f
             includeFontPadding = true
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.dialog_background))
+                setColor(getColor(R.color.modal_card_nested_background))
                 cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), getColor(R.color.composer_stroke))
             }
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
@@ -573,22 +569,22 @@ internal fun MainActivity.showAddContentSheet(id: String) {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_background))
-                val radius = dp(36).toFloat()
+                setColor(getColor(R.color.modal_sheet_background))
+                val radius = resources.getDimension(R.dimen.modal_sheet_corner_radius)
                 cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
             }
             clipToOutline = true
-            setPadding(dp(24), dp(8), dp(24), dp(24))
+            setPadding(resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_top_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_bottom_padding))
         }
 
         // Claude-style grabber, centered title, and subtitle, with the close control at left.
         val handleRow = FrameLayout(this)
         handleRow.addView(View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_handle))
+                setColor(getColor(R.color.modal_handle))
                 cornerRadius = dp(3).toFloat()
             }
-        }, FrameLayout.LayoutParams(dp(36), dp(4), android.view.Gravity.CENTER))
+        }, FrameLayout.LayoutParams(resources.getDimensionPixelSize(R.dimen.modal_handle_width), resources.getDimensionPixelSize(R.dimen.modal_handle_height), android.view.Gravity.CENTER))
         root.addView(handleRow, LinearLayout.LayoutParams(-1, dp(12)))
 
         val header = FrameLayout(this)
@@ -604,13 +600,13 @@ internal fun MainActivity.showAddContentSheet(id: String) {
             text = "Add Content to Project"
             textSize = 18f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             gravity = android.view.Gravity.CENTER
         })
         titleColumn.addView(TextView(this).apply {
             text = "Upload files or create new text content"
             textSize = 14f
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             gravity = android.view.Gravity.CENTER
             setPadding(0, dp(2), 0, 0)
         })
@@ -621,7 +617,7 @@ internal fun MainActivity.showAddContentSheet(id: String) {
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                background = roundedBg(getColor(R.color.chip_background), 16)
+                background = roundedBg(getColor(R.color.modal_card_background), 16)
                 setPadding(dp(18), 0, dp(18), 0)
                 isClickable = true
                 isFocusable = true
@@ -638,7 +634,7 @@ internal fun MainActivity.showAddContentSheet(id: String) {
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
                 setTextColor(getColor(R.color.text_primary))
             })
-            root.addView(row, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(12) })
+            root.addView(row, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = resources.getDimensionPixelSize(R.dimen.modal_card_spacing) })
         }
         option("Upload from device", R.drawable.ic_file_upload) {
             pendingProjectFileTarget = id
@@ -659,10 +655,8 @@ internal fun MainActivity.showAddContentSheet(id: String) {
                 clipToOutline = true
             }
             dialog.window?.let { window ->
-                window.setDimAmount(0.38f)
-                window.navigationBarColor = android.graphics.Color.WHITE
-                @Suppress("DEPRECATION")
-                window.decorView.systemUiVisibility = window.decorView.systemUiVisibility or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                applyModalScrim(window)
+                applyModalNavigationBar(window)
             }
         }
         dialog.show()

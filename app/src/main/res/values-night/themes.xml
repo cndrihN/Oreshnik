@@ -70,7 +70,7 @@
         <item name="cardBackgroundColor">@color/button_surface</item>
     </style>
 
-    <!-- Dialogs are distinct white surfaces in light mode; night mode resolves to its dark token. -->
+    <!-- All standard alert dialogs use the shared modal surface and typography tokens. -->
     <style name="ThemeOverlay.AICN.AlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
         <item name="colorSurface">@color/modal_dialog_background</item>
         <item name="colorOnSurface">@color/modal_primary_text</item>

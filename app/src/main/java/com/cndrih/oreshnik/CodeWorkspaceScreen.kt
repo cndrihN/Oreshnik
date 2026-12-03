@@ -179,7 +179,7 @@ internal fun MainActivity.createWorkspaceFile() {
         val name = EditText(this).apply {
             hint = "src/Main.kt"
             setSingleLine(true)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
         }
         MaterialAlertDialogBuilder(this).setTitle("Create project file")
             .setView(name).setNegativeButton("Cancel", null)
@@ -216,8 +216,8 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
             gravity = Gravity.TOP or Gravity.START
             minLines = 12
             setSingleLine(false)
-            setTextColor(getColor(R.color.text_primary))
-            setHintTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_primary_text))
+            setHintTextColor(getColor(R.color.modal_secondary_text))
             setBackgroundColor(Color.TRANSPARENT)
             setPadding(dp(14), dp(12), dp(14), dp(16))
             setHorizontallyScrolling(true)
@@ -269,9 +269,8 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
 
         val codeSurface = FrameLayout(this).apply {
             background = GradientDrawable().apply {
-                setColor(getColor(R.color.code_background))
-                cornerRadius = dp(14).toFloat()
-                setStroke(dp(1), getColor(R.color.card_stroke))
+                setColor(getColor(R.color.modal_card_nested_background))
+                cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
             }
             clipToOutline = true
         }
@@ -310,9 +309,8 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
             minWidth = 0
             insetTop = 0
             insetBottom = 0
-            strokeWidth = dp(1)
-            strokeColor = ColorStateList.valueOf(getColor(R.color.card_stroke))
-            backgroundTintList = ColorStateList.valueOf(getColor(R.color.surface_card))
+            strokeWidth = 0
+            backgroundTintList = ColorStateList.valueOf(getColor(R.color.modal_card_background))
             setTextColor(getColor(R.color.text_primary))
             contentDescription = "Copy file contents"
             setOnClickListener {
@@ -401,7 +399,7 @@ internal fun MainActivity.showWorkspaceBuildDialog() {
             hint = "Project folder (blank = workspace root)"
             setSingleLine(true)
             setText(workspaceDirectory)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
         MaterialAlertDialogBuilder(this).setTitle("Gradle build and test")
@@ -423,7 +421,7 @@ internal fun MainActivity.runWorkspaceBuild(project: String, task: String) {
             text = "Preparing Gradle process…"
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             setTextIsSelectable(true)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
@@ -588,7 +586,7 @@ internal fun MainActivity.previewStagedChange(path: String) {
             }
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             setTextIsSelectable(true)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }

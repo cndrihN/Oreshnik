@@ -244,7 +244,7 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
         val wrapper = FrameLayout(this).apply { setPadding(dp(4), dp(2), dp(4), dp(6)) }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(getColor(R.color.button_surface), 20)
+            background = roundedBg(getColor(R.color.modal_card_background), 20)
             elevation = dp(4).toFloat()
             setPadding(0, dp(4), 0, dp(4))
         }
@@ -260,7 +260,7 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
             elevation = dp(3).toFloat()
         }
         fun row(label: String, iconRes: Int, selected: Boolean, onPick: () -> Unit) {
-            val tint = getColor(if (selected) R.color.accent_blue else R.color.text_primary)
+            val tint = getColor(if (selected) R.color.accent_blue else R.color.modal_primary_text)
             val line = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL

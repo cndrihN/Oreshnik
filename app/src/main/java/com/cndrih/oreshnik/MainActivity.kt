@@ -1944,9 +1944,24 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Bottom sheets (model picker, add to chat) ----------
 
-    private fun applyModalScrim(window: android.view.Window?) {
+    internal fun applyModalScrim(window: android.view.Window?) {
         window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window?.setDimAmount(resources.getFraction(R.fraction.modal_scrim_dim_amount, 1, 1))
+    }
+
+    internal fun applyModalNavigationBar(window: android.view.Window?) {
+        if (window == null) return
+        window.navigationBarColor = getColor(R.color.modal_sheet_background)
+        val dark = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        @Suppress("DEPRECATION")
+        val flags = window.decorView.systemUiVisibility
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = if (dark) {
+            flags and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+        } else {
+            flags or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        }
     }
 
     internal fun roundedPanel(): LinearLayout = LinearLayout(this).apply {
@@ -2004,6 +2019,7 @@ class MainActivity : AppCompatActivity() {
             dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
                 ?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
             applyModalScrim(dialog.window)
+            applyModalNavigationBar(dialog.window)
         }
         return root
     }
@@ -6225,6 +6241,7 @@ class MainActivity : AppCompatActivity() {
                 background = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
             }
             applyModalScrim(dialog.window)
+            applyModalNavigationBar(dialog.window)
             dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             dialog.behavior.skipCollapsed = true
         }
