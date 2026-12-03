@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
 import com.cndrih.oreshnik.data.ChatSubmissionGate
+import com.cndrih.oreshnik.mcp.McpSdkConnectionManager
 
 /** App-private diagnostics. Credentials and authorization headers are redacted before persistence. */
 object AppFileLogger {
@@ -122,6 +123,11 @@ object AppFileLogger {
 }
 
 class OreshnikApplication : Application() {
+    /** MCP SDK clients live at process scope so account sessions survive Activity recreation. */
+    internal val mcpSdkConnectionManager: McpSdkConnectionManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        McpSdkConnectionManager()
+    }
+
     /** Agent work is process-scoped rather than Activity-scoped so it can continue while the UI is backgrounded. */
     val agentTaskScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     @Volatile var activeAgentTask: Job? = null

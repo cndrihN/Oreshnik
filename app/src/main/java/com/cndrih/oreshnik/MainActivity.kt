@@ -8138,6 +8138,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun disconnectConnector(profile: McpServerProfile, account: McpAccount) {
+        lifecycleScope.launch {
+            runCatching { (application as OreshnikApplication).mcpSdkConnectionManager.disconnect(account.id) }
+                .onFailure { AppFileLogger.warn("McpSdk", "Disconnect cleanup failed for account=" + account.id.take(8), it) }
+        }
         mcpSessions.remove(account.id)
         mcpDiscoveredTools.remove(account.id)
         mcpCredentialVault.saveAccountSession(account.id, null)
@@ -8163,6 +8167,8 @@ class MainActivity : AppCompatActivity() {
                         runCatching { McpOAuthClient().revoke(tokenSet, profile.endpoint) }
                     }.onFailure { AppFileLogger.warn("McpOAuth", "Remote revocation unavailable for a removed account.") }
                 }
+                runCatching { (application as OreshnikApplication).mcpSdkConnectionManager.disconnect(account.id) }
+                    .onFailure { AppFileLogger.warn("McpSdk", "Account removal cleanup failed for account=" + account.id.take(8), it) }
                 mcpSessions.remove(account.id)
                 mcpDiscoveredTools.remove(account.id)
                 mcpCredentialVault.saveAccountSession(account.id, null)
@@ -8190,6 +8196,8 @@ class MainActivity : AppCompatActivity() {
                     }.onFailure { AppFileLogger.warn("McpOAuth", "Remote revocation unavailable for a removed account.") }
                 }
                 accounts.forEach { account ->
+                    runCatching { (application as OreshnikApplication).mcpSdkConnectionManager.disconnect(account.id) }
+                        .onFailure { AppFileLogger.warn("McpSdk", "Connector removal cleanup failed for account=" + account.id.take(8), it) }
                     mcpSessions.remove(account.id)
                     mcpDiscoveredTools.remove(account.id)
                     mcpCredentialVault.saveAccountSession(account.id, null)
@@ -8208,7 +8216,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun connectorConnectionError(profile: McpServerProfile, error: Throwable): String {
         val detail = error.message.orEmpty()
-        val status = Regex("MCP HTTP (\\d{3})").find(detail)?.groupValues?.getOrNull(1)
+        val status = Regex("(?:MCP HTTP|Streamable HTTP error:)\\s*(\\d{3})").find(detail)?.groupValues?.getOrNull(1)
         val provider = mcpMarketplaceMetadataStore.get(profile.id)
         val explanation = when (status) {
             "401" -> "${profile.name} rejected the credentials. Reconnect or sign in again for this account."
@@ -8241,14 +8249,13 @@ class MainActivity : AppCompatActivity() {
         mcpStore.save(connecting)
         lifecycleScope.launch {
             val result = runCatching {
+                val manager = (application as OreshnikApplication).mcpSdkConnectionManager
                 val token = mcpAccountAccessToken(connecting, account)
                 try {
-                    withContext(Dispatchers.IO) {
-                        mcpHttpClient(account, token).discover(connecting)
-                    }
+                    manager.connect(account.id, connecting, mcpSdkRequestHeaders(account, token))
                 } catch (authError: Exception) {
-                    // initialize is safe to retry: a 401 happens before a session is established.
-                    if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
+                    // The SDK handshake is safe to retry: a 401 is rejected before a session is established.
+                    if (!isMcpUnauthorized(authError)) throw authError
                     val refreshedToken = if (account.authMode == "google_workspace") {
                         acquireGoogleWorkspaceAccessToken(account)
                     } else {
@@ -8259,9 +8266,7 @@ class MainActivity : AppCompatActivity() {
                             scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
                         refreshed.accessToken
                     }
-                    withContext(Dispatchers.IO) {
-                        mcpHttpClient(account, refreshedToken).discover(connecting)
-                    }
+                    manager.connect(account.id, connecting, mcpSdkRequestHeaders(account, refreshedToken))
                 }
             }
             result.onSuccess { connection ->
@@ -8274,7 +8279,7 @@ class MainActivity : AppCompatActivity() {
                 toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
                 if (!isFinishing) connectorDetails(updated)
             }.onFailure { error ->
-                val status = if (error.message.orEmpty().contains("401") || error.message.orEmpty().contains("expired", true))
+                val status = if (isMcpUnauthorized(error) || error.message.orEmpty().contains("expired", true))
                     McpAccount.Status.NEEDS_REAUTH else McpAccount.Status.ERROR
                 mcpAccountStore.updateStatus(account.id, status)
                 val anotherConnected = mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
@@ -8307,23 +8312,26 @@ class MainActivity : AppCompatActivity() {
         return mapOf(name to value)
     }
 
-    private fun mcpHttpClient(account: McpAccount, bearerToken: String): McpHttpClient {
+    private fun mcpSdkRequestHeaders(account: McpAccount, bearerToken: String): Map<String, String> {
+        val headers = mcpAccountHeaders(account).toMutableMap()
         val basicUsername = account.authUsername?.takeIf { account.authMode == "basic" }
-        val basicPassword = if (basicUsername != null) {
-            mcpCredentialVault.readAccountBasicPassword(account.id)
-        } else ""
-        if (basicUsername != null) {
-            require(basicPassword.isNotBlank()) {
-                "The HTTP Basic password is missing. Edit this account and enter its Application Password again."
+        val authorization = when {
+            basicUsername != null -> {
+                val password = mcpCredentialVault.readAccountBasicPassword(account.id)
+                require(password.isNotBlank()) {
+                    "The HTTP Basic password is missing. Edit this account and enter its Application Password again."
+                }
+                okhttp3.Credentials.basic(basicUsername, password)
             }
+            bearerToken.isNotBlank() -> "Bearer $bearerToken"
+            else -> null
         }
-        return McpHttpClient(
-            bearerToken = bearerToken,
-            customHeaders = mcpAccountHeaders(account),
-            basicAuthUsername = basicUsername,
-            basicAuthPassword = basicPassword
-        )
+        authorization?.let { headers["Authorization"] = it }
+        return headers
     }
+
+    private fun isMcpUnauthorized(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(8).any { it.message.orEmpty().contains("401") }
 
     private suspend fun refreshMcpTokens(
         current: com.cndrih.oreshnik.mcp.McpOAuthTokenSet,
@@ -8380,17 +8388,16 @@ class MainActivity : AppCompatActivity() {
         }
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
             ?: error("The selected connector account no longer exists.")
-        val session = mcpSessions[accountId] ?: mcpCredentialVault.readAccountSession(accountId)
+        val manager = (application as OreshnikApplication).mcpSdkConnectionManager
         try {
-            val token = mcpAccountAccessToken(profile, account)
-            val outcome = try {
-                withContext(Dispatchers.IO) {
-                    mcpHttpClient(account, token).callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
-                }
+            var token = mcpAccountAccessToken(profile, account)
+            var headers = mcpSdkRequestHeaders(account, token)
+            val result = try {
+                manager.callTool(accountId, profile, headers, toolName, arguments, inputSchema)
             } catch (authError: Exception) {
-                // A 401 is rejected before a tool can execute, so one refresh-and-retry is safe.
-                if (!authError.message.orEmpty().contains("MCP HTTP 401")) throw authError
-                val refreshedToken = if (account.authMode == "google_workspace") {
+                // A 401 is rejected before a tool can execute, so refreshing and reconnecting is safe.
+                if (!isMcpUnauthorized(authError)) throw authError
+                token = if (account.authMode == "google_workspace") {
                     acquireGoogleWorkspaceAccessToken(account)
                 } else {
                     val current = mcpCredentialVault.readTokenSet(accountId) ?: throw authError
@@ -8400,18 +8407,20 @@ class MainActivity : AppCompatActivity() {
                         scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
                     refreshed.accessToken
                 }
-                withContext(Dispatchers.IO) {
-                    mcpHttpClient(account, refreshedToken)
-                        .callToolWithRecovery(profile, session, toolName, arguments, inputSchema)
-                }
+                headers = mcpSdkRequestHeaders(account, token)
+                manager.connect(accountId, profile, headers)
+                manager.callTool(accountId, profile, headers, toolName, arguments, inputSchema)
             }
-            mcpSessions[accountId] = outcome.sessionId
-            mcpCredentialVault.saveAccountSession(accountId, outcome.sessionId)
-            if (profile.protocolVersion != outcome.protocolVersion) mcpStore.save(profile.copy(protocolVersion = outcome.protocolVersion))
-            outcome.refreshedTools?.let { tools -> mcpDiscoveredTools[accountId] = tools }
-            return outcome.result
+            val sessionId = manager.sessionId(accountId)
+            mcpSessions[accountId] = sessionId
+            mcpCredentialVault.saveAccountSession(accountId, sessionId)
+            if (profile.protocolVersion != "2025-11-25") {
+                mcpStore.save(profile.copy(protocolVersion = "2025-11-25"))
+            }
+            mcpDiscoveredTools[accountId] = manager.connectedTools(accountId)
+            return result
         } catch (error: Exception) {
-            if (error.message.orEmpty().contains("MCP HTTP 401")) {
+            if (isMcpUnauthorized(error)) {
                 mcpAccountStore.updateStatus(accountId, McpAccount.Status.NEEDS_REAUTH)
                 mcpDiscoveredTools.remove(accountId)
             }
