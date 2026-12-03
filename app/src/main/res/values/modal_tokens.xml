@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="modal_sheet_corner_radius">28dp</dimen>
+    <dimen name="modal_dialog_corner_radius">30dp</dimen>
+    <dimen name="modal_card_corner_radius">20dp</dimen>
+    <dimen name="modal_icon_corner_radius">12dp</dimen>
+    <dimen name="modal_sheet_horizontal_padding">16dp</dimen>
+    <dimen name="modal_sheet_top_padding">8dp</dimen>
+    <dimen name="modal_sheet_bottom_padding">28dp</dimen>
+    <dimen name="modal_card_spacing">12dp</dimen>
+    <dimen name="modal_dialog_content_padding">24dp</dimen>
+    <dimen name="modal_handle_width">36dp</dimen>
+    <dimen name="modal_handle_height">4dp</dimen>
+    <fraction name="modal_scrim_dim_amount">40%</fraction>
+</resources>

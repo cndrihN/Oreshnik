@@ -32,6 +32,7 @@
         <item name="android:statusBarColor">@color/md3_background</item>
         <item name="android:navigationBarColor">@color/md3_background</item>
         <item name="android:windowBackground">@color/md3_background</item>
+        <item name="android:backgroundDimAmount">@fraction/modal_scrim_dim_amount</item>
         <item name="android:colorAccent">@color/md3_primary</item>
         <item name="android:textColorPrimary">@color/text_primary</item>
         <item name="android:textColorSecondary">@color/text_secondary</item>
@@ -71,15 +72,15 @@
 
     <!-- All light-mode dialogs use pure white; night mode resolves to its dark token. -->
     <style name="ThemeOverlay.AICN.AlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorSurface">@color/button_surface</item>
-        <item name="colorOnSurface">@color/text_primary</item>
-        <item name="colorSurfaceContainerLowest">@color/button_surface</item>
-        <item name="colorSurfaceContainerLow">@color/button_surface</item>
-        <item name="colorSurfaceContainer">@color/button_surface</item>
-        <item name="colorSurfaceContainerHigh">@color/button_surface</item>
-        <item name="colorSurfaceContainerHighest">@color/button_surface</item>
-        <item name="android:colorBackground">@color/button_surface</item>
-        <item name="backgroundTint">@color/button_surface</item>
+        <item name="colorSurface">@color/modal_dialog_background</item>
+        <item name="colorOnSurface">@color/modal_primary_text</item>
+        <item name="colorSurfaceContainerLowest">@color/modal_dialog_background</item>
+        <item name="colorSurfaceContainerLow">@color/modal_dialog_background</item>
+        <item name="colorSurfaceContainer">@color/modal_dialog_background</item>
+        <item name="colorSurfaceContainerHigh">@color/modal_dialog_background</item>
+        <item name="colorSurfaceContainerHighest">@color/modal_dialog_background</item>
+        <item name="android:colorBackground">@color/modal_dialog_background</item>
+        <item name="backgroundTint">@color/modal_dialog_background</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.AICN</item>
         <item name="materialAlertDialogTitleTextStyle">@style/TextAppearance.AICN.Dialog.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/TextAppearance.AICN.Dialog.Body</item>
@@ -99,19 +100,19 @@
 
     <style name="ShapeAppearance.AICN.Dialog" parent="ShapeAppearance.Material3.MediumComponent">
         <item name="cornerFamily">rounded</item>
-        <item name="cornerSize">30dp</item>
+        <item name="cornerSize">@dimen/modal_dialog_corner_radius</item>
     </style>
 
     <style name="TextAppearance.AICN.Dialog.Title" parent="MaterialAlertDialog.Material3.Title.Text">
         <item name="android:fontFamily">sans-serif-medium</item>
         <item name="android:textSize">22sp</item>
-        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:textColor">@color/modal_primary_text</item>
     </style>
 
     <style name="TextAppearance.AICN.Dialog.Body" parent="MaterialAlertDialog.Material3.Body.Text">
         <item name="android:fontFamily">sans-serif</item>
         <item name="android:textSize">16sp</item>
-        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textColor">@color/modal_secondary_text</item>
     </style>
 
     <style name="Widget.AICN.Dialog.PrimaryButton" parent="Widget.Material3.Button.TextButton.Dialog">

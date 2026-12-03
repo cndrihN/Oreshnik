@@ -1944,26 +1944,31 @@ class MainActivity : AppCompatActivity() {
 
     // ---------- Bottom sheets (model picker, add to chat) ----------
 
+    private fun applyModalScrim(window: android.view.Window?) {
+        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window?.setDimAmount(resources.getFraction(R.fraction.modal_scrim_dim_amount, 1, 1))
+    }
+
     internal fun roundedPanel(): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(getColor(R.color.sheet_card_background))
-            cornerRadius = dp(20).toFloat()
+            setColor(getColor(R.color.modal_card_background))
+            cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
         }
     }
 
     internal fun thinDivider(): View = View(this).apply {
-        setBackgroundColor(getColor(R.color.divider))
+        setBackgroundColor(getColor(R.color.modal_divider))
         layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { marginStart = dp(20); marginEnd = dp(20) }
     }
 
     internal fun sheetRoot(title: String, dialog: BottomSheetDialog, back: Boolean = false): LinearLayout {
-        val radius = dp(28).toFloat()
+        val radius = resources.getDimension(R.dimen.modal_sheet_corner_radius)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(8), dp(16), dp(28))
+            setPadding(resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_top_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_bottom_padding))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_background))
+                setColor(getColor(R.color.modal_sheet_background))
                 cornerRadii = floatArrayOf(radius, radius, radius, radius, 0f, 0f, 0f, 0f)
             }
             clipToOutline = true
@@ -1971,15 +1976,16 @@ class MainActivity : AppCompatActivity() {
         val handleRow = FrameLayout(this)
         handleRow.addView(View(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_handle))
+                setColor(getColor(R.color.modal_handle))
                 cornerRadius = dp(3).toFloat()
             }
-        }, FrameLayout.LayoutParams(dp(36), dp(4), android.view.Gravity.CENTER))
+        }, FrameLayout.LayoutParams(resources.getDimensionPixelSize(R.dimen.modal_handle_width), resources.getDimensionPixelSize(R.dimen.modal_handle_height), android.view.Gravity.CENTER))
         root.addView(handleRow, LinearLayout.LayoutParams(-1, dp(12)))
 
         val header = FrameLayout(this)
         header.addView(ImageView(this).apply {
             setImageResource(if (back) R.drawable.ic_arrow_back else R.drawable.ic_close)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setOnClickListener { dialog.dismiss() }
         }, FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL))
@@ -1990,13 +1996,14 @@ class MainActivity : AppCompatActivity() {
             ellipsize = android.text.TextUtils.TruncateAt.END
             maxWidth = resources.displayMetrics.widthPixels - dp(2 * 72)
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             gravity = android.view.Gravity.CENTER
         }, FrameLayout.LayoutParams(-2, dp(56), android.view.Gravity.CENTER))
         root.addView(header, LinearLayout.LayoutParams(-1, dp(56)))
         dialog.setOnShowListener {
             dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)
                 ?.setBackgroundColor(android.graphics.Color.TRANSPARENT)
+            applyModalScrim(dialog.window)
         }
         return root
     }
@@ -2023,6 +2030,7 @@ class MainActivity : AppCompatActivity() {
         if (iconRes != null) {
             val circle = ImageView(this).apply {
                 setImageResource(iconRes)
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.bg_icon_circle)
@@ -2038,7 +2046,7 @@ class MainActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
         })
         if (!sub.isNullOrBlank()) texts.addView(TextView(this).apply {
             text = sub
@@ -2046,7 +2054,7 @@ class MainActivity : AppCompatActivity() {
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
             includeFontPadding = false
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
         })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         return row
@@ -2144,7 +2152,7 @@ class MainActivity : AppCompatActivity() {
         effortRow.addView(TextView(this).apply {
             text = prefs.reasoningEffort.replaceFirstChar { it.uppercase() }
             textSize = 15f
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             setPadding(0, 0, dp(8), 0)
         })
         effortRow.addView(
@@ -2187,8 +2195,8 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.CENTER
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(getColor(R.color.sheet_card_background))
-                    cornerRadius = dp(20).toFloat()
+                    setColor(getColor(R.color.modal_card_background))
+                    cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
                 }
                 isClickable = true
                 isFocusable = true
@@ -2197,9 +2205,10 @@ class MainActivity : AppCompatActivity() {
             // The reference uses a compact 40dp circular icon badge above each label.
             box.addView(ImageView(this).apply {
                 setImageResource(iconRes)
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, R.drawable.bg_icon_circle)
+                background = roundedBg(getColor(R.color.modal_card_nested_background), 20)
             }, LinearLayout.LayoutParams(dp(40), dp(40)))
             box.addView(TextView(this).apply {
                 text = label
@@ -2208,7 +2217,7 @@ class MainActivity : AppCompatActivity() {
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 includeFontPadding = false
                 gravity = android.view.Gravity.CENTER
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(getColor(R.color.modal_primary_text))
                 setPadding(0, dp(8), 0, 0)
             }, LinearLayout.LayoutParams(-1, -2))
             tiles.addView(box, LinearLayout.LayoutParams(0, dp(96), 1f))
@@ -2225,7 +2234,7 @@ class MainActivity : AppCompatActivity() {
         fun rowPanel(label: String, sub: String?, iconRes: Int, onClick: () -> Unit) {
             val panel = roundedPanel()
             panel.addView(sheetRow(label, sub, iconRes, { dialog.dismiss(); onClick() }, compact = true))
-            root.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
+            root.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = resources.getDimensionPixelSize(R.dimen.modal_card_spacing) })
         }
         rowPanel("Record video", null, R.drawable.ic_video) { launchCapture(video = true) }
 
@@ -2245,10 +2254,10 @@ class MainActivity : AppCompatActivity() {
             text = label
             textSize = 11f
             includeFontPadding = false
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             setPadding(dp(9), dp(6), dp(9), dp(6))
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.chip_background))
+                setColor(getColor(R.color.modal_card_nested_background))
                 cornerRadius = dp(12).toFloat()
             }
         }
@@ -4894,13 +4903,13 @@ class MainActivity : AppCompatActivity() {
                 textSize = 14f
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(getColor(R.color.modal_primary_text))
             })
             texts.addView(TextView(this).apply {
                 text = FaviconLoader.hostOf(url).orEmpty()
                 textSize = 12f
                 maxLines = 1
-                setTextColor(getColor(R.color.text_secondary))
+                setTextColor(getColor(R.color.modal_secondary_text))
             })
             row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
             panel.addView(row)
@@ -5019,7 +5028,7 @@ class MainActivity : AppCompatActivity() {
                 list.addView(TextView(this).apply {
                     text = "No progress was recorded for this reply."
                     textSize = 14f
-                    setTextColor(getColor(R.color.text_secondary))
+                    setTextColor(getColor(R.color.modal_secondary_text))
                     setPadding(dp(16), dp(12), dp(16), dp(12))
                 })
                 return
@@ -5048,7 +5057,7 @@ class MainActivity : AppCompatActivity() {
                 if (steps.size > 1) {
                     val isFirst = i == 0
                     val isLast = i == steps.lastIndex
-                    marker.addView(View(this).apply { setBackgroundColor(getColor(R.color.divider)) },
+                    marker.addView(View(this).apply { setBackgroundColor(getColor(R.color.modal_divider)) },
                         FrameLayout.LayoutParams(dp(2), if (isLast) dp(22) else -1, android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply {
                             if (isFirst) topMargin = dp(22)
                         })
@@ -5068,9 +5077,8 @@ class MainActivity : AppCompatActivity() {
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                         background = android.graphics.drawable.GradientDrawable().apply {
-                            setColor(getColor(R.color.button_surface))
-                            setStroke(0, getColor(R.color.card_stroke))
-                            cornerRadius = dp(10).toFloat()
+                            setColor(getColor(R.color.modal_card_nested_background))
+                                    cornerRadius = resources.getDimension(R.dimen.modal_icon_corner_radius)
                         }
                     }, FrameLayout.LayoutParams(dp(36), dp(36), android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(6) })
                 } else {
@@ -5093,7 +5101,7 @@ class MainActivity : AppCompatActivity() {
                         textSize = 14f
                         maxLines = 2
                         ellipsize = android.text.TextUtils.TruncateAt.END
-                        setTextColor(getColor(R.color.text_primary))
+                        setTextColor(getColor(R.color.modal_primary_text))
                     })
                     column.addView(TextView(this).apply {
                         this.text = FaviconLoader.hostOf(sourceUrl).orEmpty()
@@ -5145,21 +5153,21 @@ class MainActivity : AppCompatActivity() {
                 text = label
                 textSize = 13f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(getColor(R.color.text_secondary))
+                setTextColor(getColor(R.color.modal_secondary_text))
                 setPadding(dp(6), dp(16), 0, dp(6))
             })
             val card = MaterialCardView(this).apply {
-                radius = dp(14).toFloat()
+                radius = resources.getDimension(R.dimen.modal_card_corner_radius)
                 cardElevation = 0f
                 strokeWidth = 0
-                setCardBackgroundColor(getColor(R.color.code_background))
+                setCardBackgroundColor(getColor(R.color.modal_card_nested_background))
                 setContentPadding(dp(12), dp(10), dp(12), dp(10))
             }
             card.addView(TextView(this).apply {
                 text = body
                 textSize = 12f
                 typeface = android.graphics.Typeface.MONOSPACE
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(getColor(R.color.modal_primary_text))
                 setTextIsSelectable(true)
             })
             root.addView(card, LinearLayout.LayoutParams(-1, -2))
@@ -6137,21 +6145,23 @@ class MainActivity : AppCompatActivity() {
         content: (LinearLayout, BottomSheetDialog) -> Unit
     ) {
         val dialog = BottomSheetDialog(this)
+        val radius = resources.getDimension(R.dimen.modal_sheet_corner_radius)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.sheet_background))
+                setColor(getColor(R.color.modal_sheet_background))
                 cornerRadii = floatArrayOf(
-                    dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(), dp(28).toFloat(),
+                    radius, radius, radius, radius,
                     0f, 0f, 0f, 0f
                 )
             }
-            setPadding(dp(20), dp(8), dp(20), dp(24))
+            setPadding(resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), dp(8), resources.getDimensionPixelSize(R.dimen.modal_sheet_horizontal_padding), resources.getDimensionPixelSize(R.dimen.modal_sheet_bottom_padding))
+            clipToOutline = true
         }
         val handle = View(this).apply {
-            background = roundedBg(getColor(R.color.sheet_handle), 4)
+            background = roundedBg(getColor(R.color.modal_handle), 4)
         }
-        root.addView(handle, LinearLayout.LayoutParams(dp(38), dp(4)).apply {
+        root.addView(handle, LinearLayout.LayoutParams(resources.getDimensionPixelSize(R.dimen.modal_handle_width), resources.getDimensionPixelSize(R.dimen.modal_handle_height)).apply {
             gravity = android.view.Gravity.CENTER_HORIZONTAL
             bottomMargin = dp(12)
         })
@@ -6169,7 +6179,7 @@ class MainActivity : AppCompatActivity() {
             text = title
             textSize = 18f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             gravity = android.view.Gravity.CENTER
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -6177,7 +6187,7 @@ class MainActivity : AppCompatActivity() {
         if (subtitle.isNotBlank()) heading.addView(TextView(this).apply {
             text = subtitle
             textSize = 13f
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             gravity = android.view.Gravity.CENTER
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -6214,6 +6224,7 @@ class MainActivity : AppCompatActivity() {
             dialog.findViewById<View>(com.google.android.material.R.id.design_bottom_sheet)?.apply {
                 background = android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT)
             }
+            applyModalScrim(dialog.window)
             dialog.behavior.state = com.google.android.material.bottomsheet.BottomSheetBehavior.STATE_EXPANDED
             dialog.behavior.skipCollapsed = true
         }
@@ -6240,7 +6251,7 @@ class MainActivity : AppCompatActivity() {
         if (icon != null) row.addView(ImageView(this).apply {
             setImageResource(icon)
             imageTintList = android.content.res.ColorStateList.valueOf(
-                getColor(if (destructive) R.color.danger_red else R.color.text_primary)
+                getColor(if (destructive) R.color.danger_red else R.color.modal_icon_tint)
             )
         }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) })
         val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -6253,7 +6264,7 @@ class MainActivity : AppCompatActivity() {
         textColumn.addView(TextView(this).apply {
             text = description
             textSize = 13.5f
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             setPadding(0, dp(2), 0, 0)
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
@@ -10556,18 +10567,19 @@ class MainActivity : AppCompatActivity() {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(getColor(R.color.dialog_background))
-                cornerRadius = dp(30).toFloat()
+                setColor(getColor(R.color.modal_dialog_background))
+                cornerRadius = resources.getDimension(R.dimen.modal_dialog_corner_radius)
             }
-            setPadding(dp(24), dp(24), dp(24), dp(24))
+            setPadding(resources.getDimensionPixelSize(R.dimen.modal_dialog_content_padding), resources.getDimensionPixelSize(R.dimen.modal_dialog_content_padding), resources.getDimensionPixelSize(R.dimen.modal_dialog_content_padding), resources.getDimensionPixelSize(R.dimen.modal_dialog_content_padding))
             elevation = dp(3).toFloat()
+            clipToOutline = true
         }
 
         root.addView(TextView(this).apply {
             text = title
             textSize = 22f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             includeFontPadding = true
         }, LinearLayout.LayoutParams(-1, -2))
 
@@ -10576,7 +10588,7 @@ class MainActivity : AppCompatActivity() {
                 text = message
                 textSize = 16f
                 typeface = Typeface.create("sans-serif", Typeface.NORMAL)
-                setTextColor(getColor(R.color.text_secondary))
+                setTextColor(getColor(R.color.modal_secondary_text))
                 setLineSpacing(dp(2).toFloat(), 1f)
                 includeFontPadding = true
             }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
@@ -10629,7 +10641,7 @@ class MainActivity : AppCompatActivity() {
         dialog.window?.apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            setDimAmount(0.38f)
+            setDimAmount(resources.getFraction(R.fraction.modal_scrim_dim_amount, 1, 1))
             setGravity(android.view.Gravity.CENTER)
             setSoftInputMode(
                 android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
@@ -10637,6 +10649,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         dialog.show()
+        applyModalScrim(dialog.window)
         dialog.window?.setLayout(resources.displayMetrics.widthPixels - dp(32), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
     }
 

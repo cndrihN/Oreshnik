@@ -58,6 +58,17 @@
     <color name="send_button">#1E6FD9</color>
     <color name="send_button_text">#FFFFFF</color>
 
+    <!-- Shared modal surfaces: separate from ordinary app and chat result cards. -->
+    <color name="modal_sheet_background">#FAFAFC</color>
+    <color name="modal_dialog_background">#FAFAFC</color>
+    <color name="modal_card_background">#E9EAF0</color>
+    <color name="modal_card_nested_background">#ECEEF3</color>
+    <color name="modal_primary_text">#171923</color>
+    <color name="modal_secondary_text">#626675</color>
+    <color name="modal_icon_tint">#171923</color>
+    <color name="modal_handle">#C5C8D1</color>
+    <color name="modal_divider">#DDE0E7</color>
+
     <!-- New tokens -->
     <color name="accent_coral">#1E6FD9</color>
     <color name="accent_blue">#1E6FD9</color>

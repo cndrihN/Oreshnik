@@ -31,6 +31,17 @@
     <color name="md3_inverse_on_surface">#141413</color>
     <color name="md3_inverse_primary">#1E6FD9</color>
 
+    <!-- Shared modal surfaces: separate from ordinary app and chat result cards. -->
+    <color name="modal_sheet_background">#25262B</color>
+    <color name="modal_dialog_background">#25262B</color>
+    <color name="modal_card_background">#303238</color>
+    <color name="modal_card_nested_background">#34363D</color>
+    <color name="modal_primary_text">#F2F2F5</color>
+    <color name="modal_secondary_text">#AEB1BB</color>
+    <color name="modal_icon_tint">#F2F2F5</color>
+    <color name="modal_handle">#686B74</color>
+    <color name="modal_divider">#41434B</color>
+
     <color name="purple_500">#9CC2FF</color>
     <color name="purple_700">#BBD5FF</color>
     <color name="purple_200">#1B3F73</color>
