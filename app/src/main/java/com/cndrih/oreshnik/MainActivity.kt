@@ -7535,7 +7535,8 @@ class MainActivity : AppCompatActivity() {
                 isGoogleWorkspaceConnector(profile) -> 0
                 githubDeviceFlow -> 8
                 profile.id == "builtin-flowbyte-agentshell" -> 7
-                isDropboxConnector(profile) || isFigmaConnector(profile) -> 0
+                isFigmaConnector(profile) -> 4
+                isDropboxConnector(profile) -> 0
                 isComposioConnector(profile) -> 1
                 isLinkedInConnector(profile) -> 1
                 else -> 0
@@ -7561,14 +7562,20 @@ class MainActivity : AppCompatActivity() {
             "",
             secret = true
         )
-        val clientIdField = form.input("OAuth client ID / metadata URL", "")
-        val clientSecretField = form.input("OAuth client secret (optional)", "", secret = true)
-        val defaultGoogleScopes = when (googleWorkspaceConnectorKind(profile)) {
-            "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
-            "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
+        val clientIdField = form.input(
+            if (isFigmaConnector(profile)) "Figma OAuth client ID" else "OAuth client ID / metadata URL", ""
+        )
+        val clientSecretField = form.input(
+            if (isFigmaConnector(profile)) "Figma OAuth client secret" else "OAuth client secret (optional)",
+            "", secret = true
+        )
+        val defaultOAuthScopes = when {
+            isFigmaConnector(profile) -> "mcp:connect"
+            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            googleWorkspaceConnectorKind(profile) == "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
             else -> ""
         }
-        val scopesField = form.input("OAuth scopes (space-separated)", defaultGoogleScopes)
+        val scopesField = form.input("OAuth scopes (space-separated)", defaultOAuthScopes)
 
         val bearerContainer = bearerField.parent as View
         val headerNameContainer = headerNameField.parent as View
@@ -7631,8 +7638,10 @@ class MainActivity : AppCompatActivity() {
                     "Use HTTP Basic authentication only when the provider explicitly issues a username/password pair. The password is encrypted with Android Keystore and is never sent to the model."
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
-                isFigmaConnector(profile) && mode == 0 ->
-                    "Figma's hosted MCP currently accepts only approved clients in its MCP catalog. Oreshnik needs Figma approval before this OAuth flow can succeed; retrying dynamic registration cannot bypass the allowlist."
+                isFigmaConnector(profile) && mode == 4 ->
+                    "Use the Client ID and Client Secret from your Figma OAuth app. Keep the scope as mcp:connect and register this exact redirect URI in the app: $MCP_OAUTH_REDIRECT_URI. Oreshnik will submit your registered credentials to Figma's hosted MCP authorization server. Figma may still reject a client that is not approved for the MCP catalog; a REST API OAuth app does not itself grant MCP-catalog approval."
+                isFigmaConnector(profile) ->
+                    "Figma's hosted MCP uses the mcp:connect scope. Select OAuth · registered client ID and enter your Figma OAuth Client ID and Client Secret. Figma's server remains the authority on whether the client is approved for remote MCP access."
                 isComposioConnector(profile) && mode == 1 ->
                     "Composio's hosted MCP endpoint uses a Composio API key. Paste that key as the bearer token; authorize individual connected apps in your Composio account."
                 isLinkedInConnector(profile) ->
@@ -7652,7 +7661,7 @@ class MainActivity : AppCompatActivity() {
                 githubDeviceFlow && mode == 8 -> "Continue to GitHub"
                 mode == 7 -> "Connect with HTTP Basic"
                 isDropboxConnector(profile) -> "Continue to Dropbox"
-                isFigmaConnector(profile) -> "Check Figma client approval"
+                isFigmaConnector(profile) -> "Continue to Figma"
                 else -> "Continue to provider"
             }
         }
@@ -7684,22 +7693,6 @@ class MainActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
             val mode = authMode.selectedItemPosition
-            if (isFigmaConnector(profile) && mode in setOf(0, 4, 5, 6)) {
-                MaterialAlertDialogBuilder(this)
-                    .setTitle("Figma client approval required")
-                    .setMessage(
-                        "Figma's hosted MCP server currently accepts OAuth clients from its supported MCP catalog. " +
-                            "Oreshnik is not an approved Figma MCP client, so provider sign-in or dynamic registration " +
-                            "will be rejected until Figma approves it. Retrying with another registration method cannot " +
-                            "bypass that restriction. No account has been saved."
-                    )
-                    .setNegativeButton("Close", null)
-                    .setPositiveButton("Figma MCP guidance") { _, _ ->
-                        openUrl("https://help.figma.com/hc/en-us/articles/39216419318551-Get-started-with-the-Figma-MCP-server")
-                    }
-                    .show()
-                return@setOnClickListener
-            }
             val account = McpAccount(
                 id = UUID.randomUUID().toString(),
                 connectorId = profile.id,
@@ -7811,6 +7804,10 @@ class MainActivity : AppCompatActivity() {
                         registration == McpConnectorManifest.Registration.CIMD) && clientId.isNullOrBlank()) {
                         mcpAccountStore.remove(account.id)
                         toast("Enter the OAuth client ID or Client ID Metadata Document URL.")
+                        return@setOnClickListener
+                    }
+                    if (isFigmaConnector(profile) && registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
+                        toast("Enter the Figma OAuth client secret from your Figma developer app.")
                         return@setOnClickListener
                     }
                     saveButton.isEnabled = false
