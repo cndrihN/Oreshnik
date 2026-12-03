@@ -81,7 +81,6 @@ dependencies {
     // Official MCP Kotlin SDK; versions match Oreshnik Kotlin 2.2.21 / coroutines 1.10.2.
     implementation("io.modelcontextprotocol:kotlin-sdk-client:0.10.0")
     implementation("io.ktor:ktor-client-cio:3.2.3")
-    implementation("io.ktor:ktor-client-sse:3.2.3")
     implementation("org.apache.commons:commons-compress:1.28.0")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
