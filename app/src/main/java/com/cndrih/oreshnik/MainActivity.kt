@@ -4550,7 +4550,7 @@ class MainActivity : AppCompatActivity() {
             isHorizontalScrollBarEnabled = false
             isFillViewport = false
             clipToPadding = false
-            addView(deck, HorizontalScrollView.LayoutParams(-2, -2))
+            addView(deck, FrameLayout.LayoutParams(-2, -2))
         }
         parent.addView(scroller, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
