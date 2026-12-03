@@ -250,7 +250,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
             text = target.name
             textSize = 20f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             maxLines = 2
             ellipsize = android.text.TextUtils.TruncateAt.END
         })
@@ -260,7 +260,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
         header.addView(TextView(this).apply {
             text = pathLabel
             textSize = 12f
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
             setPadding(0, dp(4), 0, 0)
@@ -299,7 +299,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
             insetTop = 0
             insetBottom = 0
             backgroundTintList = ColorStateList.valueOf(Color.TRANSPARENT)
-            setTextColor(getColor(R.color.text_secondary))
+            setTextColor(getColor(R.color.modal_secondary_text))
             setOnClickListener { dialogRef?.dismiss() }
         }
         val copyButton = MaterialButton(this).apply {
@@ -311,7 +311,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
             insetBottom = 0
             strokeWidth = 0
             backgroundTintList = ColorStateList.valueOf(getColor(R.color.modal_card_background))
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             contentDescription = "Copy file contents"
             setOnClickListener {
                 val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
@@ -465,7 +465,7 @@ internal fun MainActivity.runWorkspaceBuild(project: String, task: String) {
                 text = result.output
                 textSize = 11f
                 typeface = android.graphics.Typeface.MONOSPACE
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(getColor(R.color.modal_primary_text))
                 setTextIsSelectable(true)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
             }
@@ -708,7 +708,7 @@ internal fun MainActivity.showWorkspaceDiff(path: String, before: String, after:
             text = output.toString()
             textSize = 11f
             typeface = android.graphics.Typeface.MONOSPACE
-            setTextColor(getColor(R.color.text_primary))
+            setTextColor(getColor(R.color.modal_primary_text))
             setTextIsSelectable(true)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }

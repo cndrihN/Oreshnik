@@ -240,7 +240,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
                 setText(value)
                 this.hint = hint
                 textSize = 17f
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(getColor(R.color.modal_primary_text))
                 setHintTextColor(getColor(R.color.modal_secondary_text))
                 setPadding(dp(16), dp(12), dp(16), dp(12))
                 if (multiline) {
@@ -626,13 +626,13 @@ internal fun MainActivity.showAddContentSheet(id: String) {
             row.addView(ImageView(this).apply {
                 setImageResource(icon)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
-                setColorFilter(getColor(R.color.text_primary))
+                setColorFilter(getColor(R.color.modal_icon_tint))
             }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(14) })
             row.addView(TextView(this).apply {
                 text = label
                 textSize = 16f
                 typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(getColor(R.color.text_primary))
+                setTextColor(getColor(R.color.modal_primary_text))
             })
             root.addView(row, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = resources.getDimensionPixelSize(R.dimen.modal_card_spacing) })
         }
