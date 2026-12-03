@@ -1,6 +1,14 @@
 package com.cndrih.oreshnik.tools
 
-data class ToolRequest(val arguments: Map<String, String> = emptyMap())
+data class ToolRequest(
+    val arguments: Map<String, String> = emptyMap(),
+    /** Stable task identity supplied by the agent loop; never model-controlled. */
+    val taskId: String? = null,
+    /** Existing skills explicitly named by the user's task. */
+    val allowedSkillIds: Set<String> = emptySet(),
+    /** Set only by the app after an independent verification step has succeeded. */
+    val verificationPassed: Boolean = false
+)
 
 data class ToolResult(
     val success: Boolean,

@@ -26,7 +26,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private val address = EditText(context)
     private val frame = FrameLayout(context)
     private val tabBar = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-    private val cursor = TextView(context)
+    private val cursor = ImageView(context)
     private val status = TextView(context)
     private val foldableViews = mutableListOf<View>()
     private var minimized = false
@@ -95,20 +95,14 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         foldableViews.add(tabsScroll)
 
         cursor.apply {
-            text = "●"
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setTextColor(context.getColor(R.color.accent_blue))
-            setShadowLayer(dp(9).toFloat(), 0f, 0f, context.getColor(R.color.accent_blue))
-            background = android.graphics.drawable.GradientDrawable().apply {
-                shape = android.graphics.drawable.GradientDrawable.OVAL
-                setColor(0x223B82F6)
-                setStroke(dp(2), context.getColor(R.color.accent_blue))
-            }
+            setImageResource(R.drawable.ic_cursor_arrow)
+            imageTintList = android.content.res.ColorStateList.valueOf(context.getColor(R.color.accent_blue))
+            scaleType = ImageView.ScaleType.FIT_CENTER
             elevation = dp(8).toFloat()
             visibility = View.GONE
             isClickable = false
             isFocusable = false
+            contentDescription = "Browser automation pointer"
         }
         column.addView(frame, LinearLayout.LayoutParams(-1, dp(360)))
         foldableViews.add(frame)
@@ -137,7 +131,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         frame.removeAllViews()
         val web = current ?: return
         frame.addView(web, FrameLayout.LayoutParams(-1, dp(360)))
-        frame.addView(cursor, FrameLayout.LayoutParams(dp(26), dp(26)))
+        frame.addView(cursor, FrameLayout.LayoutParams(dp(30), dp(38)))
     }
 
     private fun moveCursor(x: Float, y: Float, clicked: Boolean = false) {
@@ -147,8 +141,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         cursor.alpha = 1f
         cursor.scaleX = if (clicked) 1.25f else 1f
         cursor.scaleY = if (clicked) 1.25f else 1f
-        cursor.translationX = (x - dp(13)).coerceAtLeast(0f)
-        cursor.translationY = (y - dp(13)).coerceAtLeast(0f)
+        cursor.translationX = (x - dp(2)).coerceAtLeast(0f)
+        cursor.translationY = (y - dp(2)).coerceAtLeast(0f)
         cursor.animate().scaleX(1f).scaleY(1f).alpha(0.25f).setStartDelay(1100).setDuration(350).start()
     }
 

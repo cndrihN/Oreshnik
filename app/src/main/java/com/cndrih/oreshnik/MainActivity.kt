@@ -3122,6 +3122,13 @@ class MainActivity : AppCompatActivity() {
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
                 val selectedSkills = skillStore.list().filter { it.enabled && it.id in activeAgent.skillIds }
+                // Only existing skills explicitly named in this user task can be repaired by its skill tool.
+                val taskSkillScopeIds = skillStore.list().filter { skill ->
+                    text.contains(skill.id, ignoreCase = true) ||
+                        (skill.name.isNotBlank() && text.contains(skill.name, ignoreCase = true))
+                }.mapTo(linkedSetOf()) { it.id }
+                val taskMutationPaths = linkedSetOf<String>()
+                var taskVerificationPassed = false
                 val effectivePrompt = buildString {
                     append(activeAgent.systemPrompt.ifBlank { prefs.systemPrompt })
                     append("\\n\\n## Shared tools across Chat and Workspace\\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build and workspace_command. The workspace_command choices refresh each model round and include only installed commands whose Settings > Tool categories are enabled. Call action=capabilities when you need full runtime status. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
@@ -3130,6 +3137,8 @@ class MainActivity : AppCompatActivity() {
                     append("\\n\\n## Follow-ups while a task is running\\nThe user may send new text while you are processing a task. Treat each queued follow-up as another user turn in the same conversation and the same task: incorporate it into the current context on the next model round, preserve earlier requirements and project state, and explain conflicts before changing course. Do not discard the original objective or restart from scratch unless the user explicitly asks you to. Media attachments cannot currently be appended to a running task; state that limitation rather than claiming they were processed.")
                     append("\\n\\n## Project artifacts\\nWhen you successfully create or build a real project inside the workspace through workspace_files, workspace_command or workspace_build, Oreshnik records a project entry in the Artifacts section. Do not say it was recorded until the tool succeeded and the project contains a recognizable build manifest or project root.")
                     append("\\n\\n## Android project creation and Activity preview\\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_command action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platforms/build-tools may not yet be installed: inspect action=capabilities, and direct the user to Settings > Android build environment to install/repair them. Never claim an APK was built unless workspace_build returns exit code 0 and the output confirms the artifact. Java/Kotlin Android Gradle projects can use the app-managed SDK; C/C++ externalNativeBuild/ndk-build projects must use desktop CI because Android-host NDK compilers are not bundled. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
+                    append("\n\n## MCP/plugin profile management\nYou can use mcp_profile_manager only for CRUD of saved MCP server profile metadata (list/get/create/update/delete). When asked to create a plugin/MCP, identify its official HTTPS Streamable HTTP MCP endpoint, then create a profile. The profile appears in the MCP section but is always created disabled and unconnected. Never create accounts, credentials, tokens, OAuth sessions, connect or enable a server, change its approval policy, or invoke remote MCP tools through this manager. Ask the user to add credentials (if required) and connect it manually. Never invent an endpoint; state when official endpoint details cannot be verified. Deletion is refused while accounts exist.")
+                    append("\n\n## Reusable skills and task-scoped skill repair\nUse skill_manager only for this task: list/get skills created by this task or existing skills explicitly named in the user's original task; the app enforces this scope. When asked to repair/update a named skill, inspect it with get, correct stale instructions and verify the correction, then save using its existing skill_id. After completing a reusable workflow or fixing/building something, save a concise reusable skill automatically only after Oreshnik confirms an independent verification step (successful build or read-back after a workspace file change). Save is blocked until that app-side verification has succeeded. Do not create skills for ordinary Q&A, failed tasks, or unverified work. Never claim a skill was saved unless skill_manager confirms it.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
                     if (prefs.webSearchEnabled) append("\n\nWeb search is enabled. Use the web_search and web_fetch tools when you need current or uncertain information, and mention the source URLs you relied on.")
                     val promptProject = if (isIncognito) null else projectStore.get(chatProjectId)
@@ -3487,7 +3496,16 @@ class MainActivity : AppCompatActivity() {
                                             output
                                         )
                                     }
-                                    else -> toolRegistry.execute(localId, ToolRequest(argsMap))
+                                    else -> toolRegistry.execute(localId, ToolRequest(argsMap, runId, taskSkillScopeIds, taskVerificationPassed))
+                                }
+                                if (result.success) {
+                                    if (localId == "workspace_files" && argsMap["action"] == "write") {
+                                        argsMap["path"]?.takeIf { it.isNotBlank() }?.let(taskMutationPaths::add)
+                                    }
+                                    if (localId == "workspace_files" && argsMap["action"] == "read" && argsMap["path"]?.let { it in taskMutationPaths } == true) {
+                                        taskVerificationPassed = true
+                                    }
+                                    if (localId == "workspace_build" && result.output.contains("BUILD SUCCESSFUL", ignoreCase = true)) taskVerificationPassed = true
                                 }
                                 val recordsProjectWork = result.success && when (localId) {
                                     "workspace_files" -> argsMap["action"] in setOf("write", "mkdir")
@@ -4467,44 +4485,74 @@ class MainActivity : AppCompatActivity() {
             it.kind + "|" + it.url + "|" + it.sourceUrl + "|" + it.packageName + "|" + it.localPath
         }.take(24)
         if (items.isEmpty()) return
-        val media = items.filter { it.kind == "image" || it.kind == "video" }.take(10)
-        if (media.isNotEmpty()) {
-            parent.addView(TextView(this).apply {
-                text = "Images and videos"
-                textSize = 12.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(0, dp(10), 0, dp(7))
-            })
-            media.chunked(2).forEach { group ->
-                val row = LinearLayout(this).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = android.view.Gravity.TOP
-                }
-                group.forEach { item ->
-                    row.addView(richMediaCard(item), LinearLayout.LayoutParams(0, -2, 1f).apply {
-                        marginEnd = dp(6)
+        parent.addView(TextView(this).apply {
+            text = "Search results · " + items.size
+            textSize = 12.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(10), 0, dp(8))
+        })
+        val deck = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            clipChildren = false
+            clipToPadding = false
+            setPadding(0, 0, dp(10), 0)
+        }
+        items.forEach { item ->
+            val card = if (item.kind == "image" || item.kind == "video") richMediaCard(item) else richFileCard(item)
+            val width = if (item.kind == "image" || item.kind == "video") dp(176) else dp(218)
+            deck.addView(card, LinearLayout.LayoutParams(width, -2).apply { marginEnd = dp(9) })
+        }
+        val seeMoreUrl = items.firstNotNullOfOrNull { item -> item.searchUrl.takeIf { RichResult.isHttpUrl(it) } }
+            ?: items.firstNotNullOfOrNull { item -> item.url.takeIf { RichResult.isHttpUrl(it) } }
+        if (seeMoreUrl != null) {
+            val seeMore = MaterialCardView(this).apply {
+                radius = dp(14).toFloat()
+                cardElevation = 0f
+                strokeWidth = dp(1)
+                strokeColor = getColor(R.color.assistant_message_stroke)
+                setCardBackgroundColor(getColor(R.color.sheet_card_background))
+                setContentPadding(dp(14), dp(12), dp(14), dp(12))
+                isClickable = true
+                isFocusable = true
+                ripple(this)
+                val content = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = android.view.Gravity.CENTER
+                    addView(ImageView(this@MainActivity).apply {
+                        setImageResource(R.drawable.ic_chevron_right)
+                        imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_blue))
+                    }, LinearLayout.LayoutParams(dp(36), dp(36)))
+                    addView(TextView(this@MainActivity).apply {
+                        text = "See more"
+                        textSize = 14f
+                        typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                        setTextColor(getColor(R.color.text_primary))
+                        gravity = android.view.Gravity.CENTER
+                    })
+                    addView(TextView(this@MainActivity).apply {
+                        text = runCatching { Uri.parse(seeMoreUrl).host.orEmpty().removePrefix("www.") }.getOrDefault("Open source")
+                        textSize = 11f
+                        setTextColor(getColor(R.color.text_secondary))
+                        gravity = android.view.Gravity.CENTER
+                        maxLines = 1
                     })
                 }
-                if (group.size == 1) row.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
-                parent.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
+                addView(content, FrameLayout.LayoutParams(-1, -1))
+                setOnClickListener {
+                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(seeMoreUrl))) }
+                        .onFailure { toast("Unable to open the search source in your browser.") }
+                }
             }
+            deck.addView(seeMore, LinearLayout.LayoutParams(dp(142), dp(150)).apply { marginEnd = dp(4) })
         }
-        val filesAndApps = items.filterNot { it.kind == "image" || it.kind == "video" }
-        if (filesAndApps.isNotEmpty()) {
-            parent.addView(TextView(this).apply {
-                text = "Files and apps"
-                textSize = 12.5f
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(getColor(R.color.text_secondary))
-                setPadding(0, dp(if (media.isEmpty()) 8 else 4), 0, dp(7))
-            })
-            filesAndApps.forEach { item ->
-                parent.addView(richFileCard(item), LinearLayout.LayoutParams(-1, -2).apply {
-                    bottomMargin = dp(7)
-                })
-            }
+        val scroller = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = false
+            clipToPadding = false
+            addView(deck, HorizontalScrollView.LayoutParams(-2, -2))
         }
+        parent.addView(scroller, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
     }
 
     private fun richCardBackground(): MaterialCardView = MaterialCardView(this).apply {
@@ -5328,6 +5376,14 @@ class MainActivity : AppCompatActivity() {
                     listOf("url", "text").forEach { properties.put(it, JSONObject().put("type", "string")) }
                     listOf("x", "y", "pixels", "index").forEach { properties.put(it, JSONObject().put("type", "integer")) }
                 }
+                "mcp_profile_manager" -> {
+                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("list", "get", "create", "update", "delete"))))
+                    listOf("profile_id", "name", "endpoint").forEach { properties.put(it, JSONObject().put("type", "string")) }
+                }
+                "skill_manager" -> {
+                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("list", "get", "save", "delete"))))
+                    listOf("skill_id", "name", "description", "instructions", "category").forEach { properties.put(it, JSONObject().put("type", "string")) }
+                }
             }
             definitions.put(JSONObject().put("type", "function").put("function",
                 JSONObject().put("name", name).put("description", descriptor.description)
@@ -5335,7 +5391,7 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files", "workspace_command" -> JSONArray().put("action")
+                            "workspace_files", "workspace_command", "mcp_profile_manager", "skill_manager" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
                         })
@@ -5622,7 +5678,7 @@ class MainActivity : AppCompatActivity() {
         val prompt = dialogField("System instructions", existing?.systemPrompt ?: prefs.systemPrompt, multiline = true)
         val model = dialogField("Model override (blank uses default)", existing?.model.orEmpty())
         val skills = dialogField("Skill IDs (comma-separated)", existing?.skillIds?.joinToString(",").orEmpty())
-        val tools = dialogField("Allowed tool IDs (comma-separated)", existing?.toolIds?.joinToString(",") ?: "device_info,local_time,workspace_files,workspace_build,workspace_command,android_layout_preview,location_context,calendar_read")
+        val tools = dialogField("Allowed tool IDs (comma-separated)", existing?.toolIds?.joinToString(",") ?: "device_info,local_time,workspace_files,workspace_build,workspace_command,android_layout_preview,location_context,calendar_read,mcp_profile_manager,skill_manager")
         val effort = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item,
                 listOf("inherit", "none", "minimal", "low", "medium", "high", "xhigh"))
@@ -5801,7 +5857,7 @@ class MainActivity : AppCompatActivity() {
                 val label = name.editableText?.toString()?.trim().orEmpty()
                 if (label.isBlank()) { toast("Skill name is required"); return@setPositiveButton }
                 skillStore.save(AgentSkill(existing?.id ?: UUID.randomUUID().toString(), label,
-                    description.editableText?.toString().orEmpty(), instructions.editableText?.toString().orEmpty(), existing?.enabled ?: true, category = existing?.category ?: "Custom"))
+                    description.editableText?.toString().orEmpty(), instructions.editableText?.toString().orEmpty(), existing?.enabled ?: true, category = existing?.category ?: "Custom", originatingTaskId = existing?.originatingTaskId))
                 skills()
             }.show()
     }
@@ -8562,6 +8618,8 @@ class MainActivity : AppCompatActivity() {
             register(workspaceBuildTool)
             workspaceCommandTool = WorkspaceCommandTool(this@MainActivity, workspaceFolderAccess, rootAccessManager)
             register(workspaceCommandTool)
+            register(com.cndrih.oreshnik.tools.McpProfileManagementTool(mcpStore, mcpAccountStore))
+            register(com.cndrih.oreshnik.tools.SkillManagementTool(skillStore, agentProfileStore))
         }
     }
 

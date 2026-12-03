@@ -82,7 +82,8 @@ class MessageExtrasStore(context: Context) {
                     .put("kind", item.kind).put("title", item.title).put("description", item.description)
                     .put("url", item.url).put("previewUrl", item.previewUrl).put("sourceUrl", item.sourceUrl)
                     .put("source", item.source).put("mimeType", item.mimeType).put("extension", item.extension)
-                    .put("packageName", item.packageName).put("localPath", item.localPath).put("sizeBytes", item.sizeBytes))
+                    .put("packageName", item.packageName).put("localPath", item.localPath).put("sizeBytes", item.sizeBytes)
+                    .put("searchUrl", item.searchUrl))
             }
         })
         .put("attachments", JSONArray().also { arr ->
@@ -114,7 +115,8 @@ class MessageExtrasStore(context: Context) {
                         extension = item.optString("extension"),
                         packageName = item.optString("packageName"),
                         localPath = item.optString("localPath"),
-                        sizeBytes = item.optLong("sizeBytes")
+                        sizeBytes = item.optLong("sizeBytes"),
+                        searchUrl = item.optString("searchUrl")
                     )
                 }
             }

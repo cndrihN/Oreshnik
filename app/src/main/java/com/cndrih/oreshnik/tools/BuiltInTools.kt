@@ -256,7 +256,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
+        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 

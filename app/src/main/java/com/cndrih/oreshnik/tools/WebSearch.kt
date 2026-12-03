@@ -137,8 +137,10 @@ object WebSearch {
     suspend fun runWithResults(name: String, args: JSONObject): WebToolResponse = withContext(Dispatchers.IO) {
         when (name) {
             SEARCH -> {
-                val output = search(args.optString("query").trim())
-                WebToolResponse(output, extractDirectFileResults(output))
+                val query = args.optString("query").trim()
+                val searchUrl = "https://www.bing.com/search?q=" + URLEncoder.encode(query, "UTF-8")
+                val output = search(query)
+                WebToolResponse(output, extractDirectFileResults(output).map { it.copy(searchUrl = searchUrl) })
             }
             FETCH -> WebToolResponse(fetch(args.optString("url").trim()))
             IMAGE_SEARCH -> imageSearch(args.optString("query").trim())
@@ -218,8 +220,9 @@ object WebSearch {
 
     private suspend fun imageSearch(query: String): WebToolResponse {
         if (query.isBlank()) return WebToolResponse("Tool error: empty image query")
+        val searchUrl = "https://www.bing.com/images/search?q=" + URLEncoder.encode(query, "UTF-8")
         val html = try {
-            get("https://www.bing.com/images/search?q=" + URLEncoder.encode(query, "UTF-8"))
+            get(searchUrl)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -242,7 +245,8 @@ object WebSearch {
                 previewUrl = thumb,
                 sourceUrl = imageUrl,
                 source = hostOf(pageUrl.ifBlank { imageUrl }),
-                mimeType = "image/*"
+                mimeType = "image/*",
+                searchUrl = searchUrl
             )?.takeIf { it.kind == "image" }
         }.distinctBy { it.sourceUrl.ifBlank { it.url } }.take(12).toList()
         val output = if (rich.isEmpty()) {
@@ -260,8 +264,9 @@ object WebSearch {
 
     private suspend fun videoSearch(query: String): WebToolResponse {
         if (query.isBlank()) return WebToolResponse("Tool error: empty video query")
+        val searchUrl = "https://www.bing.com/videos/search?q=" + URLEncoder.encode(query, "UTF-8")
         val html = try {
-            get("https://www.bing.com/videos/search?q=" + URLEncoder.encode(query, "UTF-8"))
+            get(searchUrl)
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
@@ -289,7 +294,8 @@ object WebSearch {
                 url = url,
                 previewUrl = thumb,
                 source = hostOf(url),
-                mimeType = "video/*"
+                mimeType = "video/*",
+                searchUrl = searchUrl
             )?.copy(kind = "video", extension = "video")
         }.distinctBy { it.url }.take(10).toMutableList()
 
@@ -303,7 +309,8 @@ object WebSearch {
                     url = url,
                     previewUrl = id?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }.orEmpty(),
                     source = hostOf(url),
-                    mimeType = "video/*"
+                    mimeType = "video/*",
+                    searchUrl = searchUrl
                 )?.copy(kind = "video", extension = "video")
             }.take(8)
             rich.addAll(videos)
@@ -325,7 +332,9 @@ object WebSearch {
         if (query.isBlank()) return WebToolResponse("Tool error: empty file query")
         val allowed = setOf("pdf", "mp3", "apk", "docx", "xlsx", "pptx", "zip")
         val type = requestedType.lowercase().takeIf { it in allowed }
-        val output = search(query + if (type == null) "" else " filetype:$type")
+        val searchQuery = query + if (type == null) "" else " filetype:$type"
+        val searchUrl = "https://www.bing.com/search?q=" + URLEncoder.encode(searchQuery, "UTF-8")
+        val output = search(searchQuery)
         val results = parseDetailedResults(output).mapNotNull { (title, url, description) ->
             val ext = RichResult.extensionOf(url)
             if (ext !in allowed && ext !in setOf("doc", "xls", "ppt", "odt", "ods", "odp", "7z", "rar", "tar", "gz") && type == null) {
@@ -337,7 +346,8 @@ object WebSearch {
                 description,
                 url,
                 source = hostOf(url),
-                mimeType = RichResult.mimeFor(detectedType)
+                mimeType = RichResult.mimeFor(detectedType),
+                searchUrl = searchUrl
             )?.copy(extension = detectedType)
         }.distinctBy { it.url }.take(12)
         val summary = if (results.isEmpty()) {

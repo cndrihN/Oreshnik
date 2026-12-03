@@ -71,11 +71,15 @@
 
     <!-- All light-mode dialogs use pure white; night mode resolves to its dark token. -->
     <style name="ThemeOverlay.AICN.AlertDialog" parent="ThemeOverlay.Material3.MaterialAlertDialog">
-        <item name="colorSurface">@color/dialog_background</item>
+        <item name="colorSurface">@color/button_surface</item>
         <item name="colorOnSurface">@color/text_primary</item>
-        <item name="colorSurfaceContainerHigh">@color/dialog_background</item>
-        <item name="android:colorBackground">@color/dialog_background</item>
-        <item name="backgroundTint">@color/dialog_background</item>
+        <item name="colorSurfaceContainerLowest">@color/button_surface</item>
+        <item name="colorSurfaceContainerLow">@color/button_surface</item>
+        <item name="colorSurfaceContainer">@color/button_surface</item>
+        <item name="colorSurfaceContainerHigh">@color/button_surface</item>
+        <item name="colorSurfaceContainerHighest">@color/button_surface</item>
+        <item name="android:colorBackground">@color/button_surface</item>
+        <item name="backgroundTint">@color/button_surface</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.AICN</item>
         <item name="materialAlertDialogTitleTextStyle">@style/TextAppearance.AICN.Dialog.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/TextAppearance.AICN.Dialog.Body</item>

@@ -30,7 +30,8 @@ class SkillStore(context: Context) {
                 instructions = item.optString("instructions"),
                 enabled = item.optBoolean("enabled", true),
                 updatedAt = item.optLong("updatedAt"),
-                category = item.optString("category", "Custom")
+                category = item.optString("category", "Custom"),
+                originatingTaskId = item.optString("originatingTaskId").takeIf { it.isNotBlank() && it != "null" }
             )
         }
     }.getOrDefault(emptyList())
@@ -142,6 +143,36 @@ class SkillStore(context: Context) {
         persist(list().map { if (it.id == id) it.copy(enabled = enabled, updatedAt = System.currentTimeMillis()) else it })
     }
 
+    /** Skills visible to the current task's management tool. */
+    fun taskScoped(taskId: String, allowedIds: Set<String>): List<AgentSkill> {
+        require(taskId.isNotBlank()) { "Skill management is unavailable outside a persisted task." }
+        return list().filter { it.originatingTaskId == taskId || it.id in allowedIds }
+    }
+
+    /** Enforce task ownership at the persistence boundary. */
+    fun saveFromTask(skill: AgentSkill, taskId: String, allowedIds: Set<String>): AgentSkill {
+        require(taskId.isNotBlank()) { "Skill changes require an active task." }
+        val existing = list().firstOrNull { it.id == skill.id }
+        require(existing == null || existing.originatingTaskId == taskId || existing.id in allowedIds) {
+            "This skill is outside the current task's permitted scope."
+        }
+        val saved = skill.copy(
+            originatingTaskId = existing?.originatingTaskId ?: taskId,
+            updatedAt = System.currentTimeMillis()
+        )
+        save(saved)
+        return saved
+    }
+
+    fun deleteFromTask(id: String, taskId: String, allowedIds: Set<String>) {
+        require(taskId.isNotBlank()) { "Skill changes require an active task." }
+        val existing = list().firstOrNull { it.id == id } ?: return
+        require(existing.originatingTaskId == taskId || existing.id in allowedIds) {
+            "This skill is outside the current task's permitted scope."
+        }
+        delete(id)
+    }
+
     fun enabledInstructions(): List<String> = list().filter { it.enabled && it.instructions.isNotBlank() }
         .map { "## ${it.name}\n${it.instructions}" }
 
@@ -162,7 +193,8 @@ class SkillStore(context: Context) {
                 .put("instructions", skill.instructions)
                 .put("enabled", skill.enabled)
                 .put("updatedAt", skill.updatedAt)
-                .put("category", skill.category))
+                .put("category", skill.category)
+                .put("originatingTaskId", skill.originatingTaskId ?: JSONObject.NULL))
         }
         check(prefs.edit().putString(KEY_SKILLS, array.toString()).commit()) { "Unable to persist skill library" }
     }

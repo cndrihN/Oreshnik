@@ -23,6 +23,8 @@ import kotlin.coroutines.resume
  * accessibility hierarchy and performs requested actions; it is not a background screen recorder.
  */
 class DeviceUseAccessibilityService : AccessibilityService() {
+    private var cursorOverlay: DeviceCursorOverlay? = null
+    private fun arrowCursor(): DeviceCursorOverlay = cursorOverlay ?: DeviceCursorOverlay(this).also { cursorOverlay = it }
     override fun onServiceConnected() {
         super.onServiceConnected()
         serviceInfo = serviceInfo.apply {
@@ -35,6 +37,8 @@ class DeviceUseAccessibilityService : AccessibilityService() {
     override fun onInterrupt() = Unit
 
     override fun onDestroy() {
+        cursorOverlay?.dispose()
+        cursorOverlay = null
         if (current === this) current = null
         super.onDestroy()
     }
@@ -58,10 +62,15 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                         if (it.second.equals(requested, true) || it.first.equals(requested, true)) 0 else 1
                     }.thenBy { it.first })
                     .firstOrNull() ?: return "No launchable installed app matched '$requested'."
-                target.third.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
-                startActivity(target.third)
-                kotlinx.coroutines.delay(450L)
-                "Launched ${target.second} (${target.first}). Read the new screen before interacting with it."
+                val navigated = navigateHomeAndClickApp(target.second)
+                if (navigated) {
+                    "Opened " + target.second + " (" + target.first + ") by navigating from Home and tapping its visible launcher icon with the arrow pointer. Read the new screen before interacting with it."
+                } else {
+                    target.third.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(target.third)
+                    kotlinx.coroutines.delay(450L)
+                    "The launcher did not expose a visible " + target.second + " icon to Accessibility. Opened it with Android's direct launch intent as a fallback. Read the new screen before interacting with it."
+                }
             }
             "back" -> if (performGlobalAction(GLOBAL_ACTION_BACK)) "Back action completed." else "Android rejected the Back action."
             "tap" -> {
@@ -141,12 +150,22 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                 }
                 try {
                     when (action) {
-                        "click_node" -> if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                            "Clicked node: ${describeNode(node)}"
-                        } else "The selected node is not clickable or Android rejected the click."
-                        "long_click_node" -> if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
-                            "Long-pressed node: ${describeNode(node)}"
-                        } else "The selected node does not support long-click."
+                        "click_node" -> {
+                            val bounds = Rect().also(node::getBoundsInScreen)
+                            arrowCursor().animateTo(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+                            kotlinx.coroutines.delay(180L)
+                            if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+                                "Clicked node with the arrow pointer: ${describeNode(node)}"
+                            } else "The selected node is not clickable or Android rejected the click."
+                        }
+                        "long_click_node" -> {
+                            val bounds = Rect().also(node::getBoundsInScreen)
+                            arrowCursor().animateTo(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+                            kotlinx.coroutines.delay(180L)
+                            if (node.isEnabled && node.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+                                "Long-pressed node with the arrow pointer: ${describeNode(node)}"
+                            } else "The selected node does not support long-click."
+                        }
                         else -> {
                             if (!node.isEditable) return "The selected node is not editable."
                             val value = args["text"].orEmpty().take(2000)
@@ -213,8 +232,49 @@ class DeviceUseAccessibilityService : AccessibilityService() {
         }
     }
 
+    private suspend fun navigateHomeAndClickApp(label: String): Boolean {
+        if (!performGlobalAction(GLOBAL_ACTION_HOME)) return false
+        kotlinx.coroutines.delay(650L)
+        // Inspect Home first, then use the visible pointer while opening the app drawer/pages.
+        for (attempt in 0..3) {
+            val root = rootInActiveWindow
+            if (root != null) {
+                val node = findMatching(root, label)
+                if (node != null) {
+                    val bounds = Rect().also(node::getBoundsInScreen)
+                    val usable = bounds.width() > 0 && bounds.height() > 0 && node.isVisibleToUser
+                    node.recycle()
+                    root.recycle()
+                    if (usable) {
+                        val x = bounds.centerX().toFloat()
+                        val y = bounds.centerY().toFloat()
+                        arrowCursor().animateTo(x, y)
+                        kotlinx.coroutines.delay(260L)
+                        val tapped = dispatchPath(Path().apply { moveTo(x, y) }, 90L, "Launcher app tap")
+                        if (tapped.contains("completed", true)) {
+                            kotlinx.coroutines.delay(500L)
+                            return true
+                        }
+                    }
+                } else root.recycle()
+            }
+            if (attempt == 3) break
+            val w = resources.displayMetrics.widthPixels.toFloat()
+            val h = resources.displayMetrics.heightPixels.toFloat()
+            val swipe = if (attempt == 0) {
+                Path().apply { moveTo(w * .5f, h * .86f); lineTo(w * .5f, h * .24f) }
+            } else {
+                Path().apply { moveTo(w * .82f, h * .52f); lineTo(w * .22f, h * .52f) }
+            }
+            dispatchPath(swipe, 420L, "Launcher navigation swipe")
+            kotlinx.coroutines.delay(500L)
+        }
+        return false
+    }
+
     private suspend fun dispatchPath(path: Path, durationMs: Long, label: String): String =
         suspendCancellableCoroutine { continuation ->
+            arrowCursor().animatePath(path, durationMs)
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
                 .build()

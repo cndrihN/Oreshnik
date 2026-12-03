@@ -27,7 +27,9 @@ data class RichResult(
     val packageName: String = "",
     /** App-private workspace mirror path for a local file result. */
     val localPath: String = "",
-    val sizeBytes: Long = 0L
+    val sizeBytes: Long = 0L,
+    /** Original search page used by the final "See more" deck card. */
+    val searchUrl: String = ""
 ) {
     val formatLabel: String
         get() = when (kind) {
@@ -119,7 +121,8 @@ data class RichResult(
             previewUrl: String = "",
             sourceUrl: String = "",
             source: String = "",
-            mimeType: String = ""
+            mimeType: String = "",
+            searchUrl: String = ""
         ): RichResult? {
             val page = url.trim()
             val media = sourceUrl.trim()
@@ -136,7 +139,8 @@ data class RichResult(
                 sourceUrl = media.takeIf { isHttpUrl(it) }.orEmpty(),
                 source = source.cleanLabel(90),
                 mimeType = mimeType.ifBlank { mimeFor(extension) },
-                extension = extension
+                extension = extension,
+                searchUrl = searchUrl.takeIf { isHttpUrl(it) }.orEmpty()
             )
         }
 
