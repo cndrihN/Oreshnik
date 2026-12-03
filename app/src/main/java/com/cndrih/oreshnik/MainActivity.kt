@@ -3058,6 +3058,9 @@ class MainActivity : AppCompatActivity() {
         }
         val placeholder = ChatMessage("assistant", "", taskState.nextChatMessageTimestamp())
         messages.add(placeholder)
+        // Freeze this turn's transcript before the process-scoped task starts. Later UI/session
+        // redraws must not change which earlier turns are sent to the model.
+        val taskConversationSnapshot = messages.toList()
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
         val taskSessionId = if (isIncognito) null else sessionStore.activeId()
@@ -3140,13 +3143,33 @@ class MainActivity : AppCompatActivity() {
                 }
                 val runtimeMessages = JSONArray()
                     .put(JSONObject().put("role", "system").put("content", effectivePrompt))
-                // "Request error" / "Task stopped" bubbles are UI notices, not model output: keep them out of the context.
-                // Long chats: keep everything stored, but send only the newest ~200k characters (project memory carries older facts).
-                val history = messages.dropLast(1).filterNot { it.isTransientNotice }.let { all ->
+                // UI-only task placeholders and error notices are not model turns. Exclude this task's
+                // placeholder by its stable timestamp, not dropLast(): a redraw/follow-up can change list order.
+                // Keep leading assistant turns. A saved/legacy transcript can legitimately begin with an
+                // assistant response, and dropping it makes "what did we just discuss?" forget that response.
+                val historyCandidates = taskConversationSnapshot
+                    .filterNot { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                    .filterNot { it.isTransientNotice }
+                // Long chats remain fully stored; send the newest ~200k characters without deleting
+                // visible leading assistant context from the selected window.
+                val history = historyCandidates.let { all ->
                     var chars = 0
-                    val kept = all.asReversed().takeWhile { chars += it.content.length; chars <= 200_000 }.asReversed().dropWhile { it.role != "user" }
+                    val kept = all.asReversed().takeWhile { message ->
+                        val nextChars = chars + message.content.length
+                        if (nextChars > 200_000 && chars > 0) false
+                        else { chars = nextChars; true }
+                    }.asReversed()
                     if (kept.isEmpty()) all.takeLast(1) else kept
                 }
+                AppFileLogger.info(
+                    "ConversationContext",
+                    "Captured model transcript: session=${taskSessionId?.take(8) ?: "incognito"} " +
+                        "snapshot=${taskConversationSnapshot.size} included=${history.size} " +
+                        "userTurns=${history.count { it.role == "user" }} " +
+                        "assistantTurns=${history.count { it.role == "assistant" }} " +
+                        "assistantChars=${history.filter { it.role == "assistant" }.sumOf { it.content.length }} " +
+                        "firstRole=${history.firstOrNull()?.role ?: "none"}"
+                )
                 // Only the 3 most recent messages with attachments carry their images/frames; older ones become text notes.
                 val mediaIndexes = history.indices.filter {
                     history[it].role == "user" && extrasStore.get("user", history[it].createdAt).attachments.isNotEmpty()
