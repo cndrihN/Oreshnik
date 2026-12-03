@@ -10,6 +10,11 @@ import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpClientTransport
 import io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequest
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolRequestParams
+import io.modelcontextprotocol.kotlin.sdk.shared.Transport
+import io.modelcontextprotocol.kotlin.sdk.shared.TransportSendOptions
+import io.modelcontextprotocol.kotlin.sdk.types.InitializeResult
+import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCMessage
+import io.modelcontextprotocol.kotlin.sdk.types.JSONRPCResponse
 import io.modelcontextprotocol.kotlin.sdk.types.CallToolResult
 import io.modelcontextprotocol.kotlin.sdk.types.Implementation
 import io.modelcontextprotocol.kotlin.sdk.types.LATEST_PROTOCOL_VERSION
@@ -25,6 +30,30 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 /**
+ * Transparent transport decorator that records the exact protocol version selected by the server.
+ * The SDK 0.10 Streamable HTTP transport exposes a mutable protocolVersion but does not assign it
+ * itself; observing the typed InitializeResult lets us set it before notifications/initialized.
+ */
+private class NegotiatedProtocolTransport(
+    private val delegate: StreamableHttpClientTransport
+) : Transport {
+    override suspend fun start() = delegate.start()
+    override suspend fun send(message: JSONRPCMessage, options: TransportSendOptions?) =
+        delegate.send(message, options)
+    override suspend fun close() = delegate.close()
+    override fun onClose(block: () -> Unit) = delegate.onClose(block)
+    override fun onError(block: (Throwable) -> Unit) = delegate.onError(block)
+    override fun onMessage(block: suspend (JSONRPCMessage) -> Unit) {
+        delegate.onMessage { message ->
+            if (message is JSONRPCResponse) {
+                (message.result as? InitializeResult)?.let { delegate.protocolVersion = it.protocolVersion }
+            }
+            block(message)
+        }
+    }
+}
+
+/**
  * Process-scoped MCP Kotlin SDK connection manager.
  * One SDK Client/Streamable HTTP transport is held per connected account so sessions and SSE
  * lifecycle survive Activity recreation. Refreshed credentials replace only that account's client.
@@ -33,6 +62,7 @@ class McpSdkConnectionManager {
     private data class ActiveConnection(
         val endpoint: String,
         val headersFingerprint: String,
+        val protocolVersion: String,
         val http: HttpClient,
         val transport: StreamableHttpClientTransport,
         val client: Client,
@@ -150,11 +180,10 @@ class McpSdkConnectionManager {
             val endpointHost = profile.endpoint.substringAfter("://").substringBefore('/')
             AppFileLogger.info("McpSdk", "Starting SDK handshake account=" + accountId.take(8) +
                 " endpointHost=" + endpointHost)
-            client.connect(transport)
-            // Client.connect validates the selected version against the SDK-supported protocol set.
-            // The SDK transport exposes this header hook but does not currently populate it from InitializeResult.
-            transport.protocolVersion = LATEST_PROTOCOL_VERSION
-
+            // Intercept the SDK's typed InitializeResult so the transport uses the actual
+            // server-selected protocol version before it sends notifications/initialized.
+            client.connect(NegotiatedProtocolTransport(transport))
+            val negotiatedVersion = transport.protocolVersion ?: LATEST_PROTOCOL_VERSION
             val discovered = discoverAllTools(client)
             val sessionId = transport.sessionId
             require(sessionId == null || (sessionId.length in 1..MAX_SESSION_ID_CHARS &&
@@ -164,6 +193,7 @@ class McpSdkConnectionManager {
             connections[accountId] = ActiveConnection(
                 endpoint = profile.endpoint,
                 headersFingerprint = fingerprint(requestHeaders),
+                protocolVersion = negotiatedVersion,
                 http = http,
                 transport = transport,
                 client = client,
@@ -171,11 +201,11 @@ class McpSdkConnectionManager {
             )
             AppFileLogger.info("McpSdk", "Connected account=" + accountId.take(8) +
                 " server=" + client.serverVersion?.name.orEmpty().take(80) +
-                " protocol=" + LATEST_PROTOCOL_VERSION +
+                " protocol=" + negotiatedVersion +
                 " tools=" + discovered.size + " sessionPresent=" + (sessionId != null))
             return McpConnectionResult(
                 serverName = client.serverVersion?.name.orEmpty().take(128),
-                protocolVersion = LATEST_PROTOCOL_VERSION,
+                protocolVersion = negotiatedVersion,
                 tools = discovered,
                 sessionId = sessionId
             )
