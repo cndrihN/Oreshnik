@@ -76,7 +76,7 @@ class DeviceUseAccessibilityService : AccessibilityService() {
             "tap" -> {
                 val x = args["x"]?.toFloatOrNull() ?: return "The tap action requires x and y screen-pixel coordinates."
                 val y = args["y"]?.toFloatOrNull() ?: return "The tap action requires x and y screen-pixel coordinates."
-                dispatchPath(Path().apply { moveTo(x, y) }, 90L, "Tap")
+                dispatchPath(Path().apply { moveTo(x, y) }, 90L, "Tap", x to y)
             }
             "swipe" -> {
                 val x1 = args["x1"]?.toFloatOrNull() ?: return "Swipe requires x1, y1, x2 and y2 screen-pixel coordinates."
@@ -250,7 +250,7 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                         val y = bounds.centerY().toFloat()
                         arrowCursor().animateTo(x, y)
                         kotlinx.coroutines.delay(260L)
-                        val tapped = dispatchPath(Path().apply { moveTo(x, y) }, 90L, "Launcher app tap")
+                        val tapped = dispatchPath(Path().apply { moveTo(x, y) }, 90L, "Launcher app tap", x to y)
                         if (tapped.contains("completed", true)) {
                             kotlinx.coroutines.delay(500L)
                             return true
@@ -272,9 +272,10 @@ class DeviceUseAccessibilityService : AccessibilityService() {
         return false
     }
 
-    private suspend fun dispatchPath(path: Path, durationMs: Long, label: String): String =
+    private suspend fun dispatchPath(path: Path, durationMs: Long, label: String, cursorTarget: Pair<Float, Float>? = null): String =
         suspendCancellableCoroutine { continuation ->
-            arrowCursor().animatePath(path, durationMs)
+            if (cursorTarget != null) arrowCursor().animateTo(cursorTarget.first, cursorTarget.second)
+            else arrowCursor().animatePath(path, durationMs)
             val gesture = GestureDescription.Builder()
                 .addStroke(GestureDescription.StrokeDescription(path, 0L, durationMs))
                 .build()
