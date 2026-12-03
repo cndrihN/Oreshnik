@@ -112,6 +112,8 @@ class McpSdkConnectionManager {
 
     fun sessionId(accountId: String): String? = connections[accountId]?.transport?.sessionId
 
+    fun protocolVersion(accountId: String): String? = connections[accountId]?.protocolVersion
+
     fun connectedTools(accountId: String): List<McpRemoteTool> = connections[accountId]?.tools.orEmpty()
 
     suspend fun disconnect(accountId: String) = withAccountLock(accountId) {

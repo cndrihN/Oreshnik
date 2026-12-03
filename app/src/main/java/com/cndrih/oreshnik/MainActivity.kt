@@ -8414,8 +8414,10 @@ class MainActivity : AppCompatActivity() {
             val sessionId = manager.sessionId(accountId)
             mcpSessions[accountId] = sessionId
             mcpCredentialVault.saveAccountSession(accountId, sessionId)
-            if (profile.protocolVersion != "2025-11-25") {
-                mcpStore.save(profile.copy(protocolVersion = "2025-11-25"))
+            manager.protocolVersion(accountId)?.let { negotiatedVersion ->
+                if (profile.protocolVersion != negotiatedVersion) {
+                    mcpStore.save(profile.copy(protocolVersion = negotiatedVersion))
+                }
             }
             mcpDiscoveredTools[accountId] = manager.connectedTools(accountId)
             return result
