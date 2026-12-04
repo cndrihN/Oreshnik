@@ -218,6 +218,13 @@ class OreshnikApplication : Application() {
         activity.runOnUiThread { activity.refreshActiveConversationIfIdle() }
     }
 
+    fun refreshForegroundChat(taskSessionId: String?, taskWasIncognito: Boolean) {
+        val activity = foregroundActivity?.get() ?: return
+        activity.runOnUiThread {
+            activity.onAgentTaskFinished(taskSessionId, taskWasIncognito)
+        }
+    }
+
     @Volatile var isUiForeground: Boolean = false
         private set
     @Volatile private var foregroundGate: CompletableDeferred<Unit> = CompletableDeferred()
