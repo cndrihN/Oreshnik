@@ -1,5 +1,6 @@
 package com.cndrih.oreshnik.ui
 
+import android.app.Dialog
 import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import androidx.core.content.ContextCompat
@@ -34,3 +35,8 @@ internal fun oreshnikAlertDialogBuilder(context: Context): MaterialAlertDialogBu
  */
 internal fun oreshnikBottomSheetDialog(context: Context): BottomSheetDialog =
     BottomSheetDialog(context, R.style.ThemeOverlay_AICN_BottomSheetDialog)
+
+
+/** Creates borderless custom floating dialogs on the same day/night app palette. */
+internal fun oreshnikFloatingDialog(context: Context): Dialog =
+    Dialog(context, R.style.Theme_AICN_FloatingDialog)
