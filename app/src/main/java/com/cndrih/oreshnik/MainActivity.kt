@@ -173,7 +173,7 @@ class MainActivity : AppCompatActivity() {
     private var pendingGoogleMcpAccount: McpAccount? = null
     private var pendingGoogleMcpScopes: List<String> = emptyList()
     private var removeGoogleMcpAccountOnCancel = true
-
+    // True only when the user leaves Oreshnik for the launcher/task switcher; app-started OAuth/browser flows do not set it.\n    private var returnToChatWhenResumedFromLauncher = false\n
     private val mcpRegistryClient = McpRegistryClient()
     // Rotates visual-model probe order while still choosing the fastest successful endpoint.
     private val visionModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
@@ -625,11 +625,50 @@ class MainActivity : AppCompatActivity() {
         (application as OreshnikApplication).attachForegroundActivity(this)
     }
 
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Reopening Oreshnik from Home/Recents should land on Chat, not the last open MCP/GitHub page.
+        // Activities started by Oreshnik (OAuth browser, file picker, Android settings) do not trigger this callback.
+        if (::topBar.isInitialized) {
+            returnToChatWhenResumedFromLauncher = true
+            AppFileLogger.functionEvent(
+                "Navigation",
+                "onUserLeaveHint",
+                "LEAVING_TO_LAUNCHER",
+                "screen=" + currentScreenHistoryTitle.ifBlank { topBar.title?.toString().orEmpty() }.take(80)
+            )
+        }
+    }
+
     override fun onResume() {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onResume", "START")
         super.onResume()
-        // Refresh permission status after returning from Android's app-settings screen.
-        if (::topBar.isInitialized && topBar.title.toString() == "Connectors") connectors()
+        val returningFromLauncher = returnToChatWhenResumedFromLauncher
+        returnToChatWhenResumedFromLauncher = false
+        if (returningFromLauncher && ::topBar.isInitialized && ::sessionStore.isInitialized) {
+            if (!chatScreenActive) {
+                AppFileLogger.functionEvent(
+                    "Navigation",
+                    "resumeHomeRoute",
+                    "RETURN_TO_CHAT",
+                    "previousScreen=" + currentScreenHistoryTitle.take(80)
+                )
+                // Returning from the launcher starts a fresh navigation visit at the Chat root.
+                // Suppress normal history recording so Back cannot reopen the stale MCP screen.
+                screenHistory.clear()
+                chatProjectId = null
+                val wasRestoring = restoringScreenHistory
+                restoringScreenHistory = true
+                try {
+                    chat()
+                } finally {
+                    restoringScreenHistory = wasRestoring
+                }
+            }
+        } else if (::topBar.isInitialized && topBar.title.toString() == "Connectors") {
+            // Refresh permission status after returning from Android's app-settings screen.
+            connectors()
+        }
         refreshActiveConversationIfIdle()
     }
 
