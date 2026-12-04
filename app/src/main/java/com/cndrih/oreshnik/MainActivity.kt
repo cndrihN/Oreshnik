@@ -5899,7 +5899,7 @@ class MainActivity : AppCompatActivity() {
                     properties.put("backend", JSONObject().put("type", "string").put("enum", JSONArray(listOf("auto", "accessibility", "root")))
                         .put("description", "auto prefers Accessibility and falls back to root only when enabled; accessibility/root forces one backend."))
                     properties.put("selector", JSONObject().put("type", "string").put("description", "Visible text, content description, or resource/view ID to find or act on."))
-                    properties.put("path", JSONObject().put("type", "string").put("description", "Absolute path inside shared Download, Documents, DCIM, Pictures, Movies or Music folders. Used by list_files/read_file."))
+                    properties.put("path", JSONObject().put("type", "string").put("description", "Absolute path inside shared Download, Documents, DCIM, Pictures, Movies or Music folders. Used by list_files/read_file. Do not request /Android/data or /Android/obb; Android scoped storage blocks these protected app-data directories. For other files, ask the user to pick them with Android's system file picker or use the selected Oreshnik workspace."))
                     properties.put("text", JSONObject().put("type", "string").put("description", "Text to enter into the focused or selected editable field."))
                     properties.put("direction", JSONObject().put("type", "string").put("enum", JSONArray(listOf("up", "down", "forward", "backward"))))
                     listOf("x", "y", "x1", "y1", "x2", "y2", "duration_ms").forEach {
