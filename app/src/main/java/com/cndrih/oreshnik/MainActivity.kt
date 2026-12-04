@@ -8871,6 +8871,63 @@ class MainActivity : AppCompatActivity() {
             onClick = { connectors() }
         )
 
+        val chatAttachmentSettings = panel("Chat attachments")
+        chatAttachmentSettings.note("Choose the maximum number of files accepted per chat message and the maximum size of each file. These limits apply to Files, Photos and camera attachments.")
+        chatAttachmentSettings.row(
+            "Maximum attachments per message",
+            "Current limit: ${prefs.maxChatAttachments} file(s). Allowed range: 1–8.",
+            chip = "${prefs.maxChatAttachments}",
+            onClick = {
+                val field = EditText(this).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setText(prefs.maxChatAttachments.toString())
+                    selectAll()
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Maximum attachments per message")
+                    .setMessage("Enter a number from 1 to 8.")
+                    .setView(field)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save") { _, _ ->
+                        val value = field.text?.toString()?.toIntOrNull()
+                        if (value == null || value !in 1..8) toast("Enter a whole number from 1 to 8.")
+                        else {
+                            prefs.maxChatAttachments = value
+                            AppFileLogger.functionEvent("ChatAttachmentSettings", "maxAttachments", "UPDATED", "value=$value")
+                            settings()
+                        }
+                    }.show()
+            }
+        )
+        chatAttachmentSettings.row(
+            "Maximum file size",
+            "Current limit: ${prefs.maxChatAttachmentSizeMb} MB per file. Allowed range: 1–40 MB.",
+            chip = "${prefs.maxChatAttachmentSizeMb} MB",
+            onClick = {
+                val field = EditText(this).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setText(prefs.maxChatAttachmentSizeMb.toString())
+                    selectAll()
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                }
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("Maximum chat attachment size")
+                    .setMessage("Enter a size from 1 to 40 MB per file.")
+                    .setView(field)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save") { _, _ ->
+                        val value = field.text?.toString()?.toIntOrNull()
+                        if (value == null || value !in 1..40) toast("Enter a whole number from 1 to 40.")
+                        else {
+                            prefs.maxChatAttachmentSizeMb = value
+                            AppFileLogger.functionEvent("ChatAttachmentSettings", "maxFileSizeMb", "UPDATED", "value=$value")
+                            settings()
+                        }
+                    }.show()
+            }
+        )
+
         lateinit var url: TextInputEditText
         lateinit var key: TextInputEditText
         lateinit var model: TextInputEditText
@@ -9283,6 +9340,22 @@ class MainActivity : AppCompatActivity() {
                     .onFailure { AppFileLogger.warn("Proxy", "Automatic public proxy refresh failed: ${it.javaClass.simpleName}") }
             }
         }
+
+        val contextSettings = panel("Chat context")
+        contextSettings.note("When a provider explicitly reports that the prompt exceeds its context window, Oreshnik can ask the selected model to summarize older conversation turns, preserve recent turns and retry. Original chat history is not deleted.")
+        contextSettings.row(
+            "Automatic context summary",
+            if (prefs.autoSummarizeContextOnLimit)
+                "Enabled · compact older context and retry only after a context-window limit error."
+            else "Disabled · context-window errors are returned without automatic compaction.",
+            chip = if (prefs.autoSummarizeContextOnLimit) "On" else "Off",
+            onClick = {
+                prefs.autoSummarizeContextOnLimit = !prefs.autoSummarizeContextOnLimit
+                AppFileLogger.functionEvent("ConversationContextSettings", "autoSummarizeContextOnLimit", "UPDATED",
+                    "enabled=${prefs.autoSummarizeContextOnLimit}")
+                settings()
+            }
+        )
 
         val executionSafety = panel("Agent execution safety", chips = listOf("Tool-call loop limit", "Default · 5,000 steps"))
         executionSafety.note("Controls the maximum number of model/tool rounds Oreshnik may run for one task. A higher limit lets the agent complete longer multi-step work, but can increase API usage and execution time. The limit prevents runaway tool-call loops; individual tool permissions and approval checks remain in force.")
