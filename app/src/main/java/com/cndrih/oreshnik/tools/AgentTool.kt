@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik.tools
 
+import com.cndrih.oreshnik.data.Attachment
+
 data class ToolRequest(
     val arguments: Map<String, String> = emptyMap(),
     /** Stable task identity supplied by the agent loop; never model-controlled. */
@@ -7,7 +9,9 @@ data class ToolRequest(
     /** Existing skills explicitly named by the user's task. */
     val allowedSkillIds: Set<String> = emptySet(),
     /** Set only by the app after an independent verification step has succeeded. */
-    val verificationPassed: Boolean = false
+    val verificationPassed: Boolean = false,
+    /** Files explicitly attached to this exact chat task; model arguments cannot provide filesystem paths. */
+    val attachments: List<Attachment> = emptyList()
 )
 
 data class ToolResult(

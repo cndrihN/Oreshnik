@@ -33,6 +33,11 @@ class AgentProfileStore(context: Context) {
             if (upgraded.isNotEmpty()) persist(upgraded)
             prefs.edit().putBoolean("android_layout_preview_tool_migrated_v1", true).apply()
         }
+        if (!prefs.getBoolean("chat_attachment_files_tool_migrated_v1", false)) {
+            upgraded = upgraded.map { it.copy(toolIds = it.toolIds + "chat_attachment_files") }
+            if (upgraded.isNotEmpty()) persist(upgraded)
+            prefs.edit().putBoolean("chat_attachment_files_tool_migrated_v1", true).apply()
+        }
         if (!prefs.getBoolean("agent_crud_tools_migrated_v1", false)) {
             upgraded = upgraded.map { it.copy(toolIds = it.toolIds + setOf("mcp_profile_manager", "skill_manager")) }
             if (upgraded.isNotEmpty()) persist(upgraded)

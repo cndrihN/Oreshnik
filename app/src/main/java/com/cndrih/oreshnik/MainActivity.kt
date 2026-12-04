@@ -39,6 +39,7 @@ import com.cndrih.oreshnik.network.TrafficCaptureManager
 import com.cndrih.oreshnik.tools.BrowserUseTool
 import com.cndrih.oreshnik.tools.RootShellTool
 import com.cndrih.oreshnik.tools.WorkspaceFileTool
+import com.cndrih.oreshnik.tools.ChatAttachmentTool
 import com.cndrih.oreshnik.projects.Project
 import com.cndrih.oreshnik.projects.ProjectFile
 import com.cndrih.oreshnik.projects.ProjectStore
@@ -3551,7 +3552,16 @@ class MainActivity : AppCompatActivity() {
                                             output
                                         )
                                     }
-                                    else -> toolRegistry.execute(localId, ToolRequest(argsMap, runId, taskSkillScopeIds, taskVerificationPassed))
+                                    else -> toolRegistry.execute(
+                                            localId,
+                                            ToolRequest(
+                                                arguments = argsMap,
+                                                taskId = runId,
+                                                allowedSkillIds = taskSkillScopeIds,
+                                                verificationPassed = taskVerificationPassed,
+                                                attachments = attachments
+                                            )
+                                        )
                                 }
                                 if (result.success) {
                                     if (localId == "workspace_files" && argsMap["action"] == "write") {
@@ -4524,7 +4534,7 @@ class MainActivity : AppCompatActivity() {
                         val reason = when (extension) {
                             "doc", "xls", "ppt" -> "legacy binary Office format; convert it to DOCX, XLSX or PPTX"
                             "pdf" -> "no extractable text; scanned PDFs need OCR, and password-protected PDFs cannot be read"
-                            else -> "unsupported binary format, encrypted file, corrupt document, or larger than the 20 MB extraction limit"
+                            else -> "not directly text-extractable, encrypted, or larger than the 20 MB extraction limit; use chat_attachment_files action=list, then info/read/export to make the original available to an appropriate local analyzer"
                         }
                         text.append("\n\n[Attached file: ${att.name} - $reason. The file itself remains attached in the conversation, but its contents were not provided to the model.]")
                     }
@@ -5509,6 +5519,13 @@ class MainActivity : AppCompatActivity() {
                     properties.put("content", JSONObject().put("type", "string")
                         .put("description", "UTF-8 file contents for write or stage_write; maximum 1 MB."))
                 }
+                "chat_attachment_files" -> {
+                    properties.put("action", JSONObject().put("type", "string")
+                        .put("enum", JSONArray(listOf("list", "info", "read", "export")))
+                        .put("description", "list files attached to the current user turn; info inspect metadata/hash/signature; read extract supported text/documents; export copy the original unchanged into the current project workspace so other local tools can inspect it."))
+                    properties.put("attachment_id", JSONObject().put("type", "string")
+                        .put("description", "1-based attachment_id returned by action=list. Do not supply a path; files are scoped by the app to the current user turn."))
+                }
                 "android_layout_preview" -> {
                     properties.put("activity", JSONObject().put("type", "string")
                         .put("description", "Activity class or file name, for example AboutAct. The tool resolves setContentView(R.layout...) from the selected project's source."))
@@ -5537,7 +5554,7 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files", "workspace_command", "mcp_profile_manager", "skill_manager" -> JSONArray().put("action")
+                            "workspace_files", "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
                         })
@@ -8759,6 +8776,7 @@ class MainActivity : AppCompatActivity() {
             register(BrowserUseTool())
             register(RootShellTool(rootAccessManager))
             register(WorkspaceFileTool(this@MainActivity, workspaceChangeSet, workspaceFolderAccess))
+            register(ChatAttachmentTool(this@MainActivity, workspaceFolderAccess))
             register(AndroidLayoutPreviewTool(this@MainActivity, workspaceFolderAccess))
             workspaceBuildTool = WorkspaceBuildTool(this@MainActivity, workspaceFolderAccess)
             register(workspaceBuildTool)
