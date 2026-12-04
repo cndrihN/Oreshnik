@@ -174,13 +174,31 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 return@withContext executeLocalPreviewAction(request)
             }
             require(action == "run") { "Supported actions: capabilities, run, pipeline, preview_start, preview_status, preview_stop" }
-            val requestedCommand = request.arguments["command"].orEmpty().trim()
+            val rawArgs = request.arguments["args"].orEmpty()
+            var args = if (rawArgs.trimStart().startsWith("[")) {
+                val array = JSONArray(rawArgs)
+                (0 until array.length()).map { array.getString(it) }
+            } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            var requestedCommand = request.arguments["command"].orEmpty().trim()
             if (requestedCommand.isBlank()) {
-                return@withContext ToolResult(
-                    false,
-                    "action=run requires a non-empty 'command'. Include both command and args (as an array of individual strings); for example command=jadx args=[\"-d\",\"decompiled\",\"app.apk\"]. Do not call action=run with only action/args/directory. Use action=capabilities without command, or action=pipeline with steps.",
-                    "missing_command"
-                )
+                // Older model tool calls sometimes put the command name in args[0] and omit
+                // the explicit command property. Recover only when args[0] exactly matches
+                // an installed command; otherwise fail safely with a clear schema example.
+                val legacyCommand = args.firstOrNull()?.trim()?.lowercase().orEmpty()
+                if (legacyCommand in COMMANDS) {
+                    requestedCommand = legacyCommand
+                    args = args.drop(1)
+                    AppFileLogger.warn(
+                        "WorkspaceCommand",
+                        "Recovered action=run request with omitted command property; command=$legacyCommand was moved from args[0]."
+                    )
+                } else {
+                    return@withContext ToolResult(
+                        false,
+                        "action=run requires a command. Include command as a separate field and args as an array of individual arguments. Example: command=jadx args=[\"-d\",\"decompiled\",\"app.apk\"]. Do not send the command name in directory or omit it. If you sent the command as args[0], resend it as command and keep only flags/paths in args.",
+                        "missing_command"
+                    )
+                }
             }
             val command = requestedCommand.lowercase()
             commandForDiagnostics = command
@@ -193,6 +211,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 "The " + category + " tool category is disabled. Enable it in Settings > Tool categories."
             }
             val relative = request.arguments["project"].orEmpty().trim()
+                .ifBlank { request.arguments["directory"].orEmpty().trim() }
             val root = workspace.canonicalFile
             val project = if (relative.isBlank() || relative == ".") root else File(root, relative).canonicalFile
             require(project.path == root.path || project.path.startsWith(root.path + File.separator)) { "Project path escapes the private workspace" }
@@ -201,11 +220,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (command in BUNDLED_RUNTIME_COMMANDS) {
                 WorkspaceRuntimeInstaller(app).installBundled()
             }
-            val rawArgs = request.arguments["args"].orEmpty()
-            var args = if (rawArgs.trimStart().startsWith("[")) {
-                val array = JSONArray(rawArgs)
-                (0 until array.length()).map { array.getString(it) }
-            } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             if (command == "find" && args.isNotEmpty() && !args.first().startsWith("-")) {
                 val basePath = runCatching { File(args.first()).canonicalPath }.getOrNull()
                 val sharedRoot = runCatching { File("/storage/emulated/0").canonicalPath }.getOrDefault("/storage/emulated/0")
