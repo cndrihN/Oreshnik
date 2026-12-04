@@ -13,7 +13,7 @@ internal object WebSearchQueryBuilder {
     private val extensionPattern = Regex("^[A-Za-z0-9]{2,8}$")
     private val datePattern = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val operatorPattern = Regex(
-        """(?i)(site|filetype|intitle|allintitle|inurl|allinurl|intext|after|before|related):(?:"([^"]+)"|'([^']+)'|([^\\s]+))"""
+        """(?i)(site|filetype|intitle|allintitle|inurl|allinurl|intext|after|before|related):(?:"([^"]+)"|'([^']+)'|([^\s]+))"""
     )
 
     fun buildQuery(
@@ -108,7 +108,7 @@ internal object WebSearchQueryBuilder {
                 "filetype" -> value.removePrefix(".").takeIf { extensionPattern.matches(it) }?.let { "filetype:$it" }
                 "after", "before" -> value.takeIf { it.matches(datePattern) }?.let { "$operator:$it" }
                 "intitle", "allintitle", "inurl", "allinurl", "intext", "related" ->
-                    value.takeIf { it.matches(Regex("^[A-Za-z0-9_./*+-]{1,120}$")) }?.let { "$operator:$it" }
+                    value.takeIf { it.matches(Regex("^[A-Za-z0-9_./*+ -]{1,120}$")) }?.let { "$operator:$it" }
                 else -> null
             }
         }.distinct().take(8).toList()
