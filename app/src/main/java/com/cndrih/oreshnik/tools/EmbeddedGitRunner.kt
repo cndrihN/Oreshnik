@@ -202,9 +202,9 @@ class EmbeddedGitRunner(private val project: File) {
             null, "-v", "--verbose" -> {
                 val remotes = git.remoteList().call()
                 return ToolResult(true, remotes.joinToString("\n") { remote ->
-                    val fetch = remote.urIs.joinToString(", ")
-                    val push = remote.pushURIs.joinToString(", ").ifBlank { fetch }
-                    "${remote.name}\t$fetch (fetch)\n${remote.name}\t$push (push)"
+                    val fetch = remote.getURIs().joinToString(", ")
+                    val push = remote.getPushURIs().joinToString(", ").ifBlank { fetch }
+                    "${remote.getName()}\t$fetch (fetch)\n${remote.name}\t$push (push)"
                 }.ifBlank { "No remotes configured." })
             }
             "add" -> {
@@ -300,8 +300,11 @@ class EmbeddedGitRunner(private val project: File) {
             git.tagDelete().setTags(name).call()
             return ToolResult(true, "Deleted tag '$name'.")
         }
-        git.tag().setName(args.first()).setMessage(args.drop(1).dropWhile { it != "-m" && it != "--message" }.getOrNull(1)).call()
-        return ToolResult(true, "Created tag '${args.first()}'.")
+        val tagCommand = git.tag().setName(args.first())
+        val messageIndex = args.indexOfFirst { it == "-m" || it == "--message" }
+        if (messageIndex >= 0) tagCommand.setMessage(args.getOrNull(messageIndex + 1) ?: "")
+        tagCommand.call()
+        return ToolResult(true, "Created tag '" + args.first() + "'.")
     }
 
     private fun revParse(git: Git, args: List<String>): ToolResult {
