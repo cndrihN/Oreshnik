@@ -8147,7 +8147,7 @@ class MainActivity : AppCompatActivity() {
         )
         val defaultOAuthScopes = when {
             isFigmaConnector(profile) -> "mcp:connect"
-            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
             googleWorkspaceConnectorKind(profile) == "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
             else -> ""
         }
