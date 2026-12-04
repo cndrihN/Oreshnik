@@ -9273,7 +9273,6 @@ class MainActivity : AppCompatActivity() {
                     toast("OAuth completed, but the saved connector account could not be found.")
                 }
             }.onFailure { error ->
-                AppFileLogger.error("McpOAuth", "OAuth callback or token exchange failed account=${account.id.take(8)}", error)
                 mcpCredentialVault.clearPendingOAuth(account.id)
                 if (hadExistingOAuthTokens) {
                     mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
@@ -9284,7 +9283,7 @@ class MainActivity : AppCompatActivity() {
                     mcpConversationAccountStore.removeAccount(account.id)
                     mcpAccountStore.remove(account.id)
                 }
-                AppFileLogger.error("McpOAuth", "OAuth authorization could not be completed.", error)
+                AppFileLogger.error("McpOAuth", "OAuth callback or token exchange failed account=${account.id.take(8)}", error)
                 oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Sign-in failed")
                     .setMessage(
@@ -9512,7 +9511,7 @@ class MainActivity : AppCompatActivity() {
                 val anotherConnected = mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
                 if (!anotherConnected) mcpStore.save(saved.copy(enabled = false))
                 if (isAndroidHostnameAwareTrustManagerFailure(error)) {
-                    AppFileLogger.warn("McpOAuth", "Provider sign-in credentials are present; MCP connection failed in Android hostname-aware TLS validation. Reuse saved account=" + account.id.take(8))
+                    AppFileLogger.warn("McpOAuth", "Connector handshake failed with Android hostname-aware TLS validation; saved authentication remains available for retry. account=" + account.id.take(8))
                 }
                 oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Connector connection failed")
