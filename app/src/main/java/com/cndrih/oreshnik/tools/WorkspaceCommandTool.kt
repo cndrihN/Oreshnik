@@ -173,7 +173,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (action == "capabilities") {
                 WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
                     request.onProgress?.invoke(
-                        ToolProgressUpdate("Extracting workspace runtimes", name.substringAfterLast('/'), done.toLong(), total.toLong(), eta)
+                        ToolProgressUpdate(
+                            "Extracting workspace runtimes", name.substringAfterLast('/'),
+                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
+                        )
                     )
                 }
                 return@withContext ToolResult(true, capabilityReport())
@@ -229,7 +232,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (command in BUNDLED_RUNTIME_COMMANDS) {
                 WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
                     request.onProgress?.invoke(
-                        ToolProgressUpdate("Extracting workspace runtimes", name.substringAfterLast('/'), done.toLong(), total.toLong(), eta)
+                        ToolProgressUpdate(
+                            "Extracting workspace runtimes", name.substringAfterLast('/'),
+                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
+                        )
                     )
                 }
             }
