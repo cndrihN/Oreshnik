@@ -33,6 +33,9 @@ object AttachmentUtils {
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
     private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "3gp", "webm", "mkv", "avi")
 
+    // Independent decoder safety ceiling for historical files; new file imports use the user's Settings limit.
+    private const val MAX_MEDIA_PROCESS_BYTES = 40L * 1024L * 1024L
+
 
     fun dir(context: Context): File = File(context.filesDir, "attachments").apply { mkdirs() }
 
@@ -481,7 +484,7 @@ object AttachmentUtils {
         val extension = path.substringAfterLast('.', "").lowercase()
         AppFileLogger.functionEvent("MediaAnalysis", "audioPayload", "START", "extension=$extension")
         val file = File(path)
-        if (extension !in AUDIO_EXTENSIONS || !file.isFile || file.length() == 0L || file.length() > MAX_FILE_BYTES) {
+        if (extension !in AUDIO_EXTENSIONS || !file.isFile || file.length() == 0L || file.length() > MAX_MEDIA_PROCESS_BYTES) {
             AppFileLogger.warn("Attachment", "Audio file is missing, empty, unsupported or exceeds 40 MB.")
             return null
         }
