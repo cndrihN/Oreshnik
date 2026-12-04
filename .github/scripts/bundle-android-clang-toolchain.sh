@@ -36,7 +36,7 @@ path = "main/binary-aarch64/Packages.xz"
 section = release.split("SHA256:", 1)
 if len(section) != 2:
     raise SystemExit("Signed Termux InRelease has no SHA256 index section")
-match = re.search(r"(?m)^([0-9a-f]{64})\s+\d+\s+" + re.escape(path) + r"\s*$", section[1])
+match = re.search(r"(?m)^\s*([0-9a-f]{64})\s+\d+\s+" + re.escape(path) + r"\s*$", section[1])
 if not match:
     raise SystemExit(f"Signed Termux InRelease does not advertise {path}")
 actual = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest()
@@ -171,7 +171,7 @@ cp -aL "$RESOURCE_DIR/." "$ASSET/lib/clang/$RESOURCE_VERSION/"
 if [ -d "$PREFIX/lib/clang/$RESOURCE_VERSION/lib" ]; then
   cp -aL "$PREFIX/lib/clang/$RESOURCE_VERSION/lib/." "$ASSET/lib/clang/$RESOURCE_VERSION/lib/"
 fi
-if ! find "$ASSET/lib/clang/$RESOURCE_VERSION/lib" -type f -name 'libclang_rt.builtins-aarch64-android.a' -print -quit | grep -q .; then
+if ! find "$ASSET/lib/clang/$RESOURCE_VERSION/lib" -type f -name 'libclang_rt.builtins-aarch64-android.a' -print -quit | grep .; then >/dev/null
   echo "::error::Android ARM64 compiler-rt builtins archive is missing from the verified Termux bundle."
   exit 1
 fi
@@ -181,12 +181,12 @@ printf 'NDK=%s\nLLVM=%s\nABI=%s\nTARGET=aarch64-linux-android26\n' \
 verify_elf() {
   local f="$1"
   test -s "$f"
-  file "$f" | grep -q 'ELF 64-bit LSB.*ARM aarch64' || {
+  file "$f" | grep 'ELF 64-bit LSB.*ARM aarch64' || { >/dev/null
     echo "::error::Expected Android ARM64 ELF: $f"
     file "$f"
     exit 1
   }
-  readelf -h "$f" | grep -q 'AArch64'
+  readelf -h "$f" | grep 'AArch64' >/dev/null
 }
 stage_exec() {
   local source="$1" output="$2" real
