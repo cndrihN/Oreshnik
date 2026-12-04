@@ -39,22 +39,21 @@ class McpProfileStore(context: Context) {
     }.getOrDefault(emptyList())
 
     /**
-     * Seed only the explicitly curated Flowbyte AgentShell server profile.
-     * Profiles are not accounts: no login, default identity, or credential is created here.
-     * Other static/marketplace MCPs remain user-added and start with an empty Accounts section.
+     * Seed curated connector profiles once per catalog version. A profile is not an account:
+     * this method never creates account rows, default identities, auth tokens or credentials.
+     * A user-deleted profile is not recreated after the versioned seed has completed.
      */
     @Synchronized fun seedDefaults() {
-        // A versioned one-time seed ensures existing installs receive Flowbyte even when
-        // the older defaults flag is already set. Later user deletion remains respected.
-        if (prefs.getBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, false)) return
-        val flowbyteId = "builtin-flowbyte-agentshell"
+        if (prefs.getBoolean(KEY_PRECONFIGURED_CATALOG_V2_SEEDED, false)) return
         val current = list()
-        if (current.none { it.id == flowbyteId }) {
-            persist(current + flowbyteDefaultMcpProfile())
-        }
+        val knownIds = current.map { it.id }.toHashSet()
+        val additions = McpPreconfiguredCatalog.profiles().filterNot { it.id in knownIds }
+        val flowbyte = flowbyteDefaultMcpProfile().takeIf { profile -> knownIds.none { it == profile.id } }
+        persist(current + listOfNotNull(flowbyte) + additions)
         prefs.edit()
             .putBoolean(KEY_SEEDED, true)
             .putBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, true)
+            .putBoolean(KEY_PRECONFIGURED_CATALOG_V2_SEEDED, true)
             .apply()
     }
 
@@ -94,5 +93,6 @@ class McpProfileStore(context: Context) {
         private const val KEY_PROFILES = "profiles_json"
         private const val KEY_SEEDED = "defaults_seeded_v1"
         private const val KEY_FLOWBYTE_DEFAULT_SEEDED = "flowbyte_default_seeded_v1"
+        private const val KEY_PRECONFIGURED_CATALOG_V2_SEEDED = "preconfigured_mcp_catalog_v2_seeded"
     }
 }
