@@ -83,8 +83,6 @@ for ABI in arm64-v8a x86_64; do
       --disable-network \
       --disable-x86asm \
       --disable-ffplay \
-      --enable-ffmpeg \
-      --enable-ffprobe \
       --disable-gpl \
       --disable-version3 \
       --disable-nonfree \
