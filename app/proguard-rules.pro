@@ -15,3 +15,5 @@
 -dontwarn com.gemalto.jp2.**
 -dontwarn com.tom_roush.pdfbox.**
 -keep class com.tom_roush.pdfbox.** { *; }
+# Eclipse JGit uses transport/provider and configuration classes discovered at runtime.
+-keep class org.eclipse.jgit.** { *; }
