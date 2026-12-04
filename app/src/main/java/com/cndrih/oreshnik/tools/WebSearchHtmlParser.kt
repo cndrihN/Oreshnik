@@ -112,10 +112,7 @@ internal object WebSearchHtmlParser {
                 attribute(imageTag, "data-lazy-src"),
                 attribute(imageTag, "src")
             )
-            if (imageUrl.isBlank() || imageUrl.startsWith("https://encrypted-tbn", true).not() &&
-                !classes.contains("islib") && !classes.contains("wXeWr")) {
-                if (imageUrl.isBlank()) return@mapNotNull null
-            }
+            if (imageUrl.isBlank()) return@mapNotNull null
             val rawHref = attribute(anchor.attributes, "href")
             val params = runCatching { URI(rawHref) }.getOrNull()?.rawQuery.orEmpty()
                 .split("&").mapNotNull { part ->
