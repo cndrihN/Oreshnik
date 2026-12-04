@@ -77,26 +77,8 @@ class ToolRegistry(
             return result
         }
 
-        if (tool == null) {
-            return finish(ToolResult(false, "Tool not found", "tool_not_found"), "not_found")
-        }
-        if (!permissions.isGranted(toolId)) {
-            return finish(
-                ToolResult(false, "Permission required: ${tool.descriptor.permissionLabel}", "permission_required"),
-                "permission_denied"
-            )
-        }
-        return try {
-            finish(tool.execute(request), "completed")
-        } catch (cancelled: CancellationException) {
-            val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
-            AppFileLogger.warn("ToolRun", "CANCELLED id=$invocationId tool=$toolId durationMs=$elapsedMs")
-            throw cancelled
-        } catch (error: Exception) {
-            AppFileLogger.error("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
-                (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) +
-                " type=${error.javaClass.simpleName}", error)
-            val recovered = try {
+        suspend fun recover(error: Exception): ToolResult? {
+            return try {
                 failureRecovery?.invoke(toolId, request, error)
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -108,6 +90,55 @@ class ToolRegistry(
                 )
                 null
             }
+        }
+
+        if (tool == null) {
+            val recovered = recover(IllegalStateException("Tool is not registered: $toolId"))
+            return if (recovered != null) {
+                finish(recovered, if (recovered.success) "recovered_missing_registration" else "repair_incomplete")
+            } else {
+                finish(ToolResult(false, "Tool not found", "tool_not_found"), "not_found")
+            }
+        }
+        if (!permissions.isGranted(toolId)) {
+            return finish(
+                ToolResult(false, "Permission required: ${tool.descriptor.permissionLabel}", "permission_required"),
+                "permission_denied"
+            )
+        }
+        return try {
+            val result = tool.execute(request)
+            val code = result.errorCode.orEmpty().lowercase()
+            val infrastructureFailure = !result.success && (
+                code in setOf(
+                    "execution_failed", "tool_not_found", "tool_internal_error", "runtime_unavailable",
+                    "runtime_missing", "registry_inconsistent", "tool_exception"
+                ) || code.contains("internal_error") || code.endsWith("_exception")
+            )
+            if (!infrastructureFailure) {
+                finish(result, if (result.success) "completed" else "tool_reported_failure")
+            } else {
+                val recovered = recover(IllegalStateException("Tool returned infrastructure error: $code"))
+                if (recovered != null) {
+                    AppFileLogger.info(
+                        "ToolRepair",
+                        "Automatic recovery completed tool=$toolId retrySuccess=${recovered.success} " +
+                            "retryErrorCode=${recovered.errorCode ?: "-"}"
+                    )
+                    finish(recovered, if (recovered.success) "recovered" else "recovery_incomplete")
+                } else {
+                    finish(result, "infrastructure_failure")
+                }
+            }
+        } catch (cancelled: CancellationException) {
+            val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+            AppFileLogger.warn("ToolRun", "CANCELLED id=$invocationId tool=$toolId durationMs=$elapsedMs")
+            throw cancelled
+        } catch (error: Exception) {
+            AppFileLogger.error("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
+                (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) +
+                " type=${error.javaClass.simpleName}", error)
+            val recovered = recover(error)
             if (recovered != null) {
                 AppFileLogger.info(
                     "ToolRepair",
