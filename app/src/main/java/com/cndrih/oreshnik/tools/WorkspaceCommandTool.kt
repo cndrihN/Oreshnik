@@ -206,6 +206,42 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 val array = JSONArray(rawArgs)
                 (0 until array.length()).map { array.getString(it) }
             } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (command == "find" && args.isNotEmpty() && !args.first().startsWith("-")) {
+                val basePath = runCatching { File(args.first()).canonicalPath }.getOrNull()
+                val sharedRoot = runCatching { File("/storage/emulated/0").canonicalPath }.getOrDefault("/storage/emulated/0")
+                val protectedDirectories = listOf(
+                    "$sharedRoot/Android/data",
+                    "$sharedRoot/Android/obb"
+                )
+                if (basePath != null && protectedDirectories.any {
+                    basePath == it || basePath.startsWith(it + File.separator)
+                }) {
+                    return@withContext ToolResult(
+                        false,
+                        "Android restricts recursive access to Android/data and Android/obb. Search Download, Documents, DCIM, Pictures, Movies or Music instead, or ask the user to select a specific document through Android's file picker.",
+                        "scoped_storage_restricted"
+                    )
+                }
+                if (basePath == sharedRoot || basePath == "$sharedRoot/Android") {
+                    // Keep global find options (for example -maxdepth) before the prune expression.
+                    var expressionStart = 1
+                    while (expressionStart < args.size) {
+                        when (args[expressionStart]) {
+                            "-maxdepth", "-mindepth", "-regextype", "-daystart" -> expressionStart =
+                                (expressionStart + 2).coerceAtMost(args.size)
+                            "-depth", "-follow", "-mount", "-xdev", "-noleaf", "-ignore_readdir_race",
+                            "-warn", "-nowarn" -> expressionStart++
+                            else -> break
+                        }
+                    }
+                    val prunePaths = if (basePath == sharedRoot) protectedDirectories else protectedDirectories
+                    val pruneExpression = listOf(
+                        "(", "-path", prunePaths[0], "-o", "-path", prunePaths[1], ")", "-prune", "-o"
+                    )
+                    args = args.take(expressionStart) + pruneExpression + args.drop(expressionStart)
+                    AppFileLogger.info("WorkspaceCommand", "Pruned Android/data and Android/obb from recursive shared-storage find.")
+                }
+            }
             if (command == "jadx") {
                 val supportedInputExtensions = setOf("apk", "dex", "aar", "aab", "jar", "zip", "class", "apkm", "xapk")
                 fun inputFile(argument: String): File? {
