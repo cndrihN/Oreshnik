@@ -7192,8 +7192,9 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
         }
-        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() },
-            LinearLayout.LayoutParams(dp(40), dp(40)))
+        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() }.apply {
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
+        }, LinearLayout.LayoutParams(dp(40), dp(40)))
         val heading = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = android.view.Gravity.CENTER
