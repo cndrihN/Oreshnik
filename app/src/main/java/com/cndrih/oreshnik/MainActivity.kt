@@ -2658,14 +2658,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun pickMedia(code: Int, mimeTypes: Array<String>) {
+        AppFileLogger.functionEvent("ChatAttachment", "pickMedia", "START",
+            "requestCode=$code mimeTypeCount=${mimeTypes.size}")
         val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
             addCategory(Intent.CATEGORY_OPENABLE)
             type = if (mimeTypes.size == 1) mimeTypes[0] else "*/*"
             if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes)
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
-        try { startActivityForResult(pick, code) } catch (e: Exception) {
+        try {
+            startActivityForResult(pick, code)
+            AppFileLogger.functionEvent("ChatAttachment", "pickMedia", "SUCCESS", "requestCode=$code")
+        } catch (e: Exception) {
             AppFileLogger.error("Attachment", "Android document picker could not be launched.", e)
+            AppFileLogger.functionEvent("ChatAttachment", "pickMedia", "FAILED",
+                "requestCode=$code errorType=${e.javaClass.simpleName}")
             toast("No file picker available")
         }
     }
@@ -2694,11 +2701,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun handleAttachmentResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult", "START",
+            "requestCode=$requestCode resultCode=$resultCode pendingBefore=${pendingAttachments.size}")
         if (requestCode == requestTakePhoto || requestCode == requestRecordVideo) {
             val path = pendingCapturePath
             pendingCapturePath = null
             if (resultCode != RESULT_OK || path == null) {
                 path?.let { File(it).delete() }
+                AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult", "CANCELLED",
+                    "source=camera resultCode=$resultCode")
                 return
             }
             val video = requestCode == requestRecordVideo
@@ -2708,22 +2719,34 @@ class MainActivity : AppCompatActivity() {
                 }
                 if (att == null) {
                     File(path).delete()
+                    AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult", "FAILED",
+                        "source=camera kind=${if (video) "video" else "image"}")
                     toast("The camera file was empty or exceeded the 40 MB attachment limit")
                 } else {
                     val reviewed = if (video) suspendCancellableCoroutine<Attachment?> { continuation ->
                         showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
                     } else att
                     if (reviewed != null) pendingAttachments.add(reviewed)
+                    AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult",
+                        if (reviewed != null) "SUCCESS" else "CANCELLED",
+                        "source=camera kind=${if (video) "video" else "image"} attached=${reviewed != null} pendingCount=${pendingAttachments.size}")
                     chat()
                 }
             }
             return
         }
-        if (resultCode != RESULT_OK || data == null) return
+        if (resultCode != RESULT_OK || data == null) {
+            AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult", "CANCELLED",
+                "source=document_picker resultCode=$resultCode dataPresent=${data != null}")
+            return
+        }
         val uris = mutableListOf<Uri>()
         data.clipData?.let { clip -> for (i in 0 until clip.itemCount) uris.add(clip.getItemAt(i).uri) }
         if (uris.isEmpty()) data.data?.let { uris.add(it) }
+        AppFileLogger.functionEvent("ChatAttachment", "pickedUris", "RECEIVED",
+            "selectedCount=${uris.size} pendingBefore=${pendingAttachments.size}")
         lifecycleScope.launch {
+            val pendingBefore = pendingAttachments.size
             var failed = 0
             for (uri in uris.take(8)) {
                 if (pendingAttachments.size >= 8) { failed++; continue }
@@ -2741,6 +2764,9 @@ class MainActivity : AppCompatActivity() {
                     pendingAttachments.add(att)
                 }
             }
+            AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult",
+                if (failed == 0) "SUCCESS" else "PARTIAL",
+                "selectedCount=${uris.size} added=${(pendingAttachments.size - pendingBefore).coerceAtLeast(0)} failed=$failed pendingCount=${pendingAttachments.size}")
             if (failed > 0) toast("$failed file(s) couldn't be attached (unreadable, over 40 MB, or more than 8 attachments)")
             chat()
         }
@@ -4439,16 +4465,26 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Build the OpenAI-compatible `content` for a history message, adding vision parts for attachments. */
-    internal fun modelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any {
+    internal fun modelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any =
+        AppFileLogger.trace("ChatAttachment", "modelContent",
+            "role=${item.role} includeMedia=$includeMedia vision=$vision audio=$audioOk") {
+            buildModelContent(item, includeMedia, vision, audioOk)
+        }
+
+    private fun buildModelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any {
         if (item.role != "user") return item.content
         val attachments = extrasStore.get("user", item.createdAt).attachments
         if (attachments.isEmpty()) return item.content
+        AppFileLogger.functionEvent("ChatAttachment", "prepareModelAttachments", "START",
+            "attachmentCount=${attachments.size} includeMedia=$includeMedia vision=$vision audio=$audioOk totalBytes=${attachments.sumOf { File(it.path).length() }}")
         val names = attachments.joinToString { it.name }
         val text = StringBuilder(if (item.content == names) "Please look at the attached item(s) and describe or work with them." else item.content)
         val images = mutableListOf<String>()
         val audioClips = mutableListOf<Pair<String, String>>()
         var remainingDocumentChars = 120_000
         attachments.forEach { att ->
+            AppFileLogger.functionEvent("ChatAttachment", "prepareOneAttachment", "START",
+                "kind=${att.kind} extension=${att.name.substringAfterLast('.', "").lowercase().take(12)} sizeBytes=${File(att.path).length()} includeMedia=$includeMedia")
             when (att.kind) {
                 "audio" -> {
                     if (!includeMedia) text.append("\n\n[Earlier audio attached: ${att.name}]")
@@ -4533,20 +4569,28 @@ class MainActivity : AppCompatActivity() {
                         val extension = att.name.substringAfterLast('.', "").lowercase()
                         val reason = when (extension) {
                             "doc", "xls", "ppt" -> "legacy binary Office format; convert it to DOCX, XLSX or PPTX"
-                            "pdf" -> "no extractable text; scanned PDFs need OCR, and password-protected PDFs cannot be read"
+                            "pdf" -> "no readable text was extracted even after on-device OCR; the PDF may be password-protected, damaged, or its scanned pages may not have been recognized"
                             else -> "not directly text-extractable, encrypted, or larger than the 20 MB extraction limit; use chat_attachment_files action=list, then info/read/export to make the original available to an appropriate local analyzer"
                         }
                         text.append("\n\n[Attached file: ${att.name} - $reason. The file itself remains attached in the conversation, but its contents were not provided to the model.]")
                     }
                 }
             }
+            AppFileLogger.functionEvent("ChatAttachment", "prepareOneAttachment", "PROCESSED",
+                "kind=${att.kind} extension=${att.name.substringAfterLast('.', "").lowercase().take(12)}")
         }
-        if (images.isEmpty() && audioClips.isEmpty()) return text.toString()
+        if (images.isEmpty() && audioClips.isEmpty()) {
+            AppFileLogger.functionEvent("ChatAttachment", "prepareModelAttachments", "SUCCESS",
+                "attachmentCount=${attachments.size} imageParts=0 audioParts=0 outputChars=${text.length}")
+            return text.toString()
+        }
         val parts = JSONArray().put(JSONObject().put("type", "text").put("text", text.toString()))
         images.forEach { parts.put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", it))) }
         audioClips.forEach { (data, format) ->
             parts.put(JSONObject().put("type", "input_audio").put("input_audio", JSONObject().put("data", data).put("format", format)))
         }
+        AppFileLogger.functionEvent("ChatAttachment", "prepareModelAttachments", "SUCCESS",
+            "attachmentCount=${attachments.size} imageParts=${images.size} audioParts=${audioClips.size} textChars=${text.length}")
         return parts
     }
 

@@ -26,13 +26,18 @@ class ChatAttachmentTool(
     )
 
     override suspend fun execute(request: ToolRequest): ToolResult {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val attachments = request.attachments
+        val action = request.arguments["action"].orEmpty().lowercase()
+        AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "START",
+            "action=${action.take(16)} attachmentCount=${attachments.size} taskId=${request.taskId?.take(8).orEmpty()}")
         if (attachments.isEmpty()) {
+            AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "FAILED",
+                "action=${action.take(16)} reason=no_current_turn_attachments")
             return ToolResult(false, "No files are available from the current chat turn. Ask the user to attach the file(s) to the latest message.", "no_chat_attachments")
         }
-        val action = request.arguments["action"].orEmpty().lowercase()
         return try {
-            when (action) {
+            val result = when (action) {
                 "list" -> ToolResult(true, listText(attachments))
                 "info" -> {
                     val (id, attachment) = selected(attachments, request.arguments["attachment_id"])
@@ -48,16 +53,30 @@ class ChatAttachmentTool(
                 }
                 else -> ToolResult(false, "Unsupported action. Use list, info, read or export.", "invalid_action")
             }
+            AppFileLogger.functionEvent("ChatAttachmentTool", "execute",
+                if (result.success) "SUCCESS" else "FAILED",
+                "action=${action.take(16)} errorCode=${result.errorCode.orEmpty().take(40)} outputChars=${result.output.length} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            result
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "CANCELLED",
+                "action=${action.take(16)} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            throw cancelled
         } catch (error: IllegalArgumentException) {
             AppFileLogger.warn("ChatAttachmentTool", "Rejected attachment request: ${error.message ?: "invalid arguments"}")
+            AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "REJECTED",
+                "action=${action.take(16)} errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             ToolResult(false, error.message ?: "Invalid attachment request", "invalid_arguments")
         } catch (error: Exception) {
             AppFileLogger.error("ChatAttachmentTool", "Chat attachment operation failed", error)
+            AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "FAILED",
+                "action=${action.take(16)} errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             ToolResult(false, error.message ?: "Attachment operation failed", "attachment_operation_failed")
         }
     }
 
-    private fun listText(attachments: List<Attachment>): String = buildString {
+    private fun listText(attachments: List<Attachment>): String {
+        AppFileLogger.functionEvent("ChatAttachmentTool", "listAttachments", "START", "attachmentCount=${attachments.size}")
+        val output = buildString {
         appendLine("Files attached to this chat turn (${attachments.size}):")
         attachments.forEachIndexed { index, attachment ->
             val file = File(attachment.path)
@@ -69,6 +88,9 @@ class ChatAttachmentTool(
         }
         appendLine()
         append("Use action=info/read/export with the attachment_id. Exported files become available to project-local analysis commands.")
+        }
+        AppFileLogger.functionEvent("ChatAttachmentTool", "listAttachments", "SUCCESS", "listed=${attachments.size}")
+        return output
     }
 
     private fun selected(attachments: List<Attachment>, rawId: String?): Pair<Int, Attachment> {
@@ -86,7 +108,10 @@ class ChatAttachmentTool(
     }
 
     private fun describe(id: Int, attachment: Attachment): String {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val file = File(attachment.path)
+        AppFileLogger.functionEvent("ChatAttachmentTool", "inspectAttachment", "START",
+            "attachmentId=$id sizeBytes=${file.length()}")
         val digest = MessageDigest.getInstance("SHA-256")
         file.inputStream().buffered().use { input ->
             val buffer = ByteArray(64 * 1024)
@@ -118,6 +143,9 @@ class ChatAttachmentTool(
             appendLine("First bytes: $hex")
             appendLine("SHA-256: $hash")
             append("Original file is preserved unchanged. Use action=export to make it available to the selected workspace's analysis tools.")
+        }.also {
+            AppFileLogger.functionEvent("ChatAttachmentTool", "inspectAttachment", "SUCCESS",
+                "attachmentId=$id extension=${extension.take(12)} sizeBytes=${file.length()} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
         }
     }
 
@@ -138,17 +166,30 @@ class ChatAttachmentTool(
     }
 
     private fun readAttachment(id: Int, attachment: Attachment): String {
-        val direct = AttachmentUtils.readText(attachment.path, attachment.name, MAX_READ_CHARS)
-        if (direct != null) return "Text from attachment #$id · ${attachment.name}:\n\n$direct"
+        val startedAt = android.os.SystemClock.elapsedRealtime()
         val file = File(attachment.path)
+        val extension = attachment.name.substringAfterLast('.', "").lowercase()
+        AppFileLogger.functionEvent("ChatAttachmentTool", "readAttachment", "START",
+            "attachmentId=$id extension=${extension.take(12)} sizeBytes=${file.length()}")
+        val direct = AttachmentUtils.readText(attachment.path, attachment.name, MAX_READ_CHARS)
+        if (direct != null) {
+            AppFileLogger.functionEvent("ChatAttachmentTool", "readAttachment", "SUCCESS",
+                "attachmentId=$id source=text chars=${direct.length} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            return "Text from attachment #$id · ${attachment.name}:\n\n$direct"
+        }
         if (file.length() > MAX_DOCUMENT_BYTES || !DocumentTextExtractor.supports(attachment.name)) {
             return "The original file ${attachment.name} is attached but is not directly text-extractable by Oreshnik. Use action=export, then an appropriate workspace analysis tool (for example jadx/apktool/7zz/file) to inspect it. No binary was executed."
         }
         val text = DocumentTextExtractor.extract(app, attachment.name, file.readBytes(), MAX_READ_CHARS)
+        AppFileLogger.functionEvent("ChatAttachmentTool", "readAttachment", "SUCCESS",
+            "attachmentId=$id source=document chars=${text.length} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
         return "Extracted content from attachment #$id · ${attachment.name}:\n\n$text"
     }
 
     private fun exportAttachment(id: Int, attachment: Attachment, taskId: String?): String {
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent("ChatAttachmentTool", "exportAttachment", "START",
+            "attachmentId=$id sourceBytes=${File(attachment.path).length()}")
         workspaceAccess.syncFromSelected()
         val root = workspaceAccess.root.canonicalFile
         val safeTask = taskId.orEmpty().filter { it.isLetterOrDigit() || it == '-' || it == '_' }.take(48)
@@ -169,6 +210,8 @@ class ChatAttachmentTool(
         workspaceAccess.syncToSelected()
         val relative = target.relativeTo(root).invariantSeparatorsPath
         AppFileLogger.info("ChatAttachmentTool", "Exported current-turn attachment id=$id size=${target.length()} path=$relative")
+        AppFileLogger.functionEvent("ChatAttachmentTool", "exportAttachment", "SUCCESS",
+            "attachmentId=$id sizeBytes=${target.length()} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
         return buildString {
             appendLine("Exported attachment #$id unchanged: ${attachment.name}")
             appendLine("Workspace-relative path: $relative")

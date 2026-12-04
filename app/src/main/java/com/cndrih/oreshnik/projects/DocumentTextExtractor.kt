@@ -1,23 +1,34 @@
 package com.cndrih.oreshnik.projects
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.os.SystemClock
 import android.util.Xml
 import com.cndrih.oreshnik.AppFileLogger
+import com.google.android.gms.tasks.Tasks
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.text.TextRecognition
+import com.google.mlkit.vision.text.TextRecognizer
+import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader
 import com.tom_roush.pdfbox.pdmodel.PDDocument
+import com.tom_roush.pdfbox.rendering.PDFRenderer
 import com.tom_roush.pdfbox.text.PDFTextStripper
 import org.xmlpull.v1.XmlPullParser
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.StringReader
 import java.nio.charset.Charset
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipInputStream
+import kotlin.math.sqrt
 
 /**
  * Converts common office documents and source archives into bounded text for AI chat/project context.
  *
- * Supported: PDF, DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, RTF, ZIP/JAR/APK/AAB/AAR and text/code files.
- * Scanned PDFs, encrypted office files and legacy binary DOC/XLS/PPT files need a dedicated converter/OCR engine.
+ * Supported: PDF (including scanned/image-only pages through on-device OCR), DOCX, XLSX, PPTX, ODT, ODS,
+ * ODP, EPUB, RTF, ZIP/JAR/APK/AAB/AAR and text/code files.
+ * Encrypted office files and legacy binary DOC/XLS/PPT files need a dedicated converter.
  * ZIP members are inspected in memory only; archive paths are never extracted to disk.
  */
 object DocumentTextExtractor {
@@ -27,6 +38,16 @@ object DocumentTextExtractor {
     private const val MAX_XML_ENTRY_BYTES = 8 * 1024 * 1024
     private const val MAX_OUTPUT_CHARS = 60_000
     private const val MAX_ARCHIVE_PREVIEW_CHARS = 1_000_000
+
+    // OCR is performed locally using the bundled ML Kit Latin recognizer.
+    // These bounds limit memory usage and the amount of work per uploaded document.
+    private const val MAX_PDF_PAGES_TO_INSPECT = 300
+    private const val MAX_OCR_PAGES_PER_PDF = 25
+    private const val MIN_NATIVE_PAGE_TEXT_CHARS = 36
+    private const val OCR_MAX_BITMAP_PIXELS = 4_000_000.0
+    private const val OCR_MAX_RENDER_SCALE = 2.0f
+    private const val OCR_MIN_RENDER_SCALE = 0.5f
+    private const val OCR_TIMEOUT_SECONDS = 45L
 
     private val textExtensions = setOf(
         "txt", "md", "markdown", "rst", "adoc", "csv", "tsv", "json", "jsonl", "ndjson", "ipynb",
@@ -61,19 +82,31 @@ object DocumentTextExtractor {
             "Attachment", "extractDocument", "START",
             "extension=${ext.take(12)} sizeBytes=${bytes.size}"
         )
-        val rawText = when {
-            ext == "pdf" || isPdf(bytes) -> pdf(context, bytes)
-            ext == "docx" -> docx(bytes)
-            ext == "xlsx" -> xlsx(bytes)
-            ext == "pptx" -> pptx(bytes)
-            ext == "odt" -> openDocument(bytes, "text")
-            ext == "ods" -> openDocument(bytes, "spreadsheet")
-            ext == "odp" -> openDocument(bytes, "presentation")
-            ext == "epub" -> epub(bytes)
-            ext == "rtf" -> rtf(bytes)
-            ext in archiveExtensions || isZip(bytes) -> archive(bytes)
-            ext in textExtensions -> decodeText(bytes)
-            else -> throw IllegalArgumentException("has an unsupported file format")
+        val extractionStartedAt = SystemClock.elapsedRealtime()
+        val rawText = try {
+            when {
+                ext == "pdf" || isPdf(bytes) -> pdf(context, bytes)
+                ext == "docx" -> docx(bytes)
+                ext == "xlsx" -> xlsx(bytes)
+                ext == "pptx" -> pptx(bytes)
+                ext == "odt" -> openDocument(bytes, "text")
+                ext == "ods" -> openDocument(bytes, "spreadsheet")
+                ext == "odp" -> openDocument(bytes, "presentation")
+                ext == "epub" -> epub(bytes)
+                ext == "rtf" -> rtf(bytes)
+                ext in archiveExtensions || isZip(bytes) -> archive(bytes)
+                ext in textExtensions -> decodeText(bytes)
+                else -> throw IllegalArgumentException("has an unsupported file format")
+            }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            AppFileLogger.functionEvent("Attachment", "extractDocument", "CANCELLED",
+                "extension=${ext.take(12)} durationMs=${SystemClock.elapsedRealtime() - extractionStartedAt}")
+            throw cancelled
+        } catch (error: Exception) {
+            AppFileLogger.functionEvent("Attachment", "extractDocument", "FAILED",
+                "extension=${ext.take(12)} errorType=${error.javaClass.simpleName} durationMs=${SystemClock.elapsedRealtime() - extractionStartedAt}")
+            AppFileLogger.warn("Attachment", "Document extraction failed (extension=${ext.take(12)}, type=${error.javaClass.simpleName}).")
+            throw error
         }
 
         val clean = rawText
@@ -105,16 +138,112 @@ object DocumentTextExtractor {
     private fun isZip(bytes: ByteArray) =
         bytes.size > 4 && bytes[0] == 'P'.code.toByte() && bytes[1] == 'K'.code.toByte()
 
+    /**
+     * Extract native PDF text page-by-page, then OCR sparse/image-only pages using the bundled
+     * ML Kit Latin model. Page images are processed on-device, one at a time, and promptly recycled.
+     */
     private fun pdf(context: Context, bytes: ByteArray): String {
+        val startedAt = SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "START", "sizeBytes=${bytes.size}")
         PDFBoxResourceLoader.init(context.applicationContext)
         return try {
             PDDocument.load(ByteArrayInputStream(bytes)).use { doc ->
                 require(!doc.isEncrypted) { "is password protected" }
-                PDFTextStripper().getText(doc)
+                val pageCount = doc.numberOfPages
+                val pagesToInspect = minOf(pageCount, MAX_PDF_PAGES_TO_INSPECT)
+                val stripper = PDFTextStripper()
+                val renderer = PDFRenderer(doc)
+                val output = StringBuilder()
+                var recognizer: TextRecognizer? = null
+                var nativeTextPages = 0
+                var ocrAttemptedPages = 0
+                var ocrRecognizedPages = 0
+                var ocrFailedPages = 0
+                var ocrSkippedForSize = 0
+                var ocrLimitReached = false
+                try {
+                    for (pageIndex in 0 until pagesToInspect) {
+                        stripper.startPage = pageIndex + 1
+                        stripper.endPage = pageIndex + 1
+                        val nativeText = stripper.getText(doc).trim()
+                        var pageText = nativeText
+                        if (nativeText.length >= MIN_NATIVE_PAGE_TEXT_CHARS) {
+                            nativeTextPages++
+                        } else if (ocrAttemptedPages < MAX_OCR_PAGES_PER_PDF) {
+                            val crop = doc.getPage(pageIndex).cropBox
+                            val pageArea = (crop.width.toDouble() * crop.height.toDouble()).coerceAtLeast(1.0)
+                            val boundedScale = sqrt(OCR_MAX_BITMAP_PIXELS / pageArea).toFloat()
+                            val scale = minOf(OCR_MAX_RENDER_SCALE, boundedScale)
+                            if (scale < OCR_MIN_RENDER_SCALE) {
+                                ocrSkippedForSize++
+                                AppFileLogger.warn("AttachmentOCR", "Skipped OCR for PDF page=${pageIndex + 1}: dimensions exceed the safe render limit.")
+                            } else {
+                                ocrAttemptedPages++
+                                val pageStartedAt = SystemClock.elapsedRealtime()
+                                AppFileLogger.functionEvent("AttachmentOCR", "pdfPageOcr", "START",
+                                    "page=${pageIndex + 1}/$pageCount scale=$scale nativeChars=${nativeText.length}")
+                                var bitmap: Bitmap? = null
+                                try {
+                                    recognizer = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
+                                    bitmap = renderer.renderImage(pageIndex, scale)
+                                    val result = Tasks.await(
+                                        recognizer.process(InputImage.fromBitmap(bitmap, 0)),
+                                        OCR_TIMEOUT_SECONDS,
+                                        TimeUnit.SECONDS
+                                    )
+                                    val recognizedText = result.text.trim()
+                                    if (recognizedText.isNotBlank()) {
+                                        ocrRecognizedPages++
+                                        if (recognizedText.length > nativeText.length) pageText = recognizedText
+                                    }
+                                    AppFileLogger.functionEvent("AttachmentOCR", "pdfPageOcr",
+                                        if (recognizedText.isNotBlank()) "SUCCESS" else "EMPTY",
+                                        "page=${pageIndex + 1} recognizedChars=${recognizedText.length} nativeChars=${nativeText.length} durationMs=${SystemClock.elapsedRealtime() - pageStartedAt}")
+                                } catch (error: Exception) {
+                                    ocrFailedPages++
+                                    AppFileLogger.warn("AttachmentOCR",
+                                        "OCR failed for PDF page=${pageIndex + 1} type=${error.javaClass.simpleName}.")
+                                    AppFileLogger.functionEvent("AttachmentOCR", "pdfPageOcr", "FAILED",
+                                        "page=${pageIndex + 1} errorType=${error.javaClass.simpleName} durationMs=${SystemClock.elapsedRealtime() - pageStartedAt}")
+                                    if (nativeText.isBlank()) {
+                                        pageText = "[On-device OCR could not read this PDF page (${error.javaClass.simpleName}).]"
+                                    }
+                                } finally {
+                                    bitmap?.recycle()
+                                }
+                            }
+                        } else {
+                            ocrLimitReached = true
+                        }
+                        if (pageText.isNotBlank()) {
+                            if (output.isNotEmpty()) output.append("\\n\\n")
+                            output.append("--- PDF page ${pageIndex + 1} ---\\n")
+                            output.append(pageText)
+                        }
+                    }
+                } finally {
+                    recognizer?.close()
+                }
+                if (pageCount > pagesToInspect) {
+                    output.append("\\n\\n[PDF inspection limited to the first $pagesToInspect of $pageCount pages.]")
+                }
+                if (ocrLimitReached) {
+                    output.append("\\n\\n[On-device OCR was limited to $MAX_OCR_PAGES_PER_PDF sparse/image-only pages. Remaining sparse pages were not OCR processed.]")
+                }
+                if (ocrSkippedForSize > 0) {
+                    output.append("\\n\\n[OCR skipped on $ocrSkippedForSize page(s) because their dimensions exceeded the safe rendering limit.]")
+                }
+                AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "SUCCESS",
+                    "pages=$pageCount inspected=$pagesToInspect nativeTextPages=$nativeTextPages ocrAttempted=$ocrAttemptedPages ocrRecognized=$ocrRecognizedPages ocrFailed=$ocrFailedPages ocrSkippedForSize=$ocrSkippedForSize durationMs=${SystemClock.elapsedRealtime() - startedAt}")
+                output.toString()
             }
         } catch (e: IllegalArgumentException) {
+            AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "FAILED",
+                "errorType=${e.javaClass.simpleName} durationMs=${SystemClock.elapsedRealtime() - startedAt}")
             throw e
         } catch (e: Exception) {
+            AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "FAILED",
+                "errorType=${e.javaClass.simpleName} durationMs=${SystemClock.elapsedRealtime() - startedAt}")
             throw IllegalArgumentException("could not be read as a PDF (${e.message ?: e.javaClass.simpleName})")
         }
     }

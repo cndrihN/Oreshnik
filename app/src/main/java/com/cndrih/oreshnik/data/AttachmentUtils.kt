@@ -60,7 +60,9 @@ object AttachmentUtils {
             mime.startsWith("audio/") || extension in AUDIO_EXTENSIONS -> "audio"
             else -> "file"
         }
-        AppFileLogger.functionEvent("Attachment", "copyFromUri", "START", "kind=" + kind + " mime=" + mime.take(80))
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent("Attachment", "copyFromUri", "START",
+            "kind=$kind extension=${extension.take(12)} mime=${mime.take(80)}")
         val dest = newFile(context, name.substringAfterLast('.', "").take(8))
         val copied = runCatching {
             context.contentResolver.openInputStream(uri)?.use { input ->
@@ -82,15 +84,42 @@ object AttachmentUtils {
         }.getOrNull()
         if (copied == null || !dest.exists() || dest.length() == 0L || dest.length() > MAX_FILE_BYTES) {
             dest.delete()
+            AppFileLogger.functionEvent("Attachment", "copyFromUri", "FAILED",
+                "kind=$kind extension=${extension.take(12)} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             return null
         }
-        return finish(dest, kind, name)
+        return try {
+            finish(dest, kind, name).also {
+                AppFileLogger.functionEvent("Attachment", "copyFromUri", "SUCCESS",
+                    "kind=$kind extension=${extension.take(12)} sizeBytes=${dest.length()} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            }
+        } catch (error: Exception) {
+            dest.delete()
+            AppFileLogger.functionEvent("Attachment", "copyFromUri", "FAILED",
+                "kind=$kind extension=${extension.take(12)} errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            throw error
+        }
     }
 
     /** Wrap a file already written to app storage (e.g. by the camera app). */
     fun fromFile(file: File, kind: String, name: String): Attachment? {
-        if (!file.exists() || file.length() == 0L || file.length() > MAX_FILE_BYTES) return null
-        return finish(file, kind, name)
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent("Attachment", "fromFile", "START",
+            "kind=$kind extension=${name.substringAfterLast('.', "").lowercase().take(12)} sizeBytes=${file.length()}")
+        if (!file.exists() || file.length() == 0L || file.length() > MAX_FILE_BYTES) {
+            AppFileLogger.functionEvent("Attachment", "fromFile", "FAILED", "kind=$kind reason=missing_empty_or_over_limit")
+            return null
+        }
+        return try {
+            finish(file, kind, name).also {
+                AppFileLogger.functionEvent("Attachment", "fromFile", "SUCCESS",
+                    "kind=$kind sizeBytes=${file.length()} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            }
+        } catch (error: Exception) {
+            AppFileLogger.functionEvent("Attachment", "fromFile", "FAILED",
+                "kind=$kind errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            throw error
+        }
     }
 
     private fun finish(file: File, kind: String, name: String): Attachment {
