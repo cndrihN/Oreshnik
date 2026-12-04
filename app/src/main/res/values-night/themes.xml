@@ -80,7 +80,6 @@
         <item name="colorSurfaceContainerHigh">@color/modal_dialog_background</item>
         <item name="colorSurfaceContainerHighest">@color/modal_dialog_background</item>
         <item name="android:colorBackground">@color/modal_dialog_background</item>
-        <item name="backgroundTint">@color/modal_dialog_background</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.AICN</item>
         <item name="materialAlertDialogTitleTextStyle">@style/TextAppearance.AICN.Dialog.Title</item>
         <item name="materialAlertDialogBodyTextStyle">@style/TextAppearance.AICN.Dialog.Body</item>
@@ -94,6 +93,8 @@
     </style>
 
     <style name="MaterialAlertDialog.AICN" parent="MaterialAlertDialog.Material3">
+        <!-- MaterialAlertDialogBuilder reads its backgroundTint from this widget style, not the theme overlay. -->
+        <item name="backgroundTint">@color/modal_dialog_background</item>
         <item name="shapeAppearance">@style/ShapeAppearance.AICN.Dialog</item>
         <item name="shapeAppearanceOverlay">@null</item>
     </style>
