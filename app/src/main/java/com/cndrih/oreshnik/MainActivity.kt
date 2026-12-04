@@ -214,6 +214,13 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var workspaceCommandTool: WorkspaceCommandTool
     internal lateinit var body: LinearLayout
     internal lateinit var chatScroll: ScrollView
+    private var liveProgressPlaceholderTimestamp: Long? = null
+    private var liveProgressCard: MaterialCardView? = null
+    private var liveProgressCircle: AgentProgressCircle? = null
+    private var liveProgressTitle: TextView? = null
+    private var liveProgressDetail: TextView? = null
+    private var liveProgressEstimate: TextView? = null
+    private var liveProgressTicker: Runnable? = null
     internal lateinit var scrollDownButton: ImageView
     /** Repositions the floating composer above the dock and keeps the final messages scrollable behind both. */
     internal var updateChatOverlayInsets: (() -> Unit)? = null
@@ -11667,6 +11674,26 @@ class MainActivity : AppCompatActivity() {
             wrap.addView(thinkingRow(extras, live), LinearLayout.LayoutParams(-1, -2))
         }
         if (live) {
+            val appState = application as OreshnikApplication
+            val initialProgress = appState.activeAgentProgress?.takeIf {
+                it.placeholderTimestamp == m.createdAt
+            } ?: com.cndrih.oreshnik.data.AgentTaskProgress(
+                placeholderTimestamp = m.createdAt,
+                title = "AI is working",
+                detail = "Preparing the next step…",
+                startedAtElapsedRealtime = android.os.SystemClock.elapsedRealtime(),
+                updatedAtElapsedRealtime = android.os.SystemClock.elapsedRealtime()
+            )
+            wrap.addView(
+                createAgentProgressCard(initialProgress),
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
+                    bottomMargin = dp(8)
+                }
+            )
+        }
+        if (live) {
             // Streamed replies use the same Markdown and full-width, scrollable code cards as completed replies.
             // The Summary row remains above this content and the parent chat ScrollView owns vertical scrolling.
             liveAnswer = LinearLayout(this).apply {
@@ -11765,6 +11792,197 @@ class MainActivity : AppCompatActivity() {
             wrap.addView(actions)
         }
         body.addView(wrap, LinearLayout.LayoutParams(-1, -2))
+    }
+
+    private fun createAgentProgressCard(initial: com.cndrih.oreshnik.data.AgentTaskProgress): View {
+        liveProgressPlaceholderTimestamp = initial.placeholderTimestamp
+        val card = MaterialCardView(this).apply {
+            radius = dp(16).toFloat()
+            cardElevation = 0f
+            strokeWidth = 0
+            setCardBackgroundColor(getColor(R.color.assistant_message))
+            setContentPadding(dp(12), dp(10), dp(12), dp(10))
+        }
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val circle = AgentProgressCircle(this)
+        liveProgressCircle = circle
+        row.addView(circle, LinearLayout.LayoutParams(dp(44), dp(44)).apply {
+            marginEnd = dp(12)
+        })
+        val textColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+        }
+        val title = TextView(this).apply {
+            textSize = 13f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_primary))
+        }
+        val detail = TextView(this).apply {
+            textSize = 12f
+            maxLines = 2
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(0, dp(2), 0, 0)
+        }
+        val estimate = TextView(this).apply {
+            textSize = 11f
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setTextColor(getColor(R.color.accent_blue))
+            setTypeface(typeface, Typeface.BOLD)
+            setPadding(0, dp(4), 0, 0)
+        }
+        liveProgressTitle = title
+        liveProgressDetail = detail
+        liveProgressEstimate = estimate
+        textColumn.addView(title, LinearLayout.LayoutParams(-1, -2))
+        textColumn.addView(detail, LinearLayout.LayoutParams(-1, -2))
+        textColumn.addView(estimate, LinearLayout.LayoutParams(-1, -2))
+        row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(row, FrameLayout.LayoutParams(-1, -2))
+        liveProgressCard = card
+        renderAgentProgress(initial)
+        return card
+    }
+
+    /** Called from the process-scoped application whenever the active operation advances. */
+    internal fun renderAgentProgress(progress: com.cndrih.oreshnik.data.AgentTaskProgress?) {
+        val expectedTimestamp = liveProgressPlaceholderTimestamp
+        if (progress != null && progress.placeholderTimestamp != expectedTimestamp) return
+        if (progress == null) {
+            liveProgressCard?.visibility = View.GONE
+            liveProgressTicker?.let { liveProgressEstimate?.removeCallbacks(it) }
+            liveProgressTicker = null
+            return
+        }
+        if (expectedTimestamp == null || liveProgressCard == null) return
+        liveProgressCard?.visibility = View.VISIBLE
+        liveProgressCircle?.setProgressPercent(progress.percent)
+        liveProgressTitle?.text = progress.title
+        liveProgressDetail?.text = progress.detail.ifBlank { "Working on this step…" }
+        updateAgentProgressEstimate(progress)
+        if (liveProgressTicker == null) {
+            val ticker = object : Runnable {
+                override fun run() {
+                    val current = (application as? OreshnikApplication)?.activeAgentProgress
+                    if (current == null || current.placeholderTimestamp != liveProgressPlaceholderTimestamp) {
+                        liveProgressTicker = null
+                        return
+                    }
+                    updateAgentProgressEstimate(current)
+                    liveProgressEstimate?.postDelayed(this, 1_000L)
+                }
+            }
+            liveProgressTicker = ticker
+            liveProgressEstimate?.postDelayed(ticker, 1_000L)
+        }
+    }
+
+    private fun updateAgentProgressEstimate(progress: com.cndrih.oreshnik.data.AgentTaskProgress) {
+        val elapsed = (android.os.SystemClock.elapsedRealtime() - progress.startedAtElapsedRealtime).coerceAtLeast(0L)
+        val percentText = progress.percent?.let { "$it% complete · " }.orEmpty()
+        val timeText = progress.etaMillis?.let { "Estimated " + formatProgressDuration(it) + " remaining" }
+            ?: (formatProgressDuration(elapsed) + " elapsed · estimating remaining time")
+        liveProgressEstimate?.text = percentText + timeText
+    }
+
+    private fun formatProgressDuration(milliseconds: Long): String {
+        val seconds = (milliseconds.coerceAtLeast(0L) / 1_000L).toInt()
+        return when {
+            seconds < 60 -> "$seconds sec"
+            seconds < 3_600 -> (seconds / 60).toString() + "m " + (seconds % 60) + "s"
+            else -> (seconds / 3_600).toString() + "h " + ((seconds % 3_600) / 60) + "m"
+        }
+    }
+
+    private inner class AgentProgressCircle(context: Context) : View(context) {
+        private val trackPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            color = getColor(R.color.assistant_message_stroke)
+        }
+        private val progressPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = dp(3).toFloat()
+            strokeCap = android.graphics.Paint.Cap.ROUND
+            color = getColor(R.color.accent_blue)
+        }
+        private val labelPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = resources.displayMetrics.scaledDensity * 9f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+            color = getColor(R.color.accent_blue)
+        }
+        private var percent: Int? = null
+        private var rotation = 0f
+        private var animator: ValueAnimator? = null
+
+        fun setProgressPercent(value: Int?) {
+            val normalized = value?.coerceIn(0, 100)
+            if (percent == normalized) return
+            percent = normalized
+            syncAnimator()
+            invalidate()
+        }
+
+        override fun onAttachedToWindow() {
+            super.onAttachedToWindow()
+            syncAnimator()
+        }
+
+        override fun onDetachedFromWindow() {
+            animator?.cancel()
+            animator = null
+            super.onDetachedFromWindow()
+        }
+
+        private fun syncAnimator() {
+            if (percent == null && isAttachedToWindow && animator == null) {
+                animator = ValueAnimator.ofFloat(0f, 360f).apply {
+                    duration = 1_100L
+                    repeatCount = ValueAnimator.INFINITE
+                    interpolator = LinearInterpolator()
+                    addUpdateListener {
+                        rotation = it.animatedValue as Float
+                        invalidate()
+                    }
+                    start()
+                }
+            } else if (percent != null) {
+                animator?.cancel()
+                animator = null
+                rotation = 0f
+            }
+        }
+
+        override fun onDraw(canvas: android.graphics.Canvas) {
+            super.onDraw(canvas)
+            val side = minOf(width, height).toFloat()
+            val stroke = dp(3).toFloat()
+            val inset = stroke / 2f + dp(1)
+            val bounds = android.graphics.RectF(
+                (width - side) / 2f + inset,
+                (height - side) / 2f + inset,
+                (width + side) / 2f - inset,
+                (height + side) / 2f - inset
+            )
+            canvas.drawArc(bounds, 0f, 360f, false, trackPaint)
+            val sweep = percent?.let { it * 3.6f } ?: 105f
+            val start = if (percent == null) rotation - 90f else -90f
+            canvas.drawArc(bounds, start, sweep, false, progressPaint)
+            percent?.let { value ->
+                val metrics = labelPaint.fontMetrics
+                val baseline = height / 2f - (metrics.ascent + metrics.descent) / 2f
+                canvas.drawText("$value%", width / 2f, baseline, labelPaint)
+            }
+        }
     }
 
     internal fun sessionsWithSearch(query: String) {
