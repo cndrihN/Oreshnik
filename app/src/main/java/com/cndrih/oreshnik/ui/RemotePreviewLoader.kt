@@ -26,6 +26,9 @@ object RemotePreviewLoader {
     private val workers = Executors.newFixedThreadPool(2)
     private val memory = LruCache<String, Bitmap>(24)
 
+    /** Release disposable remote-preview bitmaps when Android reports memory pressure. */
+    fun clearMemoryCache() { memory.evictAll() }
+
     private fun blocked(address: InetAddress): Boolean {
         if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isSiteLocalAddress ||
             address.isLinkLocalAddress || address.isMulticastAddress) return true
