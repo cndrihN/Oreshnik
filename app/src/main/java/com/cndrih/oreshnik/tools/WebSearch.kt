@@ -20,6 +20,7 @@ import org.json.JSONObject
 import com.cndrih.oreshnik.data.RichResult
 import com.cndrih.oreshnik.AppFileLogger
 import android.net.Uri
+import android.os.SystemClock
 import android.util.Base64
 import java.io.IOException
 import java.net.InetAddress
@@ -174,13 +175,52 @@ object WebSearch {
 
     /** Text goes to the model; structured items are shown separately in the user's assistant reply card. */
     suspend fun runWithResults(name: String, args: JSONObject): WebToolResponse = withContext(Dispatchers.IO) {
-        when (name) {
-            SEARCH -> advancedSearch(args)
-            FETCH -> WebToolResponse(fetch(args.optString("url").trim()))
-            IMAGE_SEARCH -> imageSearch(args.optString("query").trim())
-            VIDEO_SEARCH -> videoSearch(args.optString("query").trim())
-            FILE_SEARCH -> fileSearch(args.optString("query").trim(), args.optString("file_type", "any"))
-            else -> WebToolResponse("Unknown web tool: $name")
+        val startedAt = SystemClock.elapsedRealtime()
+        val query = args.optString("query").trim()
+        val host = if (name == FETCH) hostOf(args.optString("url").trim()) else ""
+        val toolName = name.take(48)
+        AppFileLogger.functionEvent(
+            "WebSearch", "runWithResults", "START",
+            "tool=" + toolName + " queryChars=" + query.length +
+                " mode=" + args.optString("mode", "default").take(16) +
+                " engineCount=" + (args.optJSONArray("engines")?.length() ?: 0) +
+                " host=" + host
+        )
+        try {
+            val result = when (name) {
+                SEARCH -> advancedSearch(args)
+                FETCH -> WebToolResponse(fetch(args.optString("url").trim()))
+                IMAGE_SEARCH -> imageSearch(query)
+                VIDEO_SEARCH -> videoSearch(query)
+                FILE_SEARCH -> fileSearch(query, args.optString("file_type", "any"))
+                else -> WebToolResponse("Unknown web tool: $name")
+            }
+            AppFileLogger.functionEvent(
+                "WebSearch", "runWithResults",
+                if (result.output.startsWith("Tool error:") || result.output.contains(" search failed:", true)) "COMPLETED_WITH_WARNING" else "SUCCESS",
+                "tool=" + toolName + " richResults=" + result.richResults.size +
+                    " outputChars=" + result.output.length +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            result
+        } catch (cancelled: CancellationException) {
+            AppFileLogger.functionEvent(
+                "WebSearch", "runWithResults", "CANCELLED",
+                "tool=" + toolName + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            throw cancelled
+        } catch (error: Exception) {
+            AppFileLogger.warn(
+                "WebSearch",
+                "Web tool failed tool=" + toolName + " host=" + host +
+                    " type=" + error.javaClass.simpleName
+            )
+            AppFileLogger.functionEvent(
+                "WebSearch", "runWithResults", "FAILED",
+                "tool=" + toolName + " errorType=" + error.javaClass.simpleName +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            throw error
         }
     }
 
@@ -216,59 +256,95 @@ object WebSearch {
      * The caller's attached image is never sent to this endpoint.
      */
     suspend fun downloadPublicImage(url: String): ByteArray {
-        val parsed = url.toHttpUrlOrNull() ?: throw IllegalArgumentException("The candidate image URL is invalid.")
-        require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) {
-            "Only public HTTPS image URLs without embedded credentials are supported."
-        }
-        val request = Request.Builder()
-            .url(parsed)
-            .header("User-Agent", UA)
-            .header("Accept", "image/avif,image/webp,image/apng,image/jpeg,image/png,image/gif,*/*;q=0.5")
-            .build()
-        return suspendCancellableCoroutine { cont ->
-            val call = imageFetchHttp.newCall(request)
-            cont.invokeOnCancellation { call.cancel() }
-            call.enqueue(object : Callback {
-                override fun onFailure(call: Call, error: IOException) {
-                    if (cont.isActive) cont.resumeWithException(error)
-                }
+        val startedAt = SystemClock.elapsedRealtime()
+        val host = hostOf(url)
+        AppFileLogger.functionEvent(
+            "ImageVerification", "downloadCandidate", "START",
+            "host=" + host + " urlChars=" + url.length + " maxBytes=" + MAX_IMAGE_DOWNLOAD_BYTES
+        )
+        try {
+            val parsed = url.toHttpUrlOrNull()
+                ?: throw IllegalArgumentException("The candidate image URL is invalid.")
+            require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) {
+                "Only public HTTPS image URLs without embedded credentials are supported."
+            }
+            val request = Request.Builder()
+                .url(parsed)
+                .header("User-Agent", UA)
+                .header("Accept", "image/avif,image/webp,image/apng,image/jpeg,image/png,image/gif,*/*;q=0.5")
+                .build()
+            val bytes = suspendCancellableCoroutine<ByteArray> { cont ->
+                val call = imageFetchHttp.newCall(request)
+                cont.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, error: IOException) {
+                        if (cont.isActive) cont.resumeWithException(error)
+                    }
 
-                override fun onResponse(call: Call, response: Response) {
-                    val result = runCatching {
-                        response.use { r ->
-                            require(r.code !in 300..399) {
-                                "The candidate image redirected. Open the source page and use its final HTTPS image URL."
-                            }
-                            if (!r.isSuccessful) error("Candidate image request failed with HTTP ${r.code}.")
-                            val body = r.body ?: error("The candidate image response was empty.")
-                            val type = body.contentType()
-                            require(type?.type == "image" && type.subtype != "svg+xml") {
-                                "The candidate URL did not return a supported raster image."
-                            }
-                            val expectedLength = body.contentLength()
-                            require(expectedLength == -1L || expectedLength <= MAX_IMAGE_DOWNLOAD_BYTES) {
-                                "The candidate image exceeds the 8 MiB comparison limit."
-                            }
-                            val output = java.io.ByteArrayOutputStream()
-                            body.byteStream().use { input ->
-                                val buffer = ByteArray(16 * 1024)
-                                var total = 0
-                                while (true) {
-                                    val count = input.read(buffer)
-                                    if (count < 0) break
-                                    total += count
-                                    require(total <= MAX_IMAGE_DOWNLOAD_BYTES) {
-                                        "The candidate image exceeded the 8 MiB comparison limit."
+                    override fun onResponse(call: Call, response: Response) {
+                        val result = runCatching {
+                            response.use { r ->
+                                require(r.code !in 300..399) {
+                                    "The candidate image redirected. Open the source page and use its final HTTPS image URL."
+                                }
+                                if (!r.isSuccessful) error("Candidate image request failed with HTTP " + r.code + ".")
+                                val body = r.body ?: error("The candidate image response was empty.")
+                                val type = body.contentType()
+                                require(type?.type == "image" && type.subtype != "svg+xml") {
+                                    "The candidate URL did not return a supported raster image."
+                                }
+                                val expectedLength = body.contentLength()
+                                require(expectedLength == -1L || expectedLength <= MAX_IMAGE_DOWNLOAD_BYTES) {
+                                    "The candidate image exceeds the 8 MiB comparison limit."
+                                }
+                                val output = java.io.ByteArrayOutputStream()
+                                body.byteStream().use { input ->
+                                    val buffer = ByteArray(16 * 1024)
+                                    var total = 0
+                                    while (true) {
+                                        val count = input.read(buffer)
+                                        if (count < 0) break
+                                        total += count
+                                        require(total <= MAX_IMAGE_DOWNLOAD_BYTES) {
+                                            "The candidate image exceeded the 8 MiB comparison limit."
+                                        }
+                                        output.write(buffer, 0, count)
                                     }
-                                    output.write(buffer, 0, count)
+                                }
+                                output.toByteArray().also {
+                                    require(it.isNotEmpty()) { "The candidate image was empty." }
                                 }
                             }
-                            output.toByteArray().also { require(it.isNotEmpty()) { "The candidate image was empty." } }
                         }
+                        if (cont.isActive) cont.resumeWith(result)
                     }
-                    if (cont.isActive) cont.resumeWith(result)
-                }
-            })
+                })
+            }
+            AppFileLogger.functionEvent(
+                "ImageVerification", "downloadCandidate", "SUCCESS",
+                "host=" + host + " bytes=" + bytes.size +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            return bytes
+        } catch (cancelled: CancellationException) {
+            AppFileLogger.functionEvent(
+                "ImageVerification", "downloadCandidate", "CANCELLED",
+                "host=" + host + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            throw cancelled
+        } catch (error: Exception) {
+            AppFileLogger.warn(
+                "ImageVerification",
+                "Candidate image download rejected or failed host=" + host +
+                    " type=" + error.javaClass.simpleName
+            )
+            AppFileLogger.functionEvent(
+                "ImageVerification", "downloadCandidate",
+                if (error is IllegalArgumentException) "REJECTED" else "FAILED",
+                "host=" + host + " errorType=" + error.javaClass.simpleName +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            throw error
         }
     }
 
@@ -318,7 +394,12 @@ object WebSearch {
         val hits = collectSearchHits(variants, engines, limit)
         val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
         val output = if (hits.isEmpty()) {
+            AppFileLogger.functionEvent("WebSearch", "advancedFallback", "START", "source=wikipedia")
             val fallback = attempt { wikipedia(query) }.orEmpty()
+            AppFileLogger.functionEvent(
+                "WebSearch", "advancedFallback", if (fallback.isBlank()) "EMPTY" else "SUCCESS",
+                "source=wikipedia outputChars=" + fallback.length
+            )
             fallback.ifBlank { "No results found for \"$query\" across ${engines.joinToString(", ")}. Try different keywords or a narrower site/date filter." }
         } else {
             buildString {
@@ -402,18 +483,39 @@ object WebSearch {
         interleaved.take(limit)
     }
 
-    private suspend fun searchWithDiagnostics(query: String, engine: String): List<SearchHit> =
-        try {
-            searchWithEngine(query, engine)
+    private suspend fun searchWithDiagnostics(query: String, engine: String): List<SearchHit> {
+        val startedAt = SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent(
+            "WebSearch", "searchEngine", "START",
+            "engine=" + engine + " queryChars=" + query.length
+        )
+        return try {
+            val hits = searchWithEngine(query, engine)
+            AppFileLogger.functionEvent(
+                "WebSearch", "searchEngine", if (hits.isEmpty()) "EMPTY" else "SUCCESS",
+                "engine=" + engine + " results=" + hits.size +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            hits
         } catch (cancelled: CancellationException) {
+            AppFileLogger.functionEvent(
+                "WebSearch", "searchEngine", "CANCELLED",
+                "engine=" + engine + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
             throw cancelled
         } catch (error: Exception) {
             AppFileLogger.warn(
                 "WebSearch",
                 "Search engine " + engine + " failed · type=" + error.javaClass.simpleName
             )
+            AppFileLogger.functionEvent(
+                "WebSearch", "searchEngine", "FAILED",
+                "engine=" + engine + " errorType=" + error.javaClass.simpleName +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
             emptyList()
         }
+    }
 
     private suspend fun searchWithEngine(query: String, engine: String): List<SearchHit> =
         when (engine) {
