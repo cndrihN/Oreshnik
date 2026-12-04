@@ -2,6 +2,7 @@ package com.cndrih.oreshnik
 
 import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
 import com.cndrih.oreshnik.ui.oreshnikFloatingDialog
+import com.cndrih.oreshnik.ui.applyOreshnikModalWindowEffects
 import com.cndrih.oreshnik.ui.oreshnikBottomSheetDialog
 
 
@@ -2294,8 +2295,7 @@ class MainActivity : AppCompatActivity() {
     // ---------- Bottom sheets (model picker, add to chat) ----------
 
     internal fun applyModalScrim(window: android.view.Window?) {
-        window?.addFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-        window?.setDimAmount(resources.getFraction(R.fraction.modal_scrim_dim_amount, 1, 1))
+        applyOreshnikModalWindowEffects(this, window)
     }
 
     internal fun applyModalNavigationBar(window: android.view.Window?) {
