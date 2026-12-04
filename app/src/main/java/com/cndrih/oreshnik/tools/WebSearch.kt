@@ -200,11 +200,13 @@ object WebSearch {
         onProgress?.invoke(
             ToolProgressUpdate(progressTitle, "Preparing search request…", newOperation = true)
         )
+        val requestedEngineCount = args.optJSONArray("engines")?.length() ?: 0
+        val effectiveEngineCount = if (name == SEARCH && requestedEngineCount == 0) 3 else requestedEngineCount.coerceAtMost(3)
         AppFileLogger.functionEvent(
             "WebSearch", "runWithResults", "START",
             "tool=" + toolName + " queryChars=" + query.length +
                 " mode=" + args.optString("mode", "default").take(16) +
-                " engineCount=" + (args.optJSONArray("engines")?.length() ?: 0) +
+                " engineCount=" + effectiveEngineCount +
                 " host=" + host
         )
         try {
@@ -217,7 +219,9 @@ object WebSearch {
                 else -> WebToolResponse("Unknown web tool: $name")
             }
             val failed = result.output.startsWith("Tool error:") ||
-                result.output.contains(" search failed:", true)
+                result.output.contains(" search failed:", true) ||
+                (name == IMAGE_SEARCH && result.richResults.isEmpty()) ||
+                (name == SEARCH && result.output.startsWith("No external web results were returned", true))
             if (failed) {
                 onProgress?.invoke(ToolProgressUpdate(progressTitle, "Search could not complete; check the reported error."))
             } else {
@@ -439,9 +443,14 @@ object WebSearch {
             val fallback = attempt { wikipedia(query) }.orEmpty()
             AppFileLogger.functionEvent(
                 "WebSearch", "advancedFallback", if (fallback.isBlank()) "EMPTY" else "SUCCESS",
-                "source=wikipedia outputChars=" + fallback.length
+                "source=wikipedia resultCount=" + parseDetailedResults(fallback).size +
+                    " outputChars=" + fallback.length
             )
-            fallback.ifBlank { "No results found for \"$query\" across ${engines.joinToString(", ")}. Try different keywords or a narrower site/date filter." }
+            fallback.ifBlank {
+                "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
+                    ". The search providers may be blocking this network request. Try different keywords, " +
+                    "a narrower site/date filter, or inspect the public search page with browser_use."
+            }
         } else {
             buildString {
                 appendLine("Multi-engine search for \"$query\" · mode=$mode · engines=${engines.joinToString(", ")}")
@@ -592,51 +601,32 @@ object WebSearch {
 
     private suspend fun googleSearch(query: String): List<SearchHit> {
         val html = get(WebSearchQueryBuilder.searchUrl("google", query) + "&num=10")
-        val anchors = Regex("""(?is)<a\b[^>]*>.*?</a>""").findAll(html)
-        return anchors.mapNotNull { match ->
-            val anchor = match.value
-            if (!Regex("""(?is)<h3\b""").containsMatchIn(anchor)) return@mapNotNull null
-            val opening = anchor.substringBefore('>') + ">"
-            val rawUrl = attribute(opening, "href")
-            val url = unwrapSearchUrl(rawUrl, "google")
-            if (url.isBlank()) return@mapNotNull null
-            val title = Regex("""(?is)<h3\b[^>]*>(.*?)</h3>""").find(anchor)?.groupValues?.get(1)?.let(::clean).orEmpty()
-            val tail = html.substring(match.range.last + 1, minOf(html.length, match.range.last + 1800))
-            val snippet = Regex("""(?is)<div\b[^>]*class=["'][^"']*(?:VwiC3b|yXK7lf|IsZvec)[^"']*["'][^>]*>(.*?)</div>""")
-                .find(tail)?.groupValues?.get(1)?.let(::clean).orEmpty()
-            if (title.isBlank()) null else SearchHit(title, url, snippet, "Google")
-        }.distinctBy { it.url }.take(10).toList()
+        return WebSearchHtmlParser.parseGoogleResults(html).map {
+            SearchHit(it.title, it.url, it.snippet, "Google")
+        }
     }
 
     private suspend fun bingSearch(query: String): List<SearchHit> {
         val html = get(WebSearchQueryBuilder.searchUrl("bing", query) + "&count=10")
-        val blocks = Regex("""(?is)<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>.*?</li>""").findAll(html)
-        return blocks.mapNotNull { match ->
-            val block = match.value
-            val heading = Regex("""(?is)<h2\b[^>]*>.*?</h2>""").find(block)?.value ?: return@mapNotNull null
-            val anchor = Regex("""(?is)<a\b[^>]*>.*?</a>""").find(heading)?.value ?: return@mapNotNull null
-            val opening = anchor.substringBefore('>') + ">"
-            val url = unwrapSearchUrl(attribute(opening, "href"), "bing")
-            if (url.isBlank()) return@mapNotNull null
-            val title = clean(heading.substringAfter('>').substringBeforeLast("</h2>"))
-            val snippet = Regex("""(?is)<p\b[^>]*>(.*?)</p>""").find(block)?.groupValues?.get(1)?.let(::clean).orEmpty()
-            if (title.isBlank()) null else SearchHit(title, url, snippet, "Bing")
-        }.distinctBy { it.url }.take(10).toList()
+        return WebSearchHtmlParser.parseBingResults(html).map {
+            SearchHit(it.title, it.url, it.snippet, "Bing")
+        }
     }
 
     private suspend fun duckDuckGoSearch(query: String): List<SearchHit> {
-        val html = get("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"))
-        val links = Regex("""(?is)<a[^>]*class=["'][^"']*\bresult__a\b[^"']*["'][^>]*>.*?</a>""").findAll(html).toList()
-        val snippets = Regex("""(?is)(?:<a|<div)[^>]*class=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>(.*?)</(?:a|div)>""")
-            .findAll(html).map { clean(it.groupValues[1]) }.toList()
-        return links.mapIndexedNotNull { index, match ->
-            val anchor = match.value
-            val opening = anchor.substringBefore('>') + ">"
-            val url = unwrapSearchUrl(attribute(opening, "href"), "duckduckgo")
-            if (url.isBlank()) return@mapIndexedNotNull null
-            val title = clean(anchor.substringAfter('>').substringBeforeLast("</a>"))
-            if (title.isBlank()) null else SearchHit(title, url, snippets.getOrNull(index).orEmpty(), "DuckDuckGo")
-        }.distinctBy { it.url }.take(10)
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        val htmlEndpoint = attempt { get("https://html.duckduckgo.com/html/?q=$encoded") }.orEmpty()
+        val htmlHits = WebSearchHtmlParser.parseDuckDuckGoResults(htmlEndpoint)
+        if (htmlHits.isNotEmpty()) {
+            return htmlHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo") }
+        }
+
+        // DuckDuckGo changes its full HTML markup periodically; the lightweight endpoint has a
+        // different and often more stable result-link layout, so try it before declaring no data.
+        val liteHtml = attempt { get("https://lite.duckduckgo.com/lite/?q=$encoded") }.orEmpty()
+        return WebSearchHtmlParser.parseDuckDuckGoLiteResults(liteHtml).map {
+            SearchHit(it.title, it.url, it.snippet, "DuckDuckGo Lite")
+        }
     }
 
     private fun unwrapSearchUrl(raw: String, engine: String): String {
@@ -674,6 +664,7 @@ object WebSearch {
     private suspend fun wikipedia(query: String): String {
         val json = JSONObject(get("https://en.wikipedia.org/w/api.php?action=query&list=search&format=json&srlimit=5&srsearch=" + URLEncoder.encode(query, "UTF-8")))
         val items = json.optJSONObject("query")?.optJSONArray("search") ?: return ""
+        if (items.length() == 0) return ""
         val out = StringBuilder("(Fallback source: Wikipedia)\n")
         for (i in 0 until items.length()) {
             val item = items.getJSONObject(i)
@@ -685,39 +676,58 @@ object WebSearch {
 
     private suspend fun imageSearch(query: String): WebToolResponse {
         if (query.isBlank()) return WebToolResponse("Tool error: empty image query")
-        val searchUrl = "https://www.bing.com/images/search?q=" + URLEncoder.encode(query, "UTF-8")
-        val html = try {
-            get(searchUrl)
-        } catch (cancelled: CancellationException) {
-            throw cancelled
-        } catch (error: Exception) {
-            return WebToolResponse("Image search failed: " + (error.message ?: "network error"))
+
+        val encoded = URLEncoder.encode(query, "UTF-8")
+        var activeSearchUrl = "https://www.bing.com/images/search?q=$encoded&form=HDRSC3"
+        var source = "bing-images"
+        var hits = emptyList<ParsedWebImageHit>()
+
+        val bingHtml = attempt { get(activeSearchUrl) }.orEmpty()
+        hits = WebSearchHtmlParser.parseBingImageResults(bingHtml)
+
+        // The async endpoint is a separate result payload. Keep it as a distinct fallback rather
+        // than treating an HTTP 200 page with no parseable cards as an image-search success.
+        if (hits.isEmpty()) {
+            activeSearchUrl = "https://www.bing.com/images/async?q=$encoded&first=1&count=35&adlt=strict"
+            source = "bing-images-async"
+            val asyncHtml = attempt { get(activeSearchUrl) }.orEmpty()
+            hits = WebSearchHtmlParser.parseBingImageResults(asyncHtml)
         }
-        val anchors = Regex("""(?is)<a\b[^>]*class=["'][^"']*\biusc\b[^"']*["'][^>]*>""").findAll(html)
-        val rich = anchors.mapNotNull { match ->
-            val metadataRaw = attribute(match.value, "m")
-            val decoded = android.text.Html.fromHtml(metadataRaw, android.text.Html.FROM_HTML_MODE_LEGACY).toString()
-            val metadata = runCatching { JSONObject(decoded) }.getOrNull() ?: return@mapNotNull null
-            val imageUrl = metadata.optString("murl").trim()
-            val pageUrl = metadata.optString("purl").trim().takeIf { RichResult.isHttpUrl(it) }.orEmpty()
-            val thumb = metadata.optString("turl").trim()
-            val title = metadata.optString("t").ifBlank { metadata.optString("desc") }
-            val description = metadata.optString("desc")
+
+        // Google Images exposes a second thumbnail layout when Bing changes its markup.
+        if (hits.isEmpty()) {
+            activeSearchUrl = "https://www.google.com/search?tbm=isch&q=$encoded"
+            source = "google-images"
+            val googleHtml = attempt { get(activeSearchUrl) }.orEmpty()
+            hits = WebSearchHtmlParser.parseGoogleImageResults(googleHtml)
+        }
+
+        val rich = hits.mapNotNull { hit ->
+            val imageUrl = hit.imageUrl
+            val previewUrl = hit.previewUrl.ifBlank { imageUrl }
+            if (!RichResult.isHttpUrl(imageUrl) || !RichResult.isHttpUrl(previewUrl)) return@mapNotNull null
+            val pageUrl = hit.pageUrl.ifBlank { imageUrl }
             RichResult.remote(
-                title = title,
-                description = description,
-                url = pageUrl.ifBlank { imageUrl },
-                previewUrl = thumb,
+                title = hit.title.ifBlank { hostOf(pageUrl) },
+                description = hit.description,
+                url = pageUrl,
+                previewUrl = previewUrl,
                 sourceUrl = imageUrl,
                 source = hostOf(pageUrl.ifBlank { imageUrl }),
                 mimeType = "image/*",
-                searchUrl = searchUrl
+                searchUrl = activeSearchUrl
             )?.takeIf { it.kind == "image" }
-        }.distinctBy { it.sourceUrl.ifBlank { it.url } }.take(12).toList()
+        }.distinctBy { it.sourceUrl.ifBlank { it.url } }.take(12)
+
+        AppFileLogger.functionEvent(
+            "WebSearch", "imageSearch", if (rich.isEmpty()) "EMPTY" else "SUCCESS",
+            "source=$source parsedResults=${hits.size} previews=${rich.size} queryChars=${query.length}"
+        )
         val output = if (rich.isEmpty()) {
-            "No image previews were returned for \"$query\". Try a more specific description or different search terms."
+            "Image search did not return any usable image previews for \"$query\" across Bing Images and Google Images. " +
+                "Try a more specific description or use web_search to locate an original source page."
         } else buildString {
-            appendLine("Image search results for \"$query\":")
+            appendLine("Image search results for \"$query\" (source=$source):")
             rich.forEachIndexed { index, item ->
                 appendLine("${index + 1}. ${item.title}")
                 appendLine("   Source page: ${item.url}")
