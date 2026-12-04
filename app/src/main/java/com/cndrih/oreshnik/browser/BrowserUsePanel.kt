@@ -327,7 +327,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
                 if (message != null && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
                     val safeMessage = redactDiagnostic(message.message())
-                    val source = message.sourceId()?.substringAfterLast('/')?.take(80).orEmpty()
+                    val source = message.sourceId()?.substringAfterLast('/')?.substringBefore('?')
+                        ?.substringBefore('#')?.take(80).orEmpty()
                     recordDiagnostic("JavaScript error · " + source + ":" + message.lineNumber() +
                         " · " + safeMessage.take(260))
                     AppFileLogger.warn("Browser", "JavaScript console error: " +
@@ -529,7 +530,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         rawUrl: String,
         userAgent: String = "",
         contentDisposition: String = "",
-        mimeType: String = ""
+        mimeType: String = "",
+        referrer: String = current?.url.orEmpty()
     ): String {
         val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull()
             ?: return "Download failed: invalid URL."
@@ -547,6 +549,9 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             val request = DownloadManager.Request(uri).apply {
                 if (mimeType.isNotBlank()) setMimeType(mimeType)
                 if (userAgent.isNotBlank()) addRequestHeader("User-Agent", userAgent)
+                if (referrer.startsWith("http://") || referrer.startsWith("https://")) {
+                    addRequestHeader("Referer", referrer)
+                }
                 CookieManager.getInstance().getCookie(uri.toString())?.takeIf { it.isNotBlank() }
                     ?.let { addRequestHeader("Cookie", it) }
                 setTitle(filename)
@@ -609,7 +614,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         val suggestedName = result.optString("name").ifBlank { result.optString("text") }
         val disposition = if (suggestedName.isBlank()) "" else "attachment; filename=\"" +
             suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(100) + "\""
-        return enqueueDownload(url, current?.settings?.userAgentString.orEmpty(), disposition, "")
+        return enqueueDownload(url, current?.settings?.userAgentString.orEmpty(), disposition, "", current?.url.orEmpty())
     }
 
     private suspend fun scrollPage(pixels: Int): String {
@@ -975,7 +980,11 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             }
             "download" -> {
                 val url = args["url"].orEmpty().ifBlank { current?.url.orEmpty() }
-                val output = enqueueDownload(url, current?.settings?.userAgentString.orEmpty())
+                val output = enqueueDownload(
+                    url,
+                    current?.settings?.userAgentString.orEmpty(),
+                    referrer = current?.url.orEmpty()
+                )
                 BrowserActionResult(!output.startsWith("Download failed"), output)
             }
             "download_link" -> {
