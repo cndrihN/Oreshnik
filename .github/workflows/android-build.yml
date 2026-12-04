@@ -294,14 +294,14 @@ jobs:
           for command in "${!TOOLS[@]}"; do
             source_name="${TOOLS[$command]}"
             source_file="$SRC/$source_name"
-            if [ ! -s "$source_file" ] || ! file "$source_file" | grep 'ELF 64-bit LSB.*ARM aarch64'; then >/dev/null
+            if [ ! -s "$source_file" ] || ! file "$source_file" | grep 'ELF 64-bit LSB.*ARM aarch64' >/dev/null; then
               echo "$command: unavailable (upstream entry missing or not an ARM64 ELF)" | tee -a "$ROOT/skipped-tools.txt"
               rm -f "$DEST/$command"
               continue
             fi
             cp "$source_file" "$DEST/$command"
             chmod 755 "$DEST/$command"
-            if ! readelf -h "$DEST/$command" | grep 'AArch64'; then >/dev/null
+            if ! readelf -h "$DEST/$command" | grep 'AArch64' >/dev/null; then
               rm -f "$DEST/$command"
               echo "$command: unavailable (ELF architecture check failed)" | tee -a "$ROOT/skipped-tools.txt"
               continue
@@ -376,7 +376,7 @@ jobs:
           mkdir -p "$BUNDLE/java-21-openjdk"
           # Resolve runtime symlinks before ZIP packaging; the Android ZIP extractor installs regular files only.
           cp -RL "$JAVA_ROOT/." "$BUNDLE/java-21-openjdk/"
-          if ! readelf -d "$JAVA_LAUNCHER" | grep -Fq "libc++_shared.so"; then
+          if ! readelf -d "$JAVA_LAUNCHER" | grep -F "libc++_shared.so" >/dev/null; then
             echo "::error::The Android ARM64 OpenJDK launcher does not declare its expected libc++_shared.so dependency"
             exit 1
           fi
@@ -413,7 +413,7 @@ jobs:
           readelf -h app/src/main/jniLibs/x86_64/libjava_exec.so | grep 'X86-64' >/dev/null
           mkdir -p "$BUNDLE/java-21-openjdk-x86_64"
           cp -RL "$JAVA_X64_ROOT/." "$BUNDLE/java-21-openjdk-x86_64/"
-          if ! readelf -d "$JAVA_X64_LAUNCHER" | grep -Fq "libc++_shared.so"; then
+          if ! readelf -d "$JAVA_X64_LAUNCHER" | grep -F "libc++_shared.so" >/dev/null; then
             echo "::error::The Android x86_64 OpenJDK launcher does not declare its expected libc++_shared.so dependency"
             exit 1
           fi
@@ -445,8 +445,8 @@ jobs:
           (cd "$BUNDLE" && zip -qr "$GITHUB_WORKSPACE/$ASSET_DIR/decompilers.zip" .)
           unzip -l "$ASSET_DIR/decompilers.zip" | tail -n 12
           test -s "$ASSET_DIR/decompilers.zip"
-          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fxq "java-21-openjdk/lib/libc++_shared.so"
-          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fxq "java-21-openjdk-x86_64/lib/libc++_shared.so"
+          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fx "java-21-openjdk/lib/libc++_shared.so" >/dev/null
+          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fx "java-21-openjdk-x86_64/lib/libc++_shared.so" >/dev/null
           ls -lh "$ASSET_DIR/decompilers.zip"
       - name: Bundle verified Android ARM64 Radare2 and decompiler plugins
         run: bash .github/scripts/bundle-radare2.sh
@@ -502,7 +502,7 @@ jobs:
               for source in "$NETWORK"/*; do
                 [ -f "$source" ] || continue
                 name="$(basename "$source")"
-                if file "$source" | grep 'ELF 64-bit'; then >/dev/null
+                if file "$source" | grep 'ELF 64-bit' >/dev/null; then
                   stage_elf "$source" "libexec_net_${name}.so" "$MACHINE" "$NATIVE"
                 fi
               done
