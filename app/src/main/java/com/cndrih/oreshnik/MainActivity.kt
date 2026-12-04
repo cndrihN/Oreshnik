@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik
 
 import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+import com.cndrih.oreshnik.ui.oreshnikFloatingDialog
 import com.cndrih.oreshnik.ui.oreshnikBottomSheetDialog
 
 
@@ -2572,7 +2573,7 @@ class MainActivity : AppCompatActivity() {
                 imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                background = roundedBg(getColor(R.color.modal_card_nested_background), 20)
+                background = roundedBg(getColor(R.color.modal_icon_background), 20)
             }, LinearLayout.LayoutParams(dp(40), dp(40)))
             box.addView(TextView(this).apply {
                 text = label
@@ -6018,7 +6019,7 @@ class MainActivity : AppCompatActivity() {
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                         background = android.graphics.drawable.GradientDrawable().apply {
-                            setColor(getColor(R.color.modal_card_nested_background))
+                            setColor(getColor(R.color.modal_icon_background))
                                     cornerRadius = resources.getDimension(R.dimen.modal_icon_corner_radius)
                         }
                     }, FrameLayout.LayoutParams(dp(36), dp(36), android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL).apply { topMargin = dp(6) })
@@ -7275,7 +7276,12 @@ class MainActivity : AppCompatActivity() {
             imageTintList = android.content.res.ColorStateList.valueOf(
                 getColor(if (destructive) R.color.danger_red else R.color.modal_icon_tint)
             )
-        }, LinearLayout.LayoutParams(dp(22), dp(22)).apply { marginEnd = dp(14) })
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            background = roundedBg(
+                getColor(if (destructive) R.color.modal_icon_danger_background else R.color.modal_icon_background), 12
+            )
+        }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
         val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         textColumn.addView(TextView(this).apply {
             text = title
@@ -12431,7 +12437,7 @@ class MainActivity : AppCompatActivity() {
     // ------------------------------------------------------------------------------- floating editor dialog
     /** Centered editor dialog using the shared rounded surface, typography and borderless pill actions. */
     internal fun showPillDialog(title: String, message: String?, content: View, positive: String, onPositive: () -> Unit) {
-        val dialog = android.app.Dialog(this)
+        val dialog = oreshnikFloatingDialog(this)
         dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
         dialog.setCancelable(true)
         dialog.setCanceledOnTouchOutside(true)
@@ -12499,8 +12505,8 @@ class MainActivity : AppCompatActivity() {
             insetBottom = 0
             cornerRadius = dp(28)
             strokeWidth = 0
-            backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.composer_button))
-            setTextColor(getColor(R.color.text_primary))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_button_secondary_background))
+            setTextColor(getColor(R.color.modal_button_secondary_text))
             setPadding(0, 0, 0, 0)
             setOnClickListener { dialog.dismiss() }
         }, LinearLayout.LayoutParams(-1, buttonHeight).apply { topMargin = dp(10) })
