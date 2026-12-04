@@ -203,10 +203,11 @@ class OreshnikApplication : Application() {
         detail: String = "",
         completedUnits: Long? = null,
         totalUnits: Long? = null,
-        etaMillis: Long? = null
+        etaMillis: Long? = null,
+        newOperation: Boolean = false
     ) {
         val now = SystemClock.elapsedRealtime()
-        val previous = activeAgentProgress?.takeIf {
+        val previous = if (newOperation) null else activeAgentProgress?.takeIf {
             it.placeholderTimestamp == placeholderTimestamp && it.title == title
         }
         val startedAt = previous?.startedAtElapsedRealtime ?: now
