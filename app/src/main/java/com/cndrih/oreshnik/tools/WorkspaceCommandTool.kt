@@ -14,6 +14,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -30,12 +31,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val kotlinHome = File(runtimeRoot, "kotlin/kotlinc")
     private val home = File(app.filesDir, "runtime-home").apply { mkdirs() }
     private val active = AtomicReference<Process?>(null)
+    private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
     @Volatile var onProgress: ((String) -> Unit)? = null
 
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command, action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview." Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -168,7 +170,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 return@withContext ToolResult(true, capabilityReport())
             }
             if (action == "pipeline") return@withContext executePipeline(request)
-            require(action == "run") { "Supported actions: capabilities, run, pipeline" }
+            if (action in setOf("preview_start", "preview_status", "preview_stop")) {
+                return@withContext executeLocalPreviewAction(request)
+            }
+            require(action == "run") { "Supported actions: capabilities, run, pipeline, preview_start, preview_status, preview_stop" }
             val requestedCommand = request.arguments["command"].orEmpty().trim()
             if (requestedCommand.isBlank()) {
                 return@withContext ToolResult(
@@ -425,6 +430,91 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         } finally {
             active.compareAndSet(process, null)
             log?.delete()
+        }
+    }
+
+    private fun executeLocalPreviewAction(request: ToolRequest): ToolResult {
+        val action = request.arguments["action"].orEmpty()
+        return when (action) {
+            "preview_start" -> {
+                val workspaceRoot = workspace.canonicalFile
+                val relativeProject = request.arguments["project"].orEmpty().trim()
+                val project = if (relativeProject.isBlank() || relativeProject == ".") {
+                    workspaceRoot
+                } else {
+                    File(workspaceRoot, relativeProject).canonicalFile
+                }
+                require(project.isDirectory &&
+                    (project.path == workspaceRoot.path || project.path.startsWith(workspaceRoot.path + File.separator))) {
+                    "The selected website project must be a directory inside the current Oreshnik workspace."
+                }
+
+                val requestedDirectory = request.arguments["directory"].orEmpty().trim()
+                val candidates = if (requestedDirectory.isNotBlank()) {
+                    listOf(requestedDirectory)
+                } else {
+                    listOf("dist", "build", "out", "public", "www", ".")
+                }
+                val documentRoot = candidates.asSequence().map { candidate ->
+                    File(project, candidate).canonicalFile
+                }.firstOrNull { candidate ->
+                    candidate.isDirectory &&
+                        (candidate.path == project.path || candidate.path.startsWith(project.path + File.separator)) &&
+                        File(candidate, "index.html").isFile
+                } ?: return ToolResult(
+                    false,
+                    "No static website entry point (index.html) was found. Build the web project first, or pass directory=dist/build/out/public (relative to the project) containing index.html.",
+                    "preview_entry_missing"
+                )
+
+                val port = request.arguments["port"]?.toIntOrNull() ?: 0
+                val server = LocalWebPreviewServer(documentRoot, port)
+                val actualPort = server.start()
+                val id = UUID.randomUUID().toString().replace("-", "").take(10)
+                localPreviewServers[id] = server
+                AppFileLogger.info(
+                    "WebPreview",
+                    "Started loopback website preview · id=$id · port=$actualPort · root=${documentRoot.name}"
+                )
+                ToolResult(
+                    true,
+                    "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
+                )
+            }
+            "preview_status" -> {
+                localPreviewServers.entries.toList().forEach { entry ->
+                    if (!entry.value.isRunning) {
+                        localPreviewServers.remove(entry.key, entry.value)
+                        entry.value.close()
+                    }
+                }
+                if (localPreviewServers.isEmpty()) {
+                    ToolResult(true, "No local website preview servers are running.")
+                } else {
+                    val report = localPreviewServers.entries.sortedBy { it.key }.joinToString("\n") { (id, server) ->
+                        "$id · ${server.url} · ${if (server.isRunning) "running" else "stopped"}"
+                    }
+                    ToolResult(true, "Local website previews:\n$report")
+                }
+            }
+            "preview_stop" -> {
+                val id = request.arguments["server_id"].orEmpty().trim()
+                if (id.isBlank()) {
+                    val count = localPreviewServers.size
+                    localPreviewServers.values.toList().forEach { it.close() }
+                    localPreviewServers.clear()
+                    ToolResult(true, "Stopped $count local website preview server(s).")
+                } else {
+                    val server = localPreviewServers.remove(id)
+                    if (server == null) ToolResult(false, "No preview server was found for ID $id.", "preview_server_not_found")
+                    else {
+                        server.close()
+                        AppFileLogger.info("WebPreview", "Stopped loopback website preview · id=$id")
+                        ToolResult(true, "Local website preview $id stopped.")
+                    }
+                }
+            }
+            else -> ToolResult(false, "Unsupported local preview action.", "preview_action_unsupported")
         }
     }
 
