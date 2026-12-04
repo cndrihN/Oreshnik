@@ -107,7 +107,10 @@ class McpProfileManagementTool(
                 else -> ToolResult(false, "Unsupported action. Use list, get, create, update or delete.", "invalid_action")
             }
         }.getOrElse { error ->
-            ToolResult(false, error.message ?: "MCP profile operation failed.", "invalid_arguments")
+            // Separate normal user/model validation from unexpected storage/runtime failures.
+            // Only the latter should enter the registry's infrastructure recovery path.
+            val errorCode = if (error is IllegalArgumentException) "invalid_arguments" else "tool_internal_error"
+            ToolResult(false, error.message ?: "MCP profile operation failed.", errorCode)
         }
     }
 
