@@ -27,6 +27,7 @@ import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.R
+import com.cndrih.oreshnik.AppFileLogger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -77,7 +78,8 @@ class VoiceModeController(
     private val activity: AppCompatActivity,
     private val askModel: suspend (String) -> String,
     private val onTurn: (userText: String, reply: String) -> Unit,
-    private val onClosed: () -> Unit
+    private val onClosed: () -> Unit,
+    private val canContinue: () -> Boolean = { true }
 ) {
     private val handler = Handler(Looper.getMainLooper())
     private val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
@@ -93,10 +95,18 @@ class VoiceModeController(
     private var closed = false
     private var errors = 0
     private var speaking = false
+    // SpeechRecognizer can deliver duplicate onResults callbacks for one listening cycle.
+    // Keep the result locked until TTS finishes (or voice mode closes) before listening again.
+    private var handlingUtterance = false
 
     private fun dp(v: Int) = (v * activity.resources.displayMetrics.density).toInt()
 
     fun show() {
+        if (closed) return
+        if (!canContinue()) {
+            onClosed()
+            return
+        }
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
             android.widget.Toast.makeText(activity, "Speech recognition isn't available on this device", android.widget.Toast.LENGTH_LONG).show()
             onClosed()
@@ -111,9 +121,21 @@ class VoiceModeController(
         }
         tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) {}
-            override fun onDone(utteranceId: String?) { if (utteranceId == "last") handler.post { speaking = false; startListening() } }
+            override fun onDone(utteranceId: String?) {
+                if (utteranceId == "last") handler.post {
+                    speaking = false
+                    handlingUtterance = false
+                    startListening()
+                }
+            }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { handler.post { speaking = false; startListening() } }
+            override fun onError(utteranceId: String?) {
+                handler.post {
+                    speaking = false
+                    handlingUtterance = false
+                    startListening()
+                }
+            }
         })
         recognizer = SpeechRecognizer.createSpeechRecognizer(activity).also { it.setRecognitionListener(listener) }
         startListening()
@@ -139,7 +161,12 @@ class VoiceModeController(
         val center = LinearLayout(activity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
         wave.setOnClickListener {
             // Tap while the model is speaking to interrupt and talk again.
-            if (speaking) { tts?.stop(); speaking = false; startListening() }
+            if (speaking) {
+                tts?.stop()
+                speaking = false
+                handlingUtterance = false
+                startListening()
+            }
         }
         center.addView(wave, LinearLayout.LayoutParams(dp(220), dp(150)))
         status.apply { textSize = 26f; typeface = Typeface.SERIF; setTextColor(primary); gravity = Gravity.CENTER; setPadding(0, dp(24), 0, dp(8)) }
@@ -186,6 +213,11 @@ class VoiceModeController(
 
     private fun startListening() {
         if (closed || muted) return
+        if (!canContinue()) {
+            close()
+            return
+        }
+        if (handlingUtterance || job?.isActive == true || speaking) return
         val r = recognizer ?: return
         setState(WaveformView.Mode.LISTENING, "Listening…")
         val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
@@ -209,12 +241,23 @@ class VoiceModeController(
         }
         override fun onEvent(eventType: Int, params: Bundle?) {}
         override fun onResults(results: Bundle?) {
+            if (closed || handlingUtterance || job?.isActive == true) return
+            if (!canContinue()) {
+                close()
+                return
+            }
             val text = results?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)?.firstOrNull().orEmpty().trim()
             if (text.isBlank()) { startListening(); return }
+            handlingUtterance = true
+            AppFileLogger.functionEvent("Voice", "recognitionResult", "ACCEPTED", "chars=${text.length}")
             handleUtterance(text)
         }
         override fun onError(error: Int) {
-            if (closed || muted || speaking || job?.isActive == true) return
+            if (closed || muted || speaking || handlingUtterance || job?.isActive == true) return
+            if (!canContinue()) {
+                close()
+                return
+            }
             when (error) {
                 SpeechRecognizer.ERROR_NO_MATCH, SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> handler.postDelayed({ startListening() }, 250)
                 SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> { recognizer?.cancel(); handler.postDelayed({ startListening() }, 600) }
@@ -228,6 +271,11 @@ class VoiceModeController(
     }
 
     private fun handleUtterance(text: String) {
+        if (!canContinue()) {
+            handlingUtterance = false
+            close()
+            return
+        }
         transcript.text = text
         setState(WaveformView.Mode.THINKING, "Thinking…")
         job = activity.lifecycleScope.launch {
@@ -239,6 +287,11 @@ class VoiceModeController(
                 "Sorry, the model request failed. ${e.message.orEmpty().take(120)}"
             }
             if (closed) return@launch
+            if (!canContinue()) {
+                handlingUtterance = false
+                close()
+                return@launch
+            }
             onTurn(text, reply)
             transcript.text = reply
             speak(reply)
@@ -252,7 +305,11 @@ class VoiceModeController(
             .replace(Regex("[*_#`>|~]"), "")
             .replace(Regex("\\[(.*?)]\\(.*?\\)"), "$1")
             .replace(Regex("\\s+"), " ").trim()
-        if (engine == null || !ttsReady || spoken.isBlank()) { startListening(); return }
+        if (engine == null || !ttsReady || spoken.isBlank()) {
+            handlingUtterance = false
+            startListening()
+            return
+        }
         speaking = true
         setState(WaveformView.Mode.SPEAKING, "Speaking… (tap to interrupt)")
         val chunks = spoken.chunked(3000)
@@ -268,6 +325,7 @@ class VoiceModeController(
     private fun cleanup() {
         if (closed) return
         closed = true
+        handlingUtterance = false
         handler.removeCallbacksAndMessages(null)
         job?.cancel()
         runCatching { recognizer?.cancel(); recognizer?.destroy() }
