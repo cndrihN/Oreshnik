@@ -11067,15 +11067,19 @@ class MainActivity : AppCompatActivity() {
 
     internal fun runAiRepair() {
         if (activeTaskJob?.isActive == true) {
+            AppFileLogger.functionEvent("AiRepair", "runAiRepair", "SKIPPED", "reason=agent_task_active")
             toast("Let the current AI task finish before running AI Repair.")
             return
         }
         val selected = selectedRepairClient()
         if (selected == null) {
+            AppFileLogger.functionEvent("AiRepair", "runAiRepair", "REJECTED", "reason=no_provider")
             toast("Configure a model for the selected provider before running AI Repair")
             return
         }
+        val repairStartedAt = android.os.SystemClock.elapsedRealtime()
         val (provider, client) = selected
+        AppFileLogger.functionEvent("AiRepair", "runAiRepair", "START", "localChecks=runtime,registry,database,skills,apk,artifacts aiReview=true")
         val progress = oreshnikAlertDialogBuilder(this)
             .setTitle("AI Repair · ${provider.name}")
             .setMessage("Checking provider connection, bundled tools, project runtimes, saved skills, local data and installed APK integrity…")
@@ -11084,11 +11088,19 @@ class MainActivity : AppCompatActivity() {
         progress.show()
         lifecycleScope.launch {
             val result = runCatching {
+                val runtimeStartedAt = android.os.SystemClock.elapsedRealtime()
+                AppFileLogger.functionEvent("AiRepair", "runtimeRepair", "START")
                 val runtimeInstall = runCatching {
                     withContext(Dispatchers.IO) {
                         com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled()
                     }
                 }.getOrElse { "Runtime repair failed: ${it.message ?: "unknown error"}" }
+                AppFileLogger.functionEvent(
+                    "AiRepair", "runtimeRepair",
+                    if (runtimeInstall.startsWith("Runtime repair failed:")) "FAILED" else "SUCCESS",
+                    "resultChars=" + runtimeInstall.length +
+                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - runtimeStartedAt)
+                )
                 val requiredLocalToolIds = setOf(
                     "device_info", "local_time", "location_context", "calendar_read", "device_use",
                     "traffic_capture", "browser_use", "root_shell", "workspace_files",
@@ -11102,6 +11114,13 @@ class MainActivity : AppCompatActivity() {
                     AppFileLogger.error("AiRepair", "Initial local tool registry rebuild failed.", error)
                     com.cndrih.oreshnik.tools.ToolRegistryAudit(emptyList(), requiredLocalToolIds.sorted(), listOf(error.javaClass.simpleName))
                 }
+                AppFileLogger.functionEvent(
+                    "AiRepair", "registryAudit",
+                    if (registryAudit.healthy) "HEALTHY" else "NEEDS_REPAIR",
+                    "registeredCount=" + registryAudit.registeredIds.size +
+                        " missingCount=" + registryAudit.missingRequiredIds.size +
+                        " invalidCount=" + registryAudit.invalidDescriptors.size
+                )
                 // A second, independent rebuild is attempted only when the audit found a registration defect.
                 if (!registryAudit.healthy) {
                     registryAudit = runCatching {
@@ -11112,6 +11131,12 @@ class MainActivity : AppCompatActivity() {
                         registryAudit.copy(invalidDescriptors = (registryAudit.invalidDescriptors + error.javaClass.simpleName).distinct())
                     }
                 }
+                AppFileLogger.functionEvent(
+                    "AiRepair", "registryRepair", if (registryAudit.healthy) "VERIFIED" else "INCOMPLETE",
+                    "registeredCount=" + registryAudit.registeredIds.size +
+                        " missingCount=" + registryAudit.missingRequiredIds.size +
+                        " invalidCount=" + registryAudit.invalidDescriptors.size
+                )
                 val registryRepair = if (registryAudit.healthy) {
                     "Verified healthy: ${registryAudit.registeredIds.size} registered local tools; all ${requiredLocalToolIds.size} required tools present."
                 } else {
@@ -11217,18 +11242,40 @@ class MainActivity : AppCompatActivity() {
                     .put("databaseHealthError", databaseError ?: JSONObject.NULL)
                     .put("recentRedactedLogs", AppFileLogger.latestText(100).takeLast(10000))
                     .toString(2)
+                AppFileLogger.functionEvent(
+                    "AiRepair", "localDiagnostics", "COMPLETE",
+                    "registryHealthy=" + registryAudit.healthy +
+                        " skillCount=" + skillCount +
+                        " artifactCount=" + artifactScanResult +
+                        " databaseAvailable=" + (database != null) +
+                        " apkPresent=" + apk.isFile
+                )
                 val promptMessages = JSONArray()
                     .put(JSONObject().put("role", "system").put("content",
                         "You are Oreshnik AI Repair running against the currently selected provider. Analyze the supplied on-device diagnostic report. Separate verified findings from hypotheses. Give precise, minimal, reversible repair steps. The local bundled-runtime repair and tool re-registration have already been performed. Do not claim you installed, replaced, re-signed or modified the APK; Android does not allow an app to replace its own installed package silently. Do not suggest deleting user conversations, saved skills, API credentials, MCP credentials, project files, attachments or app databases. If data is corrupt, recommend backup before any destructive action. Clearly mark anything that requires a user-approved app update/reinstall."))
                     .put(JSONObject().put("role", "user").put("content",
                         "Review this completed local repair and diagnostic report for provider ${provider.name} / model ${provider.model}:\n\n$report"))
+                val aiStartedAt = android.os.SystemClock.elapsedRealtime()
+                AppFileLogger.functionEvent("AiRepair", "providerAnalysis", "START")
                 val ai = runCatching {
                     val response = withContext(Dispatchers.IO) {
                         client.completeWithTools(promptMessages, JSONArray(), provider.model, provider.reasoningEffort)
                     }
                     assistantContent(response).ifBlank { "The selected model returned an empty diagnostic analysis." }
-                }.getOrElse {
-                    "The selected provider could not complete the AI analysis: ${it.message ?: "unknown provider error"}. Local diagnostic and repair steps above still ran."
+                }.onSuccess {
+                    AppFileLogger.functionEvent(
+                        "AiRepair", "providerAnalysis", "SUCCESS",
+                        "responseChars=" + it.length +
+                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - aiStartedAt)
+                    )
+                }.getOrElse { error ->
+                    AppFileLogger.warn("AiRepair", "Provider analysis failed type=" + error.javaClass.simpleName)
+                    AppFileLogger.functionEvent(
+                        "AiRepair", "providerAnalysis", "FAILED",
+                        "errorType=" + error.javaClass.simpleName +
+                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - aiStartedAt)
+                    )
+                    "The selected provider could not complete the AI analysis: ${error.message ?: "unknown provider error"}. Local diagnostic and repair steps above still ran."
                 }
                 val apkSummary = if (apk.isFile) "${formatStorageBytes(apk.length())} · APK SHA-256: ${apkHash.take(16)}… · signer fingerprints: ${certificateHashes.size}" else "Installed APK path is not readable"
                 buildString {
@@ -11254,6 +11301,11 @@ class MainActivity : AppCompatActivity() {
             }
             progress.dismiss()
             result.onSuccess { report ->
+                AppFileLogger.functionEvent(
+                    "AiRepair", "runAiRepair", "SUCCESS",
+                    "reportChars=" + report.length +
+                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - repairStartedAt)
+                )
                 oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("AI Repair report")
                     .setMessage(report)
@@ -11263,7 +11315,12 @@ class MainActivity : AppCompatActivity() {
                     }
                     .show()
             }.onFailure { error ->
-                AppFileLogger.error("AiRepair", "AI Repair failed.", error)
+                AppFileLogger.warn("AiRepair", "AI Repair failed type=" + error.javaClass.simpleName)
+                AppFileLogger.functionEvent(
+                    "AiRepair", "runAiRepair", "FAILED",
+                    "errorType=" + error.javaClass.simpleName +
+                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - repairStartedAt)
+                )
                 oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("AI Repair incomplete")
                     .setMessage("Local repair or selected-provider analysis failed: ${error.message ?: "Unknown error"}\n\nCheck the provider connection and diagnostic logs. No APK replacement or destructive user-data cleanup was attempted.")
@@ -11276,10 +11333,13 @@ class MainActivity : AppCompatActivity() {
     internal fun runAiGarbageCleaner() {
         val selected = selectedRepairClient()
         if (selected == null) {
+            AppFileLogger.functionEvent("AiGarbageCleaner", "run", "REJECTED", "reason=no_provider")
             toast("Configure a model for the selected provider before running AI Garbage Cleaner")
             return
         }
+        val cleanupStartedAt = android.os.SystemClock.elapsedRealtime()
         val (provider, client) = selected
+        AppFileLogger.functionEvent("AiGarbageCleaner", "run", "START", "retentionHours=24 userConfirmationRequired=true")
         val progress = oreshnikAlertDialogBuilder(this)
             .setTitle("AI Garbage Cleaner")
             .setMessage("Scanning only old app cache and code-cache files. Your conversations, skills, attachments, artifacts, projects, runtimes and APK will be excluded.")
@@ -11290,10 +11350,19 @@ class MainActivity : AppCompatActivity() {
             val review = runCatching {
                 val cleaner = AppGarbageCleaner(applicationContext)
                 val scan = withContext(Dispatchers.IO) { cleaner.scan() }
+                AppFileLogger.functionEvent(
+                    "AiGarbageCleaner", "modelReview", if (scan.files.isEmpty()) "NO_CANDIDATES" else "INVENTORY_READY",
+                    "eligibleFiles=" + scan.files.size + " eligibleBytes=" + scan.totalBytes
+                )
                 if (scan.files.isEmpty()) {
                     scan to "No eligible temporary files older than 24 hours were found."
                 } else {
                     val reviewedFiles = scan.files.take(300)
+                    AppFileLogger.functionEvent(
+                        "AiGarbageCleaner", "inventoryLimit", "APPLIED",
+                        "scannedFiles=" + scan.files.size + " reviewedFiles=" + reviewedFiles.size +
+                            " omittedFiles=" + (scan.files.size - reviewedFiles.size)
+                    )
                     val reviewedScan = scan.copy(
                         files = reviewedFiles,
                         totalBytes = reviewedFiles.sumOf { it.bytes }
@@ -11309,14 +11378,27 @@ class MainActivity : AppCompatActivity() {
                             "You are reviewing a conservative garbage-cleaner inventory. Every supplied path has already been restricted by the app to cacheDir or codeCacheDir, is a regular non-symlink file, and is at least 24 hours old. Do not add paths, do not request deletion outside the supplied inventory, and do not claim that user project files or application data are safe to remove. Summarize likely temporary/cache contents and call out uncertainty. User confirmation is required before deletion."))
                         .put(JSONObject().put("role", "user").put("content",
                             "Selected provider: ${provider.name} / ${provider.model}. Candidate count: ${reviewedScan.files.size}. Total size: ${formatStorageBytes(reviewedScan.totalBytes)}. Candidate inventory (complete reviewed set):\n$inventory"))
+                    val aiStartedAt = android.os.SystemClock.elapsedRealtime()
+                    AppFileLogger.functionEvent("AiGarbageCleaner", "providerReview", "START", "candidateCount=" + reviewedScan.files.size)
                     val response = withContext(Dispatchers.IO) {
                         client.completeWithTools(messages, JSONArray(), provider.model, provider.reasoningEffort)
                     }
-                    reviewedScan to assistantContent(response).ifBlank { "The selected provider returned no cleanup assessment." }
+                    val advice = assistantContent(response).ifBlank { "The selected provider returned no cleanup assessment." }
+                    AppFileLogger.functionEvent(
+                        "AiGarbageCleaner", "providerReview", "SUCCESS",
+                        "responseChars=" + advice.length +
+                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - aiStartedAt)
+                    )
+                    reviewedScan to advice
                 }
             }
             progress.dismiss()
             review.onSuccess { (scan, advice) ->
+                AppFileLogger.functionEvent(
+                    "AiGarbageCleaner", "run", if (scan.files.isEmpty()) "NO_CANDIDATES" else "AWAITING_CONFIRMATION",
+                    "eligibleFiles=" + scan.files.size + " eligibleBytes=" + scan.totalBytes +
+                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - cleanupStartedAt)
+                )
                 if (scan.files.isEmpty()) {
                     oreshnikAlertDialogBuilder(this@MainActivity).setTitle("AI Garbage Cleaner")
                         .setMessage("No eligible temporary files older than 24 hours were found.\n\n$advice")
@@ -11330,17 +11412,48 @@ class MainActivity : AppCompatActivity() {
                                 "AI assessment:\n$advice\n\n" +
                                 "Only the exact, pre-scanned cache/code-cache files listed above can be deleted. User data, projects, attachments, skills, artifacts, runtimes and the installed APK are excluded."
                         )
-                        .setNegativeButton("Cancel", null)
+                        .setNegativeButton("Cancel") { _, _ ->
+                            AppFileLogger.functionEvent(
+                                "AiGarbageCleaner", "delete", "USER_CANCELLED",
+                                "candidateCount=" + scan.files.size
+                            )
+                        }
                         .setPositiveButton("Delete eligible cache") { _, _ ->
+                            AppFileLogger.functionEvent(
+                                "AiGarbageCleaner", "delete", "USER_CONFIRMED",
+                                "candidateCount=" + scan.files.size + " candidateBytes=" + scan.totalBytes
+                            )
                             lifecycleScope.launch {
-                                val deleted = withContext(Dispatchers.IO) { AppGarbageCleaner(applicationContext).delete(scan) }
-                                toast("Removed ${deleted.first} temporary files · ${formatStorageBytes(deleted.second)} freed")
+                                val deleteStartedAt = android.os.SystemClock.elapsedRealtime()
+                                runCatching {
+                                    withContext(Dispatchers.IO) { AppGarbageCleaner(applicationContext).delete(scan) }
+                                }.onSuccess { deleted ->
+                                    AppFileLogger.functionEvent(
+                                        "AiGarbageCleaner", "delete", "USER_CONFIRMED_SUCCESS",
+                                        "deleted=" + deleted.first + " deletedBytes=" + deleted.second +
+                                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - deleteStartedAt)
+                                    )
+                                    toast("Removed ${deleted.first} temporary files · ${formatStorageBytes(deleted.second)} freed")
+                                }.onFailure { error ->
+                                    AppFileLogger.warn("AiGarbageCleaner", "Confirmed cache deletion failed type=" + error.javaClass.simpleName)
+                                    AppFileLogger.functionEvent(
+                                        "AiGarbageCleaner", "delete", "FAILED",
+                                        "errorType=" + error.javaClass.simpleName +
+                                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - deleteStartedAt)
+                                    )
+                                    toast("Cache deletion failed. Check diagnostic logs.")
+                                }
                             }
                         }
                         .show()
                 }
             }.onFailure { error ->
-                AppFileLogger.error("AiGarbageCleaner", "AI cache review failed.", error)
+                AppFileLogger.warn("AiGarbageCleaner", "AI cache review failed type=" + error.javaClass.simpleName)
+                AppFileLogger.functionEvent(
+                    "AiGarbageCleaner", "run", "FAILED",
+                    "errorType=" + error.javaClass.simpleName +
+                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - cleanupStartedAt)
+                )
                 oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Cleanup review failed")
                     .setMessage("The selected provider could not review the cache inventory: ${error.message ?: "Unknown error"}. Nothing was deleted.")
                     .setPositiveButton("OK", null).show()
