@@ -4075,7 +4075,19 @@ class MainActivity : AppCompatActivity() {
                     taskState.activeAgentIncognito = false
                     taskState.agentTaskFollowUpGate.closeAndDrain()
                     com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
-                    taskState.refreshForegroundChat()
+                    if (isIncognito) {
+                        // Incognito turns never reach Room. Refreshing from the active saved session here
+                        // would replace the in-memory user/assistant bubbles with an unrelated saved chat
+                        // (or an empty timeline), silently deleting the completed incognito exchange.
+                        AppFileLogger.functionEvent(
+                            "AgentTask",
+                            "refreshForegroundChat",
+                            "SKIPPED",
+                            "reason=incognito_transcript_is_ephemeral"
+                        )
+                    } else {
+                        taskState.refreshForegroundChat()
+                    }
                 }
             }
         }
@@ -4184,6 +4196,15 @@ class MainActivity : AppCompatActivity() {
         }
 
     internal fun refreshActiveConversationIfIdle() {
+        if (!ConversationRefreshPolicy.shouldReloadFromRoom(incognito)) {
+            AppFileLogger.functionEvent(
+                "ConversationRefresh",
+                "refreshActiveConversationIfIdle",
+                "SKIPPED",
+                "reason=incognito_transcript_is_ephemeral"
+            )
+            return
+        }
         if (activeTaskJob?.isActive == true || !chatScreenActive || isFinishing || isDestroyed ||
             !::sessionStore.isInitialized || draftText.isNotBlank() || pendingAttachments.isNotEmpty()) return
         lifecycleScope.launch {
