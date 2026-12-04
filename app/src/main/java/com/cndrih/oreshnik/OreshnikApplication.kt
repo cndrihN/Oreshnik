@@ -215,7 +215,9 @@ class OreshnikApplication : Application() {
             ((completedUnits.coerceAtLeast(0L).toDouble() / totalUnits.toDouble()) * 100.0)
                 .toInt().coerceIn(0, 100)
         } else null
-        val percent = measuredPercent ?: previous?.percent
+        val percent = measuredPercent?.let { current ->
+            maxOf(current, previous?.percent ?: current)
+        } ?: previous?.percent
         val elapsed = (now - startedAt).coerceAtLeast(0L)
         val estimatedRemaining = etaMillis?.takeIf { it > 0L }
             ?: percent?.takeIf { it in 1..98 }?.let { value ->
