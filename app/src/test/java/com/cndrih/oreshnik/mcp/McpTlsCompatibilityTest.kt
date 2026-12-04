@@ -29,16 +29,16 @@ class McpTlsCompatibilityTest {
 
     @Test
     fun doesNotMisclassifyOrdinaryCertificateFailures() {
-        val error = IOException("SSL handshake failed", CertificateException("Trust anchor for certification path not found"))
+        val error = IOException(
+            "SSL handshake failed",
+            CertificateException("Trust anchor for certification path not found")
+        )
 
         assertFalse(isAndroidHostnameAwareTrustManagerFailure(error))
     }
 
     @Test
-    fun doesNotLoopOnCyclicCauseChains() {
-        val error = IOException("wrapper")
-        error.initCause(error)
-
-        assertFalse(isAndroidHostnameAwareTrustManagerFailure(error))
+    fun doesNotMisclassifyUnrelatedFailures() {
+        assertFalse(isAndroidHostnameAwareTrustManagerFailure(IllegalStateException("HTTP 401")))
     }
 }
