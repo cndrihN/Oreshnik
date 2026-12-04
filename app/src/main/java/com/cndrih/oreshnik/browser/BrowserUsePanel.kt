@@ -172,6 +172,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     fun stopAndClose() {
         if (destroyed) return
         destroyed = true
+        finishPageLoad()
         chooser?.onReceiveValue(null)
         chooser = null
         tabs.toList().forEach { tab ->
@@ -187,6 +188,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     fun dispose() {
         if (destroyed) return
         destroyed = true
+        finishPageLoad()
         chooser?.onReceiveValue(null)
         chooser = null
         tabs.toList().forEach { tab ->
@@ -348,7 +350,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             ): Boolean {
                 chooser?.onReceiveValue(null)
                 chooser = callback
-                val chooserParams = params ?: FileChooserParams()
+                val chooserParams = params ?: return false
                 runCatching { onChooseFile?.invoke(chooserParams) }.onFailure {
                     AppFileLogger.error("Browser", "Browser file picker launch failed.", it)
                     chooser?.onReceiveValue(null)
@@ -438,9 +440,9 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     }
 
     private fun redactDiagnostic(value: String): String =
-        value.replace(Regex("(?i)(password|passwd|token|secret|authorization|cookie)\\s*[:=]\\s*[^ ,;]+")) {
-            it.value.substringBefore(Regex("[:=]")) + "=<redacted>"
-        }.replace(Regex("https?://[^\\s?#]+[?#][^\\s]+"), "<URL with query redacted>")
+        Regex("(?i)(password|passwd|token|secret|authorization|cookie)(\\s*[:=]\\s*)[^ ,;]+")
+            .replace(value) { match -> match.groupValues[1] + match.groupValues[2] + "<redacted>" }
+            .replace(Regex("https?://[^\\s?#]+[?#][^\\s]+"), "<URL with query redacted>")
 
     private fun showManualHttpAuth(host: String, realm: String, handler: HttpAuthHandler) {
         val username = EditText(context).apply {
@@ -707,6 +709,96 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         return json.optString("message", "Text entry completed.")
     }
 
+    /**
+     * Explicit one-time sign-in autofill. Credentials are entered into a native Oreshnik dialog,
+     * sent directly to the active page, never persisted, and never exposed through page extraction.
+     */
+    private suspend fun requestOneTimeSignIn(): String {
+        val username = EditText(context).apply {
+            hint = "Email or username"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine(true)
+        }
+        val password = EditText(context).apply {
+            hint = "Password"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            setSingleLine(true)
+        }
+        val fields = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18))
+            addView(username, LinearLayout.LayoutParams(-1, dp(52)))
+            addView(password, LinearLayout.LayoutParams(-1, dp(52)))
+        }
+        val credentials = suspendCancellableCoroutine<Pair<String, String>?> { continuation ->
+            val dialog = oreshnikAlertDialogBuilder(context)
+                .setTitle("Sign in to website")
+                .setMessage("Enter credentials for the current website. They will be used once, not saved, and will not be shown to the AI model.")
+                .setView(fields)
+                .setNegativeButton("Cancel") { _, _ -> if (continuation.isActive) continuation.resume(null) }
+                .setPositiveButton("Fill & sign in") { _, _ ->
+                    if (continuation.isActive) continuation.resume(username.text.toString() to password.text.toString())
+                }
+                .create()
+            dialog.setOnCancelListener { if (continuation.isActive) continuation.resume(null) }
+            continuation.invokeOnCancellation { dialog.dismiss() }
+            dialog.show()
+            username.requestFocus()
+        } ?: return "Sign-in cancelled. No credentials were entered into the website."
+
+        if (credentials.first.isBlank() || credentials.second.isBlank()) {
+            return "Enter both a username and password. Nothing was submitted."
+        }
+        val userJson = org.json.JSONObject.quote(credentials.first)
+        val passJson = org.json.JSONObject.quote(credentials.second)
+        val script = """
+            (function() {
+              const user = $userJson, pass = $passJson;
+              const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.disabled;
+              const all = Array.from(document.querySelectorAll('input')).filter(visible);
+              const password = all.find(e => (e.type || '').toLowerCase() === 'password');
+              const username = all.find(e => {
+                const hints = [e.type,e.name,e.id,e.autocomplete,e.getAttribute('aria-label'),e.placeholder].filter(Boolean).join(' ').toLowerCase();
+                return ['email','text','tel'].includes((e.type || 'text').toLowerCase()) &&
+                  /(user|email|login|account|identifier)/i.test(hints) && e !== password;
+              }) || all.find(e => ['email','text'].includes((e.type || '').toLowerCase()) && e !== password);
+              if (!password) return JSON.stringify({ok:false,message:'No visible password field was found. No credential was submitted.'});
+              const setValue = (el,value) => {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
+                if (setter) setter.call(el,value); else el.value = value;
+                el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));
+                el.dispatchEvent(new Event('change',{bubbles:true}));
+              };
+              if (username) setValue(username,user);
+              setValue(password,pass);
+              const form = password.form || (username ? username.form : null);
+              if (form) {
+                const submitter = form.querySelector('button[type=submit],input[type=submit]') ||
+                  Array.from(form.querySelectorAll('button,[role=button]')).find(b => /(sign.?in|log.?in|continue)/i.test((b.innerText || b.textContent || '').trim()));
+                if (typeof form.requestSubmit === 'function') {
+                  try { submitter ? form.requestSubmit(submitter) : form.requestSubmit(); }
+                  catch (_) { form.requestSubmit(); }
+                } else form.submit();
+                return JSON.stringify({ok:true,message:'Filled the sign-in fields and submitted the website form. You may still need to complete a CAPTCHA or one-time verification step manually.'});
+              }
+              const submit = Array.from(document.querySelectorAll('button,[role=button],input[type=submit]'))
+                .find(b => visible(b) && /(sign.?in|log.?in|continue)/i.test((b.innerText || b.value || b.textContent || '').trim()));
+              if (submit) {
+                submit.click();
+                return JSON.stringify({ok:true,message:'Filled the sign-in fields and clicked the website sign-in control. Complete any additional verification manually.'});
+              }
+              return JSON.stringify({ok:false,message:'Credentials were filled, but no sign-in form or button was found. Review the page and submit manually.'});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+        val output = result?.optString("message").orEmpty().ifBlank { "The sign-in form did not return a valid result." }
+        AppFileLogger.info("Browser", "One-time sign-in autofill finished · success=" + (result?.optBoolean("ok") == true) +
+            " · credentialsStored=false")
+        return output
+    }
+
     private suspend fun confirmFormSubmission(formIndex: Int): Boolean =
         suspendCancellableCoroutine { continuation ->
             val dialog = oreshnikAlertDialogBuilder(context)
@@ -804,27 +896,30 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             }
             "type_text" -> {
                 val output = typeIntoFocusedField(args["text"].orEmpty())
-                BrowserActionResult(!output.startsWith("No focused") && !output.startsWith("This is a sensitive") &&
-                    !output.startsWith("The focused"), output)
+                BrowserActionResult(
+                    output.startsWith("Text entered in the focused non-sensitive field"),
+                    output
+                )
             }
             "fill_field" -> {
                 val output = runFieldAction("fill", args["field"].orEmpty(), args["selector"].orEmpty(), args["value"].orEmpty())
-                BrowserActionResult(!output.startsWith("No ") && !output.startsWith("This is a password") &&
-                    !output.startsWith("The target") && !output.startsWith("This field"), output)
+                BrowserActionResult(output.startsWith("Filled non-sensitive field"), output)
             }
             "focus_field" -> {
                 val output = runFieldAction("focus", args["field"].orEmpty(), args["selector"].orEmpty(), "")
-                BrowserActionResult(!output.startsWith("No ") && !output.startsWith("This is a password"), output)
+                BrowserActionResult(output.startsWith("Field focused"), output)
             }
             "select_option" -> {
                 val output = runFieldAction("select", args["field"].orEmpty(), args["selector"].orEmpty(), args["value"].orEmpty())
-                BrowserActionResult(!output.startsWith("No ") && !output.startsWith("This is a password") &&
-                    !output.startsWith("The target"), output)
+                BrowserActionResult(output.startsWith("Selected option"), output)
             }
             "toggle_checkbox" -> {
                 val output = runFieldAction("toggle", args["field"].orEmpty(), args["selector"].orEmpty(), "")
-                BrowserActionResult(!output.startsWith("No ") && !output.startsWith("This is a password") &&
-                    !output.startsWith("The target"), output)
+                BrowserActionResult(output.startsWith("Updated checkbox/radio"), output)
+            }
+            "sign_in" -> {
+                val output = requestOneTimeSignIn()
+                BrowserActionResult(output.startsWith("Filled the sign-in fields"), output)
             }
             "submit_form" -> {
                 val index = args["index"]?.toIntOrNull()?.coerceIn(0, 20) ?: 0
@@ -832,8 +927,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 else {
                     pageLoading = true
                     val output = submitForm(index)
-                    awaitPageLoad(30000L)
-                    BrowserActionResult(!output.startsWith("No form"), output)
+                    awaitPageLoad(12000L)
+                    BrowserActionResult(!output.startsWith("No form") && !output.startsWith("The page did not"), output)
                 }
             }
             else -> {
@@ -874,7 +969,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         }
     }
     private fun closeTab() {
-        if (tabs.size <= 1) { current?.loadUrl("https://www.google.com"); return }
+        if (tabs.size <= 1) { navigate("https://www.google.com"); return }
         tabs.removeAt(selected).web.apply { stopLoading(); destroy() }
         selected = (selected - 1).coerceAtLeast(0)
         renderCurrentWeb()
@@ -1049,7 +1144,6 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         return decoded.ifBlank { "Page context could not be read. The page may still be loading or blocked by the site." }
     }
 
-    private suspend fun openExternalPageContext(): String = extractPageContext()
 
     private fun navigate(raw: String) {
         if (destroyed) return
