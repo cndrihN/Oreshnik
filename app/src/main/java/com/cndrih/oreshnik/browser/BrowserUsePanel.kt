@@ -480,8 +480,13 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
             .create()
         dialog.setOnCancelListener { handler.cancel() }
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
         dialog.show()
         username.requestFocus()
+        username.post {
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.showSoftInput(username, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
     }
 
     private fun finishPageLoad() {
@@ -813,8 +818,13 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 .create()
             dialog.setOnCancelListener { if (continuation.isActive) continuation.resume(null) }
             continuation.invokeOnCancellation { dialog.dismiss() }
+            dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
             dialog.show()
             username.requestFocus()
+            username.post {
+                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                    ?.showSoftInput(username, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
         } ?: return "Sign-in cancelled. No credentials were entered into the website."
 
         if (credentials.first.isBlank() || credentials.second.isBlank()) {
