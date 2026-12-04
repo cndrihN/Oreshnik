@@ -103,8 +103,7 @@ internal object WebSearchHtmlParser {
     /** Google Images exposes raster thumbnails inside image-result anchors. */
     fun parseGoogleImageResults(html: String): List<ParsedWebImageHit> {
         val found = anchors(html).mapNotNull { anchor ->
-            val classes = attribute(anchor.attributes, "class").lowercase()
-            val imageTag = Regex("""(?is)<img\\b[^>]*>""").find(anchor.innerHtml)?.value.orEmpty()
+            val imageTag = Regex("""(?is)<img\b[^>]*>""").find(anchor.innerHtml)?.value.orEmpty()
             if (imageTag.isBlank()) return@mapNotNull null
             val imageUrl = firstHttpUrl(
                 attribute(imageTag, "data-iurl"),
