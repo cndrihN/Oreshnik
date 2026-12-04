@@ -34,6 +34,9 @@ class RootAccessManager(context: Context) {
                 require(command.isNotBlank()) { "Command is empty." }
                 require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
                 val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+                // A one-shot su -c command is non-interactive. Close stdin so commands that
+                // read from standard input receive EOF instead of hanging until the timeout.
+                process.outputStream.close()
                 val job = currentCoroutineContext()[Job]
                 val cancellation = job?.invokeOnCompletion { cause ->
                     if (cause is CancellationException) process.destroyForcibly()
@@ -156,6 +159,8 @@ class RootAccessManager(context: Context) {
             require(command.isNotBlank()) { "Command is empty." }
             require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
             val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
+            // Match executeCancellable: standalone commands must not inherit an open stdin pipe.
+            process.outputStream.close()
             val output = StringBuilder()
             val reader = Thread {
                 runCatching {
