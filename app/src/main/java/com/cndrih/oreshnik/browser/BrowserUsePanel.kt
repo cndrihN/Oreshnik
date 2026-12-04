@@ -10,13 +10,31 @@ import android.os.Environment
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewParent
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.util.Base64
 import android.webkit.*
 import android.widget.*
 import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.data.RichResult
+import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import java.io.ByteArrayOutputStream
+import java.io.File
+import kotlin.coroutines.resume
 import com.cndrih.oreshnik.R
 import java.net.URLEncoder
+
+data class BrowserActionResult(
+    val success: Boolean,
+    val output: String,
+    val imageDataUrl: String? = null,
+    val richResults: List<RichResult> = emptyList()
+)
 
 @SuppressLint("SetJavaScriptEnabled")
 class BrowserUsePanel(context: Context) : MaterialCardView(context) {
@@ -32,8 +50,12 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private val foldableViews = mutableListOf<View>()
     private var minimized = false
     private var destroyed = false
+    private var pageLoading = false
+    private val pageLoadWaiters = mutableListOf<CancellableContinuation<Unit>>()
+    private val pageDiagnostics = java.util.ArrayDeque<String>()
+    private val recentDownloads = linkedMapOf<Long, String>()
     private var minimizeControl: TextView? = null
-    var onChooseFile: (() -> Unit)? = null
+    var onChooseFile: ((WebChromeClient.FileChooserParams) -> Unit)? = null
     var onClose: (() -> Unit)? = null
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private val current: WebView? get() = tabs.getOrNull(selected)?.web
@@ -105,7 +127,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             isFocusable = false
             contentDescription = "Browser automation pointer"
         }
-        column.addView(frame, LinearLayout.LayoutParams(-1, dp(360)))
+        column.addView(frame, LinearLayout.LayoutParams(-1, dp(420)))
         foldableViews.add(frame)
         status.textSize = 10f
         status.setTextColor(context.getColor(R.color.text_secondary))
@@ -131,7 +153,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private fun renderCurrentWeb() {
         frame.removeAllViews()
         val web = current ?: return
-        frame.addView(web, FrameLayout.LayoutParams(-1, dp(360)))
+        frame.addView(web, FrameLayout.LayoutParams(-1, -1))
         frame.addView(cursor, FrameLayout.LayoutParams(dp(30), dp(38)))
     }
 
@@ -150,6 +172,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     fun stopAndClose() {
         if (destroyed) return
         destroyed = true
+        finishPageLoad()
         chooser?.onReceiveValue(null)
         chooser = null
         tabs.toList().forEach { tab ->
@@ -165,6 +188,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     fun dispose() {
         if (destroyed) return
         destroyed = true
+        finishPageLoad()
         chooser?.onReceiveValue(null)
         chooser = null
         tabs.toList().forEach { tab ->
@@ -175,7 +199,23 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         onClose = null
     }
 
-    private fun createWebView(): WebView = WebView(context).apply {
+    private fun createWebView(): WebView = object : WebView(context) {
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE ->
+                    setAncestorScrollInterception(this, true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL ->
+                    setAncestorScrollInterception(this, false)
+            }
+            val handled = super.onTouchEvent(event)
+            if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                setAncestorScrollInterception(this, false)
+            }
+            return handled
+        }
+    }.apply {
+        isFocusable = true
+        isFocusableInTouchMode = true
         settings.javaScriptEnabled = true
         settings.domStorageEnabled = true
         settings.databaseEnabled = true
@@ -185,45 +225,75 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         settings.setSupportMultipleWindows(true)
         settings.allowFileAccess = false
         settings.allowContentAccess = true
+        settings.loadsImagesAutomatically = true
         if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         CookieManager.getInstance().setAcceptCookie(true)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+
         webViewClient = object : WebViewClient() {
-            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: android.webkit.WebResourceError?) {
-                if (request?.isForMainFrame == true) {
-                    AppFileLogger.warn(
-                        "Browser",
-                        "Main-frame navigation failed: code=${error?.errorCode}, description=${error?.description}, host=${request.url?.host.orEmpty()}"
-                    )
-                    status.text = "Page load failed · ${error?.errorCode ?: "unknown"}"
+            override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
+                val url = request?.url
+                val mainFrame = request?.isForMainFrame == true
+                val description = redactDiagnostic(error?.description?.toString().orEmpty()).take(180)
+                if (url != null) {
+                    val item = (if (mainFrame) "Main-frame" else "Subresource") +
+                        " network failure · code=" + error?.errorCode +
+                        " · host=" + url.host.orEmpty() +
+                        if (description.isBlank()) "" else " · " + description
+                    recordDiagnostic(item)
+                    AppFileLogger.warn("Browser", item)
+                }
+                if (mainFrame) {
+                    status.text = "Page load failed · " + (error?.errorCode ?: "unknown")
+                    finishPageLoad()
                 }
             }
 
-            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: android.webkit.WebResourceResponse?) {
-                if (request?.isForMainFrame == true && (response?.statusCode ?: 200) >= 400) {
-                    AppFileLogger.warn("Browser", "Main-frame HTTP error: status=${response?.statusCode}, host=${request.url?.host.orEmpty()}")
-                    status.text = "HTTP error · ${response?.statusCode}"
+            override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
+                val code = response?.statusCode ?: return
+                if (code >= 400) {
+                    val host = request?.url?.host.orEmpty()
+                    val mainFrame = request?.isForMainFrame == true
+                    val item = (if (mainFrame) "Main-frame" else "Subresource") +
+                        " HTTP error · status=" + code + " · host=" + host
+                    recordDiagnostic(item)
+                    AppFileLogger.warn("Browser", item)
+                    if (mainFrame) status.text = "HTTP error · " + code
                 }
             }
 
-            override fun onReceivedSslError(view: WebView?, handler: android.webkit.SslErrorHandler?, error: android.net.http.SslError?) {
+            override fun onReceivedSslError(view: WebView?, handler: SslErrorHandler?, error: android.net.http.SslError?) {
                 val host = error?.url?.let { runCatching { java.net.URI(it).host }.getOrNull() }.orEmpty()
-                AppFileLogger.error("Browser", "TLS certificate validation failed for host=$host, primaryError=${error?.primaryError}")
-                // Never proceed through an invalid certificate.
+                recordDiagnostic("TLS certificate validation failed · host=" + host)
+                AppFileLogger.error("Browser", "TLS certificate validation failed for host=" +
+                    host + ", primaryError=" + error?.primaryError)
                 handler?.cancel()
                 status.text = "Secure connection rejected · certificate error"
+                finishPageLoad()
             }
 
-            override fun onRenderProcessGone(view: WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
-                AppFileLogger.error(
-                    "Browser",
-                    "WebView renderer exited (crashed=${detail?.didCrash()}, priority=${detail?.rendererPriorityAtExit()})."
-                )
+            override fun onReceivedHttpAuthRequest(
+                view: WebView?,
+                handler: HttpAuthHandler?,
+                host: String?,
+                realm: String?
+            ) {
+                if (handler == null) return
+                showManualHttpAuth(host.orEmpty(), realm.orEmpty(), handler)
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                recordDiagnostic("WebView renderer exited · crashed=" + detail?.didCrash())
+                AppFileLogger.error("Browser", "WebView renderer exited (crashed=" +
+                    detail?.didCrash() + ", priority=" + detail?.rendererPriorityAtExit() + ").")
+                finishPageLoad()
                 val index = tabs.indexOfFirst { it.web === view }
                 if (index >= 0) {
                     tabs.removeAt(index)
                     runCatching { view?.destroy() }.onFailure {
-                        AppFileLogger.warn("Browser", "Failed to release crashed WebView (${it.javaClass.simpleName}).")
+                        AppFileLogger.warn("Browser", "Failed to release crashed WebView (" +
+                            it.javaClass.simpleName + ").")
                     }
                     if (tabs.isEmpty()) {
                         selected = 0
@@ -238,76 +308,135 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 return true
             }
 
-            override fun onPageStarted(view: WebView?, url: String?, icon: android.graphics.Bitmap?) {
-                if (view === current) { status.text = "Loading…"; if (!url.isNullOrBlank()) address.setText(url) }
+            override fun onPageStarted(view: WebView?, url: String?, icon: Bitmap?) {
+                pageLoading = true
+                if (view === current) {
+                    status.text = "Loading…"
+                    if (!url.isNullOrBlank()) address.setText(url)
+                }
             }
+
             override fun onPageFinished(view: WebView?, url: String?) {
                 val tab = tabs.firstOrNull { it.web === view } ?: return
                 tab.title = view?.title?.take(22)?.ifBlank { url ?: "Tab" } ?: "Tab"
-                if (tab.web === current) { status.text = url.orEmpty(); if (!url.isNullOrBlank()) address.setText(url) }
+                if (tab.web === current) {
+                    status.text = url.orEmpty()
+                    if (!url.isNullOrBlank()) address.setText(url)
+                    CookieManager.getInstance().flush()
+                }
+                finishPageLoad()
                 renderTabs()
             }
         }
+
         webChromeClient = object : WebChromeClient() {
-            override fun onReceivedTitle(view: WebView?, title: String?) {
-                tabs.firstOrNull { it.web === view }?.let { it.title = title?.take(22)?.ifBlank { "Tab" } ?: "Tab"; renderTabs() }
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                if (view === current && pageLoading) status.text = "Loading… " + newProgress + "%"
             }
-            override fun onShowFileChooser(view: WebView?, callback: ValueCallback<Array<Uri>>?, params: FileChooserParams?): Boolean {
+
+            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                if (message != null && message.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    val safeMessage = redactDiagnostic(message.message())
+                    val source = message.sourceId()?.substringAfterLast('/')?.substringBefore('?')
+                        ?.substringBefore('#')?.take(80).orEmpty()
+                    recordDiagnostic("JavaScript error · " + source + ":" + message.lineNumber() +
+                        " · " + safeMessage.take(260))
+                    AppFileLogger.warn("Browser", "JavaScript console error: " +
+                        safeMessage.take(260) + " at " + source + ":" + message.lineNumber())
+                }
+                return true
+            }
+
+            override fun onReceivedTitle(view: WebView?, title: String?) {
+                tabs.firstOrNull { it.web === view }?.let {
+                    it.title = title?.take(22)?.ifBlank { "Tab" } ?: "Tab"
+                    renderTabs()
+                }
+            }
+
+            override fun onShowFileChooser(
+                view: WebView?,
+                callback: ValueCallback<Array<Uri>>?,
+                params: FileChooserParams?
+            ): Boolean {
                 chooser?.onReceiveValue(null)
                 chooser = callback
-                runCatching { onChooseFile?.invoke() }.onFailure {
+                val chooserParams = params ?: run {
+                    chooser?.onReceiveValue(null)
+                    chooser = null
+                    return false
+                }
+                val launchChooser = onChooseFile ?: run {
+                    chooser?.onReceiveValue(null)
+                    chooser = null
+                    return false
+                }
+                runCatching { launchChooser(chooserParams) }.onFailure {
                     AppFileLogger.error("Browser", "Browser file picker launch failed.", it)
                     chooser?.onReceiveValue(null)
                     chooser = null
                 }
                 return true
             }
+
             override fun onCreateWindow(view: WebView?, dialog: Boolean, gesture: Boolean, result: android.os.Message?): Boolean {
                 val transport = result?.obj as? WebView.WebViewTransport ?: return false
                 val popup = createWebView()
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
                         val url = request?.url?.toString() ?: return false
-                        newTab(url); return true
+                        if (url.startsWith("http://") || url.startsWith("https://")) {
+                            newTab(url)
+                            popup.stopLoading()
+                            popup.destroy()
+                            return true
+                        }
+                        return false
                     }
                 }
                 transport.webView = popup
                 result.sendToTarget()
                 return true
             }
+
             override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                oreshnikAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setOnCancelListener { result?.cancel() }.show()
+                oreshnikAlertDialogBuilder(context)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton("OK") { _, _ -> result?.confirm() }
+                    .setOnCancelListener { result?.cancel() }
+                    .show()
                 return true
             }
+
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                oreshnikAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
+                oreshnikAlertDialogBuilder(context)
+                    .setMessage(message.orEmpty())
+                    .setPositiveButton("OK") { _, _ -> result?.confirm() }
+                    .setNegativeButton("Cancel") { _, _ -> result?.cancel() }
+                    .show()
                 return true
             }
-            override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean {
+
+            override fun onJsPrompt(
+                view: WebView?,
+                url: String?,
+                message: String?,
+                defaultValue: String?,
+                result: JsPromptResult?
+            ): Boolean {
                 val input = EditText(context).apply { setText(defaultValue.orEmpty()) }
                 oreshnikAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
                     .setPositiveButton("OK") { _, _ -> result?.confirm(input.text.toString()) }
-                    .setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
+                    .setNegativeButton("Cancel") { _, _ -> result?.cancel() }
+                    .show()
                 return true
             }
         }
+
         setDownloadListener { url, agent, disposition, mime, _ ->
-            runCatching {
-                val filename = URLUtil.guessFileName(url, disposition, mime)
-                val request = DownloadManager.Request(Uri.parse(url)).apply {
-                    setMimeType(mime)
-                    addRequestHeader("User-Agent", agent)
-                    CookieManager.getInstance().getCookie(url)?.let { addRequestHeader("Cookie", it) }
-                    setTitle(filename); setDescription("AI-CN Browser download")
-                    setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                    setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
-                }
-                (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
-                Toast.makeText(context, "Download started", Toast.LENGTH_SHORT).show()
-            }.onFailure {
-                AppFileLogger.error("Browser", "Browser download failed.", it)
-                Toast.makeText(context, "Download failed: ${it.message}", Toast.LENGTH_LONG).show()
-            }
+            val outcome = enqueueDownload(url, agent.orEmpty(), disposition.orEmpty(), mime.orEmpty())
+            status.text = outcome
+            Toast.makeText(context, outcome, Toast.LENGTH_LONG).show()
         }
         setOnTouchListener { _, event ->
             if (event.action == MotionEvent.ACTION_DOWN || event.action == MotionEvent.ACTION_MOVE) {
@@ -316,6 +445,637 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             false
         }
     }
+
+    private fun setAncestorScrollInterception(view: View, disallow: Boolean) {
+        var ancestor: ViewParent? = view.parent
+        while (ancestor != null) {
+            ancestor.requestDisallowInterceptTouchEvent(disallow)
+            ancestor = (ancestor as? View)?.parent
+        }
+    }
+
+    private fun recordDiagnostic(value: String) {
+        pageDiagnostics.addLast(value.take(420))
+        while (pageDiagnostics.size > 40) pageDiagnostics.removeFirst()
+    }
+
+    private fun redactDiagnostic(value: String): String =
+        Regex("(?i)(password|passwd|token|secret|authorization|cookie)(\\s*[:=]\\s*)[^ ,;]+")
+            .replace(value) { match -> match.groupValues[1] + match.groupValues[2] + "<redacted>" }
+            .replace(Regex("https?://[^\\s?#]+[?#][^\\s]+"), "<URL with query redacted>")
+
+    private fun showManualHttpAuth(host: String, realm: String, handler: HttpAuthHandler) {
+        val username = EditText(context).apply {
+            hint = "Username"
+            setAutofillHints(View.AUTOFILL_HINT_USERNAME)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            setSingleLine(true)
+        }
+        val password = EditText(context).apply {
+            hint = "Password"
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setSingleLine(true)
+        }
+        val fields = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18))
+            addView(username, LinearLayout.LayoutParams(-1, dp(52)))
+            addView(password, LinearLayout.LayoutParams(-1, dp(52)))
+        }
+        val title = if (realm.isBlank()) "Sign in to " + host else "Sign in to " + host + " · " + realm
+        val dialog = oreshnikAlertDialogBuilder(context)
+            .setTitle(title.take(100))
+            .setMessage("Enter credentials for this website. Oreshnik will use them for this request only and will not save them.")
+            .setView(fields)
+            .setPositiveButton("Sign in") { _, _ -> handler.proceed(username.text.toString(), password.text.toString()) }
+            .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
+            .create()
+        dialog.setOnCancelListener { handler.cancel() }
+        dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+        dialog.show()
+        username.requestFocus()
+        username.post {
+            (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                ?.showSoftInput(username, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    private fun finishPageLoad() {
+        pageLoading = false
+        val waiting = pageLoadWaiters.toList()
+        pageLoadWaiters.clear()
+        waiting.forEach { if (it.isActive) it.resume(Unit) }
+    }
+
+    private suspend fun awaitPageLoad(timeoutMillis: Long = 25000L): Boolean {
+        if (!pageLoading) return true
+        return withTimeoutOrNull(timeoutMillis) {
+            suspendCancellableCoroutine<Unit> { continuation ->
+                if (!pageLoading) {
+                    continuation.resume(Unit)
+                } else {
+                    pageLoadWaiters.add(continuation)
+                    continuation.invokeOnCancellation { pageLoadWaiters.remove(continuation) }
+                }
+            }
+        } != null
+    }
+
+    private fun decodeJavascriptResult(encoded: String?): String? =
+        runCatching { org.json.JSONTokener(encoded ?: "null").nextValue() as? String }.getOrNull()
+
+    private suspend fun evaluateJavascriptString(script: String): String =
+        suspendCancellableCoroutine { continuation ->
+            val web = current
+            if (web == null) {
+                continuation.resume("")
+            } else {
+                web.evaluateJavascript(script) { encoded ->
+                    if (continuation.isActive) continuation.resume(decodeJavascriptResult(encoded).orEmpty())
+                }
+            }
+        }
+
+    private fun enqueueDownload(
+        rawUrl: String,
+        userAgent: String = "",
+        contentDisposition: String = "",
+        mimeType: String = "",
+        referrer: String = current?.url.orEmpty()
+    ): String {
+        val uri = runCatching { Uri.parse(rawUrl.trim()) }.getOrNull()
+            ?: return "Download failed: invalid URL."
+        if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) {
+            return "Download failed: only HTTP and HTTPS download URLs are supported. Blob or data URLs must be exported by the website itself."
+        }
+        return runCatching {
+            val guessed = URLUtil.guessFileName(uri.toString(), contentDisposition, mimeType)
+            val safeBase = guessed.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .take(130).ifBlank { "download" }
+            val dot = safeBase.lastIndexOf('.')
+            val filename = if (dot > 0) {
+                safeBase.substring(0, dot) + "_" + System.currentTimeMillis() + safeBase.substring(dot)
+            } else safeBase + "_" + System.currentTimeMillis()
+            val request = DownloadManager.Request(uri).apply {
+                if (mimeType.isNotBlank()) setMimeType(mimeType)
+                if (userAgent.isNotBlank()) addRequestHeader("User-Agent", userAgent)
+                if (referrer.startsWith("http://") || referrer.startsWith("https://")) {
+                    addRequestHeader("Referer", referrer)
+                }
+                CookieManager.getInstance().getCookie(uri.toString())?.takeIf { it.isNotBlank() }
+                    ?.let { addRequestHeader("Cookie", it) }
+                setTitle(filename)
+                setDescription("Oreshnik in-chat browser download")
+                setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                setAllowedOverMetered(true)
+                setAllowedOverRoaming(false)
+                setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, filename)
+            }
+            val id = (context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager).enqueue(request)
+            recentDownloads[id] = filename
+            while (recentDownloads.size > 20) recentDownloads.remove(recentDownloads.keys.first())
+            AppFileLogger.info("Browser", "Download queued · id=" + id + " · filename=" + filename)
+            "Download queued: " + filename + " · ID " + id + " · saved in Downloads."
+        }.getOrElse {
+            AppFileLogger.error("Browser", "Unable to queue browser download.", it)
+            "Download failed: " + (it.message ?: it.javaClass.simpleName).take(240)
+        }
+    }
+
+    private fun queryDownload(rawId: String): String {
+        val id = rawId.toLongOrNull() ?: return "A valid download_id is required."
+        val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
+        val cursor = runCatching { manager.query(DownloadManager.Query().setFilterById(id)) }.getOrNull()
+            ?: return "Download status could not be read."
+        cursor.use {
+            if (!it.moveToFirst()) return "No download found for ID " + id + "."
+            val state = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val downloaded = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
+            val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
+            val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+            val label = when (state) {
+                DownloadManager.STATUS_PENDING -> "pending"
+                DownloadManager.STATUS_RUNNING -> "running"
+                DownloadManager.STATUS_PAUSED -> "paused"
+                DownloadManager.STATUS_SUCCESSFUL -> "completed"
+                DownloadManager.STATUS_FAILED -> "failed"
+                else -> "unknown"
+            }
+            val progress = if (total > 0L) " · " + ((downloaded * 100L) / total).coerceIn(0L, 100L) + "%" else ""
+            val detail = if (state == DownloadManager.STATUS_FAILED) " · reason=" + reason else ""
+            return "Download " + id + ": " + label + progress + detail + " · " + (recentDownloads[id] ?: "file")
+        }
+    }
+
+    private suspend fun downloadLink(index: Int): String {
+        if (index !in 0..200) return "Link index must be between 0 and 200."
+        val script = """
+            (function() {
+              const a = Array.from(document.querySelectorAll('a[href]'))[$index];
+              if (!a) return JSON.stringify({error:'No link at that index.'});
+              return JSON.stringify({url:a.href, name:a.getAttribute('download') || '', text:(a.innerText || a.getAttribute('aria-label') || '').trim().slice(0,120)});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "The selected page link could not be read."
+        val url = result.optString("url")
+        if (url.isBlank()) return result.optString("error", "The selected page link has no URL.")
+        val suggestedName = result.optString("name").ifBlank { result.optString("text") }
+        val disposition = if (suggestedName.isBlank()) "" else "attachment; filename=\"" +
+            suggestedName.replace(Regex("[^A-Za-z0-9._-]"), "_").take(100) + "\""
+        return enqueueDownload(url, current?.settings?.userAgentString.orEmpty(), disposition, "", current?.url.orEmpty())
+    }
+
+    private suspend fun scrollPage(pixels: Int): String {
+        val safePixels = pixels.coerceIn(-5000, 5000)
+        val script = """
+            (function() {
+              const point = document.elementFromPoint(window.innerWidth/2, window.innerHeight/2);
+              let target = null;
+              for (let node = point; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+                const style = getComputedStyle(node);
+                const canScroll = node.scrollHeight > node.clientHeight + 2 &&
+                  (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay');
+                if (canScroll) { target = node; break; }
+              }
+              target = target || document.scrollingElement || document.documentElement;
+              const before = target.scrollTop;
+              target.scrollBy({top:$safePixels,behavior:'auto'});
+              return JSON.stringify({
+                before:before, after:target.scrollTop,
+                max:Math.max(0,target.scrollHeight-target.clientHeight),
+                container:target === document.scrollingElement ? 'document' : (target.id || target.className || target.tagName)
+              });
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "Scroll action ran, but the page did not return scroll-position details."
+        val before = result.optInt("before")
+        val after = result.optInt("after")
+        val max = result.optInt("max")
+        val container = result.optString("container", "page")
+        return "Scrolled $container: $before → $after (maximum $max)."
+    }
+
+    private suspend fun clickPageLink(index: Int): String {
+        if (index !in 0..200) return "Link index must be between 0 and 200."
+        val script = """
+            (function() {
+              const links = Array.from(document.querySelectorAll('a[href]'));
+              const a = links[$index];
+              if (!a) return JSON.stringify({ok:false,message:'No link at that index.'});
+              const label = (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().slice(0,120);
+              a.scrollIntoView({block:'center',behavior:'auto'});
+              a.click();
+              return JSON.stringify({ok:true,message:'Activated link ' + $index + ': ' + label});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "The selected page link could not be activated."
+        return result.optString("message", "Link activation completed.")
+    }
+
+    private suspend fun runFieldAction(
+        action: String,
+        field: String,
+        selector: String,
+        value: String
+    ): String {
+        if (field.isBlank() && selector.isBlank()) return "Provide a field label/name or a CSS selector."
+        val script = """
+            (function() {
+              const key = ${org.json.JSONObject.quote(field)};
+              const css = ${org.json.JSONObject.quote(selector)};
+              const value = ${org.json.JSONObject.quote(value)};
+              const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.disabled && !e.readOnly;
+              const all = Array.from(document.querySelectorAll('input,textarea,select,[contenteditable="true"]'));
+              let el = null;
+              if (css) { try { el = document.querySelector(css); } catch (_) {} }
+              const labels = e => {
+                const list = (e.labels ? Array.from(e.labels).map(x => x.innerText) : []);
+                return [e.id,e.name,e.getAttribute('aria-label'),e.getAttribute('placeholder'),...list]
+                  .filter(Boolean).map(x => String(x).trim().toLowerCase());
+              };
+              if (!el && key) {
+                const wanted = key.trim().toLowerCase();
+                el = all.find(e => visible(e) && labels(e).some(x => x === wanted)) ||
+                     all.find(e => visible(e) && labels(e).some(x => x.includes(wanted)));
+              }
+              if (!el || !visible(el)) return JSON.stringify({ok:false,message:'No visible enabled field matched.'});
+              const kind = (el.type || el.tagName || '').toLowerCase();
+              const hints = [kind,el.name,el.id,el.autocomplete,el.getAttribute('aria-label'),el.getAttribute('placeholder')]
+                .filter(Boolean).join(' ').toLowerCase();
+              const sensitive = kind === 'password' ||
+                /(password|passwd|passphrase|one.?time|otp|token|secret|security.?code|verification.?code|cc.?number|cc.?csc|cvv|credit.?card)/i.test(hints);
+              const mode = ${org.json.JSONObject.quote(action)};
+              if (mode === 'focus') {
+                el.focus();
+                el.scrollIntoView({block:'center',behavior:'smooth'});
+                return JSON.stringify({ok:true,message:sensitive
+                  ? 'Sensitive field focused. Enter the password or verification code manually with the device keyboard.'
+                  : 'Field focused. Enter text with the device keyboard.'});
+              }
+              if (sensitive) return JSON.stringify({ok:false,sensitive:true,message:'This is a password, one-time code, token or other sensitive field. Enter it manually using the device keyboard; Oreshnik will not auto-fill or read it.'});
+              if (mode === 'select') {
+                if (!(el instanceof HTMLSelectElement)) return JSON.stringify({ok:false,message:'The target is not a select field.'});
+                const choice = Array.from(el.options).find(o => o.value === value || o.text.trim() === value);
+                if (!choice) return JSON.stringify({ok:false,message:'No option matched the supplied value.'});
+                el.value = choice.value;
+                el.dispatchEvent(new Event('input',{bubbles:true}));
+                el.dispatchEvent(new Event('change',{bubbles:true}));
+                return JSON.stringify({ok:true,message:'Selected option in ' + (el.name || el.id || 'field') + '.'});
+              }
+              if (mode === 'toggle') {
+                if (kind !== 'checkbox' && kind !== 'radio') return JSON.stringify({ok:false,message:'The target is not a checkbox or radio field.'});
+                el.click();
+                return JSON.stringify({ok:true,message:'Updated checkbox/radio selection.'});
+              }
+              if (el.isContentEditable) {
+                el.focus();
+                document.execCommand('selectAll',false,null);
+                document.execCommand('insertText',false,value);
+              } else {
+                if (!(el instanceof HTMLInputElement) && !(el instanceof HTMLTextAreaElement))
+                  return JSON.stringify({ok:false,message:'This field cannot accept text.'});
+                const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto,'value')?.set;
+                if (setter) setter.call(el,value); else el.value = value;
+              }
+              el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));
+              el.dispatchEvent(new Event('change',{bubbles:true}));
+              el.focus();
+              el.scrollIntoView({block:'center',behavior:'smooth'});
+              return JSON.stringify({ok:true,message:'Filled non-sensitive field ' + (el.name || el.id || el.getAttribute('aria-label') || 'field') + '.'});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val json = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "The page did not return a valid form response."
+        return json.optString("message", "The form action completed.")
+    }
+
+    private fun showKeyboardForCurrentWebView() {
+        val web = current ?: return
+        web.requestFocus()
+        web.requestFocusFromTouch()
+        val inputMethod = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        inputMethod?.showSoftInput(web, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private suspend fun typeIntoFocusedField(text: String): String {
+        if (text.length > 4000) return "Text is too long; limit is 4,000 characters."
+        val script = """
+            (function() {
+              const e = document.activeElement;
+              if (!e) return JSON.stringify({ok:false,message:'No focused field. Tap a field first.'});
+              const kind = (e.type || e.tagName || '').toLowerCase();
+              const hints = [kind,e.name,e.id,e.autocomplete,e.getAttribute('aria-label'),e.getAttribute('placeholder')].filter(Boolean).join(' ');
+              if (kind === 'password' || /(password|passwd|passphrase|one.?time|otp|token|secret|security.?code|verification.?code|cc.?number|cc.?csc|cvv|credit.?card)/i.test(hints))
+                return JSON.stringify({ok:false,message:'This is a sensitive sign-in field. Enter the password or one-time code manually with the device keyboard.'});
+              if (e.isContentEditable) {
+                document.execCommand('insertText',false,${org.json.JSONObject.quote(text)});
+              } else if (e instanceof HTMLInputElement || e instanceof HTMLTextAreaElement) {
+                const proto = e instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+                const setter = Object.getOwnPropertyDescriptor(proto,'value')?.set;
+                const start = typeof e.selectionStart === 'number' ? e.selectionStart : e.value.length;
+                const end = typeof e.selectionEnd === 'number' ? e.selectionEnd : e.value.length;
+                const next = e.value.slice(0,start) + ${org.json.JSONObject.quote(text)} + e.value.slice(end);
+                if (setter) setter.call(e,next); else e.value = next;
+                if (e.setSelectionRange) e.setSelectionRange(start + ${text.length},start + ${text.length});
+              } else {
+                return JSON.stringify({ok:false,message:'The focused element is not an editable text field.'});
+              }
+              e.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:${org.json.JSONObject.quote(text)}}));
+              e.dispatchEvent(new Event('change',{bubbles:true}));
+              return JSON.stringify({ok:true,message:'Text entered in the focused non-sensitive field.'});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val json = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "The page did not return a valid text-input response."
+        return json.optString("message", "Text entry completed.")
+    }
+
+    /**
+     * Explicit one-time sign-in autofill. Credentials are entered into a native Oreshnik dialog,
+     * sent directly to the active page, never persisted, and never exposed through page extraction.
+     */
+    private suspend fun requestOneTimeSignIn(): String {
+        val username = EditText(context).apply {
+            hint = "Email or username"
+            setAutofillHints(View.AUTOFILL_HINT_USERNAME, View.AUTOFILL_HINT_EMAIL_ADDRESS)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
+            setSingleLine(true)
+        }
+        val password = EditText(context).apply {
+            hint = "Password"
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
+            setSingleLine(true)
+        }
+        val fields = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18))
+            addView(username, LinearLayout.LayoutParams(-1, dp(52)))
+            addView(password, LinearLayout.LayoutParams(-1, dp(52)))
+        }
+        val credentials = suspendCancellableCoroutine<Pair<String, String>?> { continuation ->
+            val dialog = oreshnikAlertDialogBuilder(context)
+                .setTitle("Sign in to website")
+                .setMessage("Enter credentials for the current website. They will be used once, not saved, and will not be shown to the AI model.")
+                .setView(fields)
+                .setNegativeButton("Cancel") { _, _ -> if (continuation.isActive) continuation.resume(null) }
+                .setPositiveButton("Fill & sign in") { _, _ ->
+                    if (continuation.isActive) continuation.resume(username.text.toString() to password.text.toString())
+                }
+                .create()
+            dialog.setOnCancelListener { if (continuation.isActive) continuation.resume(null) }
+            continuation.invokeOnCancellation { dialog.dismiss() }
+            dialog.window?.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE)
+            dialog.show()
+            username.requestFocus()
+            username.post {
+                (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager)
+                    ?.showSoftInput(username, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        } ?: return "Sign-in cancelled. No credentials were entered into the website."
+
+        if (credentials.first.isBlank() || credentials.second.isBlank()) {
+            return "Enter both a username and password. Nothing was submitted."
+        }
+        val userJson = org.json.JSONObject.quote(credentials.first)
+        val passJson = org.json.JSONObject.quote(credentials.second)
+        val script = """
+            (function() {
+              const user = $userJson, pass = $passJson;
+              const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.disabled;
+              const all = Array.from(document.querySelectorAll('input')).filter(visible);
+              const password = all.find(e => (e.type || '').toLowerCase() === 'password');
+              const username = all.find(e => {
+                const hints = [e.type,e.name,e.id,e.autocomplete,e.getAttribute('aria-label'),e.placeholder].filter(Boolean).join(' ').toLowerCase();
+                return ['email','text','tel'].includes((e.type || 'text').toLowerCase()) &&
+                  /(user|email|login|account|identifier)/i.test(hints) && e !== password;
+              }) || all.find(e => ['email','text'].includes((e.type || '').toLowerCase()) && e !== password);
+              if (!password) return JSON.stringify({ok:false,message:'No visible password field was found. No credential was submitted.'});
+              const setValue = (el,value) => {
+                const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')?.set;
+                if (setter) setter.call(el,value); else el.value = value;
+                el.dispatchEvent(new InputEvent('input',{bubbles:true,inputType:'insertText',data:value}));
+                el.dispatchEvent(new Event('change',{bubbles:true}));
+              };
+              if (username) setValue(username,user);
+              setValue(password,pass);
+              const form = password.form || (username ? username.form : null);
+              if (form) {
+                const submitter = form.querySelector('button[type=submit],input[type=submit]') ||
+                  Array.from(form.querySelectorAll('button,[role=button]')).find(b => /(sign.?in|log.?in|continue)/i.test((b.innerText || b.textContent || '').trim()));
+                if (typeof form.requestSubmit === 'function') {
+                  try { submitter ? form.requestSubmit(submitter) : form.requestSubmit(); }
+                  catch (_) { form.requestSubmit(); }
+                } else form.submit();
+                return JSON.stringify({ok:true,message:'Filled the sign-in fields and submitted the website form. You may still need to complete a CAPTCHA or one-time verification step manually.'});
+              }
+              const submit = Array.from(document.querySelectorAll('button,[role=button],input[type=submit]'))
+                .find(b => visible(b) && /(sign.?in|log.?in|continue)/i.test((b.innerText || b.value || b.textContent || '').trim()));
+              if (submit) {
+                submit.click();
+                return JSON.stringify({ok:true,message:'Filled the sign-in fields and clicked the website sign-in control. Complete any additional verification manually.'});
+              }
+              return JSON.stringify({ok:false,message:'Credentials were filled, but no sign-in form or button was found. Review the page and submit manually.'});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+        val output = result?.optString("message").orEmpty().ifBlank { "The sign-in form did not return a valid result." }
+        AppFileLogger.info("Browser", "One-time sign-in autofill finished · success=" + (result?.optBoolean("ok") == true) +
+            " · credentialsStored=false")
+        return output
+    }
+
+    private suspend fun confirmFormSubmission(formIndex: Int): Boolean =
+        suspendCancellableCoroutine { continuation ->
+            val dialog = oreshnikAlertDialogBuilder(context)
+                .setTitle("Submit website form?")
+                .setMessage("This will submit form " + (formIndex + 1) + " on the current website. Check the form before continuing.")
+                .setNegativeButton("Cancel") { _, _ -> if (continuation.isActive) continuation.resume(false) }
+                .setPositiveButton("Submit") { _, _ -> if (continuation.isActive) continuation.resume(true) }
+                .create()
+            dialog.setOnCancelListener { if (continuation.isActive) continuation.resume(false) }
+            continuation.invokeOnCancellation { dialog.dismiss() }
+            dialog.show()
+        }
+
+    private suspend fun submitForm(formIndex: Int): String {
+        val script = """
+            (function() {
+              const form = document.forms[$formIndex];
+              if (!form) return JSON.stringify({ok:false,message:'No form at that index.'});
+              if (typeof form.checkValidity === 'function' && !form.checkValidity()) {
+                form.reportValidity();
+                return JSON.stringify({ok:false,message:'The form has invalid or required fields. Review the highlighted fields before submitting.'});
+              }
+              if (typeof form.requestSubmit === 'function') form.requestSubmit();
+              else form.submit();
+              return JSON.stringify({ok:true,message:'Form submission requested.'});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val json = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "The page did not return a form submission result."
+        return json.optString("message", "Form submission requested.")
+    }
+
+    private fun captureScreenshot(): BrowserActionResult {
+        val web = current ?: return BrowserActionResult(false, "No active browser tab.")
+        if (web.width <= 0 || web.height <= 0) return BrowserActionResult(false, "The browser viewport is not laid out yet.")
+        return runCatching {
+            val factor = minOf(1f, 1280f / web.width.toFloat())
+            val outWidth = (web.width * factor).toInt().coerceAtLeast(1)
+            val outHeight = (web.height * factor).toInt().coerceAtLeast(1)
+            val bitmap = Bitmap.createBitmap(outWidth, outHeight, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            canvas.scale(factor, factor)
+            web.draw(canvas)
+            val output = ByteArrayOutputStream()
+            bitmap.compress(Bitmap.CompressFormat.JPEG, 82, output)
+            bitmap.recycle()
+            val bytes = output.toByteArray()
+            require(bytes.isNotEmpty() && bytes.size <= 2_000_000) { "Screenshot exceeded the 2 MB image limit." }
+            val folder = File(context.filesDir, "browser-captures").apply { mkdirs() }
+            val file = File(folder, "website-" + System.currentTimeMillis() + ".jpg")
+            file.writeBytes(bytes)
+            folder.listFiles()?.sortedByDescending { it.lastModified() }?.drop(12)?.forEach { it.delete() }
+            val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val rich = RichResult.localFile(file)
+            BrowserActionResult(
+                true,
+                "Captured the visible website viewport at " + (web.url ?: "the current page") +
+                    ". The screenshot is attached for visual inspection.",
+                dataUrl,
+                listOfNotNull(rich)
+            )
+        }.getOrElse {
+            AppFileLogger.error("Browser", "Website screenshot capture failed.", it)
+            BrowserActionResult(false, "Screenshot failed: " + (it.message ?: it.javaClass.simpleName).take(240))
+        }
+    }
+
+    suspend fun performActionForAgent(args: Map<String, String>): BrowserActionResult {
+        if (destroyed) return BrowserActionResult(false, "Browser is closed. Open it again from Add to chat.")
+        val action = args["action"]?.lowercase().orEmpty()
+        return when (action) {
+            "extract_page" -> {
+                awaitPageLoad()
+                val page = extractPageContext()
+                BrowserActionResult(!page.startsWith("Page context could not be read"), page)
+            }
+            "inspect" -> {
+                awaitPageLoad()
+                val page = extractPageContext()
+                val errors = pageDiagnostics.toList()
+                val diagnostics = if (errors.isEmpty()) "No browser network/TLS/JavaScript errors were recorded." else
+                    errors.joinToString("\n") { "• " + it }
+                BrowserActionResult(!page.startsWith("Page context could not be read"),
+                    page + "\n\nBrowser diagnostics:\n" + diagnostics)
+            }
+            "screenshot" -> {
+                awaitPageLoad()
+                captureScreenshot()
+            }
+            "scroll" -> {
+                val output = scrollPage(args["pixels"]?.toIntOrNull() ?: 500)
+                BrowserActionResult(output.startsWith("Scrolled "), output)
+            }
+            "click_link" -> {
+                val index = args["index"]?.toIntOrNull() ?: return BrowserActionResult(false, "A link index is required.")
+                val output = clickPageLink(index)
+                awaitPageLoad(8000L)
+                BrowserActionResult(output.startsWith("Activated link "), output)
+            }
+            "download" -> {
+                val url = args["url"].orEmpty().ifBlank { current?.url.orEmpty() }
+                val output = enqueueDownload(
+                    url,
+                    current?.settings?.userAgentString.orEmpty(),
+                    referrer = current?.url.orEmpty()
+                )
+                BrowserActionResult(!output.startsWith("Download failed"), output)
+            }
+            "download_link" -> {
+                awaitPageLoad()
+                val index = args["index"]?.toIntOrNull() ?: return BrowserActionResult(false, "A link index is required.")
+                val output = downloadLink(index)
+                BrowserActionResult(output.startsWith("Download queued:"), output)
+            }
+            "download_status" -> {
+                val output = queryDownload(args["download_id"].orEmpty())
+                BrowserActionResult(
+                    Regex("^Download \\d+:").containsMatchIn(output),
+                    output
+                )
+            }
+            "type_text" -> {
+                val output = typeIntoFocusedField(args["text"].orEmpty())
+                BrowserActionResult(
+                    output.startsWith("Text entered in the focused non-sensitive field"),
+                    output
+                )
+            }
+            "fill_field" -> {
+                val output = runFieldAction("fill", args["field"].orEmpty(), args["selector"].orEmpty(), args["value"].orEmpty())
+                BrowserActionResult(output.startsWith("Filled non-sensitive field"), output)
+            }
+            "focus_field" -> {
+                val output = runFieldAction("focus", args["field"].orEmpty(), args["selector"].orEmpty(), "")
+                val focused = output.startsWith("Field focused") || output.startsWith("Sensitive field focused")
+                if (focused) showKeyboardForCurrentWebView()
+                BrowserActionResult(focused, output)
+            }
+            "select_option" -> {
+                val output = runFieldAction("select", args["field"].orEmpty(), args["selector"].orEmpty(), args["value"].orEmpty())
+                BrowserActionResult(output.startsWith("Selected option"), output)
+            }
+            "toggle_checkbox" -> {
+                val output = runFieldAction("toggle", args["field"].orEmpty(), args["selector"].orEmpty(), "")
+                BrowserActionResult(output.startsWith("Updated checkbox/radio"), output)
+            }
+            "sign_in" -> {
+                val output = requestOneTimeSignIn()
+                BrowserActionResult(output.startsWith("Filled the sign-in fields"), output)
+            }
+            "submit_form" -> {
+                val index = args["index"]?.toIntOrNull()?.coerceIn(0, 20) ?: 0
+                if (!confirmFormSubmission(index)) BrowserActionResult(false, "Form submission cancelled by the user.")
+                else {
+                    pageLoading = true
+                    val output = submitForm(index)
+                    awaitPageLoad(12000L)
+                    BrowserActionResult(output.startsWith("Form submission requested."), output)
+                }
+            }
+            else -> {
+                val output = performAction(args)
+                if (action in setOf("open", "navigate", "new_tab", "back", "forward", "reload", "click", "tap")) {
+                    val completed = awaitPageLoad()
+                    BrowserActionResult(true, if (completed) output else output + " Page is still loading; inspect again shortly.")
+                } else BrowserActionResult(
+                    !output.startsWith("Unsupported browser action") && !output.startsWith("No active browser tab"),
+                    output
+                )
+            }
+        }
+    }
+
 
     private fun newTab(url: String) {
         val web = createWebView()
@@ -341,13 +1101,17 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         }
     }
     private fun closeTab() {
-        if (tabs.size <= 1) { current?.loadUrl("https://www.google.com"); return }
+        if (tabs.size <= 1) { navigate("https://www.google.com"); return }
         tabs.removeAt(selected).web.apply { stopLoading(); destroy() }
         selected = (selected - 1).coerceAtLeast(0)
         renderCurrentWeb()
         renderTabs()
     }
-    fun handleFileResult(uri: Uri?) { chooser?.onReceiveValue(if (uri == null) null else arrayOf(uri)); chooser = null }
+    fun handleFileResult(uris: Array<Uri>?) {
+        chooser?.onReceiveValue(uris)
+        chooser = null
+    }
+
     fun performAction(args: Map<String, String>): String {
         if (destroyed) return "Browser is closed. Open it again from Add to chat."
         val action = args["action"]?.lowercase().orEmpty()
@@ -355,9 +1119,17 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             stopAndClose()
             return "Browser closed and all browser tabs stopped."
         }
-        if (action == "minimize") { minimize(); return "Browser minimized. Use the expand button to reopen it." }
+        if (action == "minimize") {
+            minimize()
+            return "Browser minimized. Use the expand button to reopen it."
+        }
+        if (action == "expand") {
+            expand()
+            return "Browser expanded."
+        }
         if (action == "stop") {
             current?.stopLoading()
+            finishPageLoad()
             status.text = "Navigation stopped"
             return "Browser navigation stopped."
         }
@@ -367,30 +1139,68 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             "open", "navigate" -> {
                 val url = args["url"].orEmpty()
                 if (url.isBlank()) "URL required" else {
-                    moveCursor((web.width * 0.5f), dp(24).toFloat(), true)
+                    moveCursor(web.width * 0.5f, dp(24).toFloat(), true)
                     navigate(url)
-                    "Opened $url"
+                    val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty()
+                    "Opened website" + if (host.isBlank()) "." else ": " + host
                 }
             }
-            "new_tab" -> { newTab(args["url"].orEmpty().ifBlank { "https://www.google.com" }); moveCursor(dp(40).toFloat(), dp(20).toFloat(), true); "New tab opened" }
-            "close_tab" -> { closeTab(); "Tab closed" }
+            "new_tab" -> {
+                newTab(args["url"].orEmpty().ifBlank { "https://www.google.com" })
+                moveCursor(dp(40).toFloat(), dp(20).toFloat(), true)
+                "New tab opened"
+            }
+            "close_tab" -> {
+                closeTab()
+                "Tab closed"
+            }
             "switch_tab" -> {
                 val i = args["index"]?.toIntOrNull() ?: return "Tab index required"
                 if (i !in tabs.indices) "Invalid tab index" else {
                     selected = i
                     renderCurrentWeb()
                     renderTabs()
-                    "Switched to tab ${i + 1}"
+                    "Switched to tab " + (i + 1)
                 }
             }
-            "back" -> if (web.canGoBack()) { moveCursor(dp(28).toFloat(), dp(18).toFloat(), true); web.goBack(); "Back" } else "No previous page"
-            "forward" -> if (web.canGoForward()) { moveCursor(dp(70).toFloat(), dp(18).toFloat(), true); web.goForward(); "Forward" } else "No next page"
-            "reload" -> { moveCursor(dp(112).toFloat(), dp(18).toFloat(), true); web.reload(); "Reloaded" }
+            "back" -> if (web.canGoBack()) {
+                pageLoading = true
+                moveCursor(dp(28).toFloat(), dp(18).toFloat(), true)
+                web.goBack()
+                "Back"
+            } else "No previous page"
+            "forward" -> if (web.canGoForward()) {
+                pageLoading = true
+                moveCursor(dp(70).toFloat(), dp(18).toFloat(), true)
+                web.goForward()
+                "Forward"
+            } else "No next page"
+            "reload" -> {
+                pageLoading = true
+                moveCursor(dp(112).toFloat(), dp(18).toFloat(), true)
+                web.reload()
+                "Reloaded"
+            }
             "scroll" -> {
-                val n = (args["pixels"]?.toIntOrNull() ?: 500).coerceIn(-3000, 3000)
+                val n = (args["pixels"]?.toIntOrNull() ?: 500).coerceIn(-5000, 5000)
                 moveCursor(web.width * 0.5f, web.height * 0.65f, true)
-                web.evaluateJavascript("window.scrollBy(0,$n)", null)
-                "Scrolled $n pixels"
+                val script = """
+                    (function() {
+                      const point = document.elementFromPoint(window.innerWidth/2, window.innerHeight/2);
+                      let target = null;
+                      for (let node = point; node && node !== document.body; node = node.parentElement) {
+                        const style = getComputedStyle(node);
+                        if (node.scrollHeight > node.clientHeight + 2 && style.overflowY !== 'hidden' && style.overflowY !== 'visible') {
+                          target = node; break;
+                        }
+                      }
+                      target = target || document.scrollingElement || document.documentElement;
+                      target.scrollBy({top:$n,behavior:'auto'});
+                      return JSON.stringify({top:target.scrollTop,max:target.scrollHeight-target.clientHeight});
+                    })()
+                """.trimIndent()
+                web.evaluateJavascript(script, null)
+                "Scroll command sent to the page's active scroll container."
             }
             "click", "tap" -> {
                 val x = args["x"]?.toIntOrNull() ?: return "x and y required"
@@ -398,14 +1208,13 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 val px = x * web.scale
                 val py = y * web.scale
                 moveCursor(px, py, true)
-                web.evaluateJavascript("document.elementFromPoint($x,$y)?.click()", null)
-                "Clicked ($x,$y)"
-            }
-            "type_text" -> {
-                moveCursor(web.width * 0.5f, web.height * 0.45f, true)
-                val text = org.json.JSONObject.quote(args["text"].orEmpty().take(2000))
-                web.evaluateJavascript("(function(){let e=document.activeElement;if(!e)return false;e.value=(e.value||'')+$text;e.dispatchEvent(new Event('input',{bubbles:true}));return true})()", null)
-                "Text entered"
+                web.evaluateJavascript(
+                    "(function(){const e=document.elementFromPoint($x,$y);if(!e)return false;" +
+                        "if(e.matches('input,textarea,select,[contenteditable=true]'))e.focus();" +
+                        "e.click();return true;})()",
+                    null
+                )
+                "Clicked (" + x + "," + y + ")"
             }
             "find" -> {
                 moveCursor(web.width * 0.75f, dp(20).toFloat(), true)
@@ -417,57 +1226,88 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     }
 
     /**
-     * Return readable page content and actionable page structure to the agent.
-     * Password values and form field contents are deliberately never extracted.
+     * Read page text and structure for navigation and inspection. Never return form values,
+     * password values, cookies, tokens or other credential material.
      */
-    suspend fun extractPageContext(maxChars: Int = 12000): String =
-        kotlinx.coroutines.suspendCancellableCoroutine { continuation ->
-            val web = current
-            if (web == null) {
-                continuation.resumeWith(Result.success("No active browser tab."))
-            } else {
-                val limit = maxChars.coerceIn(1000, 16000)
-                val script = """
-                    (function() {
-                      const clean = s => (s || '').replace(/\s+/g, ' ').trim();
-                      const text = clean(document.body ? document.body.innerText : '').slice(0, $limit);
-                      const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 60)
-                        .map((a, i) => ({index:i, text:clean(a.innerText || a.getAttribute('aria-label')), href:a.href}))
-                        .filter(a => a.text || a.href);
-                      const forms = Array.from(document.forms).slice(0, 20).map((f, i) => ({
-                        index:i, action:f.action, method:(f.method || 'get').toUpperCase(),
-                        fields:Array.from(f.elements).slice(0, 30).map(e => ({
-                          name:e.name || '', type:(e.type || e.tagName || '').toLowerCase(),
-                          label:clean(e.labels && e.labels[0] ? e.labels[0].innerText : e.getAttribute('aria-label') || e.placeholder || '')
-                        }))
-                      }));
-                      return JSON.stringify({title:document.title,url:location.href,text,links,forms});
-                    })()
-                """.trimIndent()
-                web.evaluateJavascript(script) { encoded ->
-                    if (continuation.isActive) {
-                        val decoded = runCatching {
-                            org.json.JSONTokener(encoded ?: "null").nextValue() as? String
-                        }.getOrNull()
-                        val pageContext = decoded ?: "Page context could not be decoded."
-                        // The agent has finished reading the page; collapse the live browser but keep
-                        // its header so the user can expand it or exit it whenever they like.
-                        minimize()
-                        continuation.resumeWith(Result.success(pageContext))
-                    }
-                }
-                continuation.invokeOnCancellation { /* WebView owns the evaluation callback. */ }
-            }
-        }
+    suspend fun extractPageContext(maxChars: Int = 16000): String {
+        val limit = maxChars.coerceIn(1000, 24000)
+        val script = """
+            (function() {
+              const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+              const scrub = s => clean(s)
+                .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+/gi, '$1<redacted>')
+                .replace(/\b(password|passwd|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret)\s*[:=]\s*[^\s,;]+/gi, '$1=<redacted>');
+              const labelFor = e => {
+                const labels = e.labels ? Array.from(e.labels).map(x => x.innerText) : [];
+                return clean([e.getAttribute('aria-label'),e.getAttribute('placeholder'),...labels].filter(Boolean).join(' '));
+              };
+              const safeUrl = raw => {
+                try {
+                  const u = new URL(raw, location.href);
+                  u.username = '';
+                  u.password = '';
+                  for (const key of Array.from(u.searchParams.keys())) {
+                    if (/(token|auth|secret|signature|session|password|passwd|otp|code|credential|api.?key|state|nonce)/i.test(key))
+                      u.searchParams.set(key,'<redacted>');
+                  }
+                  if (u.hash && /(token|auth|secret|session|code)/i.test(u.hash)) u.hash = '#<redacted>';
+                  return u.toString();
+                } catch (_) { return ''; }
+              };
+              const text = scrub(document.body ? document.body.innerText : '').slice(0, $limit);
+              const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 120)
+                .map((a, i) => ({
+                  index:i, text:clean(a.innerText || a.getAttribute('aria-label') || a.title),
+                  href:safeUrl(a.href), download:a.getAttribute('download') || '', target:a.target || ''
+                }))
+                .filter(a => a.text || a.href);
+              const fields = Array.from(document.querySelectorAll('input,textarea,select,[contenteditable="true"]')).slice(0, 80)
+                .map((e, i) => ({
+                  index:i, name:e.name || '', id:e.id || '',
+                  type:(e.type || e.tagName || '').toLowerCase(),
+                  label:labelFor(e), placeholder:e.getAttribute('placeholder') || '',
+                  autocomplete:e.autocomplete || '', required:!!e.required,
+                  disabled:!!e.disabled, readOnly:!!e.readOnly,
+                  checked:('checked' in e) ? !!e.checked : undefined,
+                  options:(e instanceof HTMLSelectElement) ? Array.from(e.options).slice(0,30).map(o => ({text:clean(o.text),value:o.value,selected:o.selected})) : undefined
+                }));
+              const forms = Array.from(document.forms).slice(0, 20).map((f, i) => ({
+                index:i, action:safeUrl(f.action), method:(f.method || 'get').toUpperCase(),
+                fields:Array.from(f.elements).slice(0, 40).map(e => ({
+                  name:e.name || '', id:e.id || '', type:(e.type || e.tagName || '').toLowerCase(),
+                  label:labelFor(e), required:!!e.required, disabled:!!e.disabled,
+                  autocomplete:e.autocomplete || ''
+                }))
+              }));
+              const buttons = Array.from(document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')).slice(0,60)
+                .map((b,i)=>({index:i,text:clean(b.innerText || b.value || b.getAttribute('aria-label')),disabled:!!b.disabled}));
+              return JSON.stringify({
+                title:document.title,url:safeUrl(location.href),readyState:document.readyState,
+                viewport:{width:innerWidth,height:innerHeight,scrollY:scrollY,scrollHeight:document.documentElement.scrollHeight},
+                text,links,forms,fields,buttons
+              });
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        return decoded.ifBlank { "Page context could not be read. The page may still be loading or blocked by the site." }
+    }
+
 
     private fun navigate(raw: String) {
         if (destroyed) return
         val value = raw.trim(); if (value.isBlank()) return
         val url = when {
-            value.startsWith("https://") || value.startsWith("http://") -> value
+            value.startsWith("https://", ignoreCase = true) || value.startsWith("http://", ignoreCase = true) -> value
+            value.startsWith("//") -> "https:" + value
             value.contains(' ') || !value.contains('.') -> "https://www.google.com/search?q=" + URLEncoder.encode(value, "UTF-8")
-            else -> "https://$value"
+            else -> "https://" + value
         }
+        val parsed = runCatching { Uri.parse(url) }.getOrNull()
+        if (parsed?.scheme?.lowercase() !in setOf("http", "https") || parsed?.host.isNullOrBlank()) {
+            status.text = "Only HTTP and HTTPS pages are supported."
+            return
+        }
+        pageLoading = true
         current?.loadUrl(url)
     }
     private fun button(label: String, action: () -> Unit) = TextView(context).apply {

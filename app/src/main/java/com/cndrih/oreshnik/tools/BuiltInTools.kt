@@ -484,7 +484,12 @@ class DeviceUseTool(
 }
 
 class BrowserUseTool : AgentTool {
-    override val descriptor = ToolDescriptor("browser_use", "Browser Use (in chat)", "Browse in the live browser panel embedded in this conversation: open, back, forward, reload, scroll, click, type, find, minimize, stop navigation or exit the browser. A blue glowing cursor marks automated pointer activity.", "Browse websites in the embedded chat browser")
+    override val descriptor = ToolDescriptor(
+        "browser_use",
+        "Browser Use (in chat)",
+        "Operate the embedded website browser: navigate pages and article links, inspect DOM/forms and JavaScript/network errors, scroll nested page containers, capture viewport screenshots, download page contents or linked files, check download status, fill safe public form fields, focus inputs for manual typing, and use user-confirmed one-time sign-in autofill and form submission. Never read passwords, OTPs, tokens, cookies or payment fields.",
+        "Browse and inspect websites in the embedded chat browser"
+    )
     override suspend fun execute(request: ToolRequest) = ToolResult(false, "Browser actions are handled by the in-chat browser panel.")
 }
 
