@@ -75,6 +75,11 @@ internal object WebSearchQueryBuilder {
         if (normalizedMode == "advanced" || normalizedMode == "deep") {
             val broad = buildQuery(query, site, fileType, "", excludeTerms, after, before, operators)
             if (broad.isNotBlank()) variants += broad
+            if (exactPhrase.isBlank() && query.trim().split(Regex("\\s+")).size > 1) {
+                val phrase = query.trim().replace("\"", "")
+                val exact = buildQuery("\"$phrase\"", site, fileType, "", excludeTerms, after, before, operators)
+                if (exact.isNotBlank()) variants += exact
+            }
         }
         if (normalizedMode == "deep") {
             val titleTerms = query.trim().split(Regex("\\s+")).take(3).joinToString(" ")
@@ -108,7 +113,10 @@ internal object WebSearchQueryBuilder {
                 "filetype" -> value.removePrefix(".").takeIf { extensionPattern.matches(it) }?.let { "filetype:$it" }
                 "after", "before" -> value.takeIf { it.matches(datePattern) }?.let { "$operator:$it" }
                 "intitle", "allintitle", "inurl", "allinurl", "intext", "related" ->
-                    value.takeIf { it.matches(Regex("^[A-Za-z0-9_./*+ -]{1,120}$")) }?.let { "$operator:$it" }
+                    value.takeIf { it.matches(Regex("^[A-Za-z0-9_./*+ -]{1,120}$")) }?.let {
+                        val rendered = if (it.any(Char::isWhitespace)) "\"$it\"" else it
+                        "$operator:$rendered"
+                    }
                 else -> null
             }
         }.distinct().take(8).toList()
