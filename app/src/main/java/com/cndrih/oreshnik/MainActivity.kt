@@ -4012,7 +4012,7 @@ class MainActivity : AppCompatActivity() {
                                 val imageParts = JSONArray()
                                     .put(JSONObject().put("type", "text").put("text",
                                         if (argsMap["action"] == "screenshot")
-                                            "ORESHNIK_TEMP_DEVICE_IMAGE: Temporary live screenshot from this device. Analyze the visible screen and accessibility context to guide the next requested action. This image is request-only and is not saved as a chat attachment."
+                                            "ORESHNIK_TEMP_DEVICE_IMAGE: Screenshot captured by the in-chat browser and attached to this chat message for reference. Analyze the visible website layout, rendered text, errors and visual details for the requested inspection."
                                         else
                                             "ORESHNIK_TEMP_DEVICE_IMAGE: Temporary image from the user's selected shared-storage file. Analyze it for the current request only; it is not saved as a chat attachment."))
                                     .put(JSONObject().put("type", "image_url")
