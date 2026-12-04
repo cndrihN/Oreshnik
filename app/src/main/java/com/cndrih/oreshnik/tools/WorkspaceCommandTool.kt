@@ -37,7 +37,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command, action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=["-d","decompiled","app.apk"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -178,7 +178,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (requestedCommand.isBlank()) {
                 return@withContext ToolResult(
                     false,
-                    "action=run requires a non-empty 'command'. Call action=capabilities to list available commands, or use action=pipeline with steps.",
+                    "action=run requires a non-empty 'command'. Include both command and args (as an array of individual strings); for example command=jadx args=[\"-d\",\"decompiled\",\"app.apk\"]. Do not call action=run with only action/args/directory. Use action=capabilities without command, or action=pipeline with steps.",
                     "missing_command"
                 )
             }
@@ -202,10 +202,53 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 WorkspaceRuntimeInstaller(app).installBundled()
             }
             val rawArgs = request.arguments["args"].orEmpty()
-            val args = if (rawArgs.trimStart().startsWith("[")) {
+            var args = if (rawArgs.trimStart().startsWith("[")) {
                 val array = JSONArray(rawArgs)
                 (0 until array.length()).map { array.getString(it) }
             } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+            if (command == "jadx") {
+                val supportedInputExtensions = setOf("apk", "dex", "aar", "aab", "jar", "zip", "class", "apkm", "xapk")
+                fun inputFile(argument: String): File? {
+                    if (argument.startsWith("-")) return null
+                    val candidate = runCatching {
+                        val raw = File(argument)
+                        (if (raw.isAbsolute) raw else File(project, argument)).canonicalFile
+                    }.getOrNull() ?: return null
+                    return candidate.takeIf {
+                        it.isFile &&
+                            it.extension.lowercase() in supportedInputExtensions &&
+                            (it.path == project.canonicalPath || it.path.startsWith(project.canonicalPath + File.separator))
+                    }
+                }
+                val suppliedInput = args.firstNotNullOfOrNull(::inputFile)
+                if (suppliedInput == null) {
+                    val namedInputs = args.filter { it.substringAfterLast('.', "").lowercase() in supportedInputExtensions }
+                    if (namedInputs.isNotEmpty()) {
+                        return@withContext ToolResult(
+                            false,
+                            "The JADX input path does not exist inside the selected project: ${namedInputs.first()}. Use a workspace-relative APK/Dex/JAR/AAB path and read the project file list first.",
+                            "invalid_input_file"
+                        )
+                    }
+                    val discovered = findJadxInputs(project)
+                    when (discovered.size) {
+                        0 -> return@withContext ToolResult(
+                            false,
+                            "JADX requires an input APK, Dex, AAR, AAB, JAR or ZIP file. No supported input was found in this project. Attach/export the APK into the selected workspace, then call command=jadx with args=[\"-d\",\"decompiled\",\"your-app.apk\"].",
+                            "missing_input_file"
+                        )
+                        1 -> {
+                            args = args + discovered.single().absolutePath
+                            AppFileLogger.info("WorkspaceCommand", "JADX selected the only supported project input: ${discovered.single().relativeTo(project).path}")
+                        }
+                        else -> return@withContext ToolResult(
+                            false,
+                            "JADX needs an explicit input because ${discovered.size} candidate files exist: ${discovered.take(8).joinToString { it.relativeTo(project).path }}. Choose the intended file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"].",
+                            "ambiguous_input_file"
+                        )
+                    }
+                }
+            }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
             if (command == "bash") {
                 val shellText = args.joinToString(" ")
@@ -1076,6 +1119,23 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     private fun runtimeCommands(): Map<String, File?> = COMMANDS.filterNot { it == "git" }.associateWith { resolve(it) }
 
+
+    /** Find likely decompilation inputs without scanning generated/dependency folders. */
+    private fun findJadxInputs(project: File): List<File> {
+        val ignoredDirectories = setOf(".git", ".gradle", ".idea", "node_modules", "vendor", "build", "decompiled")
+        return project.walkTopDown()
+            .maxDepth(6)
+            .onEnter { directory -> directory == project || directory.name !in ignoredDirectories }
+            .filter { file ->
+                file.isFile && file.extension.lowercase() in
+                    setOf("apk", "dex", "aar", "aab", "jar", "zip", "class", "apkm", "xapk")
+            }
+            .take(20)
+            .map { runCatching { it.canonicalFile }.getOrNull() }
+            .filterNotNull()
+            .filter { it.path.startsWith(project.canonicalPath + File.separator) }
+            .toList()
+    }
 
     private suspend fun executePipeline(request: ToolRequest): ToolResult {
         val steps = runCatching { JSONArray(request.arguments["steps"].orEmpty()) }.getOrElse {
