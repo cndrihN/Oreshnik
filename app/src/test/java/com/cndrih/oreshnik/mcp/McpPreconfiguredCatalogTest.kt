@@ -1,0 +1,81 @@
+package com.cndrih.oreshnik.mcp
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class McpPreconfiguredCatalogTest {
+    @Test
+    fun containsAllRequestedProviders() {
+        val ids = McpPreconfiguredCatalog.definitions.map { it.profile.id }.toSet()
+        assertEquals(
+            setOf(
+                "builtin-vercel",
+                "builtin-flowbite-mcp",
+                "default-figma",
+                "default-gdrive",
+                "default-gmail",
+                "builtin-youtube-mcp",
+                "default-dropbox"
+            ),
+            ids
+        )
+    }
+
+    @Test
+    fun allSeedProfilesAreDisabledAndRequireToolApproval() {
+        McpPreconfiguredCatalog.profiles().forEach { profile ->
+            assertFalse(profile.enabled)
+            assertTrue(profile.requiresApproval)
+            assertEquals("streamable_http", profile.transport)
+            assertTrue(isValidMcpServerProfile(profile))
+        }
+    }
+
+    @Test
+    fun hostedProvidersHaveOfficialHttpsEndpoints() {
+        val expected = mapOf(
+            "builtin-vercel" to "https://mcp.vercel.com",
+            "default-figma" to "https://mcp.figma.com/mcp",
+            "default-gdrive" to "https://drivemcp.googleapis.com/mcp/v1",
+            "default-gmail" to "https://gmailmcp.googleapis.com/mcp/v1",
+            "default-dropbox" to "https://mcp.dropbox.com/mcp"
+        )
+        expected.forEach { (id, endpoint) ->
+            assertEquals(endpoint, McpPreconfiguredCatalog.get(id)?.profile?.endpoint)
+        }
+    }
+
+    @Test
+    fun localProjectsRemainUnconfiguredUntilUserHostsThem() {
+        listOf("builtin-flowbite-mcp", "builtin-youtube-mcp").forEach { id ->
+            val profile = McpPreconfiguredCatalog.get(id)?.profile
+            assertNotNull(profile)
+            assertEquals("", profile!!.endpoint)
+            assertFalse(profile.enabled)
+            assertTrue(isValidMcpServerProfile(profile))
+            assertFalse(isValidMcpServerProfile(profile.copy(enabled = true)))
+        }
+    }
+
+    @Test
+    fun restrictedHostedProvidersExplainClientApproval() {
+        listOf("builtin-vercel", "default-figma", "default-dropbox").forEach { id ->
+            val definition = McpPreconfiguredCatalog.get(id)
+            assertNotNull(definition?.authenticationNote)
+            assertTrue(definition!!.authenticationNote!!.contains("Oreshnik") ||
+                definition.authenticationNote!!.contains("trusted", ignoreCase = true))
+        }
+    }
+
+    @Test
+    fun eachEntryHasAnOfficialSetupGuide() {
+        McpPreconfiguredCatalog.definitions.forEach { definition ->
+            assertTrue(definition.docsUrl.startsWith("https://"))
+            assertTrue(definition.description.isNotBlank())
+            assertTrue(definition.setupNote.isNotBlank())
+        }
+    }
+}
