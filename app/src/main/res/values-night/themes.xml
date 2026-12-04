@@ -213,7 +213,6 @@
         <item name="colorOutlineVariant">@color/modal_divider</item>
         <item name="android:colorBackground">@color/modal_sheet_background</item>
         <item name="android:colorAccent">@color/md3_primary</item>
-        <item name="android:colorAccent">@color/md3_primary</item>
         <item name="android:navigationBarColor">@color/modal_sheet_background</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
