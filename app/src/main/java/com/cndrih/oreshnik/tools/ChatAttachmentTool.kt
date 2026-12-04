@@ -109,7 +109,7 @@ class ChatAttachmentTool(
             "The selected attachment is no longer available in Oreshnik's private attachment store."
         }
         require(file.length() in 1..MAX_ATTACHMENT_BYTES) {
-            "The selected attachment is empty or exceeds Oreshnik's 40 MB storage safety limit."
+            "The selected attachment is empty or exceeds Oreshnik's 500 MB storage safety limit."
         }
         return id to item
     }
@@ -248,7 +248,7 @@ class ChatAttachmentTool(
 
     companion object {
         // Existing saved attachments remain readable if the user later lowers the new-upload limit.
-        private const val MAX_ATTACHMENT_BYTES = 40L * 1024L * 1024L
+        private const val MAX_ATTACHMENT_BYTES = 500L * 1024L * 1024L
         private const val MAX_DOCUMENT_BYTES = 20L * 1024L * 1024L
         private const val MAX_READ_CHARS = 60_000
     }
