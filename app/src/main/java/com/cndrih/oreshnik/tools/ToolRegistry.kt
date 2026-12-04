@@ -113,10 +113,9 @@ class ToolRegistry(
                     "ToolRepair", "recoveryCallback", "FAILED",
                     "invocationId=$invocationId tool=$toolId errorType=${repairError.javaClass.simpleName}"
                 )
-                AppFileLogger.error(
+                AppFileLogger.warn(
                     "ToolRepair",
-                    "Automatic recovery failed tool=$toolId type=${repairError.javaClass.simpleName}",
-                    repairError
+                    "Automatic recovery failed tool=$toolId type=${repairError.javaClass.simpleName}"
                 )
                 null
             }
@@ -168,9 +167,9 @@ class ToolRegistry(
             AppFileLogger.warn("ToolRun", "CANCELLED id=$invocationId tool=$toolId durationMs=$elapsedMs")
             throw cancelled
         } catch (error: Exception) {
-            AppFileLogger.error("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
+            AppFileLogger.warn("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
                 (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) +
-                " type=${error.javaClass.simpleName}", error)
+                " type=${error.javaClass.simpleName}")
             val recovered = recover(error)
             if (recovered != null) {
                 AppFileLogger.info(
