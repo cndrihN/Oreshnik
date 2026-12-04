@@ -114,11 +114,14 @@ object DocumentTextExtractor {
             .replace("\r", "\n")
             .replace(Regex("\n{3,}"), "\n\n")
             .trim()
-        require(clean.isNotBlank()) {
-            when (ext) {
-                "pdf" -> "has no extractable text; scanned/image-only PDFs need OCR"
+        if (clean.isBlank()) {
+            val reason = when (ext) {
+                "pdf" -> "has no extractable text after on-device OCR; the PDF may be image-only, password-protected, damaged, or its text could not be recognized"
                 else -> "has no extractable text"
             }
+            AppFileLogger.functionEvent("Attachment", "extractDocument", "FAILED",
+                "extension=${ext.take(12)} reason=no_extracted_text durationMs=${SystemClock.elapsedRealtime() - extractionStartedAt}")
+            throw IllegalArgumentException(reason)
         }
         val limit = maxChars.coerceIn(1, MAX_OUTPUT_CHARS)
         val result = if (clean.length > limit) {
@@ -126,7 +129,7 @@ object DocumentTextExtractor {
         } else clean
         AppFileLogger.functionEvent(
             "Attachment", "extractDocument", "SUCCESS",
-            "extension=${ext.take(12)} extractedChars=${result.length} truncated=${clean.length > limit}"
+            "extension=${ext.take(12)} extractedChars=${result.length} truncated=${clean.length > limit} durationMs=${SystemClock.elapsedRealtime() - extractionStartedAt}"
         )
         return result
     }
@@ -184,10 +187,12 @@ object DocumentTextExtractor {
                                     "page=${pageIndex + 1}/$pageCount scale=$scale nativeChars=${nativeText.length}")
                                 var bitmap: Bitmap? = null
                                 try {
-                                    recognizer = recognizer ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
-                                    bitmap = renderer.renderImage(pageIndex, scale)
+                                    val activeRecognizer = recognizer
+                                        ?: TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).also { recognizer = it }
+                                    val pageBitmap = renderer.renderImage(pageIndex, scale)
+                                    bitmap = pageBitmap
                                     val result = Tasks.await(
-                                        recognizer.process(InputImage.fromBitmap(bitmap, 0)),
+                                        activeRecognizer.process(InputImage.fromBitmap(pageBitmap, 0)),
                                         OCR_TIMEOUT_SECONDS,
                                         TimeUnit.SECONDS
                                     )
@@ -199,6 +204,17 @@ object DocumentTextExtractor {
                                     AppFileLogger.functionEvent("AttachmentOCR", "pdfPageOcr",
                                         if (recognizedText.isNotBlank()) "SUCCESS" else "EMPTY",
                                         "page=${pageIndex + 1} recognizedChars=${recognizedText.length} nativeChars=${nativeText.length} durationMs=${SystemClock.elapsedRealtime() - pageStartedAt}")
+                                } catch (cancelled: java.util.concurrent.CancellationException) {
+                                    AppFileLogger.functionEvent("AttachmentOCR", "pdfPageOcr", "CANCELLED",
+                                        "page=${pageIndex + 1} durationMs=${SystemClock.elapsedRealtime() - pageStartedAt}")
+                                    throw cancelled
+                                } catch (interrupted: InterruptedException) {
+                                    Thread.currentThread().interrupt()
+                                    val cancelled = java.util.concurrent.CancellationException("PDF OCR interrupted")
+                                    cancelled.initCause(interrupted)
+                                    AppFileLogger.functionEvent("AttachmentOCR", "pdfPageOcr", "CANCELLED",
+                                        "page=${pageIndex + 1} reason=thread_interrupted")
+                                    throw cancelled
                                 } catch (error: Exception) {
                                     ocrFailedPages++
                                     AppFileLogger.warn("AttachmentOCR",
@@ -216,8 +232,8 @@ object DocumentTextExtractor {
                             ocrLimitReached = true
                         }
                         if (pageText.isNotBlank()) {
-                            if (output.isNotEmpty()) output.append("\\n\\n")
-                            output.append("--- PDF page ${pageIndex + 1} ---\\n")
+                            if (output.isNotEmpty()) output.append("\n\n")
+                            output.append("--- PDF page ${pageIndex + 1} ---\n")
                             output.append(pageText)
                         }
                     }
@@ -225,18 +241,22 @@ object DocumentTextExtractor {
                     recognizer?.close()
                 }
                 if (pageCount > pagesToInspect) {
-                    output.append("\\n\\n[PDF inspection limited to the first $pagesToInspect of $pageCount pages.]")
+                    output.append("\n\n[PDF inspection limited to the first $pagesToInspect of $pageCount pages.]")
                 }
                 if (ocrLimitReached) {
-                    output.append("\\n\\n[On-device OCR was limited to $MAX_OCR_PAGES_PER_PDF sparse/image-only pages. Remaining sparse pages were not OCR processed.]")
+                    output.append("\n\n[On-device OCR was limited to $MAX_OCR_PAGES_PER_PDF sparse/image-only pages. Remaining sparse pages were not OCR processed.]")
                 }
                 if (ocrSkippedForSize > 0) {
-                    output.append("\\n\\n[OCR skipped on $ocrSkippedForSize page(s) because their dimensions exceeded the safe rendering limit.]")
+                    output.append("\n\n[OCR skipped on $ocrSkippedForSize page(s) because their dimensions exceeded the safe rendering limit.]")
                 }
                 AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "SUCCESS",
                     "pages=$pageCount inspected=$pagesToInspect nativeTextPages=$nativeTextPages ocrAttempted=$ocrAttemptedPages ocrRecognized=$ocrRecognizedPages ocrFailed=$ocrFailedPages ocrSkippedForSize=$ocrSkippedForSize durationMs=${SystemClock.elapsedRealtime() - startedAt}")
                 output.toString()
             }
+        } catch (cancelled: java.util.concurrent.CancellationException) {
+            AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "CANCELLED",
+                "durationMs=${SystemClock.elapsedRealtime() - startedAt}")
+            throw cancelled
         } catch (e: IllegalArgumentException) {
             AppFileLogger.functionEvent("AttachmentOCR", "pdfExtraction", "FAILED",
                 "errorType=${e.javaClass.simpleName} durationMs=${SystemClock.elapsedRealtime() - startedAt}")
