@@ -256,7 +256,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
+        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Device file listing/reading is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders; Android/data and Android/obb are protected and must not be probed. For other files ask the user to attach them through Android's system file picker and use the current chat attachment. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -317,7 +317,18 @@ class DeviceUseTool(
                     }
                     else -> readUserFile(request.arguments["path"].orEmpty())
                 }
-            }.getOrElse { ToolResult(false, it.message ?: "User-storage file operation failed.", "DEVICE_FILE_ACCESS_FAILED") }
+            }.getOrElse { error ->
+                val message = error.message ?: "User-storage file operation failed."
+                val pathRejected = message.startsWith("Device file access is limited") ||
+                    message.startsWith("Provide a file path in Download")
+                ToolResult(
+                    false,
+                    if (pathRejected) {
+                        message + " Android/data and Android/obb are protected; do not retry those paths. Ask the user to attach the file using Android's system file picker, or select a supported shared folder."
+                    } else message,
+                    if (pathRejected) "PATH_NOT_ALLOWED" else "DEVICE_FILE_ACCESS_FAILED"
+                )
+            }
         }
 
         if (action == "screenshot") {
@@ -498,18 +509,27 @@ class RootShellTool(private val manager: com.cndrih.oreshnik.device.RootAccessMa
     override val descriptor = ToolDescriptor(
         id = "root_shell",
         name = "Device Root (SU)",
-        description = "Run a shell command as Android root using su. Root must be enabled in settings and the user must approve every exact command.",
+        description = "Run one non-interactive shell command as Android root using su. Root must be enabled in Settings and the user must approve the exact command. Standard input is closed after launch, so interactive prompts are not supported. Commands default to a 60-second timeout; set timeout_seconds from 1 to 300 for a known longer operation. Do not run foreground daemons or endless commands; start an approved service in the background with output redirected and return its PID.",
         permissionLabel = "Run an explicitly approved Android root command"
     )
     override suspend fun execute(request: ToolRequest): ToolResult {
-        val command = request.arguments["command"].orEmpty()
+        val command = request.arguments["command"].orEmpty().trim()
         if (command.isBlank()) return ToolResult(false, "A command is required.")
+        val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull() ?: 60L
+        if (timeoutSeconds !in 1L..300L) {
+            return ToolResult(false, "timeout_seconds must be an integer from 1 to 300.", "INVALID_TIMEOUT")
+        }
         return try {
-            ToolResult(true, manager.executeCancellable(command))
+            ToolResult(true, manager.executeCancellable(
+                command,
+                timeoutMs = timeoutSeconds * 1000L,
+                sensitiveOutput = true
+            ))
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            AppFileLogger.error("RootShell", "Approved root command failed", error)
+            // Root command text and output can contain private paths or secrets; keep them out of logs.
+            AppFileLogger.warn("RootShell", "Approved root command failed (${error.javaClass.simpleName}); command and output omitted from diagnostics.")
             ToolResult(false, error.message ?: "Root command failed", "ROOT_EXECUTION_FAILED")
         }
     }

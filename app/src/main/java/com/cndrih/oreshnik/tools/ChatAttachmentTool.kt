@@ -32,6 +32,11 @@ class ChatAttachmentTool(
         AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "START",
             "action=${action.take(16)} attachmentCount=${attachments.size} taskId=${request.taskId?.take(8).orEmpty()}")
         if (attachments.isEmpty()) {
+            if (action == "list") {
+                AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "SUCCESS",
+                    "action=list attachmentCount=0")
+                return ToolResult(true, "No files are attached to the current chat turn. Ask the user to attach the file(s) to the latest message before inspecting or exporting them.")
+            }
             AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "FAILED",
                 "action=${action.take(16)} reason=no_current_turn_attachments")
             return ToolResult(false, "No files are available from the current chat turn. Ask the user to attach the file(s) to the latest message.", "no_chat_attachments")

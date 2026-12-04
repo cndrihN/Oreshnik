@@ -103,6 +103,8 @@ import com.cndrih.oreshnik.tools.LocalTimeTool
 import com.cndrih.oreshnik.tools.DeviceLocationTool
 import com.cndrih.oreshnik.tools.CalendarReadTool
 import com.cndrih.oreshnik.network.OpenAiCompatibleClient
+import com.cndrih.oreshnik.network.ProviderHttpException
+import com.cndrih.oreshnik.network.MediaCapabilityProbeCache
 import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
@@ -237,7 +239,8 @@ class MainActivity : AppCompatActivity() {
         val providerId: String,
         val providerName: String,
         val model: String,
-        val client: OpenAiCompatibleClient
+        val client: OpenAiCompatibleClient,
+        val endpoint: String = ""
     )
     private val audioModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
     internal val mcpToolBindings = mutableMapOf<String, McpToolBinding>()
@@ -4311,7 +4314,7 @@ class MainActivity : AppCompatActivity() {
                 // fallback probes caused repeated 404/422 errors against text and extraction models.
                 val supported = explicitlyCapable.distinct().take(10)
                 supported.map { model ->
-                    MediaModelCandidate(profile.id, profile.name, model, client)
+                    MediaModelCandidate(profile.id, profile.name, model, client, profile.baseUrl)
                 }
             }
         }.awaitAll().flatten()
@@ -4331,14 +4334,41 @@ class MainActivity : AppCompatActivity() {
      * Probe a provider group concurrently, but do not move to another provider until every model
      * on the current provider has failed or timed out. The first real successful response is fastest.
      */
+    private fun rememberUnsupportedMediaModel(
+        candidate: MediaModelCandidate,
+        capability: String,
+        error: Throwable
+    ) {
+        if (error !is ProviderHttpException || error.statusCode != 404) return
+        MediaCapabilityProbeCache(applicationContext).markUnsupported(
+            candidate.providerId, candidate.endpoint, candidate.model, capability
+        )
+        AppFileLogger.warn(
+            "MediaAnalysis",
+            "Cached provider HTTP 404 for ${candidate.providerName}/${candidate.model} capability=$capability; this model will be skipped for 30 minutes."
+        )
+    }
+
     private suspend fun probeFastestMediaCandidates(
         candidates: List<MediaModelCandidate>,
         rotation: java.util.concurrent.atomic.AtomicInteger,
+        capability: String,
         probe: suspend (MediaModelCandidate) -> Boolean
     ): List<MediaModelCandidate> {
         if (candidates.isEmpty()) return emptyList()
+        val cache = MediaCapabilityProbeCache(applicationContext)
         val providerGroups = candidates.distinctBy { it.providerId to it.model }.groupBy { it.providerId }
-        val groups = providerGroups.values.map { rotateMediaCandidates(it, rotation) }
+        val groups = providerGroups.values.mapNotNull { providerCandidates ->
+            val rotated = rotateMediaCandidates(providerCandidates, rotation)
+            val available = rotated.filterNot { candidate ->
+                cache.isKnownUnsupported(candidate.providerId, candidate.endpoint, candidate.model, capability)
+            }
+            val skipped = rotated.size - available.size
+            if (skipped > 0) {
+                AppFileLogger.info("MediaAnalysis", "Skipped $skipped recently unsupported $capability model(s) for provider ${providerCandidates.first().providerName}.")
+            }
+            available.takeIf { it.isNotEmpty() }
+        }
         for (groupIndex in groups.indices) {
             currentCoroutineContext().ensureActive()
             val group = groups[groupIndex]
@@ -4355,9 +4385,10 @@ class MainActivity : AppCompatActivity() {
                         } catch (cancelled: CancellationException) {
                             throw cancelled
                         } catch (error: Exception) {
+                            rememberUnsupportedMediaModel(candidate, capability, error)
                             AppFileLogger.warn(
                                 "MediaAnalysis",
-                                "${candidate.providerName} ${candidate.model} ${error.javaClass.simpleName} during media probe."
+                                "${candidate.providerName} ${candidate.model} ${error.javaClass.simpleName} during $capability capability probe."
                             )
                         } finally {
                             completed.incrementAndGet()
@@ -4388,7 +4419,7 @@ class MainActivity : AppCompatActivity() {
         sampleFrame: String
     ): List<MediaModelCandidate> {
         if (sampleFrame.isBlank()) return emptyList()
-        return probeFastestMediaCandidates(candidates, visionModelRotation) { candidate ->
+        return probeFastestMediaCandidates(candidates, visionModelRotation, "vision") { candidate ->
             candidate.client.testVisionModel(candidate.model, sampleFrame)
         }
     }
@@ -4399,7 +4430,7 @@ class MainActivity : AppCompatActivity() {
         format: String
     ): List<MediaModelCandidate> {
         if (sampleAudio.isBlank()) return emptyList()
-        return probeFastestMediaCandidates(candidates, audioModelRotation) { candidate ->
+        return probeFastestMediaCandidates(candidates, audioModelRotation, "audio") { candidate ->
             candidate.client.testAudioModel(candidate.model, sampleAudio, format)
         }
     }
@@ -4643,6 +4674,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
+                        rememberUnsupportedMediaModel(candidate, "audio", error)
                         AppFileLogger.warn(
                             "MediaAnalysis",
                             "Audio analysis failed on ${candidate.providerName}/${candidate.model} (${error.javaClass.simpleName}); trying the next audio model."
@@ -4772,6 +4804,7 @@ class MainActivity : AppCompatActivity() {
                     } catch (cancelled: CancellationException) {
                         throw cancelled
                     } catch (error: Exception) {
+                        rememberUnsupportedMediaModel(candidate, "vision", error)
                         AppFileLogger.warn("MediaAnalysis", "Full frame analysis failed on ${candidate.providerName}/${candidate.model} (${error.javaClass.simpleName}); trying the next visual model.")
                     }
                 }
@@ -5866,7 +5899,7 @@ class MainActivity : AppCompatActivity() {
                     properties.put("backend", JSONObject().put("type", "string").put("enum", JSONArray(listOf("auto", "accessibility", "root")))
                         .put("description", "auto prefers Accessibility and falls back to root only when enabled; accessibility/root forces one backend."))
                     properties.put("selector", JSONObject().put("type", "string").put("description", "Visible text, content description, or resource/view ID to find or act on."))
-                    properties.put("path", JSONObject().put("type", "string").put("description", "Absolute path inside shared Download, Documents, DCIM, Pictures, Movies or Music folders. Used by list_files/read_file."))
+                    properties.put("path", JSONObject().put("type", "string").put("description", "Absolute path inside shared Download, Documents, DCIM, Pictures, Movies or Music folders. Used by list_files/read_file. Do not request /Android/data or /Android/obb; Android scoped storage blocks these protected app-data directories. For other files, ask the user to pick them with Android's system file picker or use the selected Oreshnik workspace."))
                     properties.put("text", JSONObject().put("type", "string").put("description", "Text to enter into the focused or selected editable field."))
                     properties.put("direction", JSONObject().put("type", "string").put("enum", JSONArray(listOf("up", "down", "forward", "backward"))))
                     listOf("x", "y", "x1", "y1", "x2", "y2", "duration_ms").forEach {
@@ -5885,19 +5918,24 @@ class MainActivity : AppCompatActivity() {
                         .put("type", "string").put("enum", JSONArray(listOf("status", "capabilities", "storage", "apps", "read", "events", "log")))
                         .put("description", "Read-only network inspection. status checks active capture and available data; capabilities reports real SU/kernel support; storage reports actual ring-file sizes and free space; apps lists package UIDs, socket owners and optional aggregate UID usage; read/events/log inspect captured packet metadata. Capture must be explicitly started by the user in Add to chat."))
                 }
-                "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
+                "root_shell" -> {
+                    properties.put("command", JSONObject().put("type", "string")
+                        .put("description", "One exact non-interactive root command; the user must approve it. Do not request interactive prompts or leave a daemon in the foreground."))
+                    properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 300)
+                        .put("description", "Optional execution timeout in seconds, default 60. Use up to 300 only for a known bounded long operation; endless/foreground service commands are not allowed."))
+                }
                 "workspace_command" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
                         "capabilities", "run", "pipeline", "preview_start", "preview_status", "preview_stop"
-                    ))).put("description", "Use capabilities without a command; run MUST include command; pipeline MUST include steps. preview_start serves a built static website folder from the selected project on loopback; preview_status lists it and preview_stop closes it."))
+                    ))).put("description", "Action requirements: capabilities needs no command; run MUST include command and args (args is an array of separate strings, and an omitted command is an error); pipeline MUST include steps with a command in every step; preview_start serves a built static website folder from the selected project on loopback; preview_status lists it and preview_stop closes it."))
                     val availableCommands = workspaceCommandTool.availableCommands()
                     properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
-                        .put("description", "Required when action=run. Only installed commands in currently enabled Settings categories are listed. Available now: " +
-                            availableCommands.joinToString(", ").take(1800) + ". Omit command for capabilities, pipeline and preview lifecycle actions. Call action=capabilities for full status."))
+                        .put("description", "Required for action=run. Never omit it when running a command. Only installed commands in currently enabled Settings categories are listed. Available now: " +
+                            availableCommands.joinToString(", ").take(1800) + ". Example: action=run, command=jadx, args=[\"-d\",\"decompiled\",\"app.apk\"]. Omit command only for capabilities, pipeline and preview lifecycle actions."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
                     properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
-                        .put("description", "Command arguments as individual strings. For Git, set command=git and put subcommands here, for example [\"status\"]; Git is embedded and is not available as a shell executable."))
-                    properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
+                        .put("description", "Command arguments as individual strings, not one shell command string. For JADX include the APK/Dex/JAR/AAB input path, for example [\"-d\",\"decompiled\",\"app.apk\"]. For Git, set command=git and put subcommands here, for example [\"status\"]; Git is embedded and is not available as a shell executable."))
+                    properties.put("steps", JSONObject().put("type", "array").put("description", "Required when action=pipeline. Pipeline of 1 to 12 steps; every step must include command and args as separate argument strings. JADX steps must include an actual APK/Dex/JAR/AAB path.")
                         .put("items", JSONObject().put("type", "object").put("properties", JSONObject()
                             .put("command", JSONObject().put("type", "string").put("enum", JSONArray(workspaceCommandTool.availableCommands())))
                             .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
