@@ -2044,7 +2044,7 @@ class MainActivity : AppCompatActivity() {
                     pendingDictation = null
                     toast("Speech input isn't available on this device")
                 }
-                }
+            }
         }
 
         // The Stop action lives beside the live task status, so this composer button is
@@ -3482,7 +3482,12 @@ class MainActivity : AppCompatActivity() {
                 }.takeLast(3).toSet()
                 val mediaModel = if (activeAgent.model.isNotBlank()) activeAgent.model else prefs.model
                 val currentAttachmentKinds = attachments.map { it.kind }.toSet()
-                val needsVisualWork = currentAttachmentKinds.any { it == "image" || it == "video" }
+                val requestAsksForDeviceVisuals = "device_use" in activeAgent.toolIds &&
+                    permissionStore.isGranted("device_use") &&
+                    Regex("""(?i)\b(screenshot|screen|display|visual|image|inspect|look at|what is on)\b""")
+                        .containsMatchIn(text)
+                val needsVisualWork = currentAttachmentKinds.any { it == "image" || it == "video" } ||
+                    requestAsksForDeviceVisuals
                 val needsAudioWork = currentAttachmentKinds.any { it == "audio" || it == "video" }
                 // Expensive provider discovery is limited to newly attached media. For older media
                 // in the transcript, reuse the selected model only when its capability is explicit.
@@ -3492,21 +3497,19 @@ class MainActivity : AppCompatActivity() {
                 val audioModelCandidates = if (prefs.audioMode != "off" && needsAudioWork) {
                     discoverMediaModelCandidates("audio", mediaModel)
                 } else emptyList()
-                val visionOk = prefs.visionMode != "off" && if (needsVisualWork) {
-                    visionModelCandidates.isNotEmpty()
-                } else {
-                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
-                }
-                val audioOk = prefs.audioMode != "off" && if (needsAudioWork) {
-                    audioModelCandidates.isNotEmpty()
-                } else {
-                    com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
-                }
+                val visionOk = prefs.visionMode != "off" && (
+                    if (needsVisualWork) visionModelCandidates.isNotEmpty()
+                    else com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
+                )
+                val audioOk = prefs.audioMode != "off" && (
+                    if (needsAudioWork) audioModelCandidates.isNotEmpty()
+                    else com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
+                )
                 AppFileLogger.functionEvent(
                     "MediaAnalysis",
                     "requestCapabilitySelection",
                     "COMPLETE",
-                    "newAttachmentCount=${attachments.size} visual=$needsVisualWork audio=$needsAudioWork"
+                    "newAttachmentCount=${attachments.size} visual=$needsVisualWork deviceVisual=$requestAsksForDeviceVisuals audio=$needsAudioWork"
                 )
                 if (needsVisualWork) {
                     step("note", if (visionOk) {
@@ -4379,10 +4382,10 @@ class MainActivity : AppCompatActivity() {
 
     /** Records one visible progress event and writes a privacy-safe diagnostic counterpart. */
     internal fun step(kind: String, text: String): Int {
-        liveSteps.add("$kind|${text.take(if (kind == "source") 520 else 280)}")
+        liveSteps.add("$kind|${text.take(520)}")
         val state = application as? OreshnikApplication
         AppFileLogger.chatStep(state?.activeAgentRunId, kind, text)
-        if (kind != "source") liveStepLabel?.text = text.take(280)
+        if (kind != "source") liveStepLabel?.text = text.take(520)
         persistLiveStepsSnapshot()
         liveSheetRefresh?.invoke()
         return liveSteps.lastIndex
@@ -5648,11 +5651,11 @@ class MainActivity : AppCompatActivity() {
         row.addView(clockIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
         val label = TextView(this).apply {
             textSize = 14f
-            maxLines = if (live) 3 else 1
+            maxLines = if (live) 4 else 1
             ellipsize = if (live) null else android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_secondary))
             setPadding(dp(12), 0, dp(8), 0)
-            text = if (live) liveSteps.lastOrNull()?.substringAfter('|')?.substringBefore('\u001e')?.take(280) ?: "Thinking…"
+            text = if (live) liveSteps.lastOrNull()?.substringAfter('|')?.substringBefore('\u001e')?.take(520) ?: "Thinking…"
             else {
                 val count = extras.steps.count { !it.startsWith("source|") }
                 if (extras.seconds > 0) "Thought for ${extras.seconds}s · $count steps" else "$count steps"
