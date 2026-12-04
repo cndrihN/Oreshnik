@@ -188,6 +188,68 @@ object WebSearch {
         })
     }
 
+    /**
+     * Fetch a public HTTPS image-search candidate for on-device comparison. Redirects are disabled,
+     * public-address DNS/socket guards remain active, and the response is capped at 8 MiB.
+     * The caller's attached image is never sent to this endpoint.
+     */
+    suspend fun downloadPublicImage(url: String): ByteArray {
+        val parsed = url.toHttpUrlOrNull() ?: throw IllegalArgumentException("The candidate image URL is invalid.")
+        require(parsed.isHttps && parsed.username.isEmpty() && parsed.password.isEmpty()) {
+            "Only public HTTPS image URLs without embedded credentials are supported."
+        }
+        val request = Request.Builder()
+            .url(parsed)
+            .header("User-Agent", UA)
+            .header("Accept", "image/avif,image/webp,image/apng,image/jpeg,image/png,image/gif,*/*;q=0.5")
+            .build()
+        return suspendCancellableCoroutine { cont ->
+            val call = imageFetchHttp.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    if (cont.isActive) cont.resumeWithException(error)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    val result = runCatching {
+                        response.use { r ->
+                            require(r.code !in 300..399) {
+                                "The candidate image redirected. Open the source page and use its final HTTPS image URL."
+                            }
+                            if (!r.isSuccessful) error("Candidate image request failed with HTTP ${r.code}.")
+                            val body = r.body ?: error("The candidate image response was empty.")
+                            val type = body.contentType()
+                            require(type?.type == "image" && type.subtype != "svg+xml") {
+                                "The candidate URL did not return a supported raster image."
+                            }
+                            val expectedLength = body.contentLength()
+                            require(expectedLength == -1L || expectedLength <= MAX_IMAGE_DOWNLOAD_BYTES) {
+                                "The candidate image exceeds the 8 MiB comparison limit."
+                            }
+                            val output = java.io.ByteArrayOutputStream()
+                            body.byteStream().use { input ->
+                                val buffer = ByteArray(16 * 1024)
+                                var total = 0
+                                while (true) {
+                                    val count = input.read(buffer)
+                                    if (count < 0) break
+                                    total += count
+                                    require(total <= MAX_IMAGE_DOWNLOAD_BYTES) {
+                                        "The candidate image exceeded the 8 MiB comparison limit."
+                                    }
+                                    output.write(buffer, 0, count)
+                                }
+                            }
+                            output.toByteArray().also { require(it.isNotEmpty()) { "The candidate image was empty." } }
+                        }
+                    }
+                    if (cont.isActive) cont.resumeWith(result)
+                }
+            })
+        }
+    }
+
     /** Like runCatching, but never swallows cancellation, so Stop is honoured between fallbacks. */
     private suspend fun <T> attempt(block: suspend () -> T): T? =
         try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (ignored: Exception) { null }
@@ -267,7 +329,7 @@ object WebSearch {
             appendLine("Image search results for \"$query\":")
             rich.forEachIndexed { index, item ->
                 appendLine("${index + 1}. ${item.title}")
-                appendLine("   ${item.url}")
+                appendLine("   Source page: ${item.url}")\n                if (item.sourceUrl.isNotBlank()) appendLine("   Image URL: ${item.sourceUrl}")
                 if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
         }.trim()
