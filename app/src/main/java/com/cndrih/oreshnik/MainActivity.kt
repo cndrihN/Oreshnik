@@ -3561,7 +3561,8 @@ class MainActivity : AppCompatActivity() {
                     update.detail,
                     update.completedUnits,
                     update.totalUnits,
-                    update.etaMillis
+                    update.etaMillis,
+                    update.newOperation
                 )
             }
             try {
@@ -4579,7 +4580,10 @@ class MainActivity : AppCompatActivity() {
                 }
                 else -> "AI is working" to text.take(120)
             }
-            state.updateAgentProgress(progressTimestamp, title, detail)
+            state.updateAgentProgress(
+                progressTimestamp, title, detail,
+                newOperation = kind in setOf("model", "tool", "web", "note")
+            )
         }
         AppFileLogger.chatStep(state?.activeAgentRunId, kind, text)
         if (kind != "source") liveStepLabel?.text = text.take(520)
@@ -11906,6 +11910,12 @@ class MainActivity : AppCompatActivity() {
             liveProgressCard?.visibility = View.GONE
             liveProgressTicker?.let { liveProgressEstimate?.removeCallbacks(it) }
             liveProgressTicker = null
+            liveProgressPlaceholderTimestamp = null
+            liveProgressCard = null
+            liveProgressCircle = null
+            liveProgressTitle = null
+            liveProgressDetail = null
+            liveProgressEstimate = null
             return
         }
         if (expectedTimestamp == null || liveProgressCard == null) return
@@ -11934,8 +11944,11 @@ class MainActivity : AppCompatActivity() {
     private fun updateAgentProgressEstimate(progress: com.cndrih.oreshnik.data.AgentTaskProgress) {
         val elapsed = (android.os.SystemClock.elapsedRealtime() - progress.startedAtElapsedRealtime).coerceAtLeast(0L)
         val percentText = progress.percent?.let { "$it% complete · " }.orEmpty()
-        val timeText = progress.etaMillis?.let { "Estimated " + formatProgressDuration(it) + " remaining" }
-            ?: (formatProgressDuration(elapsed) + " elapsed · estimating remaining time")
+        val timeText = when {
+            progress.percent == 100 -> "Completed · " + formatProgressDuration(elapsed) + " elapsed"
+            progress.etaMillis != null -> "Estimated " + formatProgressDuration(progress.etaMillis) + " remaining"
+            else -> formatProgressDuration(elapsed) + " elapsed · estimating remaining time"
+        }
         liveProgressEstimate?.text = percentText + timeText
     }
 
