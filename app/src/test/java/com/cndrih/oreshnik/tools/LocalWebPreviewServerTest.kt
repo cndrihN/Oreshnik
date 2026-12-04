@@ -47,6 +47,19 @@ class LocalWebPreviewServerTest {
             assertTrue(asset.inputStream.bufferedReader().use { it.readText() }.contains("margin:0"))
             asset.disconnect()
 
+            val missingAsset = URL("http://127.0.0.1:$port/missing.js").openConnection() as HttpURLConnection
+            missingAsset.connectTimeout = 3000
+            missingAsset.readTimeout = 3000
+            assertEquals(404, missingAsset.responseCode)
+            missingAsset.disconnect()
+
+            val spaRoute = URL("http://127.0.0.1:$port/settings/account").openConnection() as HttpURLConnection
+            spaRoute.connectTimeout = 3000
+            spaRoute.readTimeout = 3000
+            assertEquals(200, spaRoute.responseCode)
+            assertTrue(spaRoute.inputStream.bufferedReader().use { it.readText() }.contains("Oreshnik Preview"))
+            spaRoute.disconnect()
+
             val secret = URL("http://127.0.0.1:$port/.env").openConnection() as HttpURLConnection
             secret.connectTimeout = 3000
             secret.readTimeout = 3000
