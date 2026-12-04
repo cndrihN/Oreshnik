@@ -23,7 +23,9 @@ import java.util.zip.ZipFile
 /**
  * Installs official Android platform data and Java build tools into app-private storage.
  * Linux-host binaries are replaced by APK-packaged Android/Bionic executables.
- * The NDK compiler/CMake host toolchain is not bundled; externalNativeBuild uses CI.
+ * GitHub Actions uses the official Android NDK r30 (30.0.16248370) to cross-compile native artifacts
+ * for arm64-v8a and x86_64. Linux-host NDK compiler/CMake executables are not Android/Bionic tools;
+ * arbitrary workspace externalNativeBuild builds remain desktop-CI operations.
  */
 class AndroidSdkManager(context: Context) {
     private val app = context.applicationContext
