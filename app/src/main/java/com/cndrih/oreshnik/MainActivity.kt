@@ -173,7 +173,10 @@ class MainActivity : AppCompatActivity() {
     private var pendingGoogleMcpAccount: McpAccount? = null
     private var pendingGoogleMcpScopes: List<String> = emptyList()
     private var removeGoogleMcpAccountOnCancel = true
-    // True only when the user leaves Oreshnik for the launcher/task switcher; app-started OAuth/browser flows do not set it.\n    private var returnToChatWhenResumedFromLauncher = false\n
+    // True only when the user leaves Oreshnik for the launcher/task switcher; app-started external activities preserve the current route.
+    private var returnToChatWhenResumedFromLauncher = false
+    private var appInitiatedActivityLaunch = false
+
     private val mcpRegistryClient = McpRegistryClient()
     // Rotates visual-model probe order while still choosing the fastest successful endpoint.
     private val visionModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
