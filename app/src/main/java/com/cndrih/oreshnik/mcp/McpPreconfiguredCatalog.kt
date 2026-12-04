@@ -91,7 +91,7 @@ internal object McpPreconfiguredCatalog {
             category = "Communication",
             docsUrl = "https://developers.google.com/workspace/gmail/api/reference/mcp",
             setupNote = "Hosted endpoint: https://gmailmcp.googleapis.com/mcp/v1. Google currently documents this service as a Developer Preview. Enable the Gmail API and Gmail MCP service, configure OAuth consent, and create an Android OAuth client for Oreshnik's package and signing-certificate SHA-1. Select 'Use this client for an AI-powered agent'.",
-            authenticationNote = "Google uses Android's account chooser and consent flow. Oreshnik requests Gmail modify and basic settings scopes by default; review granted permissions carefully and use tool approval for sensitive actions."
+            authenticationNote = "Google uses Android's account chooser and consent flow. Oreshnik requests the documented gmail.readonly and gmail.compose scopes by default. Review the consent screen carefully; Gmail MCP supports search/read operations and draft creation, while sensitive actions still require review."
         ),
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
@@ -105,7 +105,7 @@ internal object McpPreconfiguredCatalog {
             description = "Search YouTube videos, retrieve available transcripts and analyze video content using the bendelpino/youtube-mcp project.",
             category = "Media & entertainment",
             docsUrl = "https://mcpservers.org/servers/bendelpino/youtube-mcp",
-            setupNote = "The referenced project documents a local Python/stdio server that requires a YouTube Data API v3 key; it does not publish a hosted HTTPS Streamable HTTP endpoint. Host it behind a trusted Streamable HTTP service with HTTPS, then edit this profile and set the remote endpoint. Do not use a local stdio address as the endpoint.",
+            setupNote = "The referenced project documents running a local Python server and integrating it through a command in the MCP client configuration; it requires a YouTube Data API v3 key. It does not publish a hosted HTTPS Streamable HTTP endpoint. Host it behind a trusted Streamable HTTP service with HTTPS, then edit this profile and set the remote endpoint. Do not use a local command or stdio entry as the endpoint.",
             authenticationNote = "Keep the YouTube Data API key on the host that runs the server. Add an Oreshnik account only if the hosted MCP endpoint actually requires authentication."
         ),
         McpPreconfiguredDefinition(
