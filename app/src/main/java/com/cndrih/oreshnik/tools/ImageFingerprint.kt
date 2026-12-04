@@ -22,9 +22,10 @@ internal object ImageFingerprint {
         if (width <= 0 || height <= 0) return "The file signature is image-like, but Android could not decode its pixel dimensions."
 
         var sampleSize = 1
+        // Reduce even extremely large source dimensions to a bounded decode size before allocating pixels.
         while (width / sampleSize > 512 || height / sampleSize > 512) {
-            sampleSize = (sampleSize * 2).coerceAtMost(4096)
-            if (sampleSize == 4096) break
+            if (sampleSize >= (1 shl 22)) break
+            sampleSize *= 2
         }
         val sampled = BitmapFactory.decodeFile(
             file.absolutePath,
