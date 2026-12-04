@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.device
 import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,9 +38,13 @@ class RootAccessManager(context: Context) {
                 // A one-shot su -c command is non-interactive. Close stdin so commands that
                 // read from standard input receive EOF instead of hanging until the timeout.
                 runCatching { process.outputStream.close() }
+                val stopping = AtomicBoolean(false)
                 val job = currentCoroutineContext()[Job]
                 val cancellation = job?.invokeOnCompletion { cause ->
-                    if (cause is CancellationException) process.destroyForcibly()
+                    if (cause is CancellationException) {
+                        stopping.set(true)
+                        process.destroyForcibly()
+                    }
                 }
                 val output = StringBuilder()
                 val reader = Thread {
@@ -52,11 +57,14 @@ class RootAccessManager(context: Context) {
                             }
                         }
                     }.onFailure {
-                        AppFileLogger.warn("RootAccess", "Could not read root command output.", it)
+                        // Destroying su on timeout/cancel closes its pipe on this reader thread.
+                        // That IOException is expected and should not be reported as a second failure.
+                        if (!stopping.get()) AppFileLogger.warn("RootAccess", "Could not read root command output.", it)
                     }
                 }.apply { isDaemon = true; start() }
                 try {
                     if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                        stopping.set(true)
                         process.destroyForcibly()
                         reader.join(1000)
                         error("Root command timed out after ${timeoutMs}ms.")
@@ -69,7 +77,10 @@ class RootAccessManager(context: Context) {
                     result.ifBlank { "Command completed successfully (no output)." }
                 } finally {
                     cancellation?.dispose()
-                    if (process.isAlive) process.destroyForcibly()
+                    if (process.isAlive) {
+                        stopping.set(true)
+                        process.destroyForcibly()
+                    }
                     reader.join(500)
                 }
             } catch (cancelled: CancellationException) {
