@@ -498,13 +498,13 @@ class RootShellTool(private val manager: com.cndrih.oreshnik.device.RootAccessMa
     override val descriptor = ToolDescriptor(
         id = "root_shell",
         name = "Device Root (SU)",
-        description = "Run one non-interactive shell command as Android root using su. Root must be enabled in Settings and the user must approve the exact command. Standard input is closed after launch, so interactive prompts are not supported. Commands default to a 30-second timeout; set timeout_seconds from 1 to 300 for a known longer operation. Do not run foreground daemons or endless commands; start an approved service in the background with output redirected and return its PID.",
+        description = "Run one non-interactive shell command as Android root using su. Root must be enabled in Settings and the user must approve the exact command. Standard input is closed after launch, so interactive prompts are not supported. Commands default to a 60-second timeout; set timeout_seconds from 1 to 300 for a known longer operation. Do not run foreground daemons or endless commands; start an approved service in the background with output redirected and return its PID.",
         permissionLabel = "Run an explicitly approved Android root command"
     )
     override suspend fun execute(request: ToolRequest): ToolResult {
         val command = request.arguments["command"].orEmpty().trim()
         if (command.isBlank()) return ToolResult(false, "A command is required.")
-        val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull() ?: 30L
+        val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull() ?: 60L
         if (timeoutSeconds !in 1L..300L) {
             return ToolResult(false, "timeout_seconds must be an integer from 1 to 300.", "INVALID_TIMEOUT")
         }
