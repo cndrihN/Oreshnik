@@ -113,7 +113,10 @@ class ToolRegistry(
                 code in setOf(
                     "execution_failed", "tool_not_found", "tool_internal_error", "runtime_unavailable",
                     "runtime_missing", "registry_inconsistent", "tool_exception"
-                ) || code.contains("internal_error") || code.endsWith("_exception")
+                ) || code.contains("internal_error") || code.endsWith("_exception") ||
+                code.endsWith("_failed") || code.endsWith("_failure") ||
+                code.endsWith("_unavailable") || code.endsWith("_missing") ||
+                code.endsWith("_inconsistent")
             )
             if (!infrastructureFailure) {
                 finish(result, if (result.success) "completed" else "tool_reported_failure")
