@@ -31,7 +31,7 @@ internal object McpPreconfiguredCatalog {
             category = "Developer tools",
             docsUrl = "https://vercel.com/docs/agent-resources/vercel-mcp",
             setupNote = "Hosted Streamable HTTP endpoint: https://mcp.vercel.com. Public tools may be available without sign-in; account-scoped tools require Vercel authorization.",
-            authenticationNote = "Vercel currently restricts hosted MCP OAuth to clients it has reviewed and approved. Oreshnik is not listed in Vercel's supported client catalog, so browser sign-in may be rejected until Vercel approves Oreshnik. A different redirect or registration method cannot bypass that restriction."
+            authenticationNote = "Vercel added Client ID Metadata Document (CIMD) support for MCP clients on November 2, 2026. Oreshnik publishes its native OAuth client metadata document at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json, and Oreshnik selects CIMD automatically when the authorization-server metadata advertises support. Review the Oreshnik client hostname shown on Vercel's consent page before approving access."
         ),
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
