@@ -5428,7 +5428,7 @@ class MainActivity : AppCompatActivity() {
         }
         val webDefinitions = if (prefs.webSearchEnabled) WebSearch.toolDefinitions() else JSONArray()
         // Keep the complete request (built-in tools + MCP + web search) within one provider-safe cap.
-        val remoteToolBudget = (64 - definitions.length() - webDefinitions.length()).coerceAtLeast(0)
+        var remoteToolBudget = (64 - definitions.length() - webDefinitions.length()).coerceAtLeast(0)
         var omittedRemoteTools = 0
         mcpStore.list().filter { it.enabled }.forEach { profile ->
             val knownAccounts = mcpAccountStore.list(profile.id)
