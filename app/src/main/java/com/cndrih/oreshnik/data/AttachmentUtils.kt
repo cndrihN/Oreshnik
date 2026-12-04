@@ -7,6 +7,8 @@ import android.graphics.BitmapFactory
 import android.graphics.Matrix
 import android.media.AudioFormat
 import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaCodecList
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.ExifInterface
@@ -606,37 +608,67 @@ object AttachmentUtils {
 
         val containerDurationUs = videoDurationMs(path).takeIf { it > 0L }?.let { it * 1_000L } ?: -1L
         for ((trackIndex, mime) in audioTracks) {
-            try {
-                val payload = decodeVideoAudioTrack(
-                    path = path,
-                    trackIndex = trackIndex,
-                    startMs = startMs,
-                    endMs = endMs,
-                    containerDurationUs = containerDurationUs
-                )
-                if (payload != null) {
-                    AppFileLogger.info("Attachment", "Decoded video audio track $trackIndex ($mime).")
-                    return payload
+            val decoders = audioDecoderCandidates(mime)
+            for (decoderName in decoders) {
+                try {
+                    val payload = decodeVideoAudioTrack(
+                        path = path,
+                        trackIndex = trackIndex,
+                        startMs = startMs,
+                        endMs = endMs,
+                        containerDurationUs = containerDurationUs,
+                        decoderName = decoderName
+                    )
+                    if (payload != null) {
+                        AppFileLogger.info("Attachment", "Decoded video audio track $trackIndex ($mime) using ${decoderName ?: "platform-default"}; tried ${decoders.size} decoder candidate(s).")
+                        return payload
+                    }
+                    AppFileLogger.warn(
+                        "MediaAnalysis",
+                        "Audio track $trackIndex ($mime) produced no PCM using decoder ${decoderName ?: "platform-default"}; trying the next installed decoder."
+                    )
+                } catch (error: Exception) {
+                    AppFileLogger.warn(
+                        "MediaAnalysis",
+                        "Audio track $trackIndex ($mime) failed with decoder ${decoderName ?: "platform-default"} (${error.javaClass.simpleName}); trying the next installed decoder."
+                    )
                 }
-                AppFileLogger.warn("Attachment", "Video audio track $trackIndex ($mime) produced no decodable samples; trying the next track.")
-            } catch (error: Exception) {
-                AppFileLogger.warn(
-                    "Attachment",
-                    "Video audio track $trackIndex ($mime) could not be decoded (${error.javaClass.simpleName}); trying the next track."
-                )
             }
         }
         AppFileLogger.warn("Attachment", "All ${audioTracks.size} video audio track(s) failed to produce PCM audio.")
         return null
     }
 
-    /** Decodes one selected audio stream. A fresh extractor/codec is used for every fallback attempt. */
+    /**
+     * Enumerate codecs for the selected audio MIME type. The device's preferred decoder is tried first,
+     * followed by alternate installed decoders so one broken hardware codec does not discard the soundtrack.
+     */
+    private fun audioDecoderCandidates(mime: String): List<String?> {
+        val candidates = runCatching {
+            val format = MediaFormat().apply { setString(MediaFormat.KEY_MIME, mime) }
+            val preferred = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
+            val installed = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
+                .filter { info -> !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
+                .sortedWith(
+                    compareBy<MediaCodecInfo> {
+                        // Prefer platform/hardware decoders first, but retain software implementations as fallback.
+                        if (it.name.contains("google", true) || it.name.contains("software", true) || it.name.contains("ffmpeg", true)) 1 else 0
+                    }.thenBy { it.name }
+                )
+                .map { it.name }
+            (listOfNotNull(preferred) + installed).distinct().take(8)
+        }.getOrDefault(emptyList())
+        return if (candidates.isEmpty()) listOf(null) else candidates
+    }
+
+    /** Decodes one selected audio stream with a fresh extractor/codec for every fallback attempt. */
     private fun decodeVideoAudioTrack(
         path: String,
         trackIndex: Int,
         startMs: Long,
         endMs: Long,
-        containerDurationUs: Long
+        containerDurationUs: Long,
+        decoderName: String?
     ): Pair<String, String>? {
         val extractor = MediaExtractor()
         var decoder: MediaCodec? = null
@@ -664,7 +696,11 @@ object AttachmentUtils {
             // whose MP4/WebM indexes or edit lists do not implement an exact zero-time seek correctly.
             if (startUs > 0L) extractor.seekTo(startUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
 
-            decoder = MediaCodec.createDecoderByType(mime)
+            decoder = if (decoderName.isNullOrBlank()) {
+                MediaCodec.createDecoderByType(mime)
+            } else {
+                MediaCodec.createByCodecName(decoderName)
+            }
             decoder.configure(sourceFormat, null, null, 0)
             decoder.start()
 
@@ -675,6 +711,10 @@ object AttachmentUtils {
             var outputRate = sourceRate
             var outputChannels = sourceChannels
             var outputEncoding = AudioFormat.ENCODING_PCM_16BIT
+            var inputSamplesQueued = 0
+            var outputBuffersReceived = 0
+            var outputBytesReceived = 0L
+            var lastOutputPresentationTimeUs = -1L
             val deadline = System.nanoTime() + 45_000_000_000L
 
             while (!outputFinished &&
@@ -716,6 +756,7 @@ object AttachmentUtils {
                                     codecFlags = codecFlags or MediaCodec.BUFFER_FLAG_PARTIAL_FRAME
                                 }
                                 decoder.queueInputBuffer(inputIndex, 0, sampleSize, sampleTimeUs, codecFlags)
+                                inputSamplesQueued++
                                 extractor.advance()
                             }
                         }
@@ -740,6 +781,9 @@ object AttachmentUtils {
                             ) {
                                 val outputBuffer = decoder.getOutputBuffer(outputIndex)
                                     ?: throw IllegalStateException("Audio decoder returned no output buffer.")
+                                outputBuffersReceived++
+                                outputBytesReceived += bufferInfo.size.toLong()
+                                lastOutputPresentationTimeUs = bufferInfo.presentationTimeUs
                                 appendMonoPcm16(
                                     decodedMono, outputBuffer, bufferInfo.offset, bufferInfo.size,
                                     outputChannels, outputEncoding
@@ -755,7 +799,23 @@ object AttachmentUtils {
                 }
             }
 
-            if (decodedMono.size() == 0) return null
+            if (decodedMono.size() == 0) {
+                AppFileLogger.warn(
+                    "MediaAnalysis",
+                    "Audio decoder emitted no PCM: codec=${decoder?.name ?: decoderName ?: "unknown"} mime=$mime " +
+                        "inputSamples=$inputSamplesQueued outputBuffers=$outputBuffersReceived outputBytes=$outputBytesReceived " +
+                        "sourceRate=$sourceRate sourceChannels=$sourceChannels outputRate=$outputRate " +
+                        "outputChannels=$outputChannels pcmEncoding=$outputEncoding lastPtsUs=$lastOutputPresentationTimeUs " +
+                        "inputFinished=$inputFinished outputFinished=$outputFinished"
+                )
+                return null
+            }
+            AppFileLogger.info(
+                "MediaAnalysis",
+                "Audio decoder produced PCM: codec=${decoder?.name ?: decoderName ?: "unknown"} mime=$mime " +
+                    "inputSamples=$inputSamplesQueued outputBuffers=$outputBuffersReceived outputBytes=$outputBytesReceived " +
+                    "pcmBytes=${decodedMono.size()} outputRate=$outputRate outputChannels=$outputChannels"
+            )
             val pcm16At16k = resampleMonoPcm16(decodedMono.toByteArray(), outputRate, TARGET_AUDIO_SAMPLE_RATE)
             if (pcm16At16k.isEmpty()) return null
             val wav = makeWav(pcm16At16k, TARGET_AUDIO_SAMPLE_RATE, 1)
