@@ -111,18 +111,19 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val composerPhar = File(root, "composer/composer.phar")
         val hasNodeAsset = app.assets.list("$assetPath/node")?.isNotEmpty() == true
         val hasNetworkAssets = app.assets.list("$assetPath/network/bin")?.isNotEmpty() == true
-        val mediaAssetEntries = app.assets.list("$assetPath/media/bin").orEmpty().toSet()
-        val hasMediaAssets = mediaAssetEntries.containsAll(setOf("ffmpeg", "ffprobe"))
+        val hasMediaAssets = app.assets.list("$assetPath/media")?.contains("manifest.txt") == true
         val mediaManifest = if (hasMediaAssets) {
             app.assets.open("$assetPath/media/manifest.txt").bufferedReader().use { it.readText().trim() }
         } else ""
         require(hasMediaAssets) { "The bundled FFmpeg/FFprobe media runtime is missing for $abi." }
         val mediaRoot = File(root, "media")
-        val mediaBin = File(mediaRoot, "bin")
         val mediaMarker = File(root, ".media-tools-installed")
+        val mediaExecutables = listOf("ffmpeg", "ffprobe").map {
+            File(nativeLibraryDirectory, "libexec_media_$it.so")
+        }
         val mediaReady = hasMediaAssets && mediaMarker.isFile &&
             mediaMarker.readText() == mediaManifest &&
-            listOf("ffmpeg", "ffprobe").all { File(mediaBin, it).isFile && File(mediaBin, it).canExecute() } &&
+            mediaExecutables.all { it.isFile && it.canExecute() } &&
             File(mediaRoot, "licenses/COPYING.LGPLv2.1").isFile
         val networkBin = File(root, "network/bin")
         val networkTools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
@@ -183,19 +184,17 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 require(File(root, "node/lib/node_modules/npm/bin/npx-cli.js").isFile) { "Bundled npx package is incomplete" }
             }
             if (hasMediaAssets) {
-                require(mediaBin.isDirectory) { "Bundled FFmpeg media directory is missing" }
-                listOf("ffmpeg", "ffprobe").forEach { name ->
-                    val binary = File(mediaBin, name)
-                    require(binary.isFile && binary.length() > 0L) { "Bundled media tool is missing: $name" }
-                    binary.setReadable(true, false)
-                    binary.setExecutable(true, false)
-                    require(binary.canExecute()) { "Bundled media tool is not executable: $name" }
-                }
                 require(File(mediaRoot, "licenses/COPYING.LGPLv2.1").isFile) {
                     "FFmpeg LGPL license notice is missing."
                 }
-                verifyMediaExecutable(File(mediaBin, "ffmpeg"), "ffmpeg version 9.1")
-                verifyMediaExecutable(File(mediaBin, "ffprobe"), "ffprobe version 9.1")
+                mediaExecutables.forEachIndexed { index, binary ->
+                    require(binary.isFile && binary.canExecute()) {
+                        "Android did not extract the bundled media executable with execute permission: " +
+                            listOf("ffmpeg", "ffprobe")[index]
+                    }
+                }
+                verifyMediaExecutable(File(nativeLibraryDirectory, "libexec_media_ffmpeg.so"), "ffmpeg version 9.1")
+                verifyMediaExecutable(File(nativeLibraryDirectory, "libexec_media_ffprobe.so"), "ffprobe version 9.1")
                 mediaMarker.writeText(mediaManifest)
                 AppFileLogger.info("MediaRuntimeInstaller",
                     "Installed verified FFmpeg/FFprobe $mediaManifest for $abi")
