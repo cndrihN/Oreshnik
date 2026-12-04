@@ -2,6 +2,8 @@ package com.cndrih.oreshnik.tools
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.os.SystemClock
+import com.cndrih.oreshnik.AppFileLogger
 import java.io.File
 import java.security.MessageDigest
 import java.util.Locale
@@ -33,6 +35,29 @@ internal object ImageFingerprint {
     )
 
     fun analyze(file: File): String {
+        val startedAt = SystemClock.elapsedRealtime()
+        val sizeBytes = if (file.isFile) file.length() else 0L
+        AppFileLogger.functionEvent("ImageFingerprint", "analyze", "START", "sizeBytes=" + sizeBytes)
+        return try {
+            val output = analyzeUnlogged(file)
+            AppFileLogger.functionEvent(
+                "ImageFingerprint", "analyze", "SUCCESS",
+                "sizeBytes=" + sizeBytes + " outputChars=" + output.length +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            output
+        } catch (error: Exception) {
+            AppFileLogger.warn("ImageFingerprint", "Image analysis failed type=" + error.javaClass.simpleName)
+            AppFileLogger.functionEvent(
+                "ImageFingerprint", "analyze", "FAILED",
+                "sizeBytes=" + sizeBytes + " errorType=" + error.javaClass.simpleName +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            throw error
+        }
+    }
+
+    private fun analyzeUnlogged(file: File): String {
         val fp = fingerprint(file) ?: return if (!file.isFile || file.length() <= 0L) {
             "Image file is missing or empty."
         } else {
@@ -50,6 +75,32 @@ internal object ImageFingerprint {
     }
 
     fun compare(original: File, candidate: File): String {
+        val startedAt = SystemClock.elapsedRealtime()
+        val originalBytes = if (original.isFile) original.length() else 0L
+        val candidateBytes = if (candidate.isFile) candidate.length() else 0L
+        AppFileLogger.functionEvent(
+            "ImageFingerprint", "compare", "START",
+            "originalBytes=" + originalBytes + " candidateBytes=" + candidateBytes
+        )
+        return try {
+            val output = compareUnlogged(original, candidate)
+            AppFileLogger.functionEvent(
+                "ImageFingerprint", "compare", "SUCCESS",
+                "originalBytes=" + originalBytes + " candidateBytes=" + candidateBytes +
+                    " outputChars=" + output.length + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            output
+        } catch (error: Exception) {
+            AppFileLogger.warn("ImageFingerprint", "Image comparison failed type=" + error.javaClass.simpleName)
+            AppFileLogger.functionEvent(
+                "ImageFingerprint", "compare", "FAILED",
+                "errorType=" + error.javaClass.simpleName + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            throw error
+        }
+    }
+
+    private fun compareUnlogged(original: File, candidate: File): String {
         val left = fingerprint(original) ?: return "The attached image could not be decoded for comparison."
         val right = fingerprint(candidate) ?: return "The candidate image could not be decoded for comparison."
         val dDistance = java.lang.Long.bitCount(left.dHash xor right.dHash)

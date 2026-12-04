@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik.data
 
 import android.content.Context
+import android.os.SystemClock
+import com.cndrih.oreshnik.AppFileLogger
 import java.io.File
 import java.nio.file.Files
 
@@ -25,6 +27,8 @@ class AppGarbageCleaner(context: Context) {
     private val app = context.applicationContext
 
     fun scan(): GarbageScan {
+        val startedAt = SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent("AiGarbageCleaner", "scan", "START", "retentionHours=" + DEFAULT_RETENTION_HOURS)
         // Retention is intentionally fixed at exactly 24 hours; callers cannot extend or shorten it.
         val cutoff = System.currentTimeMillis() - DEFAULT_RETENTION_HOURS * 60L * 60L * 1000L
         val roots = listOf(app.cacheDir, app.codeCacheDir).distinctBy { it.canonicalPath }
@@ -34,10 +38,22 @@ class AppGarbageCleaner(context: Context) {
             collect(root.canonicalFile, root.canonicalFile, cutoff, files)
         }
         val unique = files.distinctBy { it.absolutePath }
-        return GarbageScan(unique, unique.sumOf { it.bytes }, cutoff)
+        val totalBytes = unique.sumOf { it.bytes }
+        AppFileLogger.functionEvent(
+            "AiGarbageCleaner", "scan", "SUCCESS",
+            "eligibleFiles=" + unique.size + " eligibleBytes=" + totalBytes +
+                " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+        )
+        return GarbageScan(unique, totalBytes, cutoff)
     }
 
     fun delete(scan: GarbageScan): Pair<Int, Long> {
+        val startedAt = SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent(
+            "AiGarbageCleaner", "delete", "START",
+            "candidateCount=" + scan.files.size + " candidateBytes=" + scan.totalBytes +
+                " retentionHours=" + DEFAULT_RETENTION_HOURS
+        )
         var deleted = 0
         var bytes = 0L
         val allowedRoots = listOf(app.cacheDir, app.codeCacheDir).mapNotNull {
@@ -64,6 +80,11 @@ class AppGarbageCleaner(context: Context) {
             }
         }
         allowedRoots.forEach(::removeEmptyDirectories)
+        AppFileLogger.functionEvent(
+            "AiGarbageCleaner", "delete", "SUCCESS",
+            "candidateCount=" + scan.files.size + " deleted=" + deleted + " deletedBytes=" + bytes +
+                " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+        )
         return deleted to bytes
     }
 
