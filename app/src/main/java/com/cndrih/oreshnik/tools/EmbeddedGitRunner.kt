@@ -62,7 +62,7 @@ class EmbeddedGitRunner(private val project: File) {
     private fun cloneRepository(args: List<String>): ToolResult {
         val url = args.firstOrNull()?.takeIf { it.isNotBlank() }
             ?: return ToolResult(false, "Usage: git clone <https-url> [directory]", "git_invalid_arguments")
-        require(url.startsWith("https://", true) || url.startsWith("http://", true) || false) {
+        require(url.startsWith("https://", true) || url.startsWith("http://", true)) {
             "Embedded Git currently supports HTTPS/HTTP clone URLs. SSH remotes are not bundled."
         }
         val requestedDirectory = args.getOrNull(1)?.takeIf { it.isNotBlank() }
@@ -219,6 +219,9 @@ class EmbeddedGitRunner(private val project: File) {
                 val name = args.getOrNull(1)
                 val url = args.getOrNull(2)
                 require(!name.isNullOrBlank() && !url.isNullOrBlank()) { "Usage: git remote add <name> <https-url>" }
+                require(url.startsWith("https://", true) || url.startsWith("http://", true)) {
+                    "Only HTTPS/HTTP remotes are supported by embedded Git; SSH URLs are not bundled."
+                }
                 git.remoteAdd().setName(name).setUri(URIish(url)).call()
                 return ToolResult(true, "Added remote '$name' -> $url")
             }
