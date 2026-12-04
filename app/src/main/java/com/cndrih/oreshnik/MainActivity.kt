@@ -474,7 +474,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.rootAccessEnabled = rootSwitch.isChecked
                 prefs.firstRunSetupComplete = true
                 dialog.dismiss()
-                if (deviceUseSwitch.isChecked) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (deviceUseSwitch.isChecked) startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 requestFirstRunPermissionsIfNeeded()
                 runRuntimeSetupProgress()
             }
@@ -584,7 +584,7 @@ class MainActivity : AppCompatActivity() {
                             type = "application/zip"
                             putExtra(Intent.EXTRA_TITLE, "Oreshnik-decompilers.zip")
                         }
-                        startActivityForResult(intent, requestSaveDecompilerArchive)
+                        startExternalActivityForResult(intent, requestSaveDecompilerArchive)
                     }
                     .setCancelable(true)
                     .show()
@@ -628,11 +628,33 @@ class MainActivity : AppCompatActivity() {
         (application as OreshnikApplication).attachForegroundActivity(this)
     }
 
+    /** Starts an app-initiated external Activity without treating its return as a launcher reopen. */
+    internal fun startExternalActivity(intent: Intent) {
+        appInitiatedActivityLaunch = true
+        try {
+            super.startActivity(intent)
+        } catch (failure: Throwable) {
+            appInitiatedActivityLaunch = false
+            throw failure
+        }
+    }
+
+    /** Starts an app-initiated result Activity (picker, camera, speech UI) while preserving its return route. */
+    internal fun startExternalActivityForResult(intent: Intent, requestCode: Int) {
+        appInitiatedActivityLaunch = true
+        try {
+            super.startActivityForResult(intent, requestCode)
+        } catch (failure: Throwable) {
+            appInitiatedActivityLaunch = false
+            throw failure
+        }
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         // Reopening Oreshnik from Home/Recents should land on Chat, not the last open MCP/GitHub page.
         // Activities started by Oreshnik (OAuth browser, file picker, Android settings) do not trigger this callback.
-        if (::topBar.isInitialized) {
+        if (::topBar.isInitialized && !appInitiatedActivityLaunch) {
             returnToChatWhenResumedFromLauncher = true
             AppFileLogger.functionEvent(
                 "Navigation",
@@ -646,6 +668,7 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onResume", "START")
         super.onResume()
+        appInitiatedActivityLaunch = false
         val returningFromLauncher = returnToChatWhenResumedFromLauncher
         returnToChatWhenResumedFromLauncher = false
         if (returningFromLauncher && ::topBar.isInitialized && ::sessionStore.isInitialized) {
@@ -1011,12 +1034,12 @@ class MainActivity : AppCompatActivity() {
             addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
             putExtra(Intent.EXTRA_TITLE, session.title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48) + ".aicn.json")
         }
-        startActivityForResult(intent, requestExportSession)
+        startExternalActivityForResult(intent, requestExportSession)
     }
 
     internal fun importSession() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }
-        startActivityForResult(intent, requestImportSession)
+        startExternalActivityForResult(intent, requestImportSession)
     }
 
     internal lateinit var appDrawer: androidx.drawerlayout.widget.DrawerLayout
@@ -1296,7 +1319,7 @@ class MainActivity : AppCompatActivity() {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, url)
                         }
-                        if (url.isNotBlank()) startActivity(Intent.createChooser(send, "Share connector"))
+                        if (url.isNotBlank()) startExternalActivity(Intent.createChooser(send, "Share connector"))
                     }
                     else -> startNewSession(chatProjectId)
                 }
@@ -1574,7 +1597,7 @@ class MainActivity : AppCompatActivity() {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
                 }
-                startActivityForResult(pick, requestBrowserFile)
+                startExternalActivityForResult(pick, requestBrowserFile)
             }
             onClose = {
                 if (browserPanel === this) {
@@ -1880,7 +1903,7 @@ class MainActivity : AppCompatActivity() {
                 input.requestFocus()
             }
             try {
-                startActivityForResult(intent, requestDictation)
+                startExternalActivityForResult(intent, requestDictation)
             } catch (e: Exception) {
                 AppFileLogger.warn("Voice", "Speech recognizer could not be launched.", e)
                 pendingDictation = null
@@ -2420,7 +2443,7 @@ class MainActivity : AppCompatActivity() {
                             setRouteSwitchChecked(false)
                             proxyRepository.setEnabled(true)
                             dialog.dismiss()
-                            startActivityForResult(permission, requestVpnPermission)
+                            startExternalActivityForResult(permission, requestVpnPermission)
                         } else {
                             routeChip.text = "Starting VPN…"
                             com.cndrih.oreshnik.network.OreshnikVpnService.start(
@@ -2657,7 +2680,7 @@ class MainActivity : AppCompatActivity() {
                         .setNegativeButton("Not now", null)
                         .setPositiveButton("Open Usage Access settings") { _, _ ->
                             runCatching {
-                                startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                                startExternalActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
                             }.onFailure {
                                 toast("Could not open Usage Access settings: ${it.message}")
                             }
@@ -2709,7 +2732,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
         try {
-            startActivityForResult(pick, code)
+            startExternalActivityForResult(pick, code)
             AppFileLogger.functionEvent("ChatAttachment", "pickMedia", "SUCCESS", "requestCode=$code")
         } catch (e: Exception) {
             AppFileLogger.error("Attachment", "Android document picker could not be launched.", e)
@@ -2740,7 +2763,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         try {
-            startActivityForResult(intent, if (video) requestRecordVideo else requestTakePhoto)
+            startExternalActivityForResult(intent, if (video) requestRecordVideo else requestTakePhoto)
         } catch (e: Exception) {
             AppFileLogger.error("Attachment", "System camera capture could not be launched (video=$video).", e)
             pendingCapturePath = null
@@ -5027,7 +5050,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 addView(content, FrameLayout.LayoutParams(-1, -1))
                 setOnClickListener {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(seeMoreUrl))) }
+                    runCatching { startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(seeMoreUrl))) }
                         .onFailure { toast("Unable to open the search source in your browser.") }
                 }
             }
@@ -5253,7 +5276,7 @@ class MainActivity : AppCompatActivity() {
             if (launch == null) {
                 toast("This app has no launchable activity")
             } else {
-                runCatching { startActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
+                runCatching { startExternalActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
             }
             return
         }
@@ -5275,7 +5298,7 @@ class MainActivity : AppCompatActivity() {
                         val mime = item.mimeType.ifBlank { RichResult.mimeFor(file.extension) }
                         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        startActivity(Intent.createChooser(view, "Open ${file.name}"))
+                        startExternalActivity(Intent.createChooser(view, "Open ${file.name}"))
                     }.onFailure { toast("No app can open this file: ${it.message}") }
                 }
                 .show()
@@ -5306,7 +5329,7 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("Open Link") { _, _ ->
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                    startExternalActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (e: Exception) {
                     AppFileLogger.warn("Navigation", "External browser could not open the requested link.", e)
                     toast("No external browser can open this link")
@@ -6236,21 +6259,21 @@ class MainActivity : AppCompatActivity() {
                     "Agent memory" to { memories() },
                     "Import skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "text/*" }
-                        startActivityForResult(intent, requestImportSkills)
+                        startExternalActivityForResult(intent, requestImportSkills)
                     },
                     "Export my skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "text/csv"
                             putExtra(Intent.EXTRA_TITLE, "ai-cn-skills.csv")
                         }
-                        startActivityForResult(intent, requestExportSkills)
+                        startExternalActivityForResult(intent, requestExportSkills)
                     },
                     "Export all 10,000 professional skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "text/csv"
                             putExtra(Intent.EXTRA_TITLE, "ai-cn-professional-skills-10000.csv")
                         }
-                        startActivityForResult(intent, requestExportCatalogue)
+                        startExternalActivityForResult(intent, requestExportCatalogue)
                     }
                 ))
             )
@@ -6511,14 +6534,14 @@ class MainActivity : AppCompatActivity() {
             actions = listOf(overflowButton(listOf(
                 "Choose which tools are on" to { chooseTools() },
                 "Turn all tools on" to { permissionStore.grantAll(); tools() },
-                "Set up Device Use" to { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                "Set up Device Use" to { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             )))
         )
         column.row("Model connection", "${prefs.model.ifBlank { "No model selected" }} · ${prefs.baseUrl}",
             chip = com.cndrih.oreshnik.network.ModelCapabilities.label(prefs, prefs.model), onClick = { settings() })
         column.row("Device Use", "Read the foreground accessibility tree, find and click nodes, enter text, swipe, scroll, and send temporary screenshots to the selected vision model. Accessibility is preferred; enabled SU can be used as a fallback.",
             chip = if (deviceReady) "Connected" else "Setup needed",
-            onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            onClick = { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         column.row("Browser Use", "Live browsing in a compact in-chat browser with address bar, zoom and scrolling.", chip = "In-chat")
         column.row("Project workspace", workspaceFolderAccess.selectedName?.let { "Connected directly to $it. File edits and agent operations sync to that folder." } ?: "Private sandbox is active. Select any existing project folder to work directly with it.",
             chip = if (workspaceFolderAccess.isExternalSelected) "Direct folder" else "Sandbox", onClick = { projects() })
@@ -6967,7 +6990,7 @@ class MainActivity : AppCompatActivity() {
     internal fun requestConnectorPermissions(permissions: Array<String>, requestCode: Int) {
         val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+            startExternalActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
         } else {
             requestPermissions(missing.toTypedArray(), requestCode)
         }
@@ -7499,7 +7522,7 @@ class MainActivity : AppCompatActivity() {
                     label,
                     url,
                     trailing = listOf(iconButton(R.drawable.ic_share, "Open $label") {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        runCatching { startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
                             .onFailure { toast("Unable to open $label.") }
                     }),
                     titleSize = 16f,
@@ -8348,10 +8371,14 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchOAuthBrowser(url: String) {
         val uri = Uri.parse(url)
+        appInitiatedActivityLaunch = true
         try {
-            CustomTabsIntent.Builder().build().launchUrl(this, uri)
+            val customTab = CustomTabsIntent.Builder().build()
+            customTab.intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+            customTab.launchUrl(this, uri)
         } catch (_: Exception) {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            appInitiatedActivityLaunch = false
+            startExternalActivity(Intent(Intent.ACTION_VIEW, uri))
         }
     }
 
@@ -9083,7 +9110,7 @@ class MainActivity : AppCompatActivity() {
     internal fun shareConversation() {
         if (messages.isEmpty()) { toast("Nothing to share yet"); return }
         val text = messages.filterNot { it.isTransientNotice }.joinToString("\n\n") { (if (it.role == "user") "You: " else "Oreshnik: ") + it.content }
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share conversation"))
+        startExternalActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share conversation"))
     }
 
     internal fun showConversationOutline() {
@@ -9781,14 +9808,14 @@ class MainActivity : AppCompatActivity() {
                     type = "application/json"
                     putExtra(Intent.EXTRA_TITLE, "ai-cn-backup-${System.currentTimeMillis()}.aicn-backup.json")
                 }
-                startActivityForResult(intent, requestExportDatabase)
+                startExternalActivityForResult(intent, requestExportDatabase)
             },
             "Restore database backup" to {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "application/json"
                 }
-                startActivityForResult(intent, requestImportDatabase)
+                startExternalActivityForResult(intent, requestImportDatabase)
             },
             "Check database health" to { checkDatabaseHealth() },
             "Check SU access" to {
@@ -9821,10 +9848,10 @@ class MainActivity : AppCompatActivity() {
             } else toast("Notification permission is already granted")
         })
         device.row("Manage Android permissions", "Open Oreshnik's system permission page to review microphone, notifications and other grants.", onClick = {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+            startExternalActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
         })
         device.row("Accessibility permission", "Required only for optional on-screen Device Use automation. Android asks you to enable the service manually.", onClick = {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
         device.row("Import saved decompiler ZIP", "Select a previously saved OpenJDK/JADX/Apktool archive and safely extract it into Oreshnik's private runtime folder.", onClick = {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -9832,7 +9859,7 @@ class MainActivity : AppCompatActivity() {
                 type = "*/*"
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed"))
             }
-            startActivityForResult(intent, requestImportDecompilerArchive)
+            startExternalActivityForResult(intent, requestImportDecompilerArchive)
         })
         device.row("Extract / repair bundled tools", "Re-check and extract the tools shipped in this APK. Shows file-by-file progress and estimated time.", onClick = {
             runRuntimeSetupProgress()
@@ -9861,7 +9888,7 @@ class MainActivity : AppCompatActivity() {
                     addCategory(Intent.CATEGORY_OPENABLE); type = "text/plain"
                     putExtra(Intent.EXTRA_TITLE, "oreshnik-diagnostics-${System.currentTimeMillis()}.txt")
                 }
-                startActivityForResult(intent, requestExportDiagnostics)
+                startExternalActivityForResult(intent, requestExportDiagnostics)
             }.setPositiveButton("Close", null).show()
     }
 
@@ -9940,7 +9967,7 @@ class MainActivity : AppCompatActivity() {
 
         fun openLink(url: String) {
             runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }.onFailure {
                 toast("Unable to open link")
             }
@@ -10800,7 +10827,7 @@ class MainActivity : AppCompatActivity() {
             }
             action(R.drawable.ic_share) {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, m.content)
-                startActivity(Intent.createChooser(intent, "Share message"))
+                startExternalActivity(Intent.createChooser(intent, "Share message"))
             }
             // Read aloud: tap to speak this reply, tap again to stop.
             lateinit var readIcon: ImageView
