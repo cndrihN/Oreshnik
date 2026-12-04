@@ -49,7 +49,8 @@ for ABI in arm64-v8a x86_64; do
   BUILD_DIR="/tmp/oreshnik-ffmpeg-build-${ABI}"
   PREFIX="/tmp/oreshnik-ffmpeg-prefix-${ABI}"
   ASSET_ROOT="app/src/main/assets/runtimes/${ABI}/media"
-  mkdir -p "${ASSET_ROOT}/bin" "${ASSET_ROOT}/licenses"
+  JNI_ROOT="app/src/main/jniLibs/${ABI}"
+  mkdir -p "${ASSET_ROOT}/licenses" "${JNI_ROOT}"
   rm -rf "${BUILD_DIR}" "${PREFIX}"
   mkdir -p "${BUILD_DIR}" "${PREFIX}"
 
@@ -98,8 +99,11 @@ for ABI in arm64-v8a x86_64; do
     "${TOOLCHAIN}/bin/llvm-strip" --strip-unneeded "${BINARY}" || true
     chmod 755 "${BINARY}"
     readelf -h "${BINARY}" | grep "${EXPECTED_ELF}" >/dev/null
-    cp "${BINARY}" "${ASSET_ROOT}/bin/${TOOL}"
-    test -x "${ASSET_ROOT}/bin/${TOOL}"
+    # APK native-library extraction gives the standalone PIE executable an executable
+    # inode in nativeLibraryDir. filesDir may be mounted noexec on some Android builds.
+    cp "${BINARY}" "${JNI_ROOT}/libexec_media_${TOOL}.so"
+    chmod 755 "${JNI_ROOT}/libexec_media_${TOOL}.so"
+    readelf -h "${JNI_ROOT}/libexec_media_${TOOL}.so" | grep "${EXPECTED_ELF}" >/dev/null
   done
 
   cp "${FFMPEG_SOURCE}/COPYING.LGPLv2.1" "${ASSET_ROOT}/licenses/COPYING.LGPLv2.1"
@@ -117,8 +121,8 @@ EOF
   printf 'FFmpeg=${FFMPEG_VERSION} (LGPL-2.1-or-later; local media processing; MediaCodec enabled; ABI=${ABI})\n' \
     >> "app/src/main/assets/runtimes/${ABI}/manifest.txt"
   echo "Verified FFmpeg/FFprobe for ${ABI}:"
-  file "${ASSET_ROOT}/bin/ffmpeg" "${ASSET_ROOT}/bin/ffprobe"
-  ls -lh "${ASSET_ROOT}/bin"
+  file "${JNI_ROOT}/libexec_media_ffmpeg.so" "${JNI_ROOT}/libexec_media_ffprobe.so"
+  ls -lh "${JNI_ROOT}/libexec_media_ffmpeg.so" "${JNI_ROOT}/libexec_media_ffprobe.so"
 done
 
 mkdir -p app/src/main/assets/third-party/ffmpeg
