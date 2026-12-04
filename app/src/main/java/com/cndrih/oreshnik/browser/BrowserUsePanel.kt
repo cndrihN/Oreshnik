@@ -1112,6 +1112,14 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     fun handleFileResult(uris: Array<Uri>?) {
         val callback = chooser
         chooser = null
+        val selectedCount = uris?.size ?: 0
+        status.text = if (selectedCount > 0) {
+            "Selected $selectedCount file(s) for the website · review before submitting"
+        } else {
+            "File selection cancelled"
+        }
+        AppFileLogger.functionEvent("Browser", "fileChooserResult",
+            if (selectedCount > 0) "SELECTED" else "CANCELLED", "selectedCount=$selectedCount")
         runCatching { callback?.onReceiveValue(uris) }
             .onFailure { AppFileLogger.error("Browser", "WebView file chooser callback failed.", it) }
         chooserWaiter?.let { waiter ->
