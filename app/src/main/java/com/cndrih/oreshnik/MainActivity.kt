@@ -5922,7 +5922,7 @@ class MainActivity : AppCompatActivity() {
                     properties.put("command", JSONObject().put("type", "string")
                         .put("description", "One exact non-interactive root command; the user must approve it. Do not request interactive prompts or leave a daemon in the foreground."))
                     properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 300)
-                        .put("description", "Optional execution timeout in seconds, default 30. Use 60–300 only for a known bounded long operation; endless/foreground service commands are not allowed."))
+                        .put("description", "Optional execution timeout in seconds, default 60. Use up to 300 only for a known bounded long operation; endless/foreground service commands are not allowed."))
                 }
                 "workspace_command" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
