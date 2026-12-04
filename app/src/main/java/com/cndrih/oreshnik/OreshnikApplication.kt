@@ -15,6 +15,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import com.cndrih.oreshnik.data.AdaptiveResourceManager
 import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
 import com.cndrih.oreshnik.data.ChatSubmissionGate
 import com.cndrih.oreshnik.mcp.McpSdkConnectionManager
@@ -169,6 +170,11 @@ class OreshnikApplication : Application() {
         McpSdkConnectionManager()
     }
 
+    /** Shared system-memory policy used by build and decompile child processes. */
+    val adaptiveResourceManager: AdaptiveResourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        AdaptiveResourceManager(this)
+    }
+
     /** Agent work is process-scoped rather than Activity-scoped so it can continue while the UI is backgrounded. */
     val agentTaskScope = CoroutineScope(
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, failure ->
@@ -241,6 +247,16 @@ class OreshnikApplication : Application() {
 
     suspend fun awaitUiForeground() {
         if (!isUiForeground) foregroundGate.await()
+    }
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        adaptiveResourceManager.onTrimMemory(level)
+    }
+
+    override fun onLowMemory() {
+        super.onLowMemory()
+        adaptiveResourceManager.onLowMemory()
     }
 
     override fun onCreate() {
