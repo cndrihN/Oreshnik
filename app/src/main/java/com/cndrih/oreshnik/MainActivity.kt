@@ -80,6 +80,7 @@ import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpPreconfiguredCatalog
 import com.cndrih.oreshnik.mcp.McpAccount
 import com.cndrih.oreshnik.mcp.McpOAuthClient
+import com.cndrih.oreshnik.mcp.isAndroidHostnameAwareTrustManagerFailure
 import com.cndrih.oreshnik.mcp.McpGitHubDeviceAuthClient
 import com.cndrih.oreshnik.mcp.GitHubDevicePoll
 import com.cndrih.oreshnik.mcp.McpOAuthAuthorization
@@ -9197,6 +9198,8 @@ class MainActivity : AppCompatActivity() {
     internal fun handleMcpOAuthCallback(callbackUri: String) {
         val callback = runCatching { Uri.parse(callbackUri) }.getOrNull()
         val state = callback?.getQueryParameter("state").orEmpty()
+        AppFileLogger.functionEvent("McpOAuth", "callback", "RECEIVED",
+            "callbackPresent=${callback != null} statePresent=${state.isNotBlank()}")
         val pendingAccount = mcpAccountStore.list().firstNotNullOfOrNull { account ->
             val raw = mcpCredentialVault.readPendingOAuth(account.id)
             if (raw.isBlank()) null else {
@@ -9205,10 +9208,13 @@ class MainActivity : AppCompatActivity() {
             }
         }
         if (pendingAccount == null) {
+            AppFileLogger.warn("McpOAuth", "Callback did not match any saved pending authorization; state value was not logged.")
             toast("OAuth sign-in could not be matched to a pending account. Start again from Connectors.")
             return
         }
         val (account, pending) = pendingAccount
+        AppFileLogger.functionEvent("McpOAuth", "callback", "STATE_MATCHED",
+            "account=${account.id.take(8)} connector=${account.connectorId.take(64)}")
         // Distinguish a first-time account placeholder from an existing account being re-authorized.
         // A denied/cancelled first-time sign-in must not leave an empty row in the Accounts list.
         val hadExistingOAuthTokens = mcpCredentialVault.readTokenSet(account.id) != null
@@ -9217,6 +9223,8 @@ class MainActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) { McpOAuthClient().complete(pending, callbackUri) }
             }
             result.onSuccess { oauth ->
+                AppFileLogger.functionEvent("McpOAuth", "callback", "TOKEN_EXCHANGE_SUCCESS",
+                    "account=${account.id.take(8)} scopes=${oauth.tokens.scopes.size} refreshTokenPresent=${oauth.tokens.refreshToken != null}")
                 val persistence = runCatching {
                     val previous = mcpCredentialVault.readTokenSet(account.id)
                     val tokens = oauth.tokens.copy(
@@ -9250,17 +9258,22 @@ class MainActivity : AppCompatActivity() {
                     return@onSuccess
                 }
                 mcpCredentialVault.clearPendingOAuth(account.id)
+                AppFileLogger.functionEvent("McpOAuth", "callback", "CREDENTIALS_PERSISTED",
+                    "account=${account.id.take(8)} authMode=oauth; token values omitted")
                 val profile = mcpStore.list().firstOrNull { it.id == account.connectorId }
                 val savedAccount = profile?.let { selected ->
                     mcpAccountStore.list(selected.id).firstOrNull { it.id == account.id }
                 }
                 if (profile != null && savedAccount != null) {
                     mcpConversationAccountStore.select(sessionStore.activeId(), profile.id, savedAccount.id)
+                    AppFileLogger.functionEvent("McpOAuth", "callback", "MCP_CONNECT_START",
+                        "account=${savedAccount.id.take(8)} endpointHost=${profile.endpoint.substringAfter("://").substringBefore('/')}")
                     connectMcp(profile, savedAccount)
                 } else {
                     toast("OAuth completed, but the saved connector account could not be found.")
                 }
             }.onFailure { error ->
+                AppFileLogger.error("McpOAuth", "OAuth callback or token exchange failed account=${account.id.take(8)}", error)
                 mcpCredentialVault.clearPendingOAuth(account.id)
                 if (hadExistingOAuthTokens) {
                     mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
@@ -9412,21 +9425,39 @@ class MainActivity : AppCompatActivity() {
         val detail = error.message.orEmpty()
         val status = Regex("(?:MCP HTTP|Streamable HTTP error:)\\s*(\\d{3})").find(detail)?.groupValues?.getOrNull(1)
         val provider = mcpMarketplaceMetadataStore.get(profile.id)
-        val explanation = when (status) {
-            "401" -> "${profile.name} rejected the credentials. Reconnect or sign in again for this account."
-            "403" -> "${profile.name} denied access. Check the account's permissions and granted scopes."
-            "404" -> "The ${profile.name} MCP endpoint was not found. Check the server URL and provider documentation."
-            "429" -> "${profile.name} rate-limited the connection. Wait briefly before trying again."
-            else -> when {
-                detail.contains("timeout", true) -> "The ${profile.name} server did not respond before the connection timed out."
-                detail.contains("SSL", true) || detail.contains("certificate", true) -> "A secure connection to ${profile.name} could not be verified. Check the device date, network and server certificate."
-                detail.contains("HTTPS", true) -> "The ${profile.name} connector requires a valid HTTPS endpoint."
-                else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
-            }
+        val explanation = when {
+            isAndroidHostnameAwareTrustManagerFailure(error) ->
+                "Oreshnik received the provider redirect, but this build's MCP HTTP engine failed Android's hostname-aware TLS check. This is a client-side transport compatibility issue, not a rejected API key, missing OAuth scope, or proof that the server certificate is invalid. Your saved sign-in is retained; use Retry connection after updating Oreshnik instead of signing in again."
+            status == "401" -> "${profile.name} rejected the credentials. Reconnect or sign in again for this account."
+            status == "403" -> "${profile.name} denied access. Check the account's permissions and granted scopes."
+            status == "404" -> "The ${profile.name} MCP endpoint was not found. Check the server URL and provider documentation."
+            status == "429" -> "${profile.name} rate-limited the connection. Wait briefly before trying again."
+            detail.contains("timeout", true) -> "The ${profile.name} server did not respond before the connection timed out."
+            detail.contains("SSL", true) || detail.contains("certificate", true) -> "A secure connection to ${profile.name} could not be verified. Check the device date, network and server certificate."
+            detail.contains("HTTPS", true) -> "The ${profile.name} connector requires a valid HTTPS endpoint."
+            else -> "Oreshnik could not connect to ${profile.name}. Check its endpoint and authentication settings."
         }
         val docs = (provider?.websiteUrl ?: provider?.repositoryUrl)?.let { "\n\nProvider details: " + it }.orEmpty()
         return explanation + (detail.takeIf { it.isNotBlank() }?.let { "\n\nDetails: " + it.take(500) } ?: "") + docs
     }
+
+    /**
+     * Checks for reusable credentials without ever copying a secret into logs or UI.
+     * A transport/TLS failure must not send an already-authorized account back through OAuth.
+     */
+    private fun hasReusableMcpCredentials(profile: McpServerProfile, account: McpAccount): Boolean =
+        when (account.authMode) {
+            "none" -> true
+            "header" -> !account.headerName.isNullOrBlank() &&
+                mcpCredentialVault.readAccountHeaderValue(account.id).isNotBlank()
+            "basic" -> !account.authUsername.isNullOrBlank() &&
+                mcpCredentialVault.readAccountBasicPassword(account.id).isNotBlank()
+            "google_workspace" -> mcpCredentialVault.readAccountBearer(account.id).isNotBlank() ||
+                mcpCredentialVault.readTokenSet(account.id) != null
+            else -> mcpCredentialVault.readTokenSet(account.id) != null ||
+                mcpCredentialVault.readAccountBearer(account.id).isNotBlank() ||
+                (account.id == "legacy-${profile.id}" && mcpCredentialVault.read(profile.id).isNotBlank())
+        }
 
     internal fun connectMcp(profile: McpServerProfile) {
         val account = mcpAccountStore.defaultFor(profile.id)
@@ -9475,20 +9506,32 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 val status = if (isMcpUnauthorized(error) || error.message.orEmpty().contains("expired", true))
                     McpAccount.Status.NEEDS_REAUTH else McpAccount.Status.ERROR
+                val canRetryWithSavedCredentials = status != McpAccount.Status.NEEDS_REAUTH &&
+                    hasReusableMcpCredentials(saved, account)
                 mcpAccountStore.updateStatus(account.id, status)
                 val anotherConnected = mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
                 if (!anotherConnected) mcpStore.save(saved.copy(enabled = false))
+                if (isAndroidHostnameAwareTrustManagerFailure(error)) {
+                    AppFileLogger.warn("McpOAuth", "Provider sign-in credentials are present; MCP connection failed in Android hostname-aware TLS validation. Reuse saved account=" + account.id.take(8))
+                }
                 oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Connector connection failed")
                     .setMessage(connectorConnectionError(saved, error))
-                    .setPositiveButton(if (status == McpAccount.Status.NEEDS_REAUTH) "Sign in again" else "Edit connector") { _, _ ->
+                    .setPositiveButton(
                         when {
-                            status != McpAccount.Status.NEEDS_REAUTH -> addCustomConnector(saved)
-                            account.authMode == "google_workspace" ->
+                            status == McpAccount.Status.NEEDS_REAUTH -> "Sign in again"
+                            canRetryWithSavedCredentials -> "Retry connection"
+                            else -> "Edit connector"
+                        }
+                    ) { _, _ ->
+                        when {
+                            status == McpAccount.Status.NEEDS_REAUTH && account.authMode == "google_workspace" ->
                                 startGoogleWorkspaceSignIn(saved, account, account.grantedScopes, removeAccountIfCancelled = false)
-                            mcpCredentialVault.readTokenSet(account.id) != null ->
+                            status == McpAccount.Status.NEEDS_REAUTH && mcpCredentialVault.readTokenSet(account.id) != null ->
                                 requestAdditionalScopes(saved, account, forceReauthorize = true)
-                            else -> addConnectorAccount(saved)
+                            status == McpAccount.Status.NEEDS_REAUTH -> addConnectorAccount(saved)
+                            canRetryWithSavedCredentials -> connectMcp(saved, account)
+                            else -> addCustomConnector(saved)
                         }
                     }
                     .setNegativeButton("Close", null)
