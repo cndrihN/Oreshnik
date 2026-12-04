@@ -233,23 +233,33 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
 
         webViewClient = object : WebViewClient() {
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
-                if (request?.isForMainFrame == true) {
-                    recordDiagnostic("Main-frame navigation failed · code=" + error?.errorCode +
-                        " · host=" + request.url?.host.orEmpty())
-                    AppFileLogger.warn("Browser", "Main-frame navigation failed: code=" +
-                        error?.errorCode + ", host=" + request.url?.host.orEmpty())
+                val url = request?.url
+                val mainFrame = request?.isForMainFrame == true
+                val description = redactDiagnostic(error?.description?.toString().orEmpty()).take(180)
+                if (url != null) {
+                    val item = (if (mainFrame) "Main-frame" else "Subresource") +
+                        " network failure · code=" + error?.errorCode +
+                        " · host=" + url.host.orEmpty() +
+                        if (description.isBlank()) "" else " · " + description
+                    recordDiagnostic(item)
+                    AppFileLogger.warn("Browser", item)
+                }
+                if (mainFrame) {
                     status.text = "Page load failed · " + (error?.errorCode ?: "unknown")
                     finishPageLoad()
                 }
             }
 
             override fun onReceivedHttpError(view: WebView?, request: WebResourceRequest?, response: WebResourceResponse?) {
-                if (request?.isForMainFrame == true && (response?.statusCode ?: 200) >= 400) {
-                    recordDiagnostic("Main-frame HTTP error · status=" + response?.statusCode +
-                        " · host=" + request.url?.host.orEmpty())
-                    AppFileLogger.warn("Browser", "Main-frame HTTP error: status=" +
-                        response?.statusCode + ", host=" + request.url?.host.orEmpty())
-                    status.text = "HTTP error · " + response?.statusCode
+                val code = response?.statusCode ?: return
+                if (code >= 400) {
+                    val host = request?.url?.host.orEmpty()
+                    val mainFrame = request?.isForMainFrame == true
+                    val item = (if (mainFrame) "Main-frame" else "Subresource") +
+                        " HTTP error · status=" + code + " · host=" + host
+                    recordDiagnostic(item)
+                    AppFileLogger.warn("Browser", item)
+                    if (mainFrame) status.text = "HTTP error · " + code
                 }
             }
 
