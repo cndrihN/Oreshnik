@@ -83,7 +83,7 @@ class McpProfileManagementTool(
                     profiles.save(profile)
                     ToolResult(true,
                         "Created a disabled MCP profile" +
-                            if (suppliedName.isBlank()) " named from its endpoint hostname. " else ". " +
+                            (if (suppliedName.isBlank()) " named from its endpoint hostname. " else ". ") +
                             "Add credentials if required and connect it manually from the MCP section.\n" + toJson(profile))
                 }
                 "update" -> {
