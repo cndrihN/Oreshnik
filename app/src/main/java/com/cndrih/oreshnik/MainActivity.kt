@@ -9764,7 +9764,8 @@ class MainActivity : AppCompatActivity() {
                                     name.substringAfterLast('/'),
                                     done.toLong(),
                                     total.toLong(),
-                                    eta
+                                    eta,
+                                    newOperation = done <= 1
                                 )
                             )
                         }
