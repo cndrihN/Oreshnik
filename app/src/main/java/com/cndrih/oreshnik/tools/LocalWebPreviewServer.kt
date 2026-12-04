@@ -1,0 +1,262 @@
+package com.cndrih.oreshnik.tools
+
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Small read-only static preview server for a generated website.
+ *
+ * It binds exclusively to IPv4 loopback; it cannot expose project files to the LAN.
+ * Only GET/HEAD are served. Hidden files, dependency directories and common secret
+ * files are never exposed, even when a project root is used as the document root.
+ */
+class LocalWebPreviewServer(
+    private val documentRoot: File,
+    requestedPort: Int = 0
+) : AutoCloseable {
+    private val running = AtomicBoolean(false)
+    private val workers: ExecutorService = Executors.newCachedThreadPool { runnable ->
+        Thread(runnable, "oreshnik-web-preview-worker").apply { isDaemon = true }
+    }
+    @Volatile private var listener: ServerSocket? = null
+    @Volatile private var acceptThread: Thread? = null
+    val port: Int
+        get() = listener?.localPort ?: -1
+    val isRunning: Boolean
+        get() = running.get() && listener?.isClosed == false
+    val url: String
+        get() = "http://127.0.0.1:$port/"
+
+    init {
+        require(requestedPort in 0..65535) { "Preview port must be between 0 and 65535." }
+        require(requestedPort == 0 || requestedPort >= 1024) { "Preview ports below 1024 are not permitted." }
+        val root = documentRoot.canonicalFile
+        require(root.isDirectory) { "Website preview folder does not exist." }
+        require(File(root, "index.html").isFile) { "Website preview folder must contain an index.html entry point." }
+    }
+
+    @Synchronized
+    fun start(): Int {
+        check(!isRunning) { "Website preview server is already running." }
+        val socket = ServerSocket(requestedPortSafe(), 24, InetAddress.getByName("127.0.0.1"))
+        socket.soTimeout = 0
+        listener = socket
+        running.set(true)
+        acceptThread = Thread({
+            while (running.get()) {
+                try {
+                    val client = socket.accept()
+                    workers.execute { handle(client) }
+                } catch (error: Exception) {
+                    if (running.get()) {
+                        // Brief listener failures are surfaced by the status call; do not spin.
+                        running.set(false)
+                    }
+                    break
+                }
+            }
+        }, "oreshnik-web-preview-accept").apply {
+            isDaemon = true
+            start()
+        }
+        return socket.localPort
+    }
+
+    private fun requestedPortSafe(): Int = requestedPortValue
+
+    private val requestedPortValue: Int
+        get() = configuredPort
+
+    private val configuredPort: Int
+        get() = initialPort
+
+    private val initialPort: Int = requestedPort
+
+    private fun handle(socket: Socket) {
+        socket.use { client ->
+            runCatching {
+                client.soTimeout = 5000
+                val input = BufferedInputStream(client.getInputStream())
+                val output = BufferedOutputStream(client.getOutputStream())
+                val reader = InputStreamReader(input, StandardCharsets.ISO_8859_1)
+                val requestLine = readHttpLine(reader, 8192) ?: return@runCatching
+                val parts = requestLine.split(' ', limit = 3)
+                if (parts.size != 3 || !parts[2].startsWith("HTTP/")) {
+                    respond(output, 400, "Bad Request", "Invalid request.".toByteArray(), "text/plain; charset=utf-8", false)
+                    return@runCatching
+                }
+                val method = parts[0].uppercase()
+                if (method != "GET" && method != "HEAD") {
+                    drainHeaders(reader)
+                    respond(output, 405, "Method Not Allowed", "Only GET and HEAD are supported.".toByteArray(),
+                        "text/plain; charset=utf-8", method == "HEAD", extraHeaders = "Allow: GET, HEAD\r\n")
+                    return@runCatching
+                }
+                drainHeaders(reader)
+                val uri = runCatching { URI(parts[1]) }.getOrNull()
+                val rawPath = uri?.rawPath?.ifBlank { "/" }
+                if (rawPath == null) {
+                    respond(output, 400, "Bad Request", "Invalid path.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
+                val decoded = runCatching { URLDecoder.decode(rawPath, "UTF-8") }.getOrNull()
+                if (decoded == null || decoded.indexOf('\u0000') >= 0) {
+                    respond(output, 400, "Bad Request", "Invalid path encoding.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
+                val pathSegments = decoded.split('/').filter { it.isNotBlank() }
+                if (pathSegments.any(::isBlockedSegment)) {
+                    respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
+                val root = documentRoot.canonicalFile
+                val requested = File(root, decoded.removePrefix("/").ifBlank { "." }).canonicalFile
+                if (!isInsideRoot(root, requested)) {
+                    respond(output, 403, "Forbidden", "Forbidden.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
+                val target = when {
+                    requested.isDirectory -> File(requested, "index.html").canonicalFile
+                    requested.isFile -> requested
+                    else -> File(root, "index.html").canonicalFile // SPA route fallback.
+                }
+                if (!isInsideRoot(root, target) || !target.isFile || blockedFile(target)) {
+                    respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
+                val mime = mimeType(target.extension)
+                val length = target.length()
+                output.write(
+                    ("HTTP/1.1 200 OK\r\n" +
+                        "Content-Type: $mime\r\n" +
+                        "Content-Length: $length\r\n" +
+                        "Cache-Control: no-store\r\n" +
+                        "X-Content-Type-Options: nosniff\r\n" +
+                        "Referrer-Policy: no-referrer\r\n" +
+                        "Connection: close\r\n\r\n").toByteArray(StandardCharsets.ISO_8859_1)
+                )
+                if (method == "GET") {
+                    target.inputStream().buffered().use { fileInput ->
+                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                        while (true) {
+                            val count = fileInput.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                        }
+                    }
+                }
+                output.flush()
+            }.onFailure {
+                // A client can close the socket during page navigation; this is normal.
+            }
+        }
+    }
+
+    private fun readHttpLine(reader: InputStreamReader, maxChars: Int): String? {
+        val output = StringBuilder()
+        while (output.length < maxChars) {
+            val value = reader.read()
+            if (value < 0) return if (output.isEmpty()) null else output.toString()
+            if (value == '\n'.code) break
+            if (value != '\r'.code) output.append(value.toChar())
+        }
+        if (output.length >= maxChars) throw IllegalArgumentException("HTTP request line is too long.")
+        return output.toString()
+    }
+
+    private fun drainHeaders(reader: InputStreamReader) {
+        var total = 0
+        while (total < 16384) {
+            val line = readHttpLine(reader, 4096) ?: return
+            total += line.length
+            if (line.isEmpty()) return
+        }
+        throw IllegalArgumentException("HTTP headers are too large.")
+    }
+
+    private fun respond(
+        output: BufferedOutputStream,
+        status: Int,
+        reason: String,
+        body: ByteArray,
+        mime: String,
+        headOnly: Boolean,
+        extraHeaders: String = ""
+    ) {
+        output.write(
+            ("HTTP/1.1 $status $reason\r\n" +
+                "Content-Type: $mime\r\n" +
+                "Content-Length: ${body.size}\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "X-Content-Type-Options: nosniff\r\n" +
+                extraHeaders +
+                "Connection: close\r\n\r\n").toByteArray(StandardCharsets.ISO_8859_1)
+        )
+        if (!headOnly) output.write(body)
+        output.flush()
+    }
+
+    private fun isInsideRoot(root: File, candidate: File): Boolean =
+        candidate.path == root.path || candidate.path.startsWith(root.path + File.separator)
+
+    private fun isBlockedSegment(segment: String): Boolean {
+        val value = segment.lowercase()
+        return value.startsWith(".") ||
+            value in setOf("node_modules", "vendor", "secrets", "private", "credentials")
+    }
+
+    private fun blockedFile(file: File): Boolean {
+        val name = file.name.lowercase()
+        return name.startsWith(".") ||
+            name in setOf("local.properties", "keystore", "credentials.json", "secrets.json") ||
+            name.endsWith(".keystore") || name.endsWith(".jks") || name.endsWith(".p12") ||
+            name.endsWith(".pem") || name.endsWith(".key")
+    }
+
+    private fun mimeType(extension: String): String = when (extension.lowercase()) {
+        "html", "htm" -> "text/html; charset=utf-8"
+        "css" -> "text/css; charset=utf-8"
+        "js", "mjs" -> "text/javascript; charset=utf-8"
+        "json", "map" -> "application/json; charset=utf-8"
+        "txt", "md" -> "text/plain; charset=utf-8"
+        "xml" -> "application/xml; charset=utf-8"
+        "svg" -> "image/svg+xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "gif" -> "image/gif"
+        "webp" -> "image/webp"
+        "ico" -> "image/x-icon"
+        "woff" -> "font/woff"
+        "woff2" -> "font/woff2"
+        "ttf" -> "font/ttf"
+        "otf" -> "font/otf"
+        "wasm" -> "application/wasm"
+        "pdf" -> "application/pdf"
+        else -> "application/octet-stream"
+    }
+
+    @Synchronized
+    override fun close() {
+        if (!running.getAndSet(false)) return
+        runCatching { listener?.close() }
+        listener = null
+        workers.shutdownNow()
+        runCatching { acceptThread?.join(1000) }
+        acceptThread = null
+    }
+
+    companion object {
+        private const val DEFAULT_BUFFER_SIZE = 32 * 1024
+    }
+}
