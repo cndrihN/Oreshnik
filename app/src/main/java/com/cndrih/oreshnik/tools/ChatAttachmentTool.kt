@@ -68,8 +68,21 @@ class ChatAttachmentTool(
                         "ImageVerification", "compareCandidate", "START",
                         "attachmentId=" + id + " candidateHost=" + runCatching { android.net.Uri.parse(sourceUrl).host.orEmpty() }.getOrDefault("")
                     )
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(
+                            "Verifying image candidate",
+                            "Downloading the public candidate image…",
+                            newOperation = true
+                        )
+                    )
                     val comparison = withContext(Dispatchers.IO) {
                         val bytes = WebSearch.downloadPublicImage(sourceUrl)
+                        request.onProgress?.invoke(
+                            ToolProgressUpdate(
+                                "Verifying image candidate",
+                                "Analyzing local pixels and comparing SHA-256, dHash, pHash and color signals…"
+                            )
+                        )
                         val candidate = File.createTempFile("oreshnik-image-check-", ".img", app.cacheDir)
                         try {
                             candidate.outputStream().use { it.write(bytes) }
@@ -78,6 +91,14 @@ class ChatAttachmentTool(
                             candidate.delete()
                         }
                     }
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(
+                            "Verifying image candidate",
+                            "Image comparison finished.",
+                            completedUnits = 100L,
+                            totalUnits = 100L
+                        )
+                    )
                     AppFileLogger.functionEvent(
                         "ImageVerification", "compareCandidate", "SUCCESS",
                         "attachmentId=" + id + " durationMs=" +
