@@ -14,6 +14,9 @@
         <item name="colorError">@color/md3_error</item>
         <item name="colorOnError">@color/md3_on_error</item>
         <item name="colorSurface">@color/md3_surface</item>
+        <item name="colorSurfaceDim">@color/md3_surface_dim</item>
+        <item name="colorSurfaceBright">@color/md3_surface_bright</item>
+        <item name="colorSurfaceTint">@color/md3_surface_tint</item>
         <item name="colorOnSurface">@color/md3_on_surface</item>
         <item name="colorSurfaceVariant">@color/md3_surface_variant</item>
         <item name="colorOnSurfaceVariant">@color/md3_on_surface_variant</item>
@@ -34,9 +37,11 @@
         <item name="android:windowBackground">@color/md3_background</item>
         <item name="android:backgroundDimAmount">@fraction/modal_scrim_dim_amount</item>
         <item name="android:colorAccent">@color/md3_primary</item>
+        <item name="colorControlActivated">@color/md3_primary</item>
+        <item name="colorControlHighlight">@color/md3_primary_container</item>
         <item name="android:textColorPrimary">@color/text_primary</item>
         <item name="android:textColorSecondary">@color/text_secondary</item>
-        <item name="materialButtonStyle">@style/Widget.Material3.Button</item>
+        <item name="materialButtonStyle">@style/Widget.AICN.Button</item>
         <item name="materialCardViewStyle">@style/Widget.AICN.Card</item>
         <item name="bottomSheetDialogTheme">@style/ThemeOverlay.AICN.BottomSheetDialog</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.AICN.AlertDialog</item>
@@ -45,6 +50,17 @@
         <item name="shapeAppearanceCornerSmall">@style/ShapeAppearance.Material3.Corner.Small</item>
         <item name="shapeAppearanceCornerMedium">@style/ShapeAppearance.Material3.Corner.Medium</item>
         <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.Material3.Corner.Large</item>
+    </style>
+
+    <!-- All default Material buttons use Oreshnik's explicit cobalt action color. -->
+    <style name="Widget.AICN.Button" parent="Widget.Material3.Button">
+        <item name="backgroundTint">@color/send_button</item>
+        <item name="android:textColor">@color/send_button_text</item>
+        <item name="cornerRadius">24dp</item>
+        <item name="strokeWidth">0dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:fontFamily">sans-serif-medium</item>
+        <item name="android:textAllCaps">false</item>
     </style>
 
     <!-- Borderless filled fields that sit inside cards; accent only shows on focus label and cursor -->
@@ -81,7 +97,21 @@
         <item name="colorOnSecondary">@color/md3_on_secondary</item>
         <item name="colorSecondaryContainer">@color/md3_secondary_container</item>
         <item name="colorOnSecondaryContainer">@color/md3_on_secondary_container</item>
+        <item name="colorTertiary">@color/md3_tertiary</item>
+        <item name="colorOnTertiary">@color/md3_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/md3_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/md3_on_tertiary_container</item>
+        <item name="colorError">@color/md3_error</item>
+        <item name="colorOnError">@color/md3_on_error</item>
+        <item name="colorErrorContainer">@color/md3_error_container</item>
+        <item name="colorOnErrorContainer">@color/md3_on_error_container</item>
         <item name="colorSurface">@color/modal_dialog_background</item>
+        <item name="colorSurfaceDim">@color/modal_dialog_background</item>
+        <item name="colorSurfaceBright">@color/modal_dialog_background</item>
+        <item name="colorSurfaceTint">@color/md3_primary</item>
+        <item name="colorControlActivated">@color/md3_primary</item>
+        <item name="colorControlHighlight">@color/md3_primary_container</item>
+        <item name="android:colorAccent">@color/md3_primary</item>
         <item name="colorOnSurface">@color/modal_primary_text</item>
         <item name="colorSurfaceContainerLowest">@color/modal_dialog_background</item>
         <item name="colorSurfaceContainerLow">@color/modal_dialog_background</item>
@@ -137,8 +167,8 @@
     </style>
 
     <style name="Widget.AICN.Dialog.SecondaryButton" parent="Widget.Material3.Button.TextButton.Dialog">
-        <item name="backgroundTint">@color/composer_button</item>
-        <item name="android:textColor">@color/text_primary</item>
+        <item name="backgroundTint">@color/modal_button_secondary_background</item>
+        <item name="android:textColor">@color/modal_button_secondary_text</item>
         <item name="cornerRadius">28dp</item>
         <item name="strokeWidth">0dp</item>
         <item name="android:minHeight">48dp</item>
@@ -157,7 +187,18 @@
         <item name="colorOnSecondary">@color/md3_on_secondary</item>
         <item name="colorSecondaryContainer">@color/md3_secondary_container</item>
         <item name="colorOnSecondaryContainer">@color/md3_on_secondary_container</item>
+        <item name="colorTertiary">@color/md3_tertiary</item>
+        <item name="colorOnTertiary">@color/md3_on_tertiary</item>
+        <item name="colorTertiaryContainer">@color/md3_tertiary_container</item>
+        <item name="colorOnTertiaryContainer">@color/md3_on_tertiary_container</item>
+        <item name="colorError">@color/md3_error</item>
+        <item name="colorOnError">@color/md3_on_error</item>
+        <item name="colorErrorContainer">@color/md3_error_container</item>
+        <item name="colorOnErrorContainer">@color/md3_on_error_container</item>
         <item name="colorSurface">@color/modal_sheet_background</item>
+        <item name="colorControlActivated">@color/md3_primary</item>
+        <item name="colorControlHighlight">@color/md3_primary_container</item>
+        <item name="colorSurfaceTint">@color/md3_primary</item>
         <item name="colorOnSurface">@color/modal_primary_text</item>
         <item name="colorSurfaceVariant">@color/modal_card_background</item>
         <item name="colorOnSurfaceVariant">@color/modal_secondary_text</item>
@@ -172,6 +213,7 @@
         <item name="colorOutlineVariant">@color/modal_divider</item>
         <item name="android:colorBackground">@color/modal_sheet_background</item>
         <item name="android:colorAccent">@color/md3_primary</item>
+        <item name="android:colorAccent">@color/md3_primary</item>
         <item name="android:navigationBarColor">@color/modal_sheet_background</item>
         <item name="android:windowLightNavigationBar">true</item>
     </style>
@@ -185,5 +227,17 @@
         <item name="android:navigationBarColor">@color/md3_background</item>
         <item name="android:windowLightStatusBar">true</item>
         <item name="android:windowLightNavigationBar">true</item>
+    </style>
+
+    <!-- Custom floating windows use the same app modal colors and Android accent override. -->
+    <style name="Theme.AICN.FloatingDialog" parent="Theme.AICN">
+        <item name="android:windowIsFloating">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:backgroundDimEnabled">true</item>
+        <item name="android:backgroundDimAmount">@fraction/modal_scrim_dim_amount</item>
+        <item name="android:colorAccent">@color/md3_primary</item>
+        <item name="colorControlActivated">@color/md3_primary</item>
+        <item name="colorControlHighlight">@color/md3_primary_container</item>
     </style>
 </resources>
