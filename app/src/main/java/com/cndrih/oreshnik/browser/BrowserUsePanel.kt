@@ -1030,7 +1030,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     true,
                     "Opened " + engine + " search in the in-chat browser for \"" + query + "\". " +
                         if (completed) "The results page finished loading; use inspect or extract_page to review results."
-                        else opened.message + " Results are still loading; inspect again shortly."
+                        else opened.output + " Results are still loading; inspect again shortly."
                 )
             }
             "extract_page" -> {
