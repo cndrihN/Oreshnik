@@ -149,7 +149,9 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 }
             }
             resourceManager.configureChildProcess(builder.environment(), "gradle", gradleCommand, forceHeavyTask = true)
+            request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Starting Gradle · " + task))
             process = builder.start()
+            request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Gradle is preparing project tasks…"))
             activeProcess.set(process)
             var reportedLength = 0L
             val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 900) ?: TIMEOUT_SECONDS
@@ -160,7 +162,22 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 if (currentLength > reportedLength) {
                     val text = log.readText(Charsets.UTF_8)
                     val delta = text.drop(reportedLength.coerceAtMost(text.length.toLong()).toInt())
-                    if (delta.isNotBlank()) onProgress?.invoke(delta.takeLast(PROGRESS_CHARS))
+                    if (delta.isNotBlank()) {
+                        onProgress?.invoke(delta.takeLast(PROGRESS_CHARS))
+                        val taskLine = Regex("""(?m)^> Task (:[^\\s]+).*?$""")
+                            .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)
+                        val percent = Regex("""(?i)(\\d{1,3})%\\s+(?:EXECUTING|CONFIGURING|COMPILING|RUNNING)""")
+                            .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)?.toLongOrNull()
+                            ?.takeIf { it in 0L..100L }
+                        request.onProgress?.invoke(
+                            ToolProgressUpdate(
+                                title = progressTitle(task),
+                                detail = taskLine?.let { "Gradle task " + it } ?: "Gradle is processing project tasks…",
+                                completedUnits = percent,
+                                totalUnits = percent?.let { 100L }
+                            )
+                        )
+                    }
                     reportedLength = currentLength
                 }
             }
@@ -172,9 +189,18 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 "; Android SDK=" + (androidSdk?.absolutePath ?: "not detected (Android Gradle Plugin builds will fail until an SDK is installed or configured)") +
                 "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.isFile == true) "available" else "not detected")
             if (timedOut) {
+                request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Build timed out and was stopped."))
                 ToolResult(false, "Gradle task timed out after $timeoutSeconds seconds and was stopped.\n$environment\n\n$output", "build_timeout")
             } else {
                 val code = process.exitValue()
+                request.onProgress?.invoke(
+                    ToolProgressUpdate(
+                        title = progressTitle(task),
+                        detail = if (code == 0) "Gradle finished successfully." else "Gradle ended with exit code " + code + ".",
+                        completedUnits = if (code == 0) 100L else null,
+                        totalUnits = if (code == 0) 100L else null
+                    )
+                )
                 ToolResult(code == 0, "Project: ${projectPath.ifBlank { "." }}\nTask: $task\nExit code: $code\n$environment\n\n$output",
                     if (code == 0) null else "build_failed")
             }
@@ -216,6 +242,16 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         project.walkTopDown().maxDepth(4)
             .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
             .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
 
     private fun usesNativeNdkBuild(project: File): Boolean =
         gradleBuildScripts(project).any { file ->
