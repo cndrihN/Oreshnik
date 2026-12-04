@@ -1,0 +1,92 @@
+package com.cndrih.oreshnik.tools
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WebSearchHtmlParserTest {
+    @Test
+    fun parsesGoogleHeadingResultsAndUnwrapsRedirects() {
+        val html = """
+            <div class="MjjYud">
+              <a href="/url?q=https%3A%2F%2Fdocs.example.test%2Fguide&sa=U">
+                <h3>Android <em>Guide</em></h3>
+              </a>
+              <div class="VwiC3b">Official developer documentation</div>
+            </div>
+        """.trimIndent()
+
+        val hits = WebSearchHtmlParser.parseGoogleResults(html)
+
+        assertEquals(1, hits.size)
+        assertEquals("Android Guide", hits.single().title)
+        assertEquals("https://docs.example.test/guide", hits.single().url)
+        assertTrue(hits.single().snippet.contains("Official developer documentation"))
+    }
+
+    @Test
+    fun parsesBingAlgorithmBlocks() {
+        val html = """
+            <li class="b_algo">
+              <h2><a href="https://example.test/docs">Example documentation</a></h2>
+              <p>Reference and API documentation.</p>
+            </li>
+        """.trimIndent()
+
+        val hits = WebSearchHtmlParser.parseBingResults(html)
+
+        assertEquals(1, hits.size)
+        assertEquals("Example documentation", hits.single().title)
+        assertEquals("https://example.test/docs", hits.single().url)
+        assertTrue(hits.single().snippet.contains("Reference"))
+    }
+
+    @Test
+    fun parsesDuckDuckGoHtmlAndLiteResultLayouts() {
+        val html = """
+            <a class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.test%2Fone">First result</a>
+        """.trimIndent()
+        val lite = """
+            <a rel="nofollow" class="result-link" href="https://example.test/two">Second result</a>
+        """.trimIndent()
+
+        assertEquals("https://example.test/one", WebSearchHtmlParser.parseDuckDuckGoResults(html).single().url)
+        assertEquals("Second result", WebSearchHtmlParser.parseDuckDuckGoLiteResults(lite).single().title)
+    }
+
+    @Test
+    fun skipsSearchEngineNavigationAndInvalidUrls() {
+        val html = """
+            <a class="result-link" href="https://www.google.com/preferences">Preferences</a>
+            <a class="result-link" href="javascript:alert(1)">Not a result</a>
+            <a class="result-link" href="https://example.test/good">Good result</a>
+        """.trimIndent()
+
+        val hits = WebSearchHtmlParser.parseDuckDuckGoLiteResults(html)
+
+        assertEquals(1, hits.size)
+        assertEquals("https://example.test/good", hits.single().url)
+    }
+
+    @Test
+    fun parsesBingImageMetadataAndLazyImageFallbacks() {
+        val metadataHtml = """
+            <a class="iusc" m="{&quot;murl&quot;:&quot;https://img.example.test/photo.jpg&quot;,&quot;turl&quot;:&quot;https://thumb.example.test/photo.jpg&quot;,&quot;purl&quot;:&quot;https://example.test/source&quot;,&quot;t&quot;:&quot;Photo title&quot;,&quot;desc&quot;:&quot;Photo description&quot;}"></a>
+        """.trimIndent()
+        val lazyHtml = """
+            <a class="image-result" href="https://example.test/second">
+              <img alt="Second photo" data-src="https://img.example.test/second.webp">
+            </a>
+        """.trimIndent()
+
+        val metadata = WebSearchHtmlParser.parseBingImageResults(metadataHtml).single()
+        val lazy = WebSearchHtmlParser.parseBingImageResults(lazyHtml).single()
+
+        assertEquals("Photo title", metadata.title)
+        assertEquals("https://img.example.test/photo.jpg", metadata.imageUrl)
+        assertEquals("https://thumb.example.test/photo.jpg", metadata.previewUrl)
+        assertEquals("https://example.test/source", metadata.pageUrl)
+        assertEquals("Second photo", lazy.title)
+        assertEquals("https://img.example.test/second.webp", lazy.imageUrl)
+    }
+}
