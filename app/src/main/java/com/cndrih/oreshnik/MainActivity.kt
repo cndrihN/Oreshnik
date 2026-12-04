@@ -9725,7 +9725,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 return@ToolRegistry ToolResult(
                     false,
-                    "Oreshnik rebuilt and re-registered '$failedToolId'. The failed request was not replayed because it may change data or cause an external side effect. Review the current state, then retry the action manually.",
+                    "Oreshnik rebuilt and re-registered '$failedToolId'. The failed request was not replayed because it may change data or cause an external side effect. Do not repeat it automatically; inspect the current state or ask the user before any retry.",
                     "tool_repaired_not_retried"
                 )
             }
