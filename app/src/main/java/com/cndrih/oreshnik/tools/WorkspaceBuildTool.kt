@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik.tools
 
 import android.content.Context
+import com.cndrih.oreshnik.OreshnikApplication
+import com.cndrih.oreshnik.data.AdaptiveResourceManager
 import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -17,6 +19,9 @@ import java.util.concurrent.atomic.AtomicReference
  */
 class WorkspaceBuildTool(context: Context, private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)) : AgentTool {
     private val appContext = context.applicationContext
+    private val resourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        (appContext as? OreshnikApplication)?.adaptiveResourceManager ?: AdaptiveResourceManager(appContext)
+    }
     private val root = workspaceAccess.root
     private val runtimeRoot = File(appContext.filesDir, "runtimes")
     private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64")
@@ -143,6 +148,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                         appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
                 }
             }
+            resourceManager.configureChildProcess(builder.environment(), "gradle", gradleCommand, forceHeavyTask = true)
             process = builder.start()
             activeProcess.set(process)
             var reportedLength = 0L

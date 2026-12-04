@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik.tools
 
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.OreshnikApplication
+import com.cndrih.oreshnik.data.AdaptiveResourceManager
 
 import android.content.Context
 import android.os.Build
@@ -21,6 +23,9 @@ import java.util.concurrent.atomic.AtomicReference
 /** Executes project commands without a shell and confines working directories to the app workspace. */
 class WorkspaceCommandTool(context: Context, private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context), private val rootAccessManager: com.cndrih.oreshnik.device.RootAccessManager? = null) : AgentTool {
     private val app = context.applicationContext
+    private val resourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        (app as? OreshnikApplication)?.adaptiveResourceManager ?: AdaptiveResourceManager(app)
+    }
     private val workspace = workspaceAccess.root
     private val runtimeRoot = File(app.filesDir, "runtimes").apply { mkdirs() }
     private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") {
@@ -467,6 +472,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     environment()["PYTHONNOUSERSITE"] = "1"
                     environment()["TERM"] = "dumb"
                     request.arguments["input_file"]?.takeIf { it.isNotBlank() }?.let { environment()["ORESHNIK_PREVIOUS_OUTPUT_FILE"] = it }
+                    resourceManager.configureChildProcess(environment(), command, commandArgs)
                 }.start()
             active.set(process)
             var reported = 0L
