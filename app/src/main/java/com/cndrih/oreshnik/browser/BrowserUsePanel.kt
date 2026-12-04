@@ -1302,6 +1302,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                   autocomplete:e.autocomplete || '', required:!!e.required,
                   disabled:!!e.disabled, readOnly:!!e.readOnly,
                   checked:('checked' in e) ? !!e.checked : undefined,
+                  accept:(e instanceof HTMLInputElement && e.type === 'file') ? e.accept : '',
+                  multiple:(e instanceof HTMLInputElement && e.type === 'file') ? !!e.multiple : false,
+                  selectedFiles:(e instanceof HTMLInputElement && e.type === 'file') ?
+                    Array.from(e.files || []).slice(0,12).map(f => ({name:f.name,size:f.size,mime:f.type})) : undefined,
                   options:(e instanceof HTMLSelectElement) ? Array.from(e.options).slice(0,30).map(o => ({text:clean(o.text),value:o.value,selected:o.selected})) : undefined
                 }));
               const forms = Array.from(document.forms).slice(0, 20).map((f, i) => ({
