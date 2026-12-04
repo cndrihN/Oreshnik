@@ -93,6 +93,18 @@ object WebSearch {
         Regex("(?m)^\\d+\\.\\s+(.+)\\n\\s+(https?://\\S+)").findAll(output)
             .map { it.groupValues[1].trim() to it.groupValues[2] }.toList()
 
+    /** Search-capable tools exposed only when Advanced image verification is enabled. */
+    fun imageVerificationToolDefinitions(): JSONArray {
+        val all = toolDefinitions()
+        val selected = JSONArray()
+        for (index in 0 until all.length()) {
+            val definition = all.optJSONObject(index) ?: continue
+            val name = definition.optJSONObject("function")?.optString("name").orEmpty()
+            if (name in setOf(SEARCH, FETCH, IMAGE_SEARCH)) selected.put(definition)
+        }
+        return selected
+    }
+
     fun toolDefinitions(): JSONArray = JSONArray()
         .put(JSONObject().put("type", "function").put("function", JSONObject()
             .put("name", SEARCH)
