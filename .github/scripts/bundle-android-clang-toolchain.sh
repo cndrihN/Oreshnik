@@ -8,7 +8,7 @@ TERMUX_REPO=https://packages-cf.termux.dev/apt/termux-main
 WORK="${RUNNER_TEMP:-/tmp}/oreshnik-android-clang"
 KEY="$WORK/termux-autobuilds.gpg"
 INRELEASE="$WORK/InRelease"
-PACKAGES_XZ="$WORK/Packages.xz"
+PACKAGES_GZ="$WORK/Packages.gz"
 EXTRACT="$WORK/extract"
 PREFIX="$EXTRACT/data/data/com.termux/files/usr"
 ASSET="app/src/main/assets/runtimes/$ABI/ndk"
@@ -27,12 +27,12 @@ test "$FINGERPRINT" = "CC72CF8BA7DBFA0182877D045A897D96E57CF20C" || {
 }
 curl -fL --retry 4 --retry-all-errors "$TERMUX_REPO/dists/stable/InRelease" -o "$INRELEASE"
 gpgv --keyring "$WORK/keyring.gpg" "$INRELEASE"
-curl -fL --retry 4 --retry-all-errors "$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages.xz" -o "$PACKAGES_XZ"
+curl -fL --retry 4 --retry-all-errors "$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages.gz" -o "$PACKAGES_GZ"
 
-python3 - "$INRELEASE" "$PACKAGES_XZ" <<'PY'
+python3 - "$INRELEASE" "$PACKAGES_GZ" <<'PY'
 import hashlib, pathlib, re, sys
 release = pathlib.Path(sys.argv[1]).read_text(errors="replace")
-path = "main/binary-aarch64/Packages.xz"
+path = "main/binary-aarch64/Packages.gz"
 section = release.split("SHA256:", 1)
 if len(section) != 2:
     raise SystemExit("Signed Termux InRelease has no SHA256 index section")
@@ -45,10 +45,10 @@ if actual != match.group(1):
 print(f"Verified signed ARM64 package index SHA256={actual}")
 PY
 
-python3 - "$PACKAGES_XZ" "$WORK" <<'PY'
-import hashlib, json, lzma, pathlib, re, subprocess, urllib.request, sys
+python3 - "$PACKAGES_GZ" "$WORK" <<'PY'
+import gzip, hashlib, json, pathlib, re, subprocess, urllib.request, sys
 index_path, work = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
-text = lzma.open(index_path, "rt", encoding="utf-8", errors="replace").read()
+text = gzip.open(index_path, "rt", encoding="utf-8", errors="replace").read()
 
 def stanzas(data):
     result, fields, current = [], {}, None
