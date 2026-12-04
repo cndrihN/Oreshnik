@@ -33,6 +33,11 @@ class ToolRegistry(
 
     /** Verify registry completeness and descriptor validity after registration or a repair pass. */
     fun audit(requiredToolIds: Set<String>): ToolRegistryAudit {
+        val startedAt = SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent(
+            "ToolRegistry", "audit", "START",
+            "registeredCount=" + tools.size + " requiredCount=" + requiredToolIds.size
+        )
         val descriptors = tools.values.map { it.descriptor }
         val invalid = descriptors.mapNotNull { descriptor ->
             when {
@@ -43,11 +48,19 @@ class ToolRegistry(
                 else -> null
             }
         }.sorted()
-        return ToolRegistryAudit(
+        val result = ToolRegistryAudit(
             registeredIds = descriptors.map { it.id }.sorted(),
             missingRequiredIds = (requiredToolIds - tools.keys).sorted(),
             invalidDescriptors = invalid
         )
+        AppFileLogger.functionEvent(
+            "ToolRegistry", "audit", if (result.healthy) "HEALTHY" else "NEEDS_REPAIR",
+            "registeredCount=" + result.registeredIds.size +
+                " missingCount=" + result.missingRequiredIds.size +
+                " invalidCount=" + result.invalidDescriptors.size +
+                " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+        )
+        return result
     }
 
     /**
@@ -61,11 +74,11 @@ class ToolRegistry(
         val tool = tools[toolId]
         val argumentKeys = request.arguments.keys.sorted().joinToString(",").take(500)
         val action = request.arguments["action"]?.take(80)
-        val command = if (toolId == "workspace_command") request.arguments["command"]?.take(80) else null
+        val commandPresent = toolId == "workspace_command" && !request.arguments["command"].isNullOrBlank()
         AppFileLogger.info(
             "ToolRun",
             "START id=$invocationId tool=$toolId name=${tool?.descriptor?.name ?: "unknown"} " +
-                "argumentKeys=[$argumentKeys] action=${action ?: "-"} command=${command ?: "-"}"
+                "argumentKeys=[$argumentKeys] action=${action ?: "-"} commandPresent=$commandPresent"
         )
 
         fun finish(result: ToolResult, status: String): ToolResult {
@@ -78,11 +91,28 @@ class ToolRegistry(
         }
 
         suspend fun recover(error: Exception): ToolResult? {
+            AppFileLogger.functionEvent(
+                "ToolRepair", "recoveryCallback", "START",
+                "invocationId=$invocationId tool=$toolId errorType=${error.javaClass.simpleName}"
+            )
             return try {
-                failureRecovery?.invoke(toolId, request, error)
+                val recovered = failureRecovery?.invoke(toolId, request, error)
+                AppFileLogger.functionEvent(
+                    "ToolRepair", "recoveryCallback", if (recovered == null) "NO_RECOVERY" else "RESULT",
+                    "invocationId=$invocationId tool=$toolId retrySuccess=${recovered?.success} retryErrorCode=${recovered?.errorCode ?: "-"}"
+                )
+                recovered
             } catch (cancelled: CancellationException) {
+                AppFileLogger.functionEvent(
+                    "ToolRepair", "recoveryCallback", "CANCELLED",
+                    "invocationId=$invocationId tool=$toolId"
+                )
                 throw cancelled
             } catch (repairError: Exception) {
+                AppFileLogger.functionEvent(
+                    "ToolRepair", "recoveryCallback", "FAILED",
+                    "invocationId=$invocationId tool=$toolId errorType=${repairError.javaClass.simpleName}"
+                )
                 AppFileLogger.error(
                     "ToolRepair",
                     "Automatic recovery failed tool=$toolId type=${repairError.javaClass.simpleName}",
