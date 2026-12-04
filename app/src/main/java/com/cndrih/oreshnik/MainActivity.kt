@@ -4055,7 +4055,7 @@ class MainActivity : AppCompatActivity() {
                             trace("tool", "Web tool: $exposedName", webArgs.toString().take(180))
                             // Never swallow cancellation: Stop must interrupt a running search or page fetch.
                             val webResult = try {
-                                WebSearch.runWithResults(exposedName, webArgs)
+                                WebSearch.runWithResults(exposedName, webArgs, reportToolProgress)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (e: Exception) {
