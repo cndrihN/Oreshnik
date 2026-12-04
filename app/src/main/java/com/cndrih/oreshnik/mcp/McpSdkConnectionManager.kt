@@ -97,18 +97,18 @@ class McpSdkConnectionManager {
             if (activeTool.inputSchema.length() > 0) activeTool.inputSchema else suppliedSchema
         )
 
-        val callStartedAt = SystemClock.elapsedRealtime()
+        val callStartedAt = android.os.SystemClock.elapsedRealtime()
         val argumentKeys = arguments.keys().asSequence().toList().sorted().joinToString(",").take(400)
         AppFileLogger.functionEvent("McpTool", toolName, "START", "account=${accountId.take(8)} argumentKeys=[$argumentKeys]")
         try {
             val result = invokeTool(active.client, toolName, arguments)
             AppFileLogger.functionEvent("McpTool", toolName, "SUCCESS",
-                "account=${accountId.take(8)} durationMs=${(SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)} resultChars=${result.toString().length}")
+                "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)} resultChars=${result.toString().length}")
             result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) {
                 AppFileLogger.functionEvent("McpTool", toolName, "CANCELLED",
-                    "account=${accountId.take(8)} durationMs=${(SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
+                    "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
                 throw error
             }
             if (error !is StreamableHttpError || !isExplicitExpiredSession(error)) {
@@ -123,7 +123,7 @@ class McpSdkConnectionManager {
             try {
                 val result = invokeTool(connections.getValue(accountId).client, toolName, arguments)
                 AppFileLogger.functionEvent("McpTool", toolName, "SUCCESS_AFTER_RECONNECT",
-                    "account=${accountId.take(8)} durationMs=${(SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
+                    "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
                 result
             } catch (retryError: Throwable) {
                 if (retryError !is kotlinx.coroutines.CancellationException) {

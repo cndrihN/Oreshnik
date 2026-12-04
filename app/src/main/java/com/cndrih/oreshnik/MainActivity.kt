@@ -3342,7 +3342,6 @@ class MainActivity : AppCompatActivity() {
                     }
                     val toolDefs = buildAgentToolDefinitions()
                     trace("model", "Model request", "Round $rounds · ${toolDefs.first.length()} available tool(s)")
-                    step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
                     streamBuffer.setLength(0)
                     liveAnswer?.visibility = View.GONE
                     val modelStep = step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
@@ -3600,17 +3599,17 @@ class MainActivity : AppCompatActivity() {
                                 "durationMs=$elapsedMs outputChars=${completedText.length}"
                             if (failed) AppFileLogger.warn("ToolRun", message) else AppFileLogger.info("ToolRun", message)
                         }
+                        val eventKind = when {
+                            completedText.startsWith("Tool error") || completedText.startsWith("Root error") -> "error"
+                            completedText.contains("denied") || completedText.contains("cancelled") || completedText.contains("unavailable") -> "warning"
+                            else -> "success"
+                        }
                         setStepDetail(toolStep, "$traceToolName\n" + prettyArgs(argsMap), completedText,
                             when (eventKind) {
                                 "error" -> "Failed"
                                 "warning" -> "Cancelled / denied / unavailable"
                                 else -> "Completed"
                             })
-                        val eventKind = when {
-                            completedText.startsWith("Tool error") || completedText.startsWith("Root error") -> "error"
-                            completedText.contains("denied") || completedText.contains("cancelled") || completedText.contains("unavailable") -> "warning"
-                            else -> "success"
-                        }
                         trace(eventKind, "Tool finished: $traceToolName",
                             if (eventKind == "success") "Tool output returned to the model; output content is not copied into the activity log."
                             else completedText.take(180))
