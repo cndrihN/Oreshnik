@@ -98,6 +98,7 @@ import com.cndrih.oreshnik.skills.SkillRepairResult
 import com.cndrih.oreshnik.tools.ToolPermissionStore
 import com.cndrih.oreshnik.tools.ToolRegistry
 import com.cndrih.oreshnik.tools.ToolRequest
+import com.cndrih.oreshnik.tools.ToolResult
 import com.cndrih.oreshnik.tools.DeviceInfoTool
 import com.cndrih.oreshnik.tools.LocalTimeTool
 import com.cndrih.oreshnik.tools.DeviceLocationTool
