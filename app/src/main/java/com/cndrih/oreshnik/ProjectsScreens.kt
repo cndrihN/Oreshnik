@@ -11,7 +11,6 @@ import android.graphics.Typeface
 import android.widget.ImageView
 import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import android.content.Intent
 import android.content.Context
 import android.content.ClipData
