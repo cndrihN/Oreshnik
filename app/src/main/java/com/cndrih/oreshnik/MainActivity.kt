@@ -2679,6 +2679,12 @@ class MainActivity : AppCompatActivity() {
 
     /** Opens the system camera app (photo or short video). No CAMERA permission is needed for this route. */
     internal fun launchCapture(video: Boolean) {
+        if (pendingAttachments.size >= prefs.maxChatAttachments) {
+            AppFileLogger.functionEvent("ChatAttachment", "launchCapture", "REJECTED",
+                "reason=count_limit pending=${pendingAttachments.size} configuredMax=${prefs.maxChatAttachments}")
+            toast("You have reached the configured ${prefs.maxChatAttachments}-file attachment limit")
+            return
+        }
         val file = AttachmentUtils.newFile(this, if (video) "mp4" else "jpg")
         pendingCapturePath = file.absolutePath
         val uri = androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
@@ -2726,10 +2732,13 @@ class MainActivity : AppCompatActivity() {
                     val reviewed = if (video) suspendCancellableCoroutine<Attachment?> { continuation ->
                         showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
                     } else att
-                    if (reviewed != null) pendingAttachments.add(reviewed)
+                    val accepted = reviewed != null && pendingAttachments.size < prefs.maxChatAttachments
+                    if (accepted) pendingAttachments.add(reviewed!!)
+                    else if (reviewed != null) deleteAttachmentFiles(reviewed)
                     AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult",
-                        if (reviewed != null) "SUCCESS" else "CANCELLED",
-                        "source=camera kind=${if (video) "video" else "image"} attached=${reviewed != null} pendingCount=${pendingAttachments.size}")
+                        if (accepted) "SUCCESS" else if (reviewed == null) "CANCELLED" else "REJECTED",
+                        "source=camera kind=${if (video) "video" else "image"} attached=$accepted pendingCount=${pendingAttachments.size} configuredMax=${prefs.maxChatAttachments}")
+                    if (reviewed != null && !accepted) toast("The configured chat attachment limit was reached")
                     chat()
                 }
             }
@@ -2764,9 +2773,14 @@ class MainActivity : AppCompatActivity() {
                     val reviewed = suspendCancellableCoroutine<Attachment?> { continuation ->
                         showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
                     }
-                    if (reviewed != null) pendingAttachments.add(reviewed)
+                    if (reviewed != null && pendingAttachments.size < prefs.maxChatAttachments) pendingAttachments.add(reviewed)
+                    else if (reviewed != null) {
+                        deleteAttachmentFiles(reviewed)
+                        failed++
+                    }
                 } else {
-                    pendingAttachments.add(att)
+                    if (pendingAttachments.size < prefs.maxChatAttachments) pendingAttachments.add(att)
+                    else { deleteAttachmentFiles(att); failed++ }
                 }
             }
             AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult",
@@ -3051,6 +3065,19 @@ class MainActivity : AppCompatActivity() {
                 " taskAlreadyRunning=" + (activeTaskJob?.isActive == true)
         )
         if (text.isBlank() && attachments.isEmpty()) return
+        if (attachments.size > prefs.maxChatAttachments) {
+            AppFileLogger.functionEvent("ChatAttachment", "validateSendLimits", "REJECTED",
+                "attachmentCount=${attachments.size} configuredMax=${prefs.maxChatAttachments}")
+            toast("This message exceeds your configured ${prefs.maxChatAttachments}-file attachment limit")
+            return
+        }
+        val oversizedAttachment = attachments.firstOrNull { File(it.path).length() > AttachmentUtils.maxFileBytes(this) }
+        if (oversizedAttachment != null) {
+            AppFileLogger.functionEvent("ChatAttachment", "validateSendLimits", "REJECTED",
+                "reason=size_limit extension=${oversizedAttachment.name.substringAfterLast('.', "").lowercase().take(12)}")
+            toast("An attachment exceeds your configured ${prefs.maxChatAttachmentSizeMb} MB file-size limit")
+            return
+        }
         val taskState = application as OreshnikApplication
         val submissionFingerprint = buildString {
             append(text.trim())

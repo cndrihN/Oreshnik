@@ -4,7 +4,6 @@ import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.data.Attachment
 import com.cndrih.oreshnik.data.AttachmentUtils
-import com.cndrih.oreshnik.data.AgentPreferences
 import com.cndrih.oreshnik.projects.DocumentTextExtractor
 import java.io.File
 import java.security.MessageDigest
@@ -104,9 +103,8 @@ class ChatAttachmentTool(
         require(file.path.startsWith(allowedRoot.path + File.separator) && file.isFile) {
             "The selected attachment is no longer available in Oreshnik's private attachment store."
         }
-        val maximumBytes = AgentPreferences(app).maxChatAttachmentSizeMb * 1024L * 1024L
-        require(file.length() in 1..maximumBytes) {
-            "The selected attachment is empty or exceeds the current ${AgentPreferences(app).maxChatAttachmentSizeMb} MB attachment limit."
+        require(file.length() in 1..MAX_ATTACHMENT_BYTES) {
+            "The selected attachment is empty or exceeds Oreshnik's 40 MB storage safety limit."
         }
         return id to item
     }
@@ -237,6 +235,8 @@ class ChatAttachmentTool(
     }
 
     companion object {
+        // Existing saved attachments remain readable if the user later lowers the new-upload limit.
+        private const val MAX_ATTACHMENT_BYTES = 40L * 1024L * 1024L
         private const val MAX_DOCUMENT_BYTES = 20L * 1024L * 1024L
         private const val MAX_READ_CHARS = 60_000
     }
