@@ -8213,10 +8213,10 @@ class MainActivity : AppCompatActivity() {
                 mode == 7 ->
                     "Use HTTP Basic authentication only when the provider explicitly issues a username/password pair. The password is encrypted with Android Keystore and is never sent to the model."
                 isVercelConnector(profile) && mode == 0 ->
-                    "Vercel's hosted MCP server only accepts OAuth clients it has reviewed and approved. Oreshnik is not currently listed in its supported clients. The sign-in page may open, but Vercel can reject the client until it approves Oreshnik."
+                    "Vercel now supports Client ID Metadata Documents for MCP clients. Oreshnik publishes its OAuth client metadata document at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json; Oreshnik will use it automatically when Vercel advertises CIMD support. Review the client hostname shown on Vercel's consent screen before allowing access."
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
-                isVercelConnector(profile) -> "Vercel approval is required before Oreshnik can authorize this hosted MCP client. Do not use another app's client ID."
+                isVercelConnector(profile) -> "Vercel's current MCP OAuth flow uses Client ID Metadata Documents. Oreshnik publishes one at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json. Check the Vercel consent page and OAuth server metadata if automatic CIMD discovery is rejected."
                 isFigmaConnector(profile) && mode == 4 ->
                     "Use the Client ID and Client Secret from your Figma OAuth app. Keep the scope as mcp:connect and register this exact redirect URI in the app: $MCP_OAUTH_REDIRECT_URI. Oreshnik will submit your registered credentials to Figma's hosted MCP authorization server. Figma may still reject a client that is not approved for the MCP catalog; a REST API OAuth app does not itself grant MCP-catalog approval."
                 isFigmaConnector(profile) ->
@@ -8428,7 +8428,7 @@ class MainActivity : AppCompatActivity() {
                             mcpAccountStore.remove(account.id)
                             val guidance = when {
                                 isVercelConnector(profile) ->
-                                    "Vercel's hosted MCP service only authorizes clients that Vercel has reviewed and approved. Oreshnik must be approved by Vercel; changing the redirect URI or using another app's OAuth client cannot bypass this restriction."
+                                    "Vercel added Client ID Metadata Document (CIMD) support for MCP clients on November 2, 2026. Oreshnik should identify itself using its published OAuth metadata document. Check that Vercel's authorization-server metadata advertises CIMD and that its consent page shows the Oreshnik client metadata URL; do not substitute another app's client ID."
                                 isFigmaConnector(profile) ->
                                     "Figma's hosted MCP service requires Oreshnik to be in Figma's supported MCP client catalog. A normal Figma REST OAuth app does not grant MCP-client approval; request approval from Figma before retrying."
                                 isDropboxConnector(profile) ->
