@@ -1314,12 +1314,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return when (command) {
             "jadx" -> "Decompiling APK"
             "apktool" -> if (first in setOf("b", "build")) "Rebuilding APK" else "Decoding APK"
+            "baksmali" -> "Disassembling DEX bytecode"
+            "smali" -> "Assembling DEX bytecode"
+            "dexdump" -> "Analyzing DEX bytecode"
             "7zz" -> if (first == "a") "Compressing files" else "Extracting archive"
             "zip" -> "Compressing files"
             "unzip", "tar", "cpio", "funzip" -> "Extracting archive"
             "xz", "zstd" -> if (args.any { it in setOf("-d", "--decompress") }) "Decompressing data" else "Compressing data"
-            "kotlinc", "kotlin", "javac", "clang", "clang++", "ld.lld", "llvm-ar" -> "Compiling source"
+            "d8" -> "Converting bytecode to DEX"
+            "r8" -> "Optimizing and shrinking DEX"
+            "aapt", "aapt2", "aidl" -> "Building Android resources"
+            "zipalign", "split-select", "apksigner" -> "Packaging Android application"
+            "kotlinc", "kotlin", "javac", "clang", "clang++", "ld.lld", "llvm-ar", "make", "cmake", "ninja" -> "Compiling project"
             "gradle" -> "Building project"
+            "curl", "wget" -> "Downloading files"
+            "rsync" -> "Synchronizing files"
             else -> "Running " + command
         }
     }
@@ -1335,11 +1344,24 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "apktool" -> if (args.firstOrNull()?.lowercase() in setOf("b", "build")) {
                 "Rebuilding decoded resources and manifest…"
             } else "Decoding application resources and manifest…"
+            "baksmali" -> "Disassembling classes into Smali source…"
+            "smali" -> "Assembling Smali source into DEX…"
+            "dexdump" -> "Inspecting methods, classes and DEX metadata…"
             "7zz" -> if (args.firstOrNull()?.lowercase() == "a") "Compressing selected workspace files…" else "Extracting archive entries…"
             "zip" -> "Compressing workspace files…"
             "unzip", "tar", "cpio", "funzip" -> "Extracting archive entries…"
-            "kotlinc", "kotlin", "javac", "clang", "clang++", "ld.lld", "llvm-ar" -> "Compiling and linking source files…"
+            "xz", "zstd" -> if (args.any { it in setOf("-d", "--decompress") }) "Decompressing data…" else "Compressing data…"
+            "d8" -> "Converting Java bytecode to Android DEX…"
+            "r8" -> "Optimizing DEX bytecode and shrinking resources…"
+            "aapt", "aapt2" -> "Compiling and linking Android resources…"
+            "aidl" -> "Generating Android interface sources…"
+            "zipalign" -> "Aligning APK entries…"
+            "apksigner" -> "Signing and verifying the APK…"
+            "split-select" -> "Selecting compatible APK splits…"
+            "kotlinc", "kotlin", "javac", "clang", "clang++", "ld.lld", "llvm-ar", "make", "cmake", "ninja" -> "Compiling and linking source files…"
             "gradle" -> "Executing Gradle project tasks…"
+            "curl", "wget" -> "Downloading remote file data…"
+            "rsync" -> "Copying and verifying changed files…"
             else -> "Process is active · collecting progress updates…"
         }
     }
