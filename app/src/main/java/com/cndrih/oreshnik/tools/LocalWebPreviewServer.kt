@@ -101,7 +101,8 @@ class LocalWebPreviewServer(
                     respond(output, 400, "Bad Request", "Invalid path.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
                 }
-                val decoded = runCatching { URLDecoder.decode(rawPath, "UTF-8") }.getOrNull()
+                // URLDecoder normally treats '+' as a form-space; preserve literal plus signs in URL paths.
+                val decoded = runCatching { URLDecoder.decode(rawPath.replace("+", "%2B"), "UTF-8") }.getOrNull()
                 if (decoded == null || decoded.indexOf('\u0000') >= 0) {
                     respond(output, 400, "Bad Request", "Invalid path encoding.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
@@ -117,12 +118,21 @@ class LocalWebPreviewServer(
                     respond(output, 403, "Forbidden", "Forbidden.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
                 }
+                val canonicalRequestedSegments = requested.relativeTo(root).path
+                    .split(File.separatorChar).filter { it.isNotBlank() }
+                if (canonicalRequestedSegments.any(::isBlockedSegment)) {
+                    respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
                 val target = when {
                     requested.isDirectory -> File(requested, "index.html").canonicalFile
                     requested.isFile -> requested
                     else -> File(root, "index.html").canonicalFile // SPA route fallback.
                 }
-                if (!isInsideRoot(root, target) || !target.isFile || blockedFile(target)) {
+                val canonicalTargetSegments = target.relativeTo(root).path
+                    .split(File.separatorChar).filter { it.isNotBlank() }
+                if (!isInsideRoot(root, target) || !target.isFile || blockedFile(target) ||
+                    canonicalTargetSegments.any(::isBlockedSegment)) {
                     respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
                 }
