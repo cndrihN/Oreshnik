@@ -41,12 +41,12 @@ if not match:
     raise SystemExit(f"Signed Termux InRelease does not advertise {path}")
 actual = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest()
 if actual != match.group(1):
-    raise SystemExit("Termux Packages.xz SHA-256 does not match the signed InRelease")
+    raise SystemExit("Termux Packages.gz SHA-256 does not match the signed InRelease")
 print(f"Verified signed ARM64 package index SHA256={actual}")
 PY
 
 python3 - "$PACKAGES_GZ" "$WORK" <<'PY'
-import gzip, hashlib, json, pathlib, re, subprocess, urllib.request, sys
+import gzip, hashlib, json, pathlib, re, subprocess, sys
 index_path, work = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
 text = gzip.open(index_path, "rt", encoding="utf-8", errors="replace").read()
 
@@ -131,18 +131,68 @@ for root in ("clang", "libllvm", "lld", "llvm", "llvm-tools", "ndk-sysroot", "li
     package = next((p for p in candidates if p.get("Version") == "21.1.8-3"), None) or candidates[0]
     resolve(package)
 
+# The repository index is signature-verified above. Use multiple official Termux
+# mirrors for package payloads, then verify every .deb against the SHA256 from
+# that signed index before extraction. This avoids depending on a single CDN
+# edge (the Cloudflare endpoint returned HTTP 403 from GitHub Actions).
+MIRRORS = (
+    ("termux-origin", "https://packages.termux.dev/apt/termux-main"),
+    ("medzik", "https://mirrors.medzik.dev/termux/termux-main"),
+    ("flokinet-nl", "https://nl.mirror.flokinet.net/termux/termux-main"),
+    ("flokinet-ro", "https://ro.mirror.flokinet.net/termux/termux-main"),
+    ("exosunandnet", "https://termux.3san.dev/termux/termux-main"),
+    ("termux-cloudflare", "https://packages-cf.termux.dev/apt/termux-main"),
+)
+
+def download_verified_package(name, filename, digest, destination):
+    relative = pathlib.PurePosixPath(filename)
+    if relative.is_absolute() or ".." in relative.parts or not filename.startswith("pool/"):
+        raise SystemExit(f"Invalid package path in signed metadata for {name}: {filename}")
+    if not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise SystemExit(f"Invalid SHA256 in signed package metadata for {name}")
+
+    partial = destination.with_suffix(destination.suffix + ".part")
+    failures = []
+    for mirror_name, mirror_base in MIRRORS:
+        url = mirror_base + "/" + filename
+        partial.unlink(missing_ok=True)
+        command = [
+            "curl", "--fail", "--location", "--silent", "--show-error",
+            "--retry", "3", "--retry-delay", "2",
+            "--connect-timeout", "20", "--max-time", "900",
+            "--user-agent", "Oreshnik-Android-Toolchain/1.0",
+            "--output", str(partial), url,
+        ]
+        try:
+            result = subprocess.run(command, text=True, capture_output=True, timeout=960)
+            if result.returncode != 0:
+                detail = (result.stderr or result.stdout or f"curl exit {result.returncode}").strip()
+                raise RuntimeError(detail)
+            if not partial.is_file() or partial.stat().st_size == 0:
+                raise RuntimeError("mirror returned an empty package")
+            actual = hashlib.sha256(partial.read_bytes()).hexdigest()
+            if actual != digest:
+                raise RuntimeError(f"SHA256 mismatch (expected {digest}, got {actual})")
+            partial.replace(destination)
+            print(f"Verified {name} from {mirror_name}; SHA256={actual}")
+            return
+        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            partial.unlink(missing_ok=True)
+            detail = str(error).replace("\\n", " ")[:400]
+            failures.append(f"{mirror_name}: {detail}")
+            print(f"Mirror {mirror_name} failed for {name}: {detail}")
+
+    raise SystemExit(
+        f"Unable to download verified Termux package {name} from any configured official mirror. "
+        + " | ".join(failures)
+    )
+
 downloaded = []
 for name, pkg in sorted(selected.items()):
     filename, digest = pkg.get("Filename", ""), pkg.get("SHA256", "")
-    if not filename.startswith("pool/") or not re.fullmatch(r"[0-9a-f]{64}", digest):
-        raise SystemExit(f"Invalid signed package metadata for {name}")
-    url = "https://packages-cf.termux.dev/apt/termux-main/" + filename
     deb = work / (name + ".deb")
     print(f"Downloading and verifying {name}={pkg.get('Version')} ({pkg.get('Architecture')})")
-    urllib.request.urlretrieve(url, deb)
-    actual = hashlib.sha256(deb.read_bytes()).hexdigest()
-    if actual != digest:
-        raise SystemExit(f"SHA-256 mismatch for downloaded package {name}")
+    download_verified_package(name, filename, digest, deb)
     downloaded.append({"name":name, "version":pkg.get("Version"), "file":str(deb)})
     subprocess.run(["dpkg-deb", "-x", str(deb), str(work / "extract")], check=True)
 (work / "resolved-packages.json").write_text(json.dumps(downloaded, indent=2))
@@ -278,7 +328,7 @@ LLVM/Clang 21.1.8-3 Android/Bionic ARM64 runtime packages from the official Term
 LLVM and Clang are distributed under Apache-2.0 with LLVM exceptions / NCSA components; see upstream LLVM project license files.
 The Android NDK r30 sysroot is distributed under the Android NDK license.
 Termux repository metadata was signature-verified with the pinned official Termux automatic-builds key.
-Every downloaded .deb was validated against the SHA-256 listed in the signed Packages.xz index.
+Every downloaded .deb was validated against the SHA-256 listed in the signed Packages.gz index.
 EOF
 echo "Android ARM64 Clang bundle:"
 cat "$ASSET/manifest.txt"
