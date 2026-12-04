@@ -1,12 +1,16 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(oreshnik_php_runtime LANGUAGES C CXX)
 
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
 set(PHP_LIB_DIR ${CMAKE_CURRENT_SOURCE_DIR}/../jniLibs/${ANDROID_ABI})
 set(PHP_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/includes/php)
 
 if(EXISTS "${PHP_LIB_DIR}/libphp.so" AND EXISTS "${PHP_INCLUDE_DIR}/main/php.h")
     add_library(native-lib SHARED native-lib.cpp)
-    target_compile_features(native-lib PRIVATE cxx_std_17)
+    target_compile_features(native-lib PRIVATE cxx_std_20)
     target_include_directories(native-lib PRIVATE
         ${PHP_INCLUDE_DIR}
         ${PHP_INCLUDE_DIR}/main

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 ROOT="$PWD"
-NDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/27.0.12077973"
+NDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}/ndk/30.0.16248370"
 SOURCE_URL="https://github.com/amirghm/android-sdk-tools-arm64/releases/download/v0.1.0/native-tool-sources-v0.1.0.tar.gz"
 SOURCE_SHA256="d6fa11f660142af1e9c6a46cd1383b28c6990f04e87b69a5f5b2b640baf1802a"
 ARCHIVE="$RUNNER_TEMP/oreshnik-android-sdk-tool-sources.tar.gz"

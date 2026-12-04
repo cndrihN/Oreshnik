@@ -83,7 +83,7 @@ curl -fsSL https://raw.githubusercontent.com/baksmali/smali/3.0.10/LICENSE -o "$
 # Go-native headless recon tools. CGO is disabled so the resulting binaries target Android/Bionic.
 GO_VERSION=1.26.0
 mkdir -p /tmp/oreshnik-go/bin
-NDK_BIN="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin"
+NDK_BIN="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
 # Go refuses GOBIN for cross-compiled installs. Let go install place outputs under
 # GOPATH/bin/android_arm64, then discover each executable explicitly below.
 export GOPATH=/tmp/oreshnik-go GOOS=android GOARCH=arm64 CGO_ENABLED=1 CC="$NDK_BIN/aarch64-linux-android28-clang" CXX="$NDK_BIN/aarch64-linux-android28-clang++" GOTOOLCHAIN=auto
@@ -101,7 +101,7 @@ for tool in nuclei httpx subfinder gobuster ffuf; do
   test -n "$TOOL_BIN" || { echo "Go cross-build did not produce $tool"; find "$GOPATH/bin" -maxdepth 3 -type f -print; exit 1; }
   verify_arm64 "$TOOL_BIN"
   cp "$TOOL_BIN" "$BIN/$tool"
-  "$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$BIN/$tool" || true
+  "$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip" --strip-unneeded "$BIN/$tool" || true
 done
 printf 'Nuclei=v3.11.1\nhttpx=v1.12.0\nSubfinder=v2.16.0\nGobuster=v3.8.2\nFFUF=v2.3.0\n' > "$REV/GO-TOOLS-VERSIONS.txt"
 

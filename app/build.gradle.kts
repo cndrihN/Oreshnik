@@ -2,7 +2,7 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.cndrih.oreshnik"
     compileSdk = 36
-    ndkVersion = "27.0.12077973"
+    ndkVersion = "30.0.16248370"
     defaultConfig {
         applicationId = "com.cndrih.oreshnik"
         minSdk = 26

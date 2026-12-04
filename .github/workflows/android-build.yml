@@ -65,7 +65,7 @@ jobs:
       - name: Install Android SDK packages
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;27.0.12077973' 'cmake;3.22.1'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
 
       - name: Reclaim runner disk space for Android and Go cross-compilation
         run: |
@@ -73,7 +73,7 @@ jobs:
           echo "Disk before cleanup:"
           df -h /
           # GitHub's Ubuntu image contains large SDKs/toolchains not used by this build.
-          # Keep Android SDK platform 36, build-tools 36.0.0, NDK 27, CMake, JDK, Python, Go and Rust.
+          # Keep Android SDK platform 36, build-tools 36.0.0, NDK r30, CMake, JDK, Python, Go and Rust.
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /opt/ghc
           sudo rm -rf /usr/local/share/powershell
@@ -201,7 +201,7 @@ jobs:
 
           # Native SMB2/SMB3 client utilities; built as static ARM64 Android executables.
           git clone --depth 1 https://github.com/sahlberg/libsmb2.git /tmp/oreshnik-libsmb2
-          NDK="$ANDROID_HOME/ndk/27.0.12077973"
+          NDK="$ANDROID_HOME/ndk/30.0.16248370"
           cmake -S /tmp/oreshnik-libsmb2 -B /tmp/oreshnik-libsmb2-build \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
@@ -327,7 +327,7 @@ jobs:
           ASSET_DIR=app/src/main/assets/decompilers
           rm -rf "$BUNDLE"
           mkdir -p "$BUNDLE/jadx" "$BUNDLE/apktool" "$ASSET_DIR"
-          NDK_SYSROOT_LIB="$ANDROID_HOME/ndk/27.0.12077973/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          NDK_SYSROOT_LIB="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
           ARM64_LIBCXX="$NDK_SYSROOT_LIB/aarch64-linux-android/libc++_shared.so"
           X86_64_LIBCXX="$NDK_SYSROOT_LIB/x86_64-linux-android/libc++_shared.so"
           test -s "$ARM64_LIBCXX"
@@ -433,7 +433,7 @@ jobs:
           JADX 1.5.7: Apache-2.0; official distribution from skylot/jadx.
           Apktool 3.0.3: Apache-2.0; official executable JAR from iBotPeaches/Apktool.
           Runtime and tools are extracted into app-private files/runtimes/decompilers.
-          Each JRE includes the matching Android NDK r27 libc++_shared.so beside its native libraries.
+          Each JRE includes the matching Android NDK r30 libc++_shared.so beside its native libraries.
           CLI launchers are started by Oreshnik's workspace command runner using this JRE.
           The runtime is headless; GUI/X11 Java applications are not supported.
           Official sources:
@@ -441,7 +441,7 @@ jobs:
           https://github.com/skylot/jadx/releases/tag/v1.5.7
           https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3
           EOF
-          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJAVA_RUNTIME_LIBCXX=Android NDK 27 libc++_shared.so for ARM64 and x86_64\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
+          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJAVA_RUNTIME_LIBCXX=Android NDK r30 libc++_shared.so for ARM64 and x86_64\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
           (cd "$BUNDLE" && zip -qr "$GITHUB_WORKSPACE/$ASSET_DIR/decompilers.zip" .)
           unzip -l "$ASSET_DIR/decompilers.zip" | tail -n 12
           test -s "$ASSET_DIR/decompilers.zip"
