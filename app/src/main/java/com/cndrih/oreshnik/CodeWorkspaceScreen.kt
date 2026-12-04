@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik
 
+import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+
 import android.app.Activity
 
 import android.os.Bundle
@@ -77,7 +79,6 @@ import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -181,7 +182,7 @@ internal fun MainActivity.createWorkspaceFile() {
             setSingleLine(true)
             setTextColor(getColor(R.color.modal_primary_text))
         }
-        MaterialAlertDialogBuilder(this).setTitle("Create project file")
+        oreshnikAlertDialogBuilder(this).setTitle("Create project file")
             .setView(name).setNegativeButton("Cancel", null)
             .setPositiveButton("Continue") { _, _ ->
                 val leaf = name.text?.toString()?.trim().orEmpty()
@@ -379,7 +380,7 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
         }
         root.addView(reviewButton, LinearLayout.LayoutParams(-1, dp(48)))
 
-        val dialog = MaterialAlertDialogBuilder(this).setView(root).create()
+        val dialog = oreshnikAlertDialogBuilder(this).setView(root).create()
         dialogRef = dialog
         dialog.setOnDismissListener {
             pendingHighlight?.let(highlightHandler::removeCallbacks)
@@ -402,14 +403,14 @@ internal fun MainActivity.showWorkspaceBuildDialog() {
             setTextColor(getColor(R.color.modal_primary_text))
             setPadding(dp(12), dp(8), dp(12), dp(8))
         }
-        MaterialAlertDialogBuilder(this).setTitle("Gradle build and test")
+        oreshnikAlertDialogBuilder(this).setTitle("Gradle build and test")
             .setMessage("Enter a project folder containing gradlew. Build scripts execute code; only run projects you trust.")
             .setView(projectInput)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Choose task") { _, _ ->
                 val project = projectInput.text?.toString()?.trim().orEmpty()
                 val tasks = arrayOf("tasks", "test", "check", "build", "assembleDebug", "assembleRelease")
-                MaterialAlertDialogBuilder(this).setTitle("Select Gradle task")
+                oreshnikAlertDialogBuilder(this).setTitle("Select Gradle task")
                     .setItems(tasks) { _, which -> runWorkspaceBuild(project, tasks[which]) }
                     .setNegativeButton("Cancel", null).show()
             }.show()
@@ -429,7 +430,7 @@ internal fun MainActivity.runWorkspaceBuild(project: String, task: String) {
             addView(liveOutput)
             layoutParams = LinearLayout.LayoutParams(-1, dp(280))
         }
-        val progress = MaterialAlertDialogBuilder(this)
+        val progress = oreshnikAlertDialogBuilder(this)
             .setTitle("Running Gradle · $task")
             .setMessage("Project: ${project.ifBlank { "workspace root" }}\nLive output · maximum 3 minutes")
             .setView(outputScroll)
@@ -469,7 +470,7 @@ internal fun MainActivity.runWorkspaceBuild(project: String, task: String) {
                 setTextIsSelectable(true)
                 setPadding(dp(12), dp(10), dp(12), dp(10))
             }
-            MaterialAlertDialogBuilder(activity)
+            oreshnikAlertDialogBuilder(activity)
                 .setTitle(if (result.success) "Build completed" else "Build did not complete")
                 .setMessage(result.errorCode?.let { "$it · Check Tools & Runtime permissions and the Gradle output." }
                     ?: "Gradle task: $task")
@@ -533,7 +534,7 @@ internal fun MainActivity.reviewWorkspaceChanges() {
             body.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) })
         }
         button("Apply all ${changes.size} changes") {
-            MaterialAlertDialogBuilder(this)
+            oreshnikAlertDialogBuilder(this)
                 .setTitle("Apply staged changes?")
                 .setMessage("All ${changes.size} files will be updated as one reviewed change set. Every original file is checked before applying; if an operation fails, completed file operations are rolled back.")
                 .setNegativeButton("Cancel", null)
@@ -555,7 +556,7 @@ internal fun MainActivity.reviewWorkspaceChanges() {
                 }.show()
         }
         button("Discard entire change set") {
-            MaterialAlertDialogBuilder(this).setTitle("Discard all staged changes?")
+            oreshnikAlertDialogBuilder(this).setTitle("Discard all staged changes?")
                 .setMessage("No project files will be modified.")
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Discard") { _, _ ->
@@ -590,7 +591,7 @@ internal fun MainActivity.previewStagedChange(path: String) {
             setTextIsSelectable(true)
             setPadding(dp(12), dp(10), dp(12), dp(10))
         }
-        MaterialAlertDialogBuilder(this).setTitle(path)
+        oreshnikAlertDialogBuilder(this).setTitle(path)
             .setMessage("Staged content preview · not yet applied")
             .setView(ScrollView(this).apply { addView(preview) })
             .setPositiveButton("Close", null).show()
@@ -712,7 +713,7 @@ internal fun MainActivity.showWorkspaceDiff(path: String, before: String, after:
             setTextIsSelectable(true)
             setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        MaterialAlertDialogBuilder(this).setTitle("Review file changes")
+        oreshnikAlertDialogBuilder(this).setTitle("Review file changes")
             .setMessage("Unified diff preview · changes are not saved until you apply them.")
             .setView(ScrollView(this).apply { addView(preview) })
             .setNegativeButton("Keep editing", null)

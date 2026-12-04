@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik.browser
 
+import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+
 import android.annotation.SuppressLint
 import android.app.DownloadManager
 import android.content.Context
@@ -12,7 +14,6 @@ import android.webkit.*
 import android.widget.*
 import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.R
 import java.net.URLEncoder
@@ -275,16 +276,16 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 return true
             }
             override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                MaterialAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setOnCancelListener { result?.cancel() }.show()
+                oreshnikAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setOnCancelListener { result?.cancel() }.show()
                 return true
             }
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                MaterialAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
+                oreshnikAlertDialogBuilder(context).setMessage(message.orEmpty()).setPositiveButton("OK") { _, _ -> result?.confirm() }.setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
                 return true
             }
             override fun onJsPrompt(view: WebView?, url: String?, message: String?, defaultValue: String?, result: JsPromptResult?): Boolean {
                 val input = EditText(context).apply { setText(defaultValue.orEmpty()) }
-                MaterialAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
+                oreshnikAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
                     .setPositiveButton("OK") { _, _ -> result?.confirm(input.text.toString()) }
                     .setNegativeButton("Cancel") { _, _ -> result?.cancel() }.show()
                 return true

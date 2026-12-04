@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik
 
+import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+
 import android.app.Activity
 
 import android.os.Bundle
@@ -68,7 +70,6 @@ import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -704,7 +705,7 @@ internal fun MainActivity.editProjectFile(id: String, file: ProjectFile?) {
         }
         val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
         column.addView(nameEdit); column.addView(contentEdit)
-        MaterialAlertDialogBuilder(this).setTitle(if (file == null) "Create new document" else "Edit document").setView(ScrollView(this).apply { addView(column) })
+        oreshnikAlertDialogBuilder(this).setTitle(if (file == null) "Create new document" else "Edit document").setView(ScrollView(this).apply { addView(column) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 val name = nameEdit.text?.toString().orEmpty().trim().ifBlank { "Untitled.txt" }
@@ -838,7 +839,7 @@ internal fun MainActivity.editProjectMemory(id: String) {
             hint = "Facts, decisions and preferences for this project"; setTextColor(getColor(R.color.text_primary))
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES
         }
-        MaterialAlertDialogBuilder(this).setTitle("Project memory")
+        oreshnikAlertDialogBuilder(this).setTitle("Project memory")
             .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(edit) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
@@ -928,7 +929,7 @@ internal fun MainActivity.projectChatMenu(projectId: String): List<Pair<String, 
 
 internal fun MainActivity.renameProjectChat(session: ConversationSession, after: () -> Unit) {
         val title = dialogField("Conversation title", session.title)
-        MaterialAlertDialogBuilder(this).setTitle("Rename chat")
+        oreshnikAlertDialogBuilder(this).setTitle("Rename chat")
             .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(title) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
@@ -965,7 +966,7 @@ internal fun MainActivity.chooseProjectForChat() {
             all.forEach { add(it.name) }
             if (current != null) add("Remove this chat from " + current.name)
         }
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle("Add this chat to a project")
             .setItems(choices.toTypedArray()) { _, which ->
                 when {
