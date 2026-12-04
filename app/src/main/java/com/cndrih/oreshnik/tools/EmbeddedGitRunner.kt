@@ -62,8 +62,8 @@ class EmbeddedGitRunner(private val project: File) {
     private fun cloneRepository(args: List<String>): ToolResult {
         val url = args.firstOrNull()?.takeIf { it.isNotBlank() }
             ?: return ToolResult(false, "Usage: git clone <https-url> [directory]", "git_invalid_arguments")
-        require(url.startsWith("https://", true) || url.startsWith("http://", true) || url.startsWith("file:", true)) {
-            "Embedded Git currently supports HTTPS/HTTP and local file:// clone URLs. SSH remotes are not bundled."
+        require(url.startsWith("https://", true) || url.startsWith("http://", true) || false) {
+            "Embedded Git currently supports HTTPS/HTTP clone URLs. SSH remotes are not bundled."
         }
         val requestedDirectory = args.getOrNull(1)?.takeIf { it.isNotBlank() }
             ?: url.substringAfterLast('/').removeSuffix(".git").ifBlank { "repository" }
@@ -204,7 +204,7 @@ class EmbeddedGitRunner(private val project: File) {
                 return ToolResult(true, remotes.joinToString("\n") { remote ->
                     val fetch = remote.getURIs().joinToString(", ")
                     val push = remote.getPushURIs().joinToString(", ").ifBlank { fetch }
-                    "${remote.getName()}\t$fetch (fetch)\n${remote.name}\t$push (push)"
+                    "${remote.getName()}\t$fetch (fetch)\n${remote.getName()}\t$push (push)"
                 }.ifBlank { "No remotes configured." })
             }
             "add" -> {
@@ -356,6 +356,6 @@ class EmbeddedGitRunner(private val project: File) {
           git tag [-l] | git tag <name> [-m "message"] | git tag -d <name>
           git rev-parse HEAD | git rev-parse --show-toplevel
           git show [revision]
-        Remote access currently supports HTTPS/HTTP and local file URLs; SSH authentication and Git LFS are not bundled.
+        Remote access currently supports public HTTPS/HTTP remotes; SSH authentication, private-repository credentials and Git LFS are not bundled.
         """.trimIndent()
 }
