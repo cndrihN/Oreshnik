@@ -7,6 +7,8 @@ import com.cndrih.oreshnik.data.AttachmentUtils
 import com.cndrih.oreshnik.projects.DocumentTextExtractor
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Controlled access to files explicitly attached to the current chat task.
@@ -46,7 +48,7 @@ class ChatAttachmentTool(
                 "list" -> ToolResult(true, listText(attachments))
                 "info" -> {
                     val (id, attachment) = selected(attachments, request.arguments["attachment_id"])
-                    ToolResult(true, describe(id, attachment))
+                    ToolResult(true, withContext(Dispatchers.IO) { describe(id, attachment) })
                 }
                 "read" -> {
                     val (id, attachment) = selected(attachments, request.arguments["attachment_id"])
