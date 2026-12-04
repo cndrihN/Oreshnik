@@ -35,8 +35,8 @@ object AttachmentUtils {
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
     private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "3gp", "webm", "mkv", "avi")
 
-    // Independent decoder safety ceiling for historical files; new file imports use the user's Settings limit.
-    private const val MAX_MEDIA_PROCESS_BYTES = 40L * 1024L * 1024L
+    // Audio extraction remains bounded by duration and output bytes; allow any accepted attachment up to 500 MiB.
+    private const val MAX_MEDIA_PROCESS_BYTES = 500L * 1024L * 1024L
 
 
     fun dir(context: Context): File = File(context.filesDir, "attachments").apply { mkdirs() }
@@ -426,8 +426,9 @@ object AttachmentUtils {
     }
 
     /**
-     * Samples evenly spaced frames only inside the user-selected interval. Frame bitmaps are recycled
-     * immediately after JPEG encoding; no frame or Base64 cache file is created on disk.
+     * Samples evenly spaced frames only inside the user-selected interval. These are transient model-analysis
+     * payloads, not user attachments, so the Settings per-message file count never applies to video frames.
+     * Frame bitmaps are recycled immediately after JPEG encoding; no frame or Base64 cache file is stored.
      */
     fun videoFrameDataUrls(
         path: String,
@@ -487,7 +488,7 @@ object AttachmentUtils {
         AppFileLogger.functionEvent("MediaAnalysis", "audioPayload", "START", "extension=$extension")
         val file = File(path)
         if (extension !in AUDIO_EXTENSIONS || !file.isFile || file.length() == 0L || file.length() > MAX_MEDIA_PROCESS_BYTES) {
-            AppFileLogger.warn("Attachment", "Audio file is missing, empty, unsupported or exceeds 40 MB.")
+            AppFileLogger.warn("Attachment", "Audio file is missing, empty, unsupported or exceeds the 500 MB media-processing ceiling.")
             return null
         }
         if (extension == "wav" || extension == "mp3") {
