@@ -350,8 +350,17 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             ): Boolean {
                 chooser?.onReceiveValue(null)
                 chooser = callback
-                val chooserParams = params ?: return false
-                runCatching { onChooseFile?.invoke(chooserParams) }.onFailure {
+                val chooserParams = params ?: run {
+                    chooser?.onReceiveValue(null)
+                    chooser = null
+                    return false
+                }
+                val launchChooser = onChooseFile ?: run {
+                    chooser?.onReceiveValue(null)
+                    chooser = null
+                    return false
+                }
+                runCatching { launchChooser(chooserParams) }.onFailure {
                     AppFileLogger.error("Browser", "Browser file picker launch failed.", it)
                     chooser?.onReceiveValue(null)
                     chooser = null
