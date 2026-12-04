@@ -321,22 +321,23 @@ object WebSearch {
             }
         }
         val interleaved = mutableListOf<SearchHit>()
+        val seenUrls = mutableSetOf<String>()
         var offset = 0
         while (interleaved.size < limit) {
             var added = false
             perEngine.forEach { results ->
-                results.getOrNull(offset)?.let {
-                    interleaved += it
-                    added = true
+                results.getOrNull(offset)?.let { hit ->
+                    val key = hit.url.substringBefore('#').trimEnd('/').lowercase()
+                    if (RichResult.isHttpUrl(hit.url) && hit.title.isNotBlank() && seenUrls.add(key)) {
+                        interleaved += hit
+                        added = true
+                    }
                 }
             }
-            if (!added) break
+            if (!added && perEngine.all { it.size <= offset }) break
             offset++
         }
-        interleaved
-            .filter { RichResult.isHttpUrl(it.url) && it.title.isNotBlank() }
-            .distinctBy { it.url.substringBefore('#').trimEnd('/').lowercase() }
-            .take(limit)
+        interleaved.take(limit)
     }
 
     private suspend fun searchWithDiagnostics(query: String, engine: String): List<SearchHit> =
