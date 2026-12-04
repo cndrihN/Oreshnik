@@ -16,7 +16,6 @@
         <item name="colorSurface">@color/md3_surface</item>
         <item name="colorSurfaceDim">@color/md3_surface_dim</item>
         <item name="colorSurfaceBright">@color/md3_surface_bright</item>
-        <item name="colorSurfaceTint">@color/md3_surface_tint</item>
         <item name="colorOnSurface">@color/md3_on_surface</item>
         <item name="colorSurfaceVariant">@color/md3_surface_variant</item>
         <item name="colorOnSurfaceVariant">@color/md3_on_surface_variant</item>
@@ -108,7 +107,6 @@
         <item name="colorSurface">@color/modal_dialog_background</item>
         <item name="colorSurfaceDim">@color/modal_dialog_background</item>
         <item name="colorSurfaceBright">@color/modal_dialog_background</item>
-        <item name="colorSurfaceTint">@color/md3_primary</item>
         <item name="colorControlActivated">@color/md3_primary</item>
         <item name="colorControlHighlight">@color/md3_primary_container</item>
         <item name="android:colorAccent">@color/md3_primary</item>
@@ -198,7 +196,6 @@
         <item name="colorSurface">@color/modal_sheet_background</item>
         <item name="colorControlActivated">@color/md3_primary</item>
         <item name="colorControlHighlight">@color/md3_primary_container</item>
-        <item name="colorSurfaceTint">@color/md3_primary</item>
         <item name="colorOnSurface">@color/modal_primary_text</item>
         <item name="colorSurfaceVariant">@color/modal_card_background</item>
         <item name="colorOnSurfaceVariant">@color/modal_secondary_text</item>
