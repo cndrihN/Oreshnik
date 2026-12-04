@@ -3364,6 +3364,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 var contextCompactionAttempts = 0
+                var contextRetryPending = false
                 suspend fun compactRuntimeContext(): Boolean {
                     val attemptNumber = contextCompactionAttempts + 1
                     val keepRecentCount = when (attemptNumber) {
@@ -3570,17 +3571,30 @@ class MainActivity : AppCompatActivity() {
                             )
                         } catch (cancelled: CancellationException) {
                             setStepDetail(modelStep, "model=$taskModel round=$rounds", "Provider request cancelled.", "Cancelled")
+                            if (contextRetryPending) {
+                                AppFileLogger.functionEvent("ConversationContext", "modelRetry", "CANCELLED",
+                                    "round=$rounds attempt=$contextCompactionAttempts")
+                                contextRetryPending = false
+                            }
                             AppFileLogger.functionEvent("AgentTask", "modelRound", "CANCELLED", "round=$rounds model=$taskModel")
                             throw cancelled
                         } catch (failure: Exception) {
                             val safeFailure = AppFileLogger.redactForDiagnostics(failure.message ?: failure.javaClass.simpleName, 500)
                             val isContextLimit = isContextWindowLimitError(failure)
+                            if (contextRetryPending) {
+                                AppFileLogger.functionEvent("ConversationContext", "modelRetry", "FAILED",
+                                    "round=$rounds attempt=$contextCompactionAttempts contextLimit=$isContextLimit errorType=${failure.javaClass.simpleName}")
+                                contextRetryPending = false
+                            }
                             if (prefs.autoSummarizeContextOnLimit && isContextLimit && contextCompactionAttempts < 3) {
                                 AppFileLogger.functionEvent("ConversationContext", "contextLimitDetected", "DETECTED",
                                     "round=$rounds attempt=${contextCompactionAttempts + 1} errorType=${failure.javaClass.simpleName}")
                                 val compacted = compactRuntimeContext()
                                 if (compacted) {
                                     contextCompactionAttempts++
+                                    contextRetryPending = true
+                                    AppFileLogger.functionEvent("ConversationContext", "modelRetry", "START",
+                                        "round=$rounds attempt=$contextCompactionAttempts")
                                     streamBuffer.setLength(0)
                                     setStepDetail(modelStep, "model=$taskModel round=$rounds",
                                         "The provider reported a context-window limit. Older turns were summarized; retrying with a shorter context.", "Retrying")
@@ -3614,6 +3628,11 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     if (assistant == null) continue
+                    if (contextRetryPending) {
+                        AppFileLogger.functionEvent("ConversationContext", "modelRetry", "SUCCESS",
+                            "round=$rounds attempt=$contextCompactionAttempts responseReceived=true")
+                        contextRetryPending = false
+                    }
                     val modelElapsedMs = (android.os.SystemClock.elapsedRealtime() - modelStartedAt).coerceAtLeast(0L)
                     val returnedToolCount = assistant.optJSONArray("tool_calls")?.length() ?: 0
                     val returnedTextChars = assistant.optString("content").length

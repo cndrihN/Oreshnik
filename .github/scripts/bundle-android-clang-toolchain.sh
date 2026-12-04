@@ -1,0 +1,286 @@
+#!/usr/bin/env bash
+set -euo pipefail
+ABI=arm64-v8a
+NDK_VERSION=30.0.16248370
+CLANG_VERSION=21.1.8-3
+TERMUX_PACKAGES_COMMIT=3f8b13c5a550643fa811d082601f1b0d2b206918
+TERMUX_REPO=https://packages-cf.termux.dev/apt/termux-main
+WORK="${RUNNER_TEMP:-/tmp}/oreshnik-android-clang"
+KEY="$WORK/termux-autobuilds.gpg"
+INRELEASE="$WORK/InRelease"
+PACKAGES_XZ="$WORK/Packages.xz"
+EXTRACT="$WORK/extract"
+PREFIX="$EXTRACT/data/data/com.termux/files/usr"
+ASSET="app/src/main/assets/runtimes/$ABI/ndk"
+NATIVE="app/src/main/jniLibs/$ABI"
+mkdir -p "$WORK" "$EXTRACT" "$ASSET" "$NATIVE"
+
+echo "Fetching the pinned Termux repository signing key."
+curl -fL --retry 4 --retry-all-errors \
+  "https://raw.githubusercontent.com/termux/termux-packages/$TERMUX_PACKAGES_COMMIT/packages/termux-keyring/termux-autobuilds.gpg" \
+  -o "$KEY"
+gpg --batch --quiet --no-default-keyring --keyring "$WORK/keyring.gpg" --import "$KEY"
+FINGERPRINT="$(gpg --batch --no-default-keyring --keyring "$WORK/keyring.gpg" --with-colons --fingerprint | awk -F: '$1=="fpr"{print $10; exit}')"
+test "$FINGERPRINT" = "CC72CF8BA7DBFA0182877D045A897D96E57CF20C" || {
+  echo "::error::Unexpected Termux repository signing key fingerprint: $FINGERPRINT"
+  exit 1
+}
+curl -fL --retry 4 --retry-all-errors "$TERMUX_REPO/dists/stable/InRelease" -o "$INRELEASE"
+gpgv --keyring "$WORK/keyring.gpg" "$INRELEASE"
+curl -fL --retry 4 --retry-all-errors "$TERMUX_REPO/dists/stable/main/binary-aarch64/Packages.xz" -o "$PACKAGES_XZ"
+
+python3 - "$INRELEASE" "$PACKAGES_XZ" <<'PY'
+import hashlib, pathlib, re, sys
+release = pathlib.Path(sys.argv[1]).read_text(errors="replace")
+path = "main/binary-aarch64/Packages.xz"
+section = release.split("SHA256:", 1)
+if len(section) != 2:
+    raise SystemExit("Signed Termux InRelease has no SHA256 index section")
+match = re.search(r"(?m)^([0-9a-f]{64})\s+\d+\s+" + re.escape(path) + r"\s*$", section[1])
+if not match:
+    raise SystemExit(f"Signed Termux InRelease does not advertise {path}")
+actual = hashlib.sha256(pathlib.Path(sys.argv[2]).read_bytes()).hexdigest()
+if actual != match.group(1):
+    raise SystemExit("Termux Packages.xz SHA-256 does not match the signed InRelease")
+print(f"Verified signed ARM64 package index SHA256={actual}")
+PY
+
+python3 - "$PACKAGES_XZ" "$WORK" <<'PY'
+import hashlib, json, lzma, pathlib, re, subprocess, urllib.request, sys
+index_path, work = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+text = lzma.open(index_path, "rt", encoding="utf-8", errors="replace").read()
+
+def stanzas(data):
+    result, fields, current = [], {}, None
+    for line in data.splitlines() + [""]:
+        if not line:
+            if fields:
+                result.append(fields)
+            fields, current = {}, None
+        elif line[0].isspace():
+            if current:
+                fields[current] += "\n" + line.strip()
+        elif ":" in line:
+            current, value = line.split(":", 1)
+            fields[current] = value.strip()
+    return result
+
+records = {}
+for item in stanzas(text):
+    name, arch = item.get("Package", ""), item.get("Architecture", "")
+    if name and arch in ("aarch64", "all"):
+        records.setdefault(name, []).append(item)
+for name in ("clang", "libllvm", "llvm", "lld", "llvm-tools", "libcompiler-rt"):
+    if not any(p.get("Version") == "21.1.8-3" for p in records.get(name, [])):
+        raise SystemExit(f"Termux stable index does not contain pinned {name}=21.1.8-3")
+
+def version_ok(candidate, op, required):
+    if not op:
+        return True
+    translated = {"<<":"lt", "<=":"le", "=":"eq", ">=":"ge", ">>":"gt"}.get(op)
+    if not translated:
+        return False
+    return subprocess.run(
+        ["dpkg", "--compare-versions", candidate, translated, required],
+        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+    ).returncode == 0
+
+def parse_alternative(value):
+    match = re.match(r"^\s*([A-Za-z0-9+_.-]+)(?::[A-Za-z0-9-]+)?\s*(?:\(\s*(<<|<=|=|>=|>>)\s*([^)]+)\s*\))?", value)
+    if not match:
+        return None
+    return match.group(1), match.group(2), match.group(3).strip() if match.group(3) else None
+
+def choose(name, op=None, required=None):
+    candidates = [p for p in records.get(name, []) if version_ok(p.get("Version", ""), op, required)]
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: p.get("Architecture") != "aarch64")
+    return candidates[0]
+
+selected, visiting = {}, set()
+def resolve(pkg):
+    name = pkg["Package"]
+    if name in selected or name in visiting:
+        return
+    visiting.add(name)
+    for field in ("Pre-Depends", "Depends"):
+        for clause in pkg.get(field, "").split(","):
+            clause = clause.strip()
+            if not clause:
+                continue
+            chosen = None
+            for alternative in clause.split("|"):
+                parsed = parse_alternative(alternative.strip())
+                if not parsed:
+                    continue
+                dep, op, version = parsed
+                chosen = choose(dep, op, version)
+                if chosen:
+                    break
+            if not chosen:
+                raise SystemExit(f"Cannot resolve runtime dependency '{clause}' required by {name}")
+            resolve(chosen)
+    visiting.remove(name)
+    selected[name] = pkg
+
+for root in ("clang", "libllvm", "lld", "llvm", "llvm-tools", "ndk-sysroot", "libcompiler-rt"):
+    candidates = records.get(root, [])
+    if not candidates:
+        raise SystemExit(f"Required Termux package is absent: {root}")
+    package = next((p for p in candidates if p.get("Version") == "21.1.8-3"), None) or candidates[0]
+    resolve(package)
+
+downloaded = []
+for name, pkg in sorted(selected.items()):
+    filename, digest = pkg.get("Filename", ""), pkg.get("SHA256", "")
+    if not filename.startswith("pool/") or not re.fullmatch(r"[0-9a-f]{64}", digest):
+        raise SystemExit(f"Invalid signed package metadata for {name}")
+    url = "https://packages-cf.termux.dev/apt/termux-main/" + filename
+    deb = work / (name + ".deb")
+    print(f"Downloading and verifying {name}={pkg.get('Version')} ({pkg.get('Architecture')})")
+    urllib.request.urlretrieve(url, deb)
+    actual = hashlib.sha256(deb.read_bytes()).hexdigest()
+    if actual != digest:
+        raise SystemExit(f"SHA-256 mismatch for downloaded package {name}")
+    downloaded.append({"name":name, "version":pkg.get("Version"), "file":str(deb)})
+    subprocess.run(["dpkg-deb", "-x", str(deb), str(work / "extract")], check=True)
+(work / "resolved-packages.json").write_text(json.dumps(downloaded, indent=2))
+print("Verified packages: " + ", ".join(f"{p['name']}={p['version']}" for p in downloaded))
+PY
+
+test -x "$PREFIX/bin/clang"
+test -e "$PREFIX/bin/clang++"
+test -e "$PREFIX/bin/ld.lld"
+test -d "$PREFIX/lib/clang"
+test -s "$NATIVE/libc++_shared.so" || {
+  echo "::error::The matching Android libc++_shared.so must be staged before the ARM64 Clang bundle."
+  exit 1
+}
+NDK_ROOT="$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64"
+test -d "$NDK_ROOT/sysroot/usr/include"
+RESOURCE_DIR="$(find "$PREFIX/lib/clang" -mindepth 1 -maxdepth 1 -type d -name '21*' | sort -V | tail -n1)"
+test -n "$RESOURCE_DIR"
+RESOURCE_VERSION="$(basename "$RESOURCE_DIR")"
+rm -rf "$ASSET/sysroot" "$ASSET/lib"
+mkdir -p "$ASSET/sysroot/usr/include" "$ASSET/sysroot/usr/lib/aarch64-linux-android" "$ASSET/lib/clang/$RESOURCE_VERSION"
+cp -aL "$NDK_ROOT/sysroot/usr/include/." "$ASSET/sysroot/usr/include/"
+test -d "$NDK_ROOT/sysroot/usr/lib/aarch64-linux-android/26"
+cp -aL "$NDK_ROOT/sysroot/usr/lib/aarch64-linux-android/26" "$ASSET/sysroot/usr/lib/aarch64-linux-android/"
+cp -aL "$RESOURCE_DIR/." "$ASSET/lib/clang/$RESOURCE_VERSION/"
+if [ -d "$PREFIX/lib/clang/$RESOURCE_VERSION/lib" ]; then
+  cp -aL "$PREFIX/lib/clang/$RESOURCE_VERSION/lib/." "$ASSET/lib/clang/$RESOURCE_VERSION/lib/"
+fi
+if ! find "$ASSET/lib/clang/$RESOURCE_VERSION/lib" -type f -name 'libclang_rt.builtins-aarch64-android.a' -print -quit | grep -q .; then
+  echo "::error::Android ARM64 compiler-rt builtins archive is missing from the verified Termux bundle."
+  exit 1
+fi
+printf 'NDK=%s\nLLVM=%s\nABI=%s\nTARGET=aarch64-linux-android26\n' \
+  "$NDK_VERSION" "$CLANG_VERSION" "$ABI" > "$ASSET/manifest.txt"
+
+verify_elf() {
+  local f="$1"
+  test -s "$f"
+  file "$f" | grep -q 'ELF 64-bit LSB.*ARM aarch64' || {
+    echo "::error::Expected Android ARM64 ELF: $f"
+    file "$f"
+    exit 1
+  }
+  readelf -h "$f" | grep -q 'AArch64'
+}
+stage_exec() {
+  local source="$1" output="$2" real
+  real="$(readlink -f "$source")"
+  test -s "$real"
+  cp "$real" "$NATIVE/$output"
+  chmod 755 "$NATIVE/$output"
+  verify_elf "$NATIVE/$output"
+}
+stage_exec "$PREFIX/bin/clang" libexec_clang.so
+stage_exec "$PREFIX/bin/ld.lld" libexec_lld.so
+for tool in llvm-ar llvm-ranlib llvm-strip llvm-objcopy llvm-objdump llvm-readelf llvm-nm llvm-size llvm-strings llvm-symbolizer; do
+  source="$PREFIX/bin/$tool"
+  test -e "$source" || {
+    echo "::error::Required LLVM build utility is missing: $tool"
+    exit 1
+  }
+  stage_exec "$source" "libexec_$tool.so"
+done
+for tool in llvm-as llvm-dis llvm-link; do
+  source="$PREFIX/bin/$tool"
+  if [ -e "$source" ]; then
+    stage_exec "$source" "libexec_$tool.so"
+  else
+    echo "::warning::Optional LLVM utility not included: $tool"
+  fi
+done
+
+python3 - "$PREFIX" "$NATIVE" <<'PY'
+import pathlib, re, shutil, subprocess, sys
+prefix, native = pathlib.Path(sys.argv[1]), pathlib.Path(sys.argv[2])
+system = {
+ "libc.so","libm.so","libdl.so","liblog.so","libandroid.so","libz.so",
+ "libjnigraphics.so","libEGL.so","libGLESv1_CM.so","libGLESv2.so",
+ "libOpenSLES.so","libvulkan.so","libmediandk.so","libnativewindow.so",
+ "libaaudio.so","libcamera2ndk.so","libbinder_ndk.so","libsync.so",
+ "libc++_shared.so"
+}
+roots = [native / "libexec_clang.so", native / "libexec_lld.so"]
+roots += sorted(native.glob("libexec_llvm-*.so"))
+staged = set(roots)
+queue = list(roots)
+library_map = {}
+while queue:
+    current = queue.pop(0)
+    output = subprocess.check_output(["readelf", "-d", str(current)], text=True, errors="replace")
+    dependencies = re.findall(r"\(NEEDED\).*?\[([^\]]+)\]", output)
+    for dependency in dependencies:
+        if dependency in system or dependency in library_map:
+            continue
+        matches = [p for p in (prefix / "lib").rglob(dependency) if p.exists()]
+        if not matches:
+            raise SystemExit(f"Missing Termux runtime dependency {dependency} required by {current.name}")
+        source = matches[0].resolve()
+        if not source.exists():
+            raise SystemExit(f"Broken Termux dependency link for {dependency}")
+        safe = re.sub(r"[^A-Za-z0-9_]", "_", dependency)
+        destination_name = "libexec_toolchain_" + safe + ".so"
+        destination = native / destination_name
+        shutil.copy2(source, destination)
+        subprocess.run(["patchelf", "--set-soname", destination_name, str(destination)], check=True)
+        subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", str(destination)], check=True)
+        library_map[dependency] = destination_name
+        staged.add(destination)
+        queue.append(destination)
+
+for binary in sorted(staged):
+    subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", str(binary)], check=True)
+    for original, relocated in library_map.items():
+        subprocess.run(["patchelf", "--replace-needed", original, relocated, str(binary)], check=False)
+print("Relocated Termux Android/Bionic runtime libraries:")
+for old, new in sorted(library_map.items()):
+    print(f"  {old} -> {new}")
+PY
+
+for f in "$NATIVE"/libexec_clang.so "$NATIVE"/libexec_lld.so "$NATIVE"/libexec_llvm-*.so "$NATIVE"/libexec_toolchain_*.so; do
+  [ -e "$f" ] || continue
+  verify_elf "$f"
+done
+mkdir -p "$ASSET/licenses"
+for package in clang libllvm lld llvm llvm-tools; do
+  source="$PREFIX/share/doc/$package/copyright"
+  if [ -s "$source" ]; then
+    cp "$source" "$ASSET/licenses/$package-copyright.txt"
+  fi
+done
+cat > "$ASSET/THIRD-PARTY-NOTICES.txt" <<EOF
+LLVM/Clang 21.1.8-3 Android/Bionic ARM64 runtime packages from the official Termux stable repository.
+LLVM and Clang are distributed under Apache-2.0 with LLVM exceptions / NCSA components; see upstream LLVM project license files.
+The Android NDK r30 sysroot is distributed under the Android NDK license.
+Termux repository metadata was signature-verified with the pinned official Termux automatic-builds key.
+Every downloaded .deb was validated against the SHA-256 listed in the signed Packages.xz index.
+EOF
+echo "Android ARM64 Clang bundle:"
+cat "$ASSET/manifest.txt"
+ls -lh "$NATIVE"/libexec_clang.so "$NATIVE"/libexec_lld.so "$NATIVE"/libexec_llvm-*.so "$NATIVE"/libexec_toolchain_*.so 2>/dev/null || true
+du -sh "$ASSET" "$NATIVE"

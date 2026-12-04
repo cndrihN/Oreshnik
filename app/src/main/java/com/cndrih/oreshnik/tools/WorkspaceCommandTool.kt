@@ -35,7 +35,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. Java/Kotlin Android APK builds can run on-device; projects declaring externalNativeBuild/ndkBuild require the desktop CI builder because an Android-host NDK Clang/CMake toolchain is not bundled. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -96,6 +96,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (File(runtimeRoot, "composer/composer.phar").isFile) bundled += "Composer 2.11.3 · bundled"
         if ("node" in available) bundled += "Node.js · bundled"
         if ("npm" in available) bundled += "npm/npx · bundled"
+        if ("clang" in available && "clang++" in available) bundled += "Android/Bionic Clang 21.1.8 + LLVM tools · ARM64 · NDK r30 sysroot"
         if ("ssh" in available && "sftp" in available && "scp" in available) bundled += "SSH/SFTP/SCP · bundled"
         if ("curl" in available) bundled += "FTP/FTPS via curl · bundled"
         if ("smb2-ls" in available && "smb2-cp" in available) bundled += "SMB2/3 · bundled"
@@ -138,7 +139,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nKotlin CLI: " + (if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) "2.4.21 compiler and runner (standalone distribution)" else "not installed") +
         "\nAndroid SDK: " + (findAndroidSdkRoot()?.let { it.absolutePath + " · API 35/36 · Build Tools 36.0.0 · Android/Bionic" } ?: "not installed; install from Settings > Android build environment") +
         "\nAndroid Java compiler: Eclipse ECJ 3.46.100 via Android/Bionic launcher" +
-        "\nAndroid NDK/CMake: unavailable on-device; native externalNativeBuild/ndk-build projects require desktop CI" +
+        "\nAndroid ARM64 C/C++: " + (if ("clang" in availableCommands()) "Clang 21.1.8 + LLVM binutils with NDK r30 sysroot (direct compiler tools); Gradle externalNativeBuild/CMake integration remains CI-only." else "Clang toolchain not installed for this ABI; use desktop CI.") +
+        "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
         "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
@@ -156,6 +158,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
         var log: File? = null
+        var ndkToolchainStartedAt = 0L
+        var commandForDiagnostics = ""
         try {
             workspaceAccess.syncFromSelected()
             val action = request.arguments["action"].orEmpty().ifBlank { "run" }
@@ -174,6 +178,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 )
             }
             val command = requestedCommand.lowercase()
+            commandForDiagnostics = command
             if (command !in COMMANDS) {
                 return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " + COMMANDS.joinToString(), "unsupported_command")
             }
@@ -297,6 +302,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
                         "-cp", jar.absolutePath, "com.android.tools.r8.R8") + args
                 }
+                "clang" -> androidClangArguments(command) + args
+                "clang++" -> androidClangArguments(command) + listOf("-stdlib=libc++") + args
                 "smali" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
                     "-jar", File(runtimeRoot, "security-tools/reverse/smali.jar").absolutePath) + args
                 "baksmali" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
@@ -317,12 +324,23 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 File(project, "node_modules/.bin").path, File(project, "vendor/bin").path,
                 System.getenv("PATH").orEmpty()
             ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+            ndkToolchainStartedAt = android.os.SystemClock.elapsedRealtime()
+            if (command in NDK_TOOLCHAIN_COMMANDS) {
+                AppFileLogger.functionEvent("NdkToolchain", "execute", "START",
+                    "command=$command argumentCount=${args.size} timeoutSeconds=$timeout")
+            }
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project).redirectErrorStream(true).redirectOutput(log)
                 .apply {
                     environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
                     environment()["PATH"] = path
+                    if (command in NDK_TOOLCHAIN_COMMANDS) {
+                        val ndkRoot = File(runtimeRoot, "ndk")
+                        environment()["ORESHNIK_NDK_HOME"] = ndkRoot.absolutePath
+                        environment()["ANDROID_SYSROOT"] = File(ndkRoot, "sysroot").absolutePath
+                        environment()["ANDROID_API_LEVEL"] = "26"
+                    }
                     if (command in JAVA_LAUNCHER_COMMANDS || command == "gradle" || command == "javac") {
                         environment()["JAVA_HOME"] = javaHome.absolutePath
                         if (command == "javac") environment()["ANDROID_HOME"] =
@@ -372,9 +390,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             workspaceAccess.syncToSelected()
             if (timedOut) {
                 AppFileLogger.error("WorkspaceCommand", "$command timed out after $timeout seconds")
+                if (command in NDK_TOOLCHAIN_COMMANDS) {
+                    AppFileLogger.functionEvent("NdkToolchain", "execute", "TIMED_OUT",
+                        "command=$command timeoutSeconds=$timeout elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt}")
+                }
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = process.exitValue()
+                if (command in NDK_TOOLCHAIN_COMMANDS) {
+                    AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
+                        "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
+                }
                 if (code != 0) AppFileLogger.warn("WorkspaceCommand",
                     "$command exited with code $code; outputChars=${output.length}; " +
                         AppFileLogger.redactForDiagnostics(output.take(500), 500))
@@ -384,8 +410,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         } catch (cancelled: CancellationException) {
             cancel()
+            if (commandForDiagnostics in NDK_TOOLCHAIN_COMMANDS) {
+                AppFileLogger.functionEvent("NdkToolchain", "execute", "CANCELLED",
+                    "command=$commandForDiagnostics elapsedMs=${if (ndkToolchainStartedAt > 0) android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt else 0L}")
+            }
             throw cancelled
         } catch (error: Exception) {
+            if (commandForDiagnostics in NDK_TOOLCHAIN_COMMANDS) {
+                AppFileLogger.functionEvent("NdkToolchain", "execute", "FAILED",
+                    "command=$commandForDiagnostics errorType=${error.javaClass.simpleName}")
+            }
             AppFileLogger.error("WorkspaceCommand", "Command execution failed", error)
             ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
         } finally {
@@ -807,6 +841,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     .removeSuffix(".so")
                 val aliases = when (commandName) {
                     "curl" -> listOf("curl", "ftp")
+                    "clang" -> listOf("clang", "clang++", "clang-21", "clang++-21")
+                    "lld" -> listOf("lld", "ld.lld")
                     "r2" -> listOf("r2", "radare2")
                     "rizin" -> listOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax")
                     else -> listOf(commandName)
@@ -827,6 +863,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun resolve(command: String): File? {
+        if (command in NDK_TOOLCHAIN_COMMANDS) {
+            if (Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a") return null
+            val ndkRoot = File(runtimeRoot, "ndk")
+            if (!File(ndkRoot, "manifest.txt").isFile ||
+                !File(ndkRoot, "sysroot/usr/include").isDirectory ||
+                !File(ndkRoot, "lib/clang").isDirectory) return null
+            return File(nativeCommandPath(), command).takeIf { it.isFile && it.canExecute() }
+        }
         if (command in ANDROID_SDK_NATIVE_COMMANDS) {
             val sdk = findAndroidSdkRoot() ?: return null
             return File(sdk, "build-tools/36.0.0/" + command).takeIf { it.isFile && it.canExecute() }
@@ -900,6 +944,24 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         relative.map { File(runtimeRoot, it) }.firstOrNull { it.isFile && it.canExecute() }?.let { return it }
         return System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
             .asSequence().map { File(it, command) }.firstOrNull { it.isFile && it.canExecute() }
+    }
+
+    private fun androidClangArguments(command: String): List<String> {
+        val ndkRoot = File(runtimeRoot, "ndk")
+        val resourceRoot = File(ndkRoot, "lib/clang")
+        val resourceDir = resourceRoot.listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+            ?: throw IllegalStateException("The bundled Clang resource directory is missing.")
+        val sysroot = File(ndkRoot, "sysroot")
+        require(File(sysroot, "usr/include").isDirectory) { "The Android NDK r30 sysroot is missing." }
+        AppFileLogger.functionEvent("NdkToolchain", "prepareCompiler", "READY",
+            "command=$command target=aarch64-linux-android26 resource=${resourceDir.name}")
+        return listOf(
+            "--target=aarch64-linux-android26",
+            "--sysroot=${sysroot.absolutePath}",
+            "-resource-dir=${resourceDir.absolutePath}",
+            "-fuse-ld=lld",
+            "-B${nativeCommandPath().absolutePath}"
+        )
     }
 
     private fun findAndroidSdkRoot(): File? {
@@ -1001,14 +1063,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "remote-tool" -> "security_audit"
         "nuclei", "sqlmap", "nikto", "gobuster", "ffuf", "dirsearch", "httpx", "wafw00f", "subfinder", "commix", "xsstrike" -> "security_audit"
         "sqlite3", "rsync", "cpio", "dua", "dust", "eza", "xcp", "find", "fd", "fuser", "xz", "zstd", "funzip", "tar", "zip", "unzip", "7zz" -> "storage"
-        "java", "javac", "aapt", "aapt2", "aidl", "zipalign", "split-select", "apksigner", "d8", "r8" -> "developer"
+        "java", "javac", "aapt", "aapt2", "aidl", "zipalign", "split-select", "apksigner", "d8", "r8",
+        "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump",
+        "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link" -> "developer"
         "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "kotlinc", "kotlin", "gradle", "git", "make", "cmake", "ninja", "bash", "jq", "rg", "grep", "gawk", "bat", "bc", "nano", "vim", "tmux", "busybox" -> "developer"
         else -> "developer"
     }
 
     companion object {
-        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
         private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
+        private val NDK_TOOLCHAIN_COMMANDS = setOf(
+            "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
+            "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
+            "llvm-as", "llvm-dis", "llvm-link"
+        )
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin", "apksigner", "d8", "r8")
@@ -1020,7 +1089,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
             "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
         )
-        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool")
+        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
+            "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
+            "llvm-as", "llvm-dis", "llvm-link")
         private const val MAX_OUTPUT = 64000
     }
 }

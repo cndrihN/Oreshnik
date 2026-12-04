@@ -12,14 +12,15 @@ The app Gradle configuration pins the same NDK version. Oreshnik's JNI native li
 
 ## What runs where
 
-- Oreshnik's own C/C++ JNI library is built by Gradle/Android externalNativeBuild in CI.
-- Android/Bionic utility binaries and reverse-engineering tools are cross-compiled in GitHub Actions with NDK r30, then verified for their ELF architecture before packaging.
-- The NDK's Linux-host Clang, CMake and helper programs are build-host executables. They are not Android/Bionic executables and must not be copied into the APK or advertised as on-device compiler commands.
-- Arbitrary user workspace projects that invoke `externalNativeBuild` or `ndk-build` use the desktop GitHub Actions builder. The in-app Java/Kotlin SDK builder remains separate.
+- Oreshnik's own C/C++ JNI library is built by Gradle/Android externalNativeBuild in CI with official Android NDK r30.
+- GitHub Actions packages the Android/Bionic ARM64 Clang 21.1.8 frontend, LLD and LLVM binutils from signed Termux stable packages. Repository metadata is signature-verified using the pinned official Termux automatic-builds key and each downloaded package is checked against its signed SHA-256.
+- The on-device compiler uses the official NDK r30 Android sysroot and Clang resource headers. The executable compiler is an Android/AArch64 Bionic ELF placed in APK native-library storage, not a Linux-host NDK executable.
+- Chat and Workspace can call `clang`, `clang++`, `ld.lld`, and the bundled LLVM assembler, archive, object inspection and symbol tools with the target set to `aarch64-linux-android26` by default.
+- Gradle `externalNativeBuild` / `ndk-build` integration remains on GitHub Actions/desktop CI. The Android Gradle plugin's Linux-host CMake/NDK integration executables are not bundled as Bionic tools.
 
 ## AI / chat guidance
 
-The `workspace_build` and `workspace_command` tools report native build capability accurately. The assistant may edit C/C++ sources and CMake files in the workspace, then use the CI build runner to compile Android ARM64 or x86_64 artifacts. It must not claim that a local Android-host NDK compiler is installed when only CI cross-compilation is available.
+The `workspace_command` tool exposes only compiler utilities that are present and verified on the device. It may use direct Clang commands to compile ARM64 Android C/C++ source in the selected project folder. For full Android Gradle projects that use `externalNativeBuild` or `ndk-build`, the assistant must use the CI build runner and verify its artifact rather than claiming the on-device command-line compiler provides the complete Linux-host Android NDK environment.
 
 ## Verify outputs
 

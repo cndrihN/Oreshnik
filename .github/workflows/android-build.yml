@@ -95,7 +95,7 @@ jobs:
       - name: Install host generators for Android/Bionic SDK toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake bison flex ninja-build protobuf-compiler
+          sudo apt-get install -y cmake bison flex ninja-build protobuf-compiler patchelf
 
       - name: Build Android/Bionic SDK executables for ARM64 and x86_64
         run: bash .github/scripts/bundle-android-sdk-build-tools.sh
@@ -555,6 +555,8 @@ jobs:
 
           echo "Staged native launchers:"
           ls -lh "$NATIVE"/lib*exec.so
+      - name: Bundle verified Android/Bionic ARM64 Clang 21.1.8 with NDK r30 sysroot
+        run: bash .github/scripts/bundle-android-clang-toolchain.sh
       - name: Build APKs and copy to repository root
         run: |
           set -o pipefail

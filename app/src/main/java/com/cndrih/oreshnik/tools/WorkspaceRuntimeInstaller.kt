@@ -67,7 +67,20 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(securityToolsRoot, "python/dirsearch/dirsearch.py").isFile
         )
         val radare2Manifest = if (hasRadare2Assets) app.assets.open("$assetPath/radare2/manifest.txt").bufferedReader().use { it.readText().trim() } else "not-bundled"
-        val installManifest = manifest + "\nradare2=" + radare2Manifest
+        val hasNdkToolchainAssets = abi == "arm64-v8a" && app.assets.list("$assetPath/ndk")?.contains("manifest.txt") == true
+        val ndkManifest = if (hasNdkToolchainAssets) {
+            app.assets.open("$assetPath/ndk/manifest.txt").bufferedReader().use { it.readText().trim() }
+        } else "not-bundled"
+        val ndkMarker = File(root, ".ndk-toolchain-installed")
+        val ndkRoot = File(root, "ndk")
+        val ndkReady = !hasNdkToolchainAssets || (
+            ndkMarker.isFile && ndkMarker.readText() == ndkManifest &&
+                File(ndkRoot, "sysroot/usr/include").isDirectory &&
+                File(ndkRoot, "lib/clang").listFiles()?.any { it.isDirectory } == true &&
+                File(nativeLibraryDirectory, "libexec_clang.so").canExecute() &&
+                File(nativeLibraryDirectory, "libexec_lld.so").canExecute()
+        )
+        val installManifest = manifest + "\nradare2=" + radare2Manifest + "\nndk=" + ndkManifest
         val decompilerBundlePresent = app.assets.list("decompilers")?.contains("decompilers.zip") == true
         val decompilerManifest = if (decompilerBundlePresent) {
             app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
@@ -109,7 +122,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val radare2Ready = !hasRadare2Assets || (radare2Marker.isFile && radare2Marker.readText() == radare2Manifest &&
             r2Binary.isFile && r2Binary.canExecute() && File(app.filesDir, "libs/libc++_shared.so").isFile &&
             File(app.filesDir, "r2work/radare2/plugins").isDirectory)
-        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady) {
+        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady) {
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
             AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
             return "Bundled runtimes already installed for $abi: $manifest"
@@ -126,7 +139,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 val eta = (totalFiles - extractedFiles).coerceAtLeast(0) * (elapsed / extractedFiles.coerceAtLeast(1))
                 onProgress?.invoke(relative, extractedFiles, totalFiles, eta)
             }
-            listOf("node", "php", "composer", "network", "radare2").forEach { folder ->
+            listOf("node", "php", "composer", "network", "radare2", "ndk").forEach { folder ->
                 val staged = File(staging, folder)
                 if (staged.exists()) {
                     val destination = File(root, folder)
@@ -158,6 +171,17 @@ class WorkspaceRuntimeInstaller(context: Context) {
             if (hasSecurityToolsAsset) installSecurityTools(securityToolsManifest, onProgress)
             if (decompilerBundlePresent) installDecompilerBundle(decompilerManifest, onProgress)
             if (hasKotlinAssets) installKotlinBundle(kotlinManifest, onProgress)
+            if (hasNdkToolchainAssets) {
+                require(File(ndkRoot, "sysroot/usr/include").isDirectory &&
+                    File(ndkRoot, "lib/clang").listFiles()?.any { it.isDirectory } == true &&
+                    File(nativeLibraryDirectory, "libexec_clang.so").canExecute() &&
+                    File(nativeLibraryDirectory, "libexec_lld.so").canExecute()) {
+                    "Android ARM64 Clang resource or NDK r30 sysroot payload is incomplete."
+                }
+                ndkMarker.writeText(ndkManifest)
+                AppFileLogger.functionEvent("NdkToolchain", "install", "SUCCESS",
+                    "abi=$abi manifest=${ndkManifest.take(220)}")
+            }
             require(phpIni.isFile) { "Bundled PHP configuration is missing" }
             require(composerPhar.isFile) { "Bundled Composer PHAR is missing" }
             val temp = File(root, "php/tmp").apply { mkdirs() }
@@ -172,6 +196,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
             return "Installed APK-bundled runtimes for $abi: $installManifest"
         } catch (error: Exception) {
             AppFileLogger.error("RuntimeInstaller", "Bundled runtime installation failed for $abi", error)
+            if (hasNdkToolchainAssets) {
+                AppFileLogger.functionEvent("NdkToolchain", "install", "FAILED",
+                    "abi=$abi errorType=${error.javaClass.simpleName}")
+            }
             throw IOException("Bundled runtime installation failed: " + (error.message ?: error.javaClass.simpleName), error)
         } finally {
             staging.deleteRecursively()
