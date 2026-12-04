@@ -467,11 +467,15 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private fun showManualHttpAuth(host: String, realm: String, handler: HttpAuthHandler) {
         val username = EditText(context).apply {
             hint = "Username"
+            setAutofillHints(View.AUTOFILL_HINT_USERNAME)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
             inputType = android.text.InputType.TYPE_CLASS_TEXT
             setSingleLine(true)
         }
         val password = EditText(context).apply {
             hint = "Password"
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
             inputType = android.text.InputType.TYPE_CLASS_TEXT or
                 android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             setSingleLine(true)
@@ -806,6 +810,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private suspend fun requestOneTimeSignIn(): String {
         val username = EditText(context).apply {
             hint = "Email or username"
+            setAutofillHints(View.AUTOFILL_HINT_USERNAME, View.AUTOFILL_HINT_EMAIL_ADDRESS)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS
             setSingleLine(true)
         }
