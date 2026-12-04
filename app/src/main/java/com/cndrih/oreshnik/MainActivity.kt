@@ -11004,45 +11004,81 @@ class MainActivity : AppCompatActivity() {
         layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
     }
 
-    /** Compact, bounded overflow menu shared by Sessions, Projects and other screens. */
+    /** Shared, screen-bounded overflow menu used by every app section. */
     internal fun showMenu(anchor: View, items: List<Pair<String, () -> Unit>>, title: String? = null) {
-        val wrapper = FrameLayout(this).apply { setPadding(dp(4), dp(2), dp(4), dp(5)) }
+        if (items.isEmpty() || isFinishing || isDestroyed) return
+
+        val screenWidth = resources.displayMetrics.widthPixels
+        val screenHeight = resources.displayMetrics.heightPixels
+        val menuWidth = minOf(
+            dp(280),
+            (screenWidth - dp(32)).coerceAtLeast(dp(160))
+        )
+        val rowHeight = dp(48)
+        // Keep the popup inside the usable display area on small phones and with large font scales.
+        val maxRowsHeight = (screenHeight - dp(176)).coerceAtLeast(dp(160))
+        val rowsHeight = minOf(rowHeight * items.size, maxRowsHeight)
+
+        val wrapper = FrameLayout(this).apply {
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            clipChildren = false
+            clipToPadding = false
+        }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(getColor(R.color.button_surface), 20)
-            // Overflow surfaces stay flat in both themes; avoid the default light-mode shadow.
-            elevation = 0f
+            // This tonal surface is intentionally distinct from the settings/provider card below it.
+            background = roundedBg(getColor(R.color.modal_card_background), 20)
+            elevation = dp(2).toFloat()
+            clipToOutline = true
             setPadding(0, dp(4), 0, dp(4))
         }
         wrapper.addView(card, FrameLayout.LayoutParams(-1, -2))
+
         val popup = android.widget.PopupWindow(
             wrapper,
-            minOf(dp(224), (resources.displayMetrics.widthPixels - dp(32)).coerceAtLeast(dp(184))),
+            menuWidth,
             -2,
             true
         ).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             isOutsideTouchable = true
-            // PopupWindow elevation also adds a platform shadow around the rounded menu.
-            elevation = 0f
+            isClippingEnabled = true
+            // A real popup shadow keeps the menu visually above its anchor card instead of blending into it.
+            elevation = dp(10).toFloat()
+            inputMethodMode = android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED
         }
-        if (!title.isNullOrBlank()) card.addView(TextView(this).apply {
-            text = title; textSize = 15f; maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
-            setTextColor(getColor(R.color.text_secondary))
-            setPadding(dp(14), dp(6), dp(14), dp(5))
-        })
+
+        if (!title.isNullOrBlank()) {
+            card.addView(TextView(this).apply {
+                text = title
+                textSize = 14f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(getColor(R.color.modal_secondary_text))
+                setPadding(dp(16), dp(8), dp(16), dp(8))
+            }, LinearLayout.LayoutParams(-1, -2))
+        }
+
         val anyIcon = items.any { menuIconFor(it.first) != null }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         items.forEach { (label, action) ->
-            val tint = getColor(if (label.equals("Delete", true) || label.equals("Remove", true) || label.equals("Disconnect", true)) R.color.danger_red else R.color.text_primary)
+            val normalized = label.trim().lowercase()
+            val destructive = normalized == "delete" || normalized == "remove" ||
+                normalized == "disconnect" || normalized.startsWith("delete ") ||
+                normalized.startsWith("remove ") || normalized.startsWith("disconnect ") ||
+                normalized.startsWith("clear ")
+            val tint = getColor(if (destructive) R.color.danger_red else R.color.modal_primary_text)
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
-                setPadding(dp(14), 0, dp(14), 0)
+                setPadding(dp(16), 0, dp(16), 0)
                 isClickable = true
                 isFocusable = true
-                setOnClickListener { popup.dismiss(); action() }
+                contentDescription = label
+                setOnClickListener {
+                    popup.dismiss()
+                    action()
+                }
                 ripple(this)
             }
             val iconRes = menuIconFor(label)
@@ -11050,31 +11086,38 @@ class MainActivity : AppCompatActivity() {
                 row.addView(ImageView(this).apply {
                     setImageResource(iconRes)
                     imageTintList = android.content.res.ColorStateList.valueOf(tint)
-                }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(14) })
             } else if (anyIcon) {
-                row.addView(View(this), LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(12) })
+                row.addView(View(this), LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(14) })
             }
             row.addView(TextView(this).apply {
                 text = label
-                textSize = 14.5f
+                textSize = 15f
                 maxLines = 2
                 ellipsize = android.text.TextUtils.TruncateAt.END
                 includeFontPadding = false
                 gravity = android.view.Gravity.CENTER_VERTICAL
                 setTextColor(tint)
             }, LinearLayout.LayoutParams(0, -1, 1f))
-            list.addView(row, LinearLayout.LayoutParams(-1, dp(46)))
+            list.addView(row, LinearLayout.LayoutParams(-1, rowHeight))
         }
+
         card.addView(ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
-            addView(list)
-        }, LinearLayout.LayoutParams(-1, minOf(dp(44) * items.size, resources.displayMetrics.heightPixels - dp(140))))
-        popup.showAsDropDown(anchor, 0, 0, android.view.Gravity.END)
+            isFillViewport = false
+            addView(list, ViewGroup.LayoutParams(-1, -2))
+        }, LinearLayout.LayoutParams(-1, rowsHeight))
+
+        // END alignment keeps the popup inside the right edge for trailing overflow buttons.
+        // PopupWindow performs its normal vertical clipping/adjustment when the anchor is near an edge.
+        popup.showAsDropDown(anchor, 0, dp(4), android.view.Gravity.END)
     }
 
+    /** Maps common overflow actions to consistent leading icons across the application. */
     internal fun menuIconFor(label: String): Int? {
-        val normalized = label.lowercase()
+        val normalized = label.trim().lowercase()
         return when {
             normalized == "pin" || normalized == "unpin" -> R.drawable.ic_pin
             normalized == "share" || normalized.startsWith("share ") -> R.drawable.ic_share
@@ -11091,6 +11134,8 @@ class MainActivity : AppCompatActivity() {
             normalized.startsWith("save") || normalized.startsWith("export") -> R.drawable.ic_save
             normalized.startsWith("refresh") -> R.drawable.ic_refresh
             normalized.startsWith("import") -> R.drawable.ic_file_upload
+            normalized.contains("discover") && normalized.contains("model") -> R.drawable.ic_search
+            normalized.contains("test connection") -> R.drawable.ic_code
             normalized.contains("manage skills") || normalized.contains("manage mcp") || normalized.contains("manage provider") -> R.drawable.ic_settings
             normalized.contains("connect") || normalized.contains("mcp server") -> R.drawable.ic_code
             normalized.contains("clear") || normalized == "delete" -> R.drawable.ic_delete
