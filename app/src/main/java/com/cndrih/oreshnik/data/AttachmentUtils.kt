@@ -435,7 +435,8 @@ object AttachmentUtils {
         count: Int = 8,
         maxSide: Int = 768,
         startMs: Long = 0L,
-        endMs: Long = -1L
+        endMs: Long = -1L,
+        context: Context? = null
     ): List<String> {
         AppFileLogger.functionEvent(
             "MediaAnalysis", "videoFrameDataUrls", "START",
@@ -443,37 +444,51 @@ object AttachmentUtils {
         )
         val retriever = MediaMetadataRetriever()
         val frames = linkedSetOf<String>()
-        return try {
+        val nativeFrames = try {
             retriever.setDataSource(path)
             val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
-            if (durationMs <= 0L) return emptyList()
-            val start = startMs.coerceIn(0L, durationMs)
-            val requestedEnd = if (endMs < 0L) durationMs else endMs
-            val end = requestedEnd.coerceIn(start, durationMs)
-            if (end <= start) return emptyList()
-            val sampleCount = count.coerceIn(2, 12)
-            for (i in 0 until sampleCount) {
-                val timeMs = start + ((end - start) * i) / (sampleCount - 1)
-                val timeUs = timeMs * 1000L
-                var frame: Bitmap? = null
-                var scaled: Bitmap? = null
-                try {
-                    frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
-                    val output = scale(frame, maxSide)
-                    if (output !== frame) scaled = output
-                    frames.add(toDataUrl(output, 75))
-                } finally {
-                    scaled?.recycle()
-                    frame?.recycle()
+            if (durationMs <= 0L) {
+                emptyList()
+            } else {
+                val start = startMs.coerceIn(0L, durationMs)
+                val requestedEnd = if (endMs < 0L) durationMs else endMs
+                val end = requestedEnd.coerceIn(start, durationMs)
+                if (end <= start) emptyList() else {
+                    val sampleCount = count.coerceIn(2, 12)
+                    for (i in 0 until sampleCount) {
+                        val timeMs = start + ((end - start) * i) / (sampleCount - 1)
+                        val timeUs = timeMs * 1000L
+                        var frame: Bitmap? = null
+                        var scaled: Bitmap? = null
+                        try {
+                            frame = retriever.getFrameAtTime(timeUs, MediaMetadataRetriever.OPTION_CLOSEST) ?: continue
+                            val output = scale(frame, maxSide)
+                            if (output !== frame) scaled = output
+                            frames.add(toDataUrl(output, 75))
+                        } finally {
+                            scaled?.recycle()
+                            frame?.recycle()
+                        }
+                    }
+                    frames.toList()
                 }
             }
-            frames.toList()
         } catch (error: Exception) {
             AppFileLogger.warn("Attachment", "Video keyframe sampling failed (${error.javaClass.simpleName}).")
             frames.toList()
         } finally {
             runCatching { retriever.release() }
         }
+        if (nativeFrames.isNotEmpty()) return nativeFrames
+        val fallback = context?.let {
+            FfmpegMediaProcessor.extractVideoFrames(it, path, count, maxSide, startMs, endMs)
+        }.orEmpty()
+        AppFileLogger.functionEvent(
+            "MediaAnalysis", "videoFrameFallback",
+            if (fallback.isEmpty()) "EMPTY" else "SUCCESS",
+            "source=ffmpeg frames=${fallback.size} count=$count"
+        )
+        return fallback
     }
 
     /** Text contents of a small text-like file, or null if it is not readable as text. */
@@ -483,7 +498,7 @@ object AttachmentUtils {
      * Encode WAV/MP3 directly. Other common audio containers/codecs are decoded through Android MediaCodec
      * and normalized to bounded mono 16 kHz WAV so OpenAI-compatible audio models can still consume them.
      */
-    fun audioPayload(path: String): Pair<String, String>? {
+    fun audioPayload(path: String, context: Context? = null): Pair<String, String>? {
         val extension = path.substringAfterLast('.', "").lowercase()
         AppFileLogger.functionEvent("MediaAnalysis", "audioPayload", "START", "extension=$extension")
         val file = File(path)
@@ -502,7 +517,7 @@ object AttachmentUtils {
         }
         // MediaExtractor/MediaCodec handles the formats supported by the handset's installed codecs.
         // The decoder enforces a two-minute duration and 20 MB WAV output ceiling.
-        return videoAudioPayload(path).also { result ->
+        return videoAudioPayload(path, context = context).also { result ->
             if (result == null) AppFileLogger.warn("Attachment", "Android could not decode this audio container/codec; try WAV or MP3.")
         }
     }
@@ -579,7 +594,12 @@ object AttachmentUtils {
      * 16-bit PCM, resamples to 16 kHz and returns a WAV payload. Every audio track is attempted:
      * a broken/unsupported secondary stream must not hide a usable primary soundtrack.
      */
-    fun videoAudioPayload(path: String, startMs: Long = 0L, endMs: Long = -1L): Pair<String, String>? {
+    fun videoAudioPayload(
+        path: String,
+        startMs: Long = 0L,
+        endMs: Long = -1L,
+        context: Context? = null
+    ): Pair<String, String>? {
         AppFileLogger.functionEvent("MediaAnalysis", "videoAudioPayload", "START", "startMs=" + startMs + " endMs=" + endMs)
         if (path.isBlank() || !File(path).isFile) {
             AppFileLogger.warn("MediaAnalysis", "videoAudioPayload received a blank or missing video file.")
@@ -596,48 +616,62 @@ object AttachmentUtils {
                 }.getOrNull()
             }
         } catch (error: Exception) {
-            AppFileLogger.warn("Attachment", "Video audio-track discovery failed (${error.javaClass.simpleName}).")
-            return null
+            AppFileLogger.warn("Attachment", "Video audio-track discovery failed (${error.javaClass.simpleName}); trying FFmpeg if available.")
+            emptyList()
         } finally {
             runCatching { scanner.release() }
         }
 
-        if (audioTracks.isEmpty()) {
-            AppFileLogger.warn("Attachment", "Video container exposes no audio tracks.")
-            return null
-        }
-
-        val containerDurationUs = videoDurationMs(path).takeIf { it > 0L }?.let { it * 1_000L } ?: -1L
-        for ((trackIndex, mime) in audioTracks) {
-            val decoders = audioDecoderCandidates(mime)
-            for (decoderName in decoders) {
-                try {
-                    val payload = decodeVideoAudioTrack(
-                        path = path,
-                        trackIndex = trackIndex,
-                        startMs = startMs,
-                        endMs = endMs,
-                        containerDurationUs = containerDurationUs,
-                        decoderName = decoderName
-                    )
-                    if (payload != null) {
-                        AppFileLogger.info("Attachment", "Decoded video audio track $trackIndex ($mime) using ${decoderName ?: "platform-default"}; tried ${decoders.size} decoder candidate(s).")
-                        return payload
+        val nativePayload = if (audioTracks.isEmpty()) {
+            AppFileLogger.warn("Attachment", "Android MediaExtractor found no readable audio track; trying FFmpeg if available.")
+            null
+        } else {
+            val containerDurationUs = videoDurationMs(path).takeIf { it > 0L }?.let { it * 1_000L } ?: -1L
+            var decoded: Pair<String, String>? = null
+            for ((trackIndex, mime) in audioTracks) {
+                val decoders = audioDecoderCandidates(mime)
+                for (decoderName in decoders) {
+                    try {
+                        val payload = decodeVideoAudioTrack(
+                            path = path,
+                            trackIndex = trackIndex,
+                            startMs = startMs,
+                            endMs = endMs,
+                            containerDurationUs = containerDurationUs,
+                            decoderName = decoderName
+                        )
+                        if (payload != null) {
+                            AppFileLogger.info("Attachment", "Decoded video audio track $trackIndex ($mime) using ${decoderName ?: "platform-default"}; tried ${decoders.size} decoder candidate(s).")
+                            decoded = payload
+                            break
+                        }
+                        AppFileLogger.warn(
+                            "MediaAnalysis",
+                            "Audio track $trackIndex ($mime) produced no PCM using decoder ${decoderName ?: "platform-default"}; trying the next installed decoder."
+                        )
+                    } catch (error: Exception) {
+                        AppFileLogger.warn(
+                            "MediaAnalysis",
+                            "Audio track $trackIndex ($mime) failed with decoder ${decoderName ?: "platform-default"} (${error.javaClass.simpleName}); trying the next installed decoder."
+                        )
                     }
-                    AppFileLogger.warn(
-                        "MediaAnalysis",
-                        "Audio track $trackIndex ($mime) produced no PCM using decoder ${decoderName ?: "platform-default"}; trying the next installed decoder."
-                    )
-                } catch (error: Exception) {
-                    AppFileLogger.warn(
-                        "MediaAnalysis",
-                        "Audio track $trackIndex ($mime) failed with decoder ${decoderName ?: "platform-default"} (${error.javaClass.simpleName}); trying the next installed decoder."
-                    )
                 }
+                if (decoded != null) break
             }
+            if (decoded == null) AppFileLogger.warn("Attachment", "All ${audioTracks.size} video audio track(s) failed to produce PCM; trying FFmpeg if available.")
+            decoded
         }
-        AppFileLogger.warn("Attachment", "All ${audioTracks.size} video audio track(s) failed to produce PCM audio.")
-        return null
+        if (nativePayload != null) return nativePayload
+
+        val fallback = context?.let {
+            FfmpegMediaProcessor.extractAudioWav(it, path, startMs, endMs)
+        }
+        AppFileLogger.functionEvent(
+            "MediaAnalysis", "videoAudioFallback",
+            if (fallback == null) "EMPTY" else "SUCCESS",
+            "source=ffmpeg available=${context != null}"
+        )
+        return fallback
     }
 
     /**
