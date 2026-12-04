@@ -2,7 +2,7 @@ package com.cndrih.oreshnik.mcp
 
 import com.cndrih.oreshnik.AppFileLogger
 import io.ktor.client.HttpClient
-import io.ktor.client.engine.cio.CIO
+import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.plugins.sse.SSE
 import io.modelcontextprotocol.kotlin.sdk.client.Client
@@ -180,16 +180,26 @@ class McpSdkConnectionManager {
 
         connections.remove(accountId)?.let { closeConnection(it, terminate = true) }
 
-        val http = HttpClient(CIO) {
+        // OkHttp's Android platform adapter uses Android's hostname-aware trust-manager
+        // integration. Ktor CIO can call the hostname-unaware X509TrustManager overload,
+        // which Android correctly rejects when this app has per-domain network-security rules.
+        // The OkHttp engine also advertises SSECapability, required by Streamable HTTP sessions.
+        val http = HttpClient(OkHttp) {
             install(SSE)
             install(HttpTimeout) {
                 connectTimeoutMillis = 15_000
                 requestTimeoutMillis = 60_000
                 socketTimeoutMillis = 60_000
             }
-            // Do not forward account authorization headers through HTTP redirects.
             followRedirects = false
             expectSuccess = false
+            engine {
+                config {
+                    // Never forward connector credentials to a redirect target.
+                    followRedirects(false)
+                    followSslRedirects(false)
+                }
+            }
         }
         val transport = StreamableHttpClientTransport(
             client = http,
@@ -205,7 +215,7 @@ class McpSdkConnectionManager {
         try {
             val endpointHost = profile.endpoint.substringAfter("://").substringBefore('/')
             AppFileLogger.info("McpSdk", "Starting SDK handshake account=" + accountId.take(8) +
-                " endpointHost=" + endpointHost)
+                " endpointHost=" + endpointHost + " httpEngine=OkHttp hostnameAwareTls=true")
             // Intercept the SDK's typed InitializeResult so the transport uses the actual
             // server-selected protocol version before it sends notifications/initialized.
             client.connect(NegotiatedProtocolTransport(transport))
