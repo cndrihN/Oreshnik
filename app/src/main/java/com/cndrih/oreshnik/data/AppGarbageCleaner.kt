@@ -24,8 +24,9 @@ data class GarbageScan(
 class AppGarbageCleaner(context: Context) {
     private val app = context.applicationContext
 
-    fun scan(olderThanHours: Long = DEFAULT_RETENTION_HOURS): GarbageScan {
-        val cutoff = System.currentTimeMillis() - olderThanHours.coerceIn(24, 24 * 30) * 60L * 60L * 1000L
+    fun scan(): GarbageScan {
+        // Retention is intentionally fixed at exactly 24 hours; callers cannot extend or shorten it.
+        val cutoff = System.currentTimeMillis() - DEFAULT_RETENTION_HOURS * 60L * 60L * 1000L
         val roots = listOf(app.cacheDir, app.codeCacheDir).distinctBy { it.canonicalPath }
         val files = mutableListOf<SafeGarbageFile>()
         roots.forEach { root ->
@@ -91,6 +92,6 @@ class AppGarbageCleaner(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_RETENTION_HOURS = 48L
+        const val DEFAULT_RETENTION_HOURS = 24L
     }
 }
