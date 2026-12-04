@@ -66,8 +66,29 @@ class SplashActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }, LinearLayout.LayoutParams(-2, -2))
 
-        // Center the wordmark vertically and horizontally, like the reference.
-        root.addView(brand, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        // Keep the wordmark centered, with an explicit loading indicator instead of a silent blank screen.
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+        }
+        content.addView(brand, LinearLayout.LayoutParams(-2, -2))
+        val loading = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            setPadding(0, dp(26), 0, 0)
+        }
+        loading.addView(android.widget.ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(foreground)
+        }, LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(10) })
+        loading.addView(TextView(this).apply {
+            text = "Starting Oreshnik…"
+            textSize = 13.5f
+            setTextColor(foreground)
+            alpha = 0.72f
+        }, LinearLayout.LayoutParams(-2, -2))
+        content.addView(loading)
+        root.addView(content, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
         setContentView(root)
         AppFileLogger.info("Splash", "Displayed ${if (dark) "dark" else "light"} launch screen")
