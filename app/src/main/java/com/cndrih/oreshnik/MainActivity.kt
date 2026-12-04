@@ -6305,9 +6305,12 @@ class MainActivity : AppCompatActivity() {
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
                     val attachmentActions = if (imageVerificationOnly) {
-                        listOf("list", "info")
+                        listOf("list", "info", "compare")
                     } else {
-                        listOf("list", "info", "read", "export")
+                        buildList {
+                            addAll(listOf("list", "info", "read", "export"))
+                            if (prefs.advancedImageVerificationEnabled) add("compare")
+                        }
                     }
                     properties.put("action", JSONObject().put("type", "string")
                         .put("enum", JSONArray(attachmentActions))
@@ -6318,6 +6321,10 @@ class MainActivity : AppCompatActivity() {
                         }))
                     properties.put("attachment_id", JSONObject().put("type", "string")
                         .put("description", "1-based attachment_id returned by action=list. Do not supply a path; files are scoped by the app to the current user turn."))
+                    if (prefs.advancedImageVerificationEnabled) {
+                        properties.put("source_url", JSONObject().put("type", "string")
+                            .put("description", "Public HTTPS raster image URL returned by web_image_search. action=compare downloads at most 8 MiB and compares locally; the attached image is never uploaded."))
+                    }
                 }
                 "android_layout_preview" -> {
                     properties.put("activity", JSONObject().put("type", "string")
@@ -9755,7 +9762,7 @@ class MainActivity : AppCompatActivity() {
             register(BrowserUseTool())
             register(RootShellTool(rootAccessManager))
             register(WorkspaceFileTool(this@MainActivity, workspaceChangeSet, workspaceFolderAccess))
-            register(ChatAttachmentTool(this@MainActivity, workspaceFolderAccess))
+            register(ChatAttachmentTool(this@MainActivity, workspaceFolderAccess) { prefs.advancedImageVerificationEnabled })
             register(AndroidLayoutPreviewTool(this@MainActivity, workspaceFolderAccess))
             workspaceBuildTool = WorkspaceBuildTool(this@MainActivity, workspaceFolderAccess)
             register(workspaceBuildTool)
@@ -10079,7 +10086,7 @@ class MainActivity : AppCompatActivity() {
         }
         aiMaintenance.row(
             "Advanced image verification",
-            "Combine local image metadata, SHA-256 and perceptual fingerprinting with a working vision model, web image search and compatible connected MCP image tools. Intended for objects, products, landmarks, artwork and image provenance—not identifying people.",
+            "Combine local metadata, SHA-256, dHash, rotation-tolerant pHash and color histograms with a working vision model, public candidate-image comparison, web image search and compatible connected MCP image tools. Intended for objects, products, landmarks, artwork and image provenance—not identifying people.",
             trailing = listOf(imageVerificationSwitch)
         )
         val autoToolRepairSwitch = SwitchMaterial(this).apply {
