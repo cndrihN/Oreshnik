@@ -11901,6 +11901,14 @@ class MainActivity : AppCompatActivity() {
         row.addView(textColumn, LinearLayout.LayoutParams(0, -2, 1f))
         card.addView(row, FrameLayout.LayoutParams(-1, -2))
         liveProgressCard = card
+        card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                ensureAgentProgressTicker()
+            }
+            override fun onViewDetachedFromWindow(view: View) {
+                stopAgentProgressTicker()
+            }
+        })
         renderAgentProgress(initial)
         return card
     }
@@ -11911,8 +11919,7 @@ class MainActivity : AppCompatActivity() {
         if (progress != null && progress.placeholderTimestamp != expectedTimestamp) return
         if (progress == null) {
             liveProgressCard?.visibility = View.GONE
-            liveProgressTicker?.let { liveProgressEstimate?.removeCallbacks(it) }
-            liveProgressTicker = null
+            stopAgentProgressTicker()
             liveProgressPlaceholderTimestamp = null
             liveProgressCard = null
             liveProgressCircle = null
@@ -11927,21 +11934,33 @@ class MainActivity : AppCompatActivity() {
         liveProgressTitle?.text = progress.title
         liveProgressDetail?.text = progress.detail.ifBlank { "Working on this step…" }
         updateAgentProgressEstimate(progress)
-        if (liveProgressTicker == null) {
-            val ticker = object : Runnable {
-                override fun run() {
-                    val current = (application as? OreshnikApplication)?.activeAgentProgress
-                    if (current == null || current.placeholderTimestamp != liveProgressPlaceholderTimestamp) {
-                        liveProgressTicker = null
-                        return
-                    }
-                    updateAgentProgressEstimate(current)
-                    liveProgressEstimate?.postDelayed(this, 1_000L)
+        ensureAgentProgressTicker()
+    }
+
+    private fun ensureAgentProgressTicker() {
+        val target = liveProgressEstimate ?: return
+        if (!target.isAttachedToWindow || liveProgressTicker != null) return
+        val ticker = object : Runnable {
+            override fun run() {
+                val view = liveProgressEstimate
+                val current = (application as? OreshnikApplication)?.activeAgentProgress
+                if (view == null || !view.isAttachedToWindow ||
+                    current == null || current.placeholderTimestamp != liveProgressPlaceholderTimestamp
+                ) {
+                    liveProgressTicker = null
+                    return
                 }
+                updateAgentProgressEstimate(current)
+                view.postDelayed(this, 1_000L)
             }
-            liveProgressTicker = ticker
-            liveProgressEstimate?.postDelayed(ticker, 1_000L)
         }
+        liveProgressTicker = ticker
+        target.postDelayed(ticker, 1_000L)
+    }
+
+    private fun stopAgentProgressTicker() {
+        liveProgressTicker?.let { liveProgressEstimate?.removeCallbacks(it) }
+        liveProgressTicker = null
     }
 
     private fun updateAgentProgressEstimate(progress: com.cndrih.oreshnik.data.AgentTaskProgress) {
