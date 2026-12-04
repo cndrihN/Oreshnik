@@ -10797,6 +10797,10 @@ class MainActivity : AppCompatActivity() {
                     setImageResource(icon)
                     contentDescription = "$label icon"
                     scaleType = ImageView.ScaleType.FIT_CENTER
+                    // Preserve Website/LinkedIn brand colors; adapt monochrome GitHub to the modal theme.
+                    if (icon == R.drawable.ic_about_github) {
+                        imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
+                    }
                 }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(13) })
                 addView(LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.VERTICAL
