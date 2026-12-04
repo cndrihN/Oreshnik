@@ -6016,6 +6016,7 @@ class MainActivity : AppCompatActivity() {
                 } else if (isTool) {
                     marker.addView(ImageView(this).apply {
                         setImageResource(when (kind) { "web" -> R.drawable.ic_globe; "model" -> R.drawable.ic_auto_awesome; else -> R.drawable.ic_build })
+                        imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
                         scaleType = ImageView.ScaleType.CENTER_INSIDE
                         setPadding(dp(8), dp(8), dp(8), dp(8))
                         background = android.graphics.drawable.GradientDrawable().apply {
