@@ -38,6 +38,7 @@
         <item name="android:textColorSecondary">@color/text_secondary</item>
         <item name="materialButtonStyle">@style/Widget.Material3.Button</item>
         <item name="materialCardViewStyle">@style/Widget.AICN.Card</item>
+        <item name="bottomSheetDialogTheme">@style/ThemeOverlay.AICN.BottomSheetDialog</item>
         <item name="materialAlertDialogTheme">@style/ThemeOverlay.AICN.AlertDialog</item>
         <item name="alertDialogTheme">@style/ThemeOverlay.AICN.AlertDialog</item>
         <item name="textInputStyle">@style/Widget.AICN.TextInput</item>
@@ -172,6 +173,17 @@
         <item name="android:colorBackground">@color/modal_sheet_background</item>
         <item name="android:colorAccent">@color/md3_primary</item>
         <item name="android:navigationBarColor">@color/modal_sheet_background</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+
+    <!-- Full-screen voice UI uses Oreshnik's current day/night palette, never DeviceDefault colors. -->
+    <style name="Theme.AICN.VoiceDialog" parent="Theme.AICN">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowBackground">@color/md3_background</item>
+        <item name="android:statusBarColor">@color/md3_background</item>
+        <item name="android:navigationBarColor">@color/md3_background</item>
+        <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
     </style>
 </resources>
