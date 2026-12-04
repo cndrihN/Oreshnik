@@ -8,4 +8,15 @@ package com.cndrih.oreshnik.data
  */
 internal object ConversationRefreshPolicy {
     fun shouldReloadFromRoom(isIncognito: Boolean): Boolean = !isIncognito
+
+    fun shouldRefreshVisibleChat(
+        taskWasIncognito: Boolean,
+        visibleIsIncognito: Boolean,
+        taskSessionId: String?,
+        visibleSessionId: String?
+    ): Boolean = if (taskWasIncognito) {
+        visibleIsIncognito
+    } else {
+        !visibleIsIncognito && !taskSessionId.isNullOrBlank() && taskSessionId == visibleSessionId
+    }
 }
