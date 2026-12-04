@@ -10948,6 +10948,35 @@ class MainActivity : AppCompatActivity() {
         popup.showAsDropDown(anchor, 0, dp(4), android.view.Gravity.END)
     }
 
+    /** Maps common overflow actions to consistent leading icons across the application. */
+    internal fun menuIconFor(label: String): Int? {
+        val normalized = label.trim().lowercase()
+        return when {
+            normalized == "pin" || normalized == "unpin" -> R.drawable.ic_pin
+            normalized == "share" || normalized.startsWith("share ") -> R.drawable.ic_share
+            normalized.contains("rename") || normalized == "edit" || normalized.startsWith("edit ") -> R.drawable.ic_edit
+            normalized == "copy" || normalized.startsWith("copy ") -> R.drawable.ic_copy
+            normalized.contains("archive") -> R.drawable.ic_archive
+            normalized.contains("outline") -> R.drawable.ic_list
+            normalized.contains("change project") || normalized.contains("projects") -> R.drawable.ic_projects
+            normalized.contains("disconnect") -> R.drawable.ic_link_off
+            normalized.contains("remove from project") -> R.drawable.ic_folder_remove
+            normalized == "remove" || normalized.startsWith("remove ") -> R.drawable.ic_delete
+            normalized.contains("add to home") -> R.drawable.ic_home
+            normalized == "open" || normalized.contains("go to chat") || normalized.contains("conversation") -> R.drawable.ic_chat
+            normalized.startsWith("save") || normalized.startsWith("export") -> R.drawable.ic_save
+            normalized.startsWith("refresh") -> R.drawable.ic_refresh
+            normalized.startsWith("import") -> R.drawable.ic_file_upload
+            normalized.contains("discover") && normalized.contains("model") -> R.drawable.ic_search
+            normalized.contains("test connection") -> R.drawable.ic_code
+            normalized.contains("manage skills") || normalized.contains("manage mcp") || normalized.contains("manage provider") -> R.drawable.ic_settings
+            normalized.contains("connect") || normalized.contains("mcp server") -> R.drawable.ic_code
+            normalized.contains("clear") || normalized == "delete" -> R.drawable.ic_delete
+            normalized.contains("details") || normalized.contains("file") -> R.drawable.ic_file_doc
+            else -> null
+        }
+    }
+
     // ---------------------------------------------------------------------------- add chat to home screen
     /** Pins a launcher shortcut that reopens the current conversation (the "Add to home" menu entry). */
     internal fun addChatToHome() {
