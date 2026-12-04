@@ -261,7 +261,8 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
             elevation = dp(3).toFloat()
         }
         fun row(label: String, iconRes: Int, selected: Boolean, onPick: () -> Unit) {
-            val tint = getColor(if (selected) R.color.accent_blue else R.color.modal_primary_text)
+            val labelTint = getColor(if (selected) R.color.accent_blue else R.color.modal_primary_text)
+            val iconTint = getColor(R.color.modal_icon_tint)
             val line = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = android.view.Gravity.CENTER_VERTICAL
@@ -273,16 +274,19 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
             }
             line.addView(ImageView(this).apply {
                 setImageResource(iconRes)
-                imageTintList = android.content.res.ColorStateList.valueOf(tint)
-            }, LinearLayout.LayoutParams(dp(20), dp(20)))
+                imageTintList = android.content.res.ColorStateList.valueOf(iconTint)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(5), dp(5), dp(5), dp(5))
+                background = roundedBg(getColor(R.color.modal_icon_background), 9)
+            }, LinearLayout.LayoutParams(dp(30), dp(30)))
             line.addView(TextView(this).apply {
-                text = label; textSize = 16f; setTextColor(tint); setPadding(dp(12), 0, 0, 0)
+                text = label; textSize = 16f; setTextColor(labelTint); setPadding(dp(12), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, -2, 1f))
             if (selected) line.addView(ImageView(this).apply {
                 setImageResource(R.drawable.ic_check)
-                imageTintList = android.content.res.ColorStateList.valueOf(tint)
+                imageTintList = android.content.res.ColorStateList.valueOf(labelTint)
             }, LinearLayout.LayoutParams(dp(20), dp(20)))
-            column.addView(line, LinearLayout.LayoutParams(-1, dp(44)))
+            column.addView(line, LinearLayout.LayoutParams(-1, dp(48)))
         }
         fun scope(label: String, icon: Int, value: String) = row(label, icon, artScope == value) { artScope = value; artifacts(artSession) }
         fun type(label: String, icon: Int, value: String) = row(label, icon, artType == value) { artType = value; artifacts(artSession) }

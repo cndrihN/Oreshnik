@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik
 
+import com.cndrih.oreshnik.ui.oreshnikBottomSheetDialog
+
 import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
 
 import android.app.Activity
@@ -9,7 +11,6 @@ import android.graphics.Typeface
 import android.widget.ImageView
 import android.widget.FrameLayout
 import androidx.core.widget.doAfterTextChanged
-import com.google.android.material.bottomsheet.BottomSheetDialog
 import android.content.Intent
 import android.content.Context
 import android.content.ClipData
@@ -162,7 +163,7 @@ internal fun MainActivity.projects() {
     /** Bottom sheet used for "Create a project" and "Edit details". */
 
 internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Project) -> Unit)? = null) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         // Claude's project composer is a near-full-screen modal sheet, not a centered dialog.
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -199,6 +200,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
         // Header: close control at the left and a genuinely centered title.
         val titleRow = FrameLayout(this)
         val close = iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() }.apply {
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         titleRow.addView(close, FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
@@ -566,7 +568,7 @@ internal fun MainActivity.projectContext(id: String) {
     }
 
 internal fun MainActivity.showAddContentSheet(id: String) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
@@ -589,8 +591,9 @@ internal fun MainActivity.showAddContentSheet(id: String) {
         root.addView(handleRow, LinearLayout.LayoutParams(-1, dp(12)))
 
         val header = FrameLayout(this)
-        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() },
-            FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
+        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() }.apply {
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
+        }, FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
                 marginStart = -dp(8)
             })
         val titleColumn = LinearLayout(this).apply {
@@ -628,7 +631,9 @@ internal fun MainActivity.showAddContentSheet(id: String) {
                 setImageResource(icon)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setColorFilter(getColor(R.color.modal_icon_tint))
-            }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(14) })
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                background = roundedBg(getColor(R.color.modal_icon_background), 12)
+            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
             row.addView(TextView(this).apply {
                 text = label
                 textSize = 16f

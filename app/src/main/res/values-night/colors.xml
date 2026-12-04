@@ -1,16 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Claude-style warm dark palette (near-black background, charcoal cards, blue accents) -->
-    <color name="md3_primary">#9CC2FF</color>
-    <color name="md3_on_primary">#08264F</color>
-    <color name="md3_primary_container">#1B3F73</color>
-    <color name="md3_on_primary_container">#D6E6FF</color>
+    <color name="md3_primary">#176BFF</color>
+    <color name="md3_on_primary">#FFFFFF</color>
+    <color name="md3_primary_container">#176BFF</color>
+    <color name="md3_on_primary_container">#FFFFFF</color>
     <color name="md3_secondary">#A9A79F</color>
     <color name="md3_on_secondary">#141413</color>
     <color name="md3_secondary_container">#2C2C2B</color>
     <color name="md3_on_secondary_container">#F0EEE8</color>
-    <color name="md3_tertiary">#9CC2FF</color>
-    <color name="md3_on_tertiary">#141413</color>
+    <color name="md3_tertiary">#4C91FF</color>
+    <color name="md3_on_tertiary">#FFFFFF</color>
     <color name="md3_error">#FFB4AB</color>
     <color name="md3_on_error">#690005</color>
     <color name="md3_background">#000000</color>
@@ -29,23 +29,23 @@
     <color name="md3_surface_container_highest">#2C2C2B</color>
     <color name="md3_inverse_surface">#F0EEE8</color>
     <color name="md3_inverse_on_surface">#141413</color>
-    <color name="md3_inverse_primary">#1E6FD9</color>
+    <color name="md3_inverse_primary">#0B55D6</color>
 
     <!-- Shared modal surfaces: separate from ordinary app and chat result cards. -->
-    <color name="modal_sheet_background">#25262B</color>
-    <color name="modal_dialog_background">#25262B</color>
-    <color name="modal_card_background">#303238</color>
-    <color name="modal_card_nested_background">#34363D</color>
-    <color name="modal_primary_text">#F2F2F5</color>
-    <color name="modal_secondary_text">#AEB1BB</color>
-    <color name="modal_icon_tint">#F2F2F5</color>
-    <color name="modal_handle">#686B74</color>
-    <color name="modal_divider">#41434B</color>
+    <color name="modal_sheet_background">#17191F</color>
+    <color name="modal_dialog_background">#111318</color>
+    <color name="modal_card_background">#222833</color>
+    <color name="modal_card_nested_background">#1B3558</color>
+    <color name="modal_primary_text">#F5F7FC</color>
+    <color name="modal_secondary_text">#AEB8C8</color>
+    <color name="modal_icon_tint">#FFFFFF</color>
+    <color name="modal_handle">#4D586B</color>
+    <color name="modal_divider">#2A3342</color>
 
-    <color name="purple_500">#9CC2FF</color>
-    <color name="purple_700">#BBD5FF</color>
-    <color name="purple_200">#1B3F73</color>
-    <color name="brand_soft">#1B3F73</color>
+    <color name="purple_500">#176BFF</color>
+    <color name="purple_700">#0E56D6</color>
+    <color name="purple_200">#173A6E</color>
+    <color name="brand_soft">#173A6E</color>
     <color name="app_background">#141413</color>
     <color name="toolbar_background">#000000</color>
     <color name="app_canvas">#000000</color>
@@ -54,8 +54,8 @@
     <color name="surface_card">#141413</color>
     <color name="text_primary">#F0EEE8</color>
     <color name="text_secondary">#A9A79F</color>
-    <color name="user_message">#9CC2FF</color>
-    <color name="user_message_text">#08264F</color>
+    <color name="user_message">#176BFF</color>
+    <color name="user_message_text">#FFFFFF</color>
     <color name="drawer_header">#141413</color>
     <color name="drawer_header_subtitle">#A9A79F</color>
     <color name="composer_stroke">#333332</color>
@@ -63,23 +63,35 @@
     <color name="button_surface">#202020</color>
     <color name="nav_selected">#232322</color>
     <color name="nav_pill_selected">#363634</color>
-    <color name="send_button">#9CC2FF</color>
-    <color name="send_button_text">#08264F</color>
+    <color name="send_button">#176BFF</color>
+    <color name="send_button_text">#FFFFFF</color>
 
-    <color name="accent_coral">#9CC2FF</color>
-    <color name="accent_blue">#9CC2FF</color>
+    <color name="accent_coral">#176BFF</color>
+    <color name="accent_blue">#176BFF</color>
     <color name="card_stroke">#2A2A29</color>
     <color name="divider">#2E2E2D</color>
-    <color name="sheet_background">#202020</color>
-    <color name="sheet_card_background">#202020</color>
+    <color name="sheet_background">#17191F</color>
+    <color name="sheet_card_background">#222833</color>
     <color name="sheet_handle">#555552</color>
-    <color name="icon_circle">#2C2C2B</color>
+    <color name="icon_circle">#1B3558</color>
     <color name="composer_button">#2C2C2B</color>
     <color name="composer_hint">#8E8D88</color>
     <color name="composer_icon_soft">#D4D2CB</color>
     <color name="code_background">#1B1B1A</color>
-    <color name="chip_background">#2C2C2B</color>
+    <color name="chip_background">#176BFF</color>
     <color name="danger_red">#FF8A80</color>
-    <color name="send_active">#9CC2FF</color>
+    <color name="send_active">#176BFF</color>
     <color name="assistant_avatar_purple">#6558F5</color>
+    <color name="modal_icon_background">#1B426F</color>
+    <color name="modal_icon_danger_background">#512B30</color>
+    <color name="modal_button_secondary_background">#1D3D6B</color>
+    <color name="modal_button_secondary_text">#EAF2FF</color>
+    <color name="md3_tertiary_container">#193E78</color>
+    <color name="md3_on_tertiary_container">#E6F0FF</color>
+    <color name="md3_error_container">#93000A</color>
+    <color name="md3_on_error_container">#FFDAD6</color>
+    <color name="md3_surface_dim">#0D0F13</color>
+    <color name="md3_surface_bright">#282D36</color>
+    <color name="md3_surface_tint">#176BFF</color>
+    <color name="md3_scrim">#000000</color>
 </resources>
