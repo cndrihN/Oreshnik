@@ -11769,14 +11769,15 @@ class MainActivity : AppCompatActivity() {
         if (live) {
             // Streamed replies use the same Markdown and full-width, scrollable code cards as completed replies.
             // The Summary row remains above this content and the parent chat ScrollView owns vertical scrolling.
-            liveAnswer = LinearLayout(this).apply {
+            val liveAnswerView = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.START
                 clipChildren = false
                 clipToPadding = false
                 visibility = if (streamBuffer.isEmpty()) View.GONE else View.VISIBLE
             }
-            val liveReplyRow = assistantReplyRow(liveAnswer).apply {
+            liveAnswer = liveAnswerView
+            val liveReplyRow = assistantReplyRow(liveAnswerView).apply {
                 visibility = if (streamBuffer.isEmpty()) View.GONE else View.VISIBLE
             }
             wrap.addView(liveReplyRow, LinearLayout.LayoutParams(-1, -2))
