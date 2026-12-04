@@ -4,6 +4,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.Dns
@@ -105,40 +108,63 @@ object WebSearch {
         return selected
     }
 
-    fun toolDefinitions(): JSONArray = JSONArray()
-        .put(JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", SEARCH)
-            .put("description", "Search the web for current information. Returns titles, URLs and snippets. Use it for recent events, facts you are unsure about, or anything that needs up-to-date sources.")
-            .put("parameters", JSONObject().put("type", "object")
-                .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "Search query")))
-                .put("required", JSONArray().put("query")))))
-        .put(JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", FETCH)
-            .put("description", "Fetch a web page by URL and return its readable text (truncated). Use after web_search to read a result.")
-            .put("parameters", JSONObject().put("type", "object")
-                .put("properties", JSONObject().put("url", JSONObject().put("type", "string").put("description", "Absolute https URL")))
-                .put("required", JSONArray().put("url")))))
-        .put(JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", IMAGE_SEARCH)
-            .put("description", "Search for images and return visual image results with thumbnails, descriptions and source-page links. Use this for requests to find, show or search for pictures, photographs, drawings, logos or visual examples.")
-            .put("parameters", JSONObject().put("type", "object")
-                .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "What the user wants to see in image results")))
-                .put("required", JSONArray().put("query")))))
-        .put(JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", VIDEO_SEARCH)
-            .put("description", "Search for videos and return watch-page links with thumbnail previews, titles and descriptions. Use this for requests to find or show videos.")
-            .put("parameters", JSONObject().put("type", "object")
-                .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "What the user wants to watch")))
-                .put("required", JSONArray().put("query")))))
-        .put(JSONObject().put("type", "function").put("function", JSONObject()
-            .put("name", FILE_SEARCH)
-            .put("description", "Search for files such as PDF, MP3, APK, documents, spreadsheets and archives. Returns typed file cards when a direct file link is available.")
-            .put("parameters", JSONObject().put("type", "object")
-                .put("properties", JSONObject()
-                    .put("query", JSONObject().put("type", "string").put("description", "Describe the file or its subject"))
-                    .put("file_type", JSONObject().put("type", "string").put("enum", JSONArray(listOf("any", "pdf", "mp3", "apk", "docx", "xlsx", "pptx", "zip")))
-                        .put("description", "Optional preferred file extension.")))
-                .put("required", JSONArray().put("query")))))
+    fun toolDefinitions(): JSONArray {
+        val searchProperties = JSONObject()
+            .put("query", JSONObject().put("type", "string")
+                .put("description", "The main subject, question or entity to search for. Keep it focused; the model should create separate alternate searches for broad research."))
+            .put("mode", JSONObject().put("type", "string")
+                .put("enum", JSONArray(listOf("quick", "advanced", "deep")))
+                .put("description", "quick searches one query; advanced adds exact/broad variations; deep adds a title-focused variation. All modes combine the selected engines."))
+            .put("engines", JSONObject().put("type", "array")
+                .put("items", JSONObject().put("type", "string").put("enum", JSONArray(listOf("google", "bing", "duckduckgo"))))
+                .put("description", "Optional engines to use. Defaults to Google, Bing and DuckDuckGo in parallel."))
+            .put("site", JSONObject().put("type", "string").put("description", "Optional domain restriction, for example example.com."))
+            .put("file_type", JSONObject().put("type", "string").put("description", "Optional extension such as pdf, docx, xlsx, mp3 or apk."))
+            .put("exact_phrase", JSONObject().put("type", "string").put("description", "Optional phrase that must appear together in results."))
+            .put("exclude_terms", JSONObject().put("type", "array")
+                .put("items", JSONObject().put("type", "string"))
+                .put("description", "Optional terms to exclude from results."))
+            .put("after", JSONObject().put("type", "string").put("description", "Optional publication/content date lower bound, YYYY-MM-DD."))
+            .put("before", JSONObject().put("type", "string").put("description", "Optional publication/content date upper bound, YYYY-MM-DD."))
+            .put("operators", JSONObject().put("type", "string")
+                .put("description", "Optional public search operators: site:, filetype:, intitle:, allintitle:, inurl:, allinurl:, intext:, after:, before:, related:. Example: site:github.com inurl:issues intitle:Android."))
+            .put("max_results", JSONObject().put("type", "integer").put("minimum", 3).put("maximum", 15)
+                .put("description", "Maximum combined results, 3–15; defaults to 12."))
+        return JSONArray()
+            .put(JSONObject().put("type", "function").put("function", JSONObject()
+                .put("name", SEARCH)
+                .put("description", "Multi-engine web research across Google, Bing and DuckDuckGo. Search engines run concurrently and results are deduplicated. In advanced/deep mode the tool runs query variants and supports public Google-style operators such as site:, filetype:, intitle:, inurl:, intext:, after: and before:. For broad or difficult questions, use model reasoning to split the topic into 2–4 focused searches (alternate names, acronyms, dates, source domains and file formats), then verify important claims by calling web_fetch on primary sources. Keep searches to public, authorized information; do not use operators to hunt credentials, authentication tokens, private personal data or restricted files, or to bypass access controls.")
+                .put("parameters", JSONObject().put("type", "object")
+                    .put("properties", searchProperties)
+                    .put("required", JSONArray().put("query")))))
+            .put(JSONObject().put("type", "function").put("function", JSONObject()
+                .put("name", FETCH)
+                .put("description", "Fetch a public web page by URL and return its readable text (truncated). Use after web_search to verify important results, prioritizing original documents and primary sources.")
+                .put("parameters", JSONObject().put("type", "object")
+                    .put("properties", JSONObject().put("url", JSONObject().put("type", "string").put("description", "Absolute HTTP or HTTPS URL")))
+                    .put("required", JSONArray().put("url")))))
+            .put(JSONObject().put("type", "function").put("function", JSONObject()
+                .put("name", IMAGE_SEARCH)
+                .put("description", "Search for images and return visual image results with thumbnails, descriptions and source-page links. Use this for requests to find, show or search for pictures, photographs, drawings, logos or visual examples.")
+                .put("parameters", JSONObject().put("type", "object")
+                    .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "What the user wants to see in image results")))
+                    .put("required", JSONArray().put("query")))))
+            .put(JSONObject().put("type", "function").put("function", JSONObject()
+                .put("name", VIDEO_SEARCH)
+                .put("description", "Search for videos and return watch-page links with thumbnail previews, titles and descriptions. Use this for requests to find or show videos.")
+                .put("parameters", JSONObject().put("type", "object")
+                    .put("properties", JSONObject().put("query", JSONObject().put("type", "string").put("description", "What the user wants to watch")))
+                    .put("required", JSONArray().put("query")))))
+            .put(JSONObject().put("type", "function").put("function", JSONObject()
+                .put("name", FILE_SEARCH)
+                .put("description", "Search for public files such as PDF, MP3, APK, documents, spreadsheets and archives. Returns typed file cards when a direct file link is available.")
+                .put("parameters", JSONObject().put("type", "object")
+                    .put("properties", JSONObject()
+                        .put("query", JSONObject().put("type", "string").put("description", "Describe the public file or its subject"))
+                        .put("file_type", JSONObject().put("type", "string").put("enum", JSONArray(listOf("any", "pdf", "mp3", "apk", "docx", "xlsx", "pptx", "zip")))
+                            .put("description", "Optional preferred file extension.")))
+                    .put("required", JSONArray().put("query")))))
+    }
 
     data class WebToolResponse(val output: String, val richResults: List<RichResult> = emptyList())
 
@@ -148,12 +174,7 @@ object WebSearch {
     /** Text goes to the model; structured items are shown separately in the user's assistant reply card. */
     suspend fun runWithResults(name: String, args: JSONObject): WebToolResponse = withContext(Dispatchers.IO) {
         when (name) {
-            SEARCH -> {
-                val query = args.optString("query").trim()
-                val searchUrl = "https://www.bing.com/search?q=" + URLEncoder.encode(query, "UTF-8")
-                val output = search(query)
-                WebToolResponse(output, extractDirectFileResults(output).map { it.copy(searchUrl = searchUrl) })
-            }
+            SEARCH -> advancedSearch(args)
             FETCH -> WebToolResponse(fetch(args.optString("url").trim()))
             IMAGE_SEARCH -> imageSearch(args.optString("query").trim())
             VIDEO_SEARCH -> videoSearch(args.optString("query").trim())
@@ -195,27 +216,183 @@ object WebSearch {
     private fun clean(html: String): String =
         android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim()
 
-    private suspend fun search(query: String): String {
-        if (query.isBlank()) return "Tool error: empty query"
-        val ddg = attempt { duckDuckGo(query) }.orEmpty()
-        if (ddg.isNotBlank()) return ddg
-        val wiki = attempt { wikipedia(query) }.orEmpty()
-        return wiki.ifBlank { "No results found for \"$query\". Try different keywords." }
+    private data class SearchHit(
+        val title: String,
+        val url: String,
+        val snippet: String,
+        val engine: String
+    )
+
+    private fun jsonStringArray(array: JSONArray?): List<String> {
+        if (array == null) return emptyList()
+        return (0 until array.length()).mapNotNull { index ->
+            array.optString(index).trim().takeIf { it.isNotBlank() }
+        }
     }
 
-    private suspend fun duckDuckGo(query: String): String {
-        val html = get("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"))
-        val links = Regex("<a[^>]*class=\"result__a\"[^>]*href=\"([^\"]+)\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).toList()
-        val snippets = Regex("<a[^>]*class=\"result__snippet\"[^>]*>(.*?)</a>", RegexOption.DOT_MATCHES_ALL).findAll(html).map { clean(it.groupValues[1]) }.toList()
-        val out = StringBuilder()
-        links.take(6).forEachIndexed { i, m ->
-            var href = m.groupValues[1].replace("&amp;", "&")
-            Regex("uddg=([^&]+)").find(href)?.let { href = URLDecoder.decode(it.groupValues[1], "UTF-8") }
-            if (href.startsWith("//")) href = "https:$href"
-            out.append("${i + 1}. ${clean(m.groupValues[2])}\n   $href\n")
-            snippets.getOrNull(i)?.takeIf { it.isNotBlank() }?.let { out.append("   $it\n") }
+    private suspend fun advancedSearch(args: JSONObject): WebToolResponse {
+        val query = args.optString("query").trim().take(800)
+        if (query.isBlank()) return WebToolResponse("Tool error: empty query")
+
+        val mode = args.optString("mode", "advanced").lowercase()
+            .takeIf { it in setOf("quick", "advanced", "deep") } ?: "advanced"
+        val enginesFromArgs = jsonStringArray(args.optJSONArray("engines"))
+            .map { it.lowercase() }.filter { it in WebSearchQueryBuilder.supportedEngines }.distinct()
+        val engines = enginesFromArgs.ifEmpty { listOf("google", "bing", "duckduckgo") }.take(3)
+        val variants = WebSearchQueryBuilder.buildVariants(
+            query = query,
+            mode = mode,
+            site = args.optString("site"),
+            fileType = args.optString("file_type"),
+            exactPhrase = args.optString("exact_phrase"),
+            excludeTerms = jsonStringArray(args.optJSONArray("exclude_terms")),
+            after = args.optString("after"),
+            before = args.optString("before"),
+            operators = args.optString("operators")
+        )
+        if (variants.isEmpty()) return WebToolResponse("Tool error: the search query contains no searchable text.")
+        val limit = args.optInt("max_results", 12).coerceIn(3, 15)
+        val hits = collectSearchHits(variants, engines, limit)
+        val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
+        val output = if (hits.isEmpty()) {
+            val fallback = attempt { wikipedia(query) }.orEmpty()
+            fallback.ifBlank { "No results found for \"$query\" across \${engines.joinToString(", ")}. Try different keywords or a narrower site/date filter." }
+        } else {
+            buildString {
+                appendLine("Multi-engine search for \"$query\" · mode=$mode · engines=\${engines.joinToString(", ")}")
+                if (variants.size > 1) appendLine("Query variants: \${variants.size}")
+                hits.forEachIndexed { index, hit ->
+                    appendLine("\${index + 1}. \${hit.title} [\${hit.engine}]")
+                    appendLine("   \${hit.url}")
+                    if (hit.snippet.isNotBlank()) appendLine("   \${hit.snippet}")
+                }
+            }.trim()
         }
-        return out.toString().trim()
+        val rich = extractDirectFileResults(output).map { it.copy(searchUrl = searchUrl) }
+        AppFileLogger.info(
+            "WebSearch",
+            "Completed mode=$mode engines=\${engines.joinToString(",")} variants=\${variants.size} " +
+                "results=\${hits.size} queryChars=\${query.length}"
+        )
+        return WebToolResponse(output, rich)
+    }
+
+    private suspend fun search(query: String): String {
+        if (query.isBlank()) return "Tool error: empty query"
+        val hits = collectSearchHits(
+            queries = listOf(query.take(800)),
+            engines = listOf("google", "bing", "duckduckgo"),
+            limit = 12
+        )
+        if (hits.isEmpty()) {
+            val wiki = attempt { wikipedia(query) }.orEmpty()
+            return wiki.ifBlank { "No results found for \"$query\". Try different keywords." }
+        }
+        return buildString {
+            hits.forEachIndexed { index, hit ->
+                appendLine("\${index + 1}. \${hit.title} [\${hit.engine}]")
+                appendLine("   \${hit.url}")
+                if (hit.snippet.isNotBlank()) appendLine("   \${hit.snippet}")
+            }
+        }.trim()
+    }
+
+    private suspend fun collectSearchHits(
+        queries: List<String>,
+        engines: List<String>,
+        limit: Int
+    ): List<SearchHit> = coroutineScope {
+        val tasks = queries.take(3).flatMap { query ->
+            engines.take(3).map { engine ->
+                async(Dispatchers.IO) {
+                    attempt { searchWithEngine(query, engine) }.orEmpty()
+                }
+            }
+        }
+        tasks.awaitAll().flatten()
+            .filter { RichResult.isHttpUrl(it.url) && it.title.isNotBlank() }
+            .distinctBy { it.url.substringBefore('#').trimEnd('/').lowercase() }
+            .take(limit)
+    }
+
+    private suspend fun searchWithEngine(query: String, engine: String): List<SearchHit> =
+        when (engine) {
+            "google" -> googleSearch(query)
+            "bing" -> bingSearch(query)
+            else -> duckDuckGoSearch(query)
+        }
+
+    private suspend fun googleSearch(query: String): List<SearchHit> {
+        val html = get(WebSearchQueryBuilder.searchUrl("google", query) + "&num=10")
+        val anchors = Regex("""(?is)<a\b[^>]*>.*?</a>""").findAll(html)
+        return anchors.mapNotNull { match ->
+            val anchor = match.value
+            if (!Regex("""(?is)<h3\b""").containsMatchIn(anchor)) return@mapNotNull null
+            val opening = anchor.substringBefore('>') + ">"
+            val rawUrl = attribute(opening, "href")
+            val url = unwrapSearchUrl(rawUrl, "google")
+            if (url.isBlank()) return@mapNotNull null
+            val title = Regex("""(?is)<h3\b[^>]*>(.*?)</h3>""").find(anchor)?.groupValues?.get(1)?.let(::clean).orEmpty()
+            val tail = html.substring(match.range.last + 1, minOf(html.length, match.range.last + 1800))
+            val snippet = Regex("""(?is)<div\b[^>]*class=["'][^"']*(?:VwiC3b|yXK7lf|IsZvec)[^"']*["'][^>]*>(.*?)</div>""")
+                .find(tail)?.groupValues?.get(1)?.let(::clean).orEmpty()
+            if (title.isBlank()) null else SearchHit(title, url, snippet, "Google")
+        }.distinctBy { it.url }.take(10).toList()
+    }
+
+    private suspend fun bingSearch(query: String): List<SearchHit> {
+        val html = get(WebSearchQueryBuilder.searchUrl("bing", query) + "&count=10")
+        val blocks = Regex("""(?is)<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>.*?</li>""").findAll(html)
+        return blocks.mapNotNull { match ->
+            val block = match.value
+            val anchor = Regex("""(?is)<a\b[^>]*>.*?</a>""").findAll(block)
+                .firstOrNull { Regex("""(?is)<h2\b""").containsMatchIn(it.value) }?.value ?: return@mapNotNull null
+            val opening = anchor.substringBefore('>') + ">"
+            val url = unwrapSearchUrl(attribute(opening, "href"), "bing")
+            if (url.isBlank()) return@mapNotNull null
+            val title = Regex("""(?is)<h2\b[^>]*>(.*?)</h2>""").find(anchor)?.groupValues?.get(1)?.let(::clean).orEmpty()
+            val snippet = Regex("""(?is)<p\b[^>]*>(.*?)</p>""").find(block)?.groupValues?.get(1)?.let(::clean).orEmpty()
+            if (title.isBlank()) null else SearchHit(title, url, snippet, "Bing")
+        }.distinctBy { it.url }.take(10).toList()
+    }
+
+    private suspend fun duckDuckGoSearch(query: String): List<SearchHit> {
+        val html = get("https://html.duckduckgo.com/html/?q=" + URLEncoder.encode(query, "UTF-8"))
+        val links = Regex("""(?is)<a[^>]*class=["'][^"']*\bresult__a\b[^"']*["'][^>]*>.*?</a>""").findAll(html).toList()
+        val snippets = Regex("""(?is)(?:<a|<div)[^>]*class=["'][^"']*\bresult__snippet\b[^"']*["'][^>]*>(.*?)</(?:a|div)>""")
+            .findAll(html).map { clean(it.groupValues[1]) }.toList()
+        return links.mapIndexedNotNull { index, match ->
+            val anchor = match.value
+            val opening = anchor.substringBefore('>') + ">"
+            val url = unwrapSearchUrl(attribute(opening, "href"), "duckduckgo")
+            if (url.isBlank()) return@mapIndexedNotNull null
+            val title = clean(anchor.substringAfter('>').substringBeforeLast("</a>"))
+            if (title.isBlank()) null else SearchHit(title, url, snippets.getOrNull(index).orEmpty(), "DuckDuckGo")
+        }.distinctBy { it.url }.take(10)
+    }
+
+    private fun unwrapSearchUrl(raw: String, engine: String): String {
+        var value = android.text.Html.fromHtml(raw.replace("&amp;", "&"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+        if (value.startsWith("//")) value = "https:$value"
+        if (value.startsWith("/url?") || value.startsWith("/l/?")) {
+            val prefix = if (engine == "bing") "https://www.bing.com" else if (engine == "duckduckgo") "https://duckduckgo.com" else "https://www.google.com"
+            value = prefix + value
+        }
+        val parsed = runCatching { Uri.parse(value) }.getOrNull() ?: return ""
+        val redirect = when (engine) {
+            "google" -> parsed.getQueryParameter("q") ?: parsed.getQueryParameter("url")
+            "duckduckgo" -> parsed.getQueryParameter("uddg")
+            else -> null
+        }
+        if (!redirect.isNullOrBlank()) {
+            value = runCatching { URLDecoder.decode(redirect, "UTF-8") }.getOrDefault(redirect)
+        }
+        val target = runCatching { Uri.parse(value) }.getOrNull() ?: return ""
+        val host = target.host.orEmpty().lowercase()
+        if (target.scheme !in setOf("http", "https") || host.isBlank()) return ""
+        if (host == "google.com" || host.endsWith(".google.com") || host == "bing.com" ||
+            host.endsWith(".bing.com") || host == "duckduckgo.com" || host.endsWith(".duckduckgo.com")) return ""
+        return value.substringBefore('#')
     }
 
     private suspend fun wikipedia(query: String): String {
