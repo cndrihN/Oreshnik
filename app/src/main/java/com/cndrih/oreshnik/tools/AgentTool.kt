@@ -8,7 +8,9 @@ data class ToolProgressUpdate(
     val detail: String = "",
     val completedUnits: Long? = null,
     val totalUnits: Long? = null,
-    val etaMillis: Long? = null
+    val etaMillis: Long? = null,
+    /** Starts a fresh ETA/percentage window for a new operation with the same display title. */
+    val newOperation: Boolean = false
 )
 
 data class ToolRequest(
