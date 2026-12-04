@@ -262,17 +262,32 @@ object AttachmentUtils {
     /** Text contents of a small text-like file, or null if it is not readable as text. */
     private val AUDIO_EXTENSIONS = setOf("wav", "mp3", "m4a", "aac", "ogg", "flac", "opus", "amr")
 
-    /** Base64 audio plus the `format` value OpenAI-style `input_audio` parts expect. Only wav and mp3 are universally accepted. */
+    /**
+     * Encode WAV/MP3 directly. Other common audio containers/codecs are decoded through Android MediaCodec
+     * and normalized to bounded mono 16 kHz WAV so OpenAI-compatible audio models can still consume them.
+     */
     fun audioPayload(path: String): Pair<String, String>? {
-        AppFileLogger.functionEvent("MediaAnalysis", "audioPayload", "START", "extension=" + path.substringAfterLast('.', "").lowercase())
+        val extension = path.substringAfterLast('.', "").lowercase()
+        AppFileLogger.functionEvent("MediaAnalysis", "audioPayload", "START", "extension=$extension")
         val file = File(path)
-        val format = when (path.substringAfterLast('.', "").lowercase()) { "wav" -> "wav"; "mp3" -> "mp3"; else -> return null }
-        if (!file.exists() || file.length() == 0L || file.length() > 20L * 1024 * 1024) return null
-        return runCatching {
-            android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) to format
-        }.onFailure {
-            AppFileLogger.warn("Attachment", "Audio payload encoding failed (${it.javaClass.simpleName}).")
-        }.getOrNull()
+        if (extension !in AUDIO_EXTENSIONS || !file.isFile || file.length() == 0L || file.length() > MAX_FILE_BYTES) {
+            AppFileLogger.warn("Attachment", "Audio file is missing, empty, unsupported or exceeds 40 MB.")
+            return null
+        }
+        if (extension == "wav" || extension == "mp3") {
+            if (file.length() <= 20L * 1024L * 1024L) {
+                return runCatching {
+                    android.util.Base64.encodeToString(file.readBytes(), android.util.Base64.NO_WRAP) to extension
+                }.onFailure {
+                    AppFileLogger.warn("Attachment", "Audio payload encoding failed (${it.javaClass.simpleName}).")
+                }.getOrNull()
+            }
+        }
+        // MediaExtractor/MediaCodec handles the formats supported by the handset's installed codecs.
+        // The decoder enforces a two-minute duration and 20 MB WAV output ceiling.
+        return videoAudioPayload(path).also { result ->
+            if (result == null) AppFileLogger.warn("Attachment", "Android could not decode this audio container/codec; try WAV or MP3.")
+        }
     }
 
     /**
