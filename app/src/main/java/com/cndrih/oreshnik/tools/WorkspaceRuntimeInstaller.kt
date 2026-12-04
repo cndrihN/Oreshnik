@@ -80,8 +80,6 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(nativeLibraryDirectory, "libexec_clang.so").canExecute() &&
                 File(nativeLibraryDirectory, "libexec_lld.so").canExecute()
         )
-        val installManifest = manifest + "\nradare2=" + radare2Manifest + "\nndk=" + ndkManifest +
-            "\nmedia=" + mediaManifest
         val decompilerBundlePresent = app.assets.list("decompilers")?.contains("decompilers.zip") == true
         val decompilerManifest = if (decompilerBundlePresent) {
             app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
@@ -115,6 +113,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val mediaManifest = if (hasMediaAssets) {
             app.assets.open("$assetPath/media/manifest.txt").bufferedReader().use { it.readText().trim() }
         } else ""
+        val installManifest = manifest + "\nradare2=" + radare2Manifest + "\nndk=" + ndkManifest +
+            "\nmedia=" + mediaManifest
         require(hasMediaAssets) { "The bundled FFmpeg/FFprobe media runtime is missing for $abi." }
         val mediaRoot = File(root, "media")
         val mediaMarker = File(root, ".media-tools-installed")
