@@ -21,6 +21,7 @@ import com.google.android.material.card.MaterialCardView
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.data.RichResult
 import kotlinx.coroutines.CancellableContinuation
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.ByteArrayOutputStream
@@ -42,6 +43,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private val tabs = mutableListOf<Tab>()
     private var selected = 0
     private var chooser: ValueCallback<Array<Uri>>? = null
+    private var chooserWaiter: CompletableDeferred<Array<Uri>?>? = null
     private val address = EditText(context)
     private val frame = FrameLayout(context)
     private val tabBar = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
@@ -173,8 +175,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         if (destroyed) return
         destroyed = true
         finishPageLoad()
-        chooser?.onReceiveValue(null)
-        chooser = null
+        handleFileResult(null)
         tabs.toList().forEach { tab ->
             runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
                 .onFailure { AppFileLogger.warn("Browser", "WebView cleanup failed (${it.javaClass.simpleName}).") }
@@ -189,8 +190,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         if (destroyed) return
         destroyed = true
         finishPageLoad()
-        chooser?.onReceiveValue(null)
-        chooser = null
+        handleFileResult(null)
         tabs.toList().forEach { tab ->
             runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
         }
@@ -359,22 +359,20 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 callback: ValueCallback<Array<Uri>>?,
                 params: FileChooserParams?
             ): Boolean {
-                chooser?.onReceiveValue(null)
+                handleFileResult(null)
                 chooser = callback
+                chooserWaiter = CompletableDeferred()
                 val chooserParams = params ?: run {
-                    chooser?.onReceiveValue(null)
-                    chooser = null
+                    handleFileResult(null)
                     return false
                 }
                 val launchChooser = onChooseFile ?: run {
-                    chooser?.onReceiveValue(null)
-                    chooser = null
+                    handleFileResult(null)
                     return false
                 }
                 runCatching { launchChooser(chooserParams) }.onFailure {
                     AppFileLogger.error("Browser", "Browser file picker launch failed.", it)
-                    chooser?.onReceiveValue(null)
-                    chooser = null
+                    handleFileResult(null)
                 }
                 return true
             }
@@ -1065,6 +1063,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             }
             else -> {
                 val output = performAction(args)
+                if (action in setOf("click", "tap")) {
+                    kotlinx.coroutines.delay(120L)
+                    awaitFileChooserIfRequested()?.let { return it }
+                }
                 if (action in setOf("open", "navigate", "new_tab", "back", "forward", "reload", "click", "tap")) {
                     val completed = awaitPageLoad()
                     BrowserActionResult(true, if (completed) output else output + " Page is still loading; inspect again shortly.")
@@ -1108,8 +1110,28 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         renderTabs()
     }
     fun handleFileResult(uris: Array<Uri>?) {
-        chooser?.onReceiveValue(uris)
+        val callback = chooser
         chooser = null
+        runCatching { callback?.onReceiveValue(uris) }
+            .onFailure { AppFileLogger.error("Browser", "WebView file chooser callback failed.", it) }
+        chooserWaiter?.let { waiter ->
+            if (!waiter.isCompleted) waiter.complete(uris)
+        }
+    }
+
+    private suspend fun awaitFileChooserIfRequested(): BrowserActionResult? {
+        val waiter = chooserWaiter ?: return null
+        val selection = withTimeoutOrNull(FILE_CHOOSER_TIMEOUT_MS) { waiter.await() }
+        if (chooserWaiter === waiter) chooserWaiter = null
+        return when {
+            selection == null -> BrowserActionResult(false, "The browser file chooser timed out before a file was selected. No upload was sent.")
+            selection.isEmpty() -> BrowserActionResult(false, "File selection was cancelled. No upload was sent.")
+            else -> BrowserActionResult(true, "The user selected ${selection.size} file(s) for the website's file input. Inspect the page to verify the selected filename(s); the website has not been submitted yet.")
+        }
+    }
+
+    companion object {
+        private const val FILE_CHOOSER_TIMEOUT_MS = 180_000L
     }
 
     fun performAction(args: Map<String, String>): String {
@@ -1207,14 +1229,25 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 val y = args["y"]?.toIntOrNull() ?: return "x and y required"
                 val px = x * web.scale
                 val py = y * web.scale
+                if (px < 0f || py < 0f || px >= web.width || py >= web.height) {
+                    return "Click coordinates are outside the visible browser viewport."
+                }
                 moveCursor(px, py, true)
-                web.evaluateJavascript(
-                    "(function(){const e=document.elementFromPoint($x,$y);if(!e)return false;" +
-                        "if(e.matches('input,textarea,select,[contenteditable=true]'))e.focus();" +
-                        "e.click();return true;})()",
-                    null
-                )
-                "Clicked (" + x + "," + y + ")"
+                // Dispatch a real WebView touch sequence rather than HTMLElement.click().
+                // The WebView user-activation path is required for <input type=file> to invoke
+                // WebChromeClient.onShowFileChooser on Android.
+                val downTime = android.os.SystemClock.uptimeMillis()
+                val down = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, px, py, 0)
+                val upTime = android.os.SystemClock.uptimeMillis()
+                val up = MotionEvent.obtain(downTime, maxOf(downTime + 1L, upTime), MotionEvent.ACTION_UP, px, py, 0)
+                try {
+                    web.dispatchTouchEvent(down)
+                    web.dispatchTouchEvent(up)
+                } finally {
+                    down.recycle()
+                    up.recycle()
+                }
+                "Tapped the browser page at (" + x + "," + y + ")."
             }
             "find" -> {
                 moveCursor(web.width * 0.75f, dp(20).toFloat(), true)
