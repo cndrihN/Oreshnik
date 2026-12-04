@@ -112,8 +112,18 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val hasNetworkAssets = app.assets.list("$assetPath/network/bin")?.isNotEmpty() == true
         val networkBin = File(root, "network/bin")
         val networkTools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
-        val networkReady = !hasNetworkAssets || networkTools.all {
-            File(networkBin, it).isFile && File(nativeLibraryDirectory, "libexec_net_$it.so").canExecute()
+        val networkFilesMissingExecutePermission = if (hasNetworkAssets) {
+            missingExecutableNetworkFiles(networkBin)
+        } else emptyList()
+        val networkReady = !hasNetworkAssets || (
+            networkFilesMissingExecutePermission.isEmpty() && networkTools.all {
+                File(networkBin, it).isFile && File(nativeLibraryDirectory, "libexec_net_$it.so").canExecute()
+            }
+        )
+        if (hasNetworkAssets && networkFilesMissingExecutePermission.isNotEmpty()) {
+            AppFileLogger.warn("RuntimeInstaller",
+                "Repairing bundled network tools with missing execute permission: " +
+                    networkFilesMissingExecutePermission.take(24).joinToString())
         }
         val nodeBinary = File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so")
         val nodeReady = !hasNodeAsset || (nodeBinary.isFile && nodeBinary.canExecute() &&
@@ -166,6 +176,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 }
                 val missingNetworkTools = networkTools.filterNot { File(networkBin, it).isFile && File(networkBin, it).canExecute() }
                 require(missingNetworkTools.isEmpty()) { "Bundled network tools are incomplete: " + missingNetworkTools.joinToString() }
+                val stillNonExecutable = missingExecutableNetworkFiles(networkBin)
+                require(stillNonExecutable.isEmpty()) {
+                    "Bundled network tools are missing execute permission: " + stillNonExecutable.joinToString()
+                }
             }
             if (hasRadare2Assets) installRadare2(File(root, "radare2"), radare2Manifest, onProgress)
             if (hasSecurityToolsAsset) installSecurityTools(securityToolsManifest, onProgress)
@@ -826,4 +840,13 @@ class WorkspaceRuntimeInstaller(context: Context) {
         destination.mkdirs()
         children.forEach { child -> copyAssetTree(assetPath + "/" + child, File(destination, child), onFile) }
     }
+}
+/**
+ * Returns bundled network files that cannot be executed by this app. An empty/unreadable
+ * bundle is reported as incomplete so the installer never treats a broken extraction as ready.
+ */
+internal fun missingExecutableNetworkFiles(directory: File): List<String> {
+    if (!directory.isDirectory) return listOf("<missing-network-bin>")
+    val files = directory.listFiles() ?: return listOf("<unreadable-network-bin>")
+    return files.filter { it.isFile && !it.canExecute() }.map { it.name }.sorted()
 }
