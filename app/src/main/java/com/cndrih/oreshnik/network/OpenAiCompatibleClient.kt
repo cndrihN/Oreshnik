@@ -18,6 +18,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+/** A provider explicitly rejected a model or feature; callers can distinguish this from network errors. */
+class ProviderHttpException(
+    val statusCode: Int,
+    val responseExcerpt: String
+) : IOException("HTTP $statusCode: $responseExcerpt")
+
 class OpenAiCompatibleClient(
     private val prefs: AgentPreferences,
     private val apiKey: () -> String,
@@ -203,7 +209,7 @@ class OpenAiCompatibleClient(
             blockingRead(call) {
                 response.use { r ->
                     val body = r.body?.string().orEmpty()
-                    if (!r.isSuccessful) error("HTTP ${r.code}: ${body.take(500)}")
+                    if (!r.isSuccessful) throw ProviderHttpException(r.code, body.take(500))
                     JSONObject(body).optJSONArray("choices")
                         ?.optJSONObject(0)?.optJSONObject("message")
                         ?: error("Provider returned no assistant message")
@@ -213,12 +219,20 @@ class OpenAiCompatibleClient(
             AppFileLogger.functionEvent("Provider", "executeCompletion", "CANCELLED", "model=" + payload.optString("model"))
             throw cancelled
         } catch (failure: Exception) {
-            AppFileLogger.error(
-                "Provider",
-                "function=executeCompletion phase=FAILED model=" + payload.optString("model") +
-                    " type=" + failure.javaClass.simpleName,
-                failure
-            )
+            if (failure is ProviderHttpException) {
+                val excerpt = AppFileLogger.redactForDiagnostics(failure.responseExcerpt, 220)
+                AppFileLogger.warn(
+                    "Provider",
+                    "function=executeCompletion phase=HTTP_REJECTED model=${payload.optString("model")} status=${failure.statusCode} detail=$excerpt"
+                )
+            } else {
+                AppFileLogger.error(
+                    "Provider",
+                    "function=executeCompletion phase=FAILED model=" + payload.optString("model") +
+                        " type=" + failure.javaClass.simpleName,
+                    failure
+                )
+            }
             throw failure
         }
         AppFileLogger.functionEvent("Provider", "executeCompletion", "SUCCESS", "model=" + payload.optString("model"))
