@@ -18,6 +18,7 @@ import okhttp3.Response
 import org.json.JSONArray
 import org.json.JSONObject
 import com.cndrih.oreshnik.data.RichResult
+import com.cndrih.oreshnik.AppFileLogger
 import android.net.Uri
 import java.io.IOException
 import java.net.InetAddress
@@ -256,23 +257,23 @@ object WebSearch {
         val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
         val output = if (hits.isEmpty()) {
             val fallback = attempt { wikipedia(query) }.orEmpty()
-            fallback.ifBlank { "No results found for \"$query\" across \${engines.joinToString(", ")}. Try different keywords or a narrower site/date filter." }
+            fallback.ifBlank { "No results found for \"$query\" across ${engines.joinToString(", ")}. Try different keywords or a narrower site/date filter." }
         } else {
             buildString {
-                appendLine("Multi-engine search for \"$query\" · mode=$mode · engines=\${engines.joinToString(", ")}")
-                if (variants.size > 1) appendLine("Query variants: \${variants.size}")
+                appendLine("Multi-engine search for \"$query\" · mode=$mode · engines=${engines.joinToString(", ")}")
+                if (variants.size > 1) appendLine("Query variants: ${variants.size}")
                 hits.forEachIndexed { index, hit ->
-                    appendLine("\${index + 1}. \${hit.title} [\${hit.engine}]")
-                    appendLine("   \${hit.url}")
-                    if (hit.snippet.isNotBlank()) appendLine("   \${hit.snippet}")
+                    appendLine("${index + 1}. ${hit.title} [${hit.engine}]")
+                    appendLine("   ${hit.url}")
+                    if (hit.snippet.isNotBlank()) appendLine("   ${hit.snippet}")
                 }
             }.trim()
         }
         val rich = extractDirectFileResults(output).map { it.copy(searchUrl = searchUrl) }
         AppFileLogger.info(
             "WebSearch",
-            "Completed mode=$mode engines=\${engines.joinToString(",")} variants=\${variants.size} " +
-                "results=\${hits.size} queryChars=\${query.length}"
+            "Completed mode=$mode engines=${engines.joinToString(",")} variants=${variants.size} " +
+                "results=${hits.size} queryChars=${query.length}"
         )
         return WebToolResponse(output, rich)
     }
@@ -290,9 +291,9 @@ object WebSearch {
         }
         return buildString {
             hits.forEachIndexed { index, hit ->
-                appendLine("\${index + 1}. \${hit.title} [\${hit.engine}]")
-                appendLine("   \${hit.url}")
-                if (hit.snippet.isNotBlank()) appendLine("   \${hit.snippet}")
+                appendLine("${index + 1}. ${hit.title} [${hit.engine}]")
+                appendLine("   ${hit.url}")
+                if (hit.snippet.isNotBlank()) appendLine("   ${hit.snippet}")
             }
         }.trim()
     }
