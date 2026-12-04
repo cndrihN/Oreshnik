@@ -9753,7 +9753,17 @@ class MainActivity : AppCompatActivity() {
                 AppFileLogger.functionEvent("ToolRepair", "runtimeRecovery", "START", "tool=$failedToolId")
                 try {
                     val runtimeResult = withContext(Dispatchers.IO) {
-                        WorkspaceRuntimeInstaller(applicationContext).installBundled()
+                        WorkspaceRuntimeInstaller(applicationContext).installBundled { name, done, total, eta ->
+                            request.onProgress?.invoke(
+                                com.cndrih.oreshnik.tools.ToolProgressUpdate(
+                                    "Extracting workspace runtimes",
+                                    name.substringAfterLast('/'),
+                                    done.toLong(),
+                                    total.toLong(),
+                                    eta
+                                )
+                            )
+                        }
                     }
                     AppFileLogger.functionEvent(
                         "ToolRepair", "runtimeRecovery", "SUCCESS",
