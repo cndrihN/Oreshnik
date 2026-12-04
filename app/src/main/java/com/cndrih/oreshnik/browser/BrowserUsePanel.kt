@@ -974,12 +974,25 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         val action = args["action"]?.lowercase().orEmpty()
         return when (action) {
             "search" -> {
+                val startedAt = android.os.SystemClock.elapsedRealtime()
                 val query = args["query"].orEmpty().trim().take(800)
-                if (query.isBlank()) return BrowserActionResult(false, "A search query is required.")
                 val requestedEngine = args["engine"].orEmpty().lowercase()
                 val engine = requestedEngine.takeIf { it in WebSearchQueryBuilder.supportedEngines } ?: "google"
                 val excluded = args["exclude_terms"].orEmpty()
                     .split(',', ';').map { it.trim() }.filter { it.isNotBlank() }
+                val filterCount = listOf(
+                    args["site"], args["file_type"], args["exact_phrase"],
+                    args["after"], args["before"], args["operators"]
+                ).count { !it.isNullOrBlank() } + if (excluded.isEmpty()) 0 else 1
+                AppFileLogger.functionEvent(
+                    "BrowserSearch", "search", "START",
+                    "engine=" + engine + " engineFallback=" + (requestedEngine.isNotBlank() && requestedEngine != engine) +
+                        " queryChars=" + query.length + " filterGroups=" + filterCount
+                )
+                if (query.isBlank()) {
+                    AppFileLogger.functionEvent("BrowserSearch", "search", "REJECTED", "reason=empty_query")
+                    return BrowserActionResult(false, "A search query is required.")
+                }
                 val searchQuery = WebSearchQueryBuilder.buildQuery(
                     query = query,
                     site = args["site"].orEmpty(),
@@ -990,15 +1003,34 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     before = args["before"].orEmpty(),
                     operators = args["operators"].orEmpty()
                 )
-                if (searchQuery.isBlank()) return BrowserActionResult(false, "The search query could not be prepared.")
+                if (searchQuery.isBlank()) {
+                    AppFileLogger.functionEvent(
+                        "BrowserSearch", "search", "REJECTED",
+                        "reason=query_builder_empty durationMs=" + (android.os.SystemClock.elapsedRealtime() - startedAt)
+                    )
+                    return BrowserActionResult(false, "The search query could not be prepared.")
+                }
                 val searchUrl = WebSearchQueryBuilder.searchUrl(engine, searchQuery)
                 val opened = performAction(mapOf("action" to "navigate", "url" to searchUrl))
+                if (!opened.success) {
+                    AppFileLogger.functionEvent(
+                        "BrowserSearch", "search", "FAILED",
+                        "stage=navigate engine=" + engine + " durationMs=" +
+                            (android.os.SystemClock.elapsedRealtime() - startedAt)
+                    )
+                    return opened
+                }
                 val completed = awaitPageLoad()
+                AppFileLogger.functionEvent(
+                    "BrowserSearch", "search", if (completed) "SUCCESS" else "PAGE_LOAD_PENDING",
+                    "engine=" + engine + " durationMs=" +
+                        (android.os.SystemClock.elapsedRealtime() - startedAt)
+                )
                 BrowserActionResult(
                     true,
-                    "Opened $engine search in the in-chat browser for \"$query\". " +
+                    "Opened " + engine + " search in the in-chat browser for \"" + query + "\". " +
                         if (completed) "The results page finished loading; use inspect or extract_page to review results."
-                        else "$opened Results are still loading; inspect again shortly."
+                        else opened.message + " Results are still loading; inspect again shortly."
                 )
             }
             "extract_page" -> {
