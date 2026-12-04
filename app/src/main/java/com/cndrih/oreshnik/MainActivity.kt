@@ -11847,6 +11847,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun createAgentProgressCard(initial: com.cndrih.oreshnik.data.AgentTaskProgress): View {
+        liveProgressTicker?.let { liveProgressEstimate?.removeCallbacks(it) }
+        liveProgressTicker = null
         liveProgressPlaceholderTimestamp = initial.placeholderTimestamp
         val card = MaterialCardView(this).apply {
             radius = dp(16).toFloat()
