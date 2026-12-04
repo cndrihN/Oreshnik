@@ -140,6 +140,8 @@ private const val ACTION_OPEN_CHAT = "com.cndrih.oreshnik.OPEN_CHAT"
 private const val EXTRA_OPEN_SESSION = "open_session"
 
 class MainActivity : AppCompatActivity() {
+    private var mainInitializationReady = false
+    private var mainActivityStarted = false
     internal lateinit var prefs: AgentPreferences
     internal lateinit var vault: ApiKeyVault
     internal lateinit var providerProfileStore: ProviderProfileStore
@@ -512,6 +514,15 @@ class MainActivity : AppCompatActivity() {
                         .forEach { account -> connectMcp(profile, account) }
                 }
             }
+            markMainActivityReady()
+        }
+    }
+
+    private fun markMainActivityReady() {
+        mainInitializationReady = true
+        AppFileLogger.functionEvent("Lifecycle", "MainActivity", "READY")
+        if (mainActivityStarted && !isFinishing && !isDestroyed) {
+            (application as OreshnikApplication).attachForegroundActivity(this)
         }
     }
 
@@ -714,7 +725,11 @@ class MainActivity : AppCompatActivity() {
     override fun onStart() {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onStart", "START")
         super.onStart()
-        (application as OreshnikApplication).attachForegroundActivity(this)
+        mainActivityStarted = true
+        // Foreground-sensitive work must not resume until the data stores and chat shell are ready.
+        if (mainInitializationReady) {
+            (application as OreshnikApplication).attachForegroundActivity(this)
+        }
     }
 
     /** Starts an app-initiated external Activity without treating its return as a launcher reopen. */
@@ -790,6 +805,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onStop", "START")
+        mainActivityStarted = false
         (application as OreshnikApplication).detachForegroundActivity(this)
         super.onStop()
     }
