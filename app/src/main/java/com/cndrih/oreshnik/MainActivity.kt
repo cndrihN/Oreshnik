@@ -1701,6 +1701,68 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Returns only original files attached to the active conversation (including the unsent composer draft).
+     * SAF-selected device files are handled separately and never become ambient browser filesystem access.
+     */
+    private fun browserUploadAttachments(acceptTypes: List<String>): List<Attachment> {
+        val candidates = buildList {
+            addAll(pendingAttachments)
+            messages.asSequence().filter { it.role == "user" }.forEach { message ->
+                addAll(extrasStore.get("user", message.createdAt).attachments)
+            }
+        }
+        val attachmentRoot = runCatching { AttachmentUtils.dir(this).canonicalFile }.getOrNull() ?: return emptyList()
+        return candidates.distinctBy { runCatching { File(it.path).canonicalPath }.getOrDefault(it.path) }
+            .filter { attachment ->
+                val file = runCatching { File(attachment.path).canonicalFile }.getOrNull() ?: return@filter false
+                file.isFile && file.length() > 0L &&
+                    file.path.startsWith(attachmentRoot.path + File.separator) &&
+                    browserAcceptsAttachment(attachment, acceptTypes)
+            }
+    }
+
+    private fun browserAcceptsAttachment(attachment: Attachment, acceptTypes: List<String>): Boolean {
+        if (acceptTypes.isEmpty() || acceptTypes.any { it == "*/*" }) return true
+        val extension = File(attachment.name).extension.lowercase()
+        val mime = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(extension)
+            ?: java.net.URLConnection.guessContentTypeFromName(attachment.name)
+            ?: "application/octet-stream"
+        return acceptTypes.any { accepted ->
+            when {
+                accepted == "*/*" -> true
+                accepted.startsWith(".") -> extension.equals(accepted.removePrefix(".").lowercase(), true)
+                accepted.endsWith("/*") -> mime.startsWith(accepted.removeSuffix("*"), true)
+                accepted.contains("/") -> mime.equals(accepted, true)
+                else -> false
+            }
+        }
+    }
+
+    private fun browserAttachmentUri(attachment: Attachment): Uri? = runCatching {
+        val file = File(attachment.path).canonicalFile
+        val root = AttachmentUtils.dir(this).canonicalFile
+        require(file.isFile && file.path.startsWith(root.path + File.separator)) {
+            "The selected chat attachment is no longer available."
+        }
+        androidx.core.content.FileProvider.getUriForFile(this, "$packageName.fileprovider", file).also { uri ->
+            grantUriPermission(packageName, uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }.onFailure {
+        AppFileLogger.error("Browser", "Unable to grant browser access to a selected chat attachment.", it)
+    }.getOrNull()
+
+    private fun launchBrowserDeviceFilePicker(intent: Intent) {
+        runCatching {
+            startExternalActivityForResult(intent, requestBrowserFile)
+        }.onFailure {
+            AppFileLogger.error("Browser", "Android device file picker could not be launched.", it)
+            browserPanel?.handleFileResult(null)
+            toast("Could not open device storage: ${it.message ?: it.javaClass.simpleName}")
+        }
+    }
+
     internal fun ensureBrowserPanel(): BrowserUsePanel {
         browserPanel?.let { existing ->
             existing.expand()
@@ -1710,21 +1772,23 @@ class MainActivity : AppCompatActivity() {
             onChooseFile = { chooser ->
                 val acceptTypes = chooser.acceptTypes
                     .flatMap { it.split(",") }
-                    .map { it.trim() }
+                    .map { it.trim().lowercase() }
                     .filter { it.isNotBlank() && (it.startsWith(".") || it.contains("/")) }
                 val mimeTypes = acceptTypes.mapNotNull { accepted ->
                     when {
                         accepted.contains("/") && accepted != "*/*" -> accepted
                         accepted.startsWith(".") -> android.webkit.MimeTypeMap.getSingleton()
-                            .getMimeTypeFromExtension(accepted.removePrefix(".").lowercase())
+                            .getMimeTypeFromExtension(accepted.removePrefix("."))
                         else -> null
                     }
                 }.distinct()
                 val mimeType = mimeTypes.singleOrNull() ?: "*/*"
+                val multiple = chooser.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE
                 val pick = if (chooser.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_SAVE) {
                     Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         type = mimeType
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
                         chooser.filenameHint?.takeIf { it.isNotBlank() }?.let {
                             putExtra(Intent.EXTRA_TITLE, it.substringAfterLast('/').take(180))
                         }
@@ -1739,13 +1803,82 @@ class MainActivity : AppCompatActivity() {
                         addCategory(Intent.CATEGORY_OPENABLE)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                         if (mimeTypes.size > 1) putExtra(Intent.EXTRA_MIME_TYPES, mimeTypes.toTypedArray())
-                        if (chooser.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_OPEN_MULTIPLE) {
-                            putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
-                        }
+                        if (multiple) putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
                     }
                 }
-                AppFileLogger.info("Browser", "Launching website file chooser · mode=" + chooser.mode + " · acceptTypes=" + acceptTypes.size)
-                startExternalActivityForResult(pick, requestBrowserFile)
+
+                if (chooser.mode == android.webkit.WebChromeClient.FileChooserParams.MODE_SAVE) {
+                    AppFileLogger.info("Browser", "Launching website save destination picker")
+                    launchBrowserDeviceFilePicker(pick)
+                    return@onChooseFile
+                }
+
+                val chatFiles = browserUploadAttachments(acceptTypes)
+                AppFileLogger.functionEvent(
+                    "Browser", "prepareUploadSources", "READY",
+                    "chatAttachmentCount=${chatFiles.size} multiple=$multiple acceptTypes=${acceptTypes.size}"
+                )
+                if (chatFiles.isEmpty()) {
+                    AppFileLogger.info("Browser", "No matching chat attachments; opening Android system document picker")
+                    launchBrowserDeviceFilePicker(pick)
+                    return@onChooseFile
+                }
+
+                val labels = chatFiles.map { attachment ->
+                    val file = File(attachment.path)
+                    val size = android.text.format.Formatter.formatShortFileSize(this@MainActivity, file.length())
+                    "${attachment.name} · ${attachment.kind} · $size"
+                }.toTypedArray()
+
+                if (multiple) {
+                    val checked = BooleanArray(chatFiles.size)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Select chat files for website upload")
+                        .setMessage("Choose files already attached to this conversation, or browse device storage for other files.")
+                        .setMultiChoiceItems(labels, checked) { _, index, isChecked ->
+                            if (index in checked.indices) checked[index] = isChecked
+                        }
+                        .setNegativeButton("Cancel") { _, _ -> browserPanel?.handleFileResult(null) }
+                        .setNeutralButton("Browse device storage") { _, _ -> launchBrowserDeviceFilePicker(pick) }
+                        .setPositiveButton("Attach selected") { _, _ ->
+                            val selectedUris = chatFiles.indices.filter { checked[it] }
+                                .mapNotNull { browserAttachmentUri(chatFiles[it]) }
+                                .distinct()
+                                .toTypedArray()
+                            if (selectedUris.isEmpty()) {
+                                browserPanel?.handleFileResult(null)
+                                toast("Select at least one available chat attachment.")
+                            } else {
+                                AppFileLogger.functionEvent("Browser", "selectChatUploads", "SUCCESS",
+                                    "selectedCount=${selectedUris.size} source=conversation_attachments")
+                                browserPanel?.handleFileResult(selectedUris)
+                            }
+                        }
+                        .setOnCancelListener { browserPanel?.handleFileResult(null) }
+                        .show()
+                } else {
+                    val options = labels + "Browse device storage…"
+                    oreshnikAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Choose a file for website upload")
+                        .setItems(options) { _, index ->
+                            if (index == chatFiles.size) {
+                                launchBrowserDeviceFilePicker(pick)
+                            } else {
+                                val uri = chatFiles.getOrNull(index)?.let(::browserAttachmentUri)
+                                if (uri != null) {
+                                    AppFileLogger.functionEvent("Browser", "selectChatUpload", "SUCCESS",
+                                        "source=conversation_attachment index=$index")
+                                    browserPanel?.handleFileResult(arrayOf(uri))
+                                } else {
+                                    browserPanel?.handleFileResult(null)
+                                    toast("That chat attachment is no longer available.")
+                                }
+                            }
+                        }
+                        .setNegativeButton("Cancel") { _, _ -> browserPanel?.handleFileResult(null) }
+                        .setOnCancelListener { browserPanel?.handleFileResult(null) }
+                        .show()
+                }
             }
             onClose = {
                 if (browserPanel === this) {
