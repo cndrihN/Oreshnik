@@ -52,11 +52,22 @@ class ChatAttachmentTool(
                     ToolResult(true, withContext(Dispatchers.IO) { describe(id, attachment) })
                 }
                 "compare" -> {
-                    if (!advancedImageVerificationEnabled()) throw IllegalArgumentException("Enable Advanced image verification in Settings to compare public image-search results.")
+                    if (!advancedImageVerificationEnabled()) {
+                        AppFileLogger.functionEvent(
+                            "ImageVerification", "compareCandidate", "REJECTED",
+                            "reason=setting_disabled"
+                        )
+                        throw IllegalArgumentException("Enable Advanced image verification in Settings to compare public image-search results.")
+                    }
                     val (id, attachment) = selected(attachments, request.arguments["attachment_id"])
                     require(attachment.kind == "image") { "Only image attachments can be compared with an image-search candidate." }
                     val sourceUrl = request.arguments["source_url"].orEmpty().trim()
                     require(sourceUrl.isNotBlank()) { "source_url is required. Use the image file URL returned by web_image_search." }
+                    val compareStartedAt = android.os.SystemClock.elapsedRealtime()
+                    AppFileLogger.functionEvent(
+                        "ImageVerification", "compareCandidate", "START",
+                        "attachmentId=" + id + " candidateHost=" + runCatching { android.net.Uri.parse(sourceUrl).host.orEmpty() }.getOrDefault("")
+                    )
                     val comparison = withContext(Dispatchers.IO) {
                         val bytes = WebSearch.downloadPublicImage(sourceUrl)
                         val candidate = File.createTempFile("oreshnik-image-check-", ".img", app.cacheDir)
@@ -67,6 +78,11 @@ class ChatAttachmentTool(
                             candidate.delete()
                         }
                     }
+                    AppFileLogger.functionEvent(
+                        "ImageVerification", "compareCandidate", "SUCCESS",
+                        "attachmentId=" + id + " durationMs=" +
+                            (android.os.SystemClock.elapsedRealtime() - compareStartedAt)
+                    )
                     ToolResult(true, "Candidate image comparison for attachment #$id · ${attachment.name}:\n$comparison")
                 }
                 "read" -> {
@@ -88,12 +104,12 @@ class ChatAttachmentTool(
                 "action=${action.take(16)} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             throw cancelled
         } catch (error: IllegalArgumentException) {
-            AppFileLogger.warn("ChatAttachmentTool", "Rejected attachment request: ${error.message ?: "invalid arguments"}")
+            AppFileLogger.warn("ChatAttachmentTool", "Rejected attachment request type=" + error.javaClass.simpleName)
             AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "REJECTED",
                 "action=${action.take(16)} errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             ToolResult(false, error.message ?: "Invalid attachment request", "invalid_arguments")
         } catch (error: Exception) {
-            AppFileLogger.error("ChatAttachmentTool", "Chat attachment operation failed", error)
+            AppFileLogger.warn("ChatAttachmentTool", "Chat attachment operation failed type=" + error.javaClass.simpleName)
             AppFileLogger.functionEvent("ChatAttachmentTool", "execute", "FAILED",
                 "action=${action.take(16)} errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
             ToolResult(false, error.message ?: "Attachment operation failed", "attachment_operation_failed")
@@ -263,7 +279,7 @@ class ChatAttachmentTool(
         require(target.length() == File(attachment.path).length()) { "Attachment export size verification failed." }
         workspaceAccess.syncToSelected()
         val relative = target.relativeTo(root).invariantSeparatorsPath
-        AppFileLogger.info("ChatAttachmentTool", "Exported current-turn attachment id=$id size=${target.length()} path=$relative")
+        AppFileLogger.info("ChatAttachmentTool", "Exported current-turn attachment id=$id size=${target.length()} relativePathChars=${relative.length}")
         AppFileLogger.functionEvent("ChatAttachmentTool", "exportAttachment", "SUCCESS",
             "attachmentId=$id sizeBytes=${target.length()} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
         return buildString {
