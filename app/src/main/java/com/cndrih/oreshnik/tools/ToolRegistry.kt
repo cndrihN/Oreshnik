@@ -5,8 +5,20 @@ import android.os.SystemClock
 import com.cndrih.oreshnik.AppFileLogger
 import java.util.UUID
 
+data class ToolRegistryAudit(
+    val registeredIds: List<String>,
+    val missingRequiredIds: List<String>,
+    val invalidDescriptors: List<String>
+) {
+    val healthy: Boolean get() = missingRequiredIds.isEmpty() && invalidDescriptors.isEmpty()
+}
+
 /** Tools run unless the user switched them off; sensitive tools still confirm each call in the UI. */
-class ToolRegistry(private val permissions: ToolPermissionStore) {
+class ToolRegistry(
+    private val permissions: ToolPermissionStore,
+    /** App-owned recovery callback. It must not replay unsafe or mutating requests. */
+    private val failureRecovery: (suspend (String, ToolRequest, Exception) -> ToolResult?)? = null
+) {
     private val tools = linkedMapOf<String, AgentTool>()
 
     fun register(tool: AgentTool) {
@@ -18,6 +30,25 @@ class ToolRegistry(private val permissions: ToolPermissionStore) {
     fun unregister(toolId: String) { tools.remove(toolId) }
     fun find(toolId: String): AgentTool? = tools[toolId]
     fun list(): List<ToolDescriptor> = tools.values.map { it.descriptor }
+
+    /** Verify registry completeness and descriptor validity after registration or a repair pass. */
+    fun audit(requiredToolIds: Set<String>): ToolRegistryAudit {
+        val descriptors = tools.values.map { it.descriptor }
+        val invalid = descriptors.mapNotNull { descriptor ->
+            when {
+                descriptor.id.isBlank() -> "blank-id"
+                descriptor.name.isBlank() -> "${descriptor.id}:blank-name"
+                descriptor.description.isBlank() -> "${descriptor.id}:blank-description"
+                descriptor.permissionLabel.isBlank() -> "${descriptor.id}:blank-permission-label"
+                else -> null
+            }
+        }.sorted()
+        return ToolRegistryAudit(
+            registeredIds = descriptors.map { it.id }.sorted(),
+            missingRequiredIds = (requiredToolIds - tools.keys).sorted(),
+            invalidDescriptors = invalid
+        )
+    }
 
     /**
      * Central execution boundary: every registered tool invocation gets a durable start and
@@ -65,7 +96,28 @@ class ToolRegistry(private val permissions: ToolPermissionStore) {
             AppFileLogger.error("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
                 (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) +
                 " type=${error.javaClass.simpleName}", error)
-            finish(ToolResult(false, error.message ?: "Tool execution failed", "execution_failed"), "exception")
+            val recovered = try {
+                failureRecovery?.invoke(toolId, request, error)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (repairError: Exception) {
+                AppFileLogger.error(
+                    "ToolRepair",
+                    "Automatic recovery failed tool=$toolId type=${repairError.javaClass.simpleName}",
+                    repairError
+                )
+                null
+            }
+            if (recovered != null) {
+                AppFileLogger.info(
+                    "ToolRepair",
+                    "Automatic recovery completed tool=$toolId retrySuccess=${recovered.success} " +
+                        "retryErrorCode=${recovered.errorCode ?: "-"}"
+                )
+                finish(recovered, if (recovered.success) "recovered" else "recovery_retry_failed")
+            } else {
+                finish(ToolResult(false, error.message ?: "Tool execution failed", "execution_failed"), "exception")
+            }
         }
     }
 }
