@@ -656,7 +656,7 @@ object AttachmentUtils {
                     }.thenBy { it.name }
                 )
                 .map { it.name }
-            (listOfNotNull(preferred) + installed).distinct().take(8)
+            (listOfNotNull(preferred) + installed).distinct().take(3)
         }.getOrDefault(emptyList())
         return if (candidates.isEmpty()) listOf(null) else candidates
     }
