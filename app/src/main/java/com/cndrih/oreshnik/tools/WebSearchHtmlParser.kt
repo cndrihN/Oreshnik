@@ -100,6 +100,54 @@ internal object WebSearchHtmlParser {
         }.distinctBy { it.url }.take(12)
     }
 
+    /** Google Images exposes raster thumbnails inside image-result anchors. */
+    fun parseGoogleImageResults(html: String): List<ParsedWebImageHit> {
+        val found = anchors(html).mapNotNull { anchor ->
+            val classes = attribute(anchor.attributes, "class").lowercase()
+            val imageTag = Regex("""(?is)<img\\b[^>]*>""").find(anchor.innerHtml)?.value.orEmpty()
+            if (imageTag.isBlank()) return@mapNotNull null
+            val imageUrl = firstHttpUrl(
+                attribute(imageTag, "data-iurl"),
+                attribute(imageTag, "data-src"),
+                attribute(imageTag, "data-lazy-src"),
+                attribute(imageTag, "src")
+            )
+            if (imageUrl.isBlank() || imageUrl.startsWith("https://encrypted-tbn", true).not() &&
+                !classes.contains("islib") && !classes.contains("wXeWr")) {
+                if (imageUrl.isBlank()) return@mapNotNull null
+            }
+            val rawHref = attribute(anchor.attributes, "href")
+            val params = runCatching { URI(rawHref) }.getOrNull()?.rawQuery.orEmpty()
+                .split("&").mapNotNull { part ->
+                    val pieces = part.split("=", limit = 2)
+                    pieces.firstOrNull()?.let { key ->
+                        key to runCatching { URLDecoder.decode(pieces.getOrElse(1) { "" }, "UTF-8") }
+                            .getOrDefault("")
+                    }
+                }.toMap()
+            val pageUrl = firstHttpUrl(
+                params["imgrefurl"].orEmpty(),
+                unwrapUrl(rawHref, "google"),
+                imageUrl
+            )
+            val originalImage = firstHttpUrl(
+                params["imgurl"].orEmpty(),
+                attribute(imageTag, "data-iurl"),
+                imageUrl
+            )
+            val alt = clean(attribute(imageTag, "alt"))
+            val title = alt.ifBlank { clean(anchor.innerHtml) }.ifBlank { hostOf(pageUrl) }
+            ParsedWebImageHit(
+                title = title,
+                description = alt,
+                pageUrl = pageUrl,
+                imageUrl = originalImage,
+                previewUrl = imageUrl
+            )
+        }
+        return found.distinctBy { it.imageUrl }.take(20)
+    }
+
     /**
      * Bing usually embeds image metadata in an m JSON attribute on a.iusc. Alternate
      * layouts expose data-m/data-murl or a lazy-loaded img inside the result anchor.
