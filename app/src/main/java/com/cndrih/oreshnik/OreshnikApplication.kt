@@ -197,6 +197,7 @@ class OreshnikApplication : Application() {
      * Publish long-running process state to the active chat without persisting it as assistant text.
      * ETA is derived only when an operation reports a numeric fraction; otherwise the row remains indeterminate.
      */
+    @Synchronized
     fun updateAgentProgress(
         placeholderTimestamp: Long,
         title: String,
@@ -248,6 +249,7 @@ class OreshnikApplication : Application() {
         }
     }
 
+    @Synchronized
     fun clearAgentProgress(placeholderTimestamp: Long) {
         val current = activeAgentProgress
         if (current?.placeholderTimestamp != placeholderTimestamp) return
