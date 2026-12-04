@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik
 
+import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+
 import android.app.Activity
 
 import android.os.Bundle
@@ -68,7 +70,6 @@ import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -215,7 +216,7 @@ internal fun MainActivity.shareArtifact(a: Artifact) {
 
 internal fun MainActivity.renameArtifact(a: Artifact, after: () -> Unit) {
         val title = dialogField("Title", a.title)
-        MaterialAlertDialogBuilder(this).setTitle("Rename artifact")
+        oreshnikAlertDialogBuilder(this).setTitle("Rename artifact")
             .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(title) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
