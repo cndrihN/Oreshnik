@@ -164,9 +164,9 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                     val delta = text.drop(reportedLength.coerceAtMost(text.length.toLong()).toInt())
                     if (delta.isNotBlank()) {
                         onProgress?.invoke(delta.takeLast(PROGRESS_CHARS))
-                        val taskLine = Regex("""(?m)^> Task (:[^\\s]+).*?$""")
+                        val taskLine = Regex("""(?m)^> Task (:[^\s]+).*?$""")
                             .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)
-                        val percent = Regex("""(?i)(\\d{1,3})%\\s+(?:EXECUTING|CONFIGURING|COMPILING|RUNNING)""")
+                        val percent = Regex("""(?i)(\d{1,3})%\s+(?:EXECUTING|CONFIGURING|COMPILING|RUNNING)""")
                             .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)?.toLongOrNull()
                             ?.takeIf { it in 0L..100L }
                         request.onProgress?.invoke(
