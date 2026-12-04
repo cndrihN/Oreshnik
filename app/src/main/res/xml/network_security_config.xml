@@ -8,7 +8,15 @@
         </trust-anchors>
     </debug-overrides>
 
-    <!-- Release builds: trust system CAs only and prohibit cleartext traffic. -->
+    <!-- Allow cleartext only for loopback development servers used by on-device web previews. -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <!-- Android emulator access to a development server running on the host computer. -->
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+
+    <!-- Release builds: trust system CAs only and prohibit cleartext traffic for every other host. -->
     <base-config cleartextTrafficPermitted="false">
         <trust-anchors>
             <certificates src="system" />
