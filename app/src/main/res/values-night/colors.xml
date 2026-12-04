@@ -38,7 +38,7 @@
     <color name="modal_card_nested_background">#1B3558</color>
     <color name="modal_primary_text">#F5F7FC</color>
     <color name="modal_secondary_text">#AEB8C8</color>
-    <color name="modal_icon_tint">#83B7FF</color>
+    <color name="modal_icon_tint">#FFFFFF</color>
     <color name="modal_handle">#4D586B</color>
     <color name="modal_divider">#2A3342</color>
 
