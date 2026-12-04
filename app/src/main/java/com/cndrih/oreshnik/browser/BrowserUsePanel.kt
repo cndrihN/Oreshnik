@@ -1233,7 +1233,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         val limit = maxChars.coerceIn(1000, 24000)
         val script = """
             (function() {
-              const clean = s => (s || '').replace(/\\s+/g, ' ').trim();
+              const clean = s => (s || '').replace(/\s+/g, ' ').trim();
+              const scrub = s => clean(s)
+                .replace(/\b(Bearer\s+)[A-Za-z0-9._~+/-]+/gi, '$1<redacted>')
+                .replace(/\b(password|passwd|api[_ -]?key|access[_ -]?token|refresh[_ -]?token|client[_ -]?secret)\s*[:=]\s*[^\s,;]+/gi, '$1=<redacted>');
               const labelFor = e => {
                 const labels = e.labels ? Array.from(e.labels).map(x => x.innerText) : [];
                 return clean([e.getAttribute('aria-label'),e.getAttribute('placeholder'),...labels].filter(Boolean).join(' '));
@@ -1241,6 +1244,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
               const safeUrl = raw => {
                 try {
                   const u = new URL(raw, location.href);
+                  u.username = '';
+                  u.password = '';
                   for (const key of Array.from(u.searchParams.keys())) {
                     if (/(token|auth|secret|signature|session|password|passwd|otp|code|credential|api.?key|state|nonce)/i.test(key))
                       u.searchParams.set(key,'<redacted>');
@@ -1249,7 +1254,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                   return u.toString();
                 } catch (_) { return ''; }
               };
-              const text = clean(document.body ? document.body.innerText : '').slice(0, $limit);
+              const text = scrub(document.body ? document.body.innerText : '').slice(0, $limit);
               const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 120)
                 .map((a, i) => ({
                   index:i, text:clean(a.innerText || a.getAttribute('aria-label') || a.title),
