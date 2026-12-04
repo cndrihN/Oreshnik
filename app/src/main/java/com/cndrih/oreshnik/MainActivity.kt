@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik
 
 import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+import com.cndrih.oreshnik.ui.oreshnikBottomSheetDialog
 
 
 import android.os.Bundle
@@ -2437,7 +2438,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showModelSheet() {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = sheetRoot("Select model", dialog)
         val providers = providerProfileStore.list()
         val activeId = providerProfileStore.activeId()
@@ -2546,7 +2547,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showAddSheet() {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = sheetRoot("Add to chat", dialog).apply {
             // Match Claude's narrower card gutters while keeping the sheet itself full width.
             setPadding(dp(10), dp(8), dp(10), dp(28))
@@ -4529,6 +4530,7 @@ class MainActivity : AppCompatActivity() {
 
         view.removeAllViews()
         view.visibility = View.VISIBLE
+        (view.parent as? View)?.visibility = View.VISIBLE
         view.clipChildren = false
         view.clipToPadding = false
         addMessageContent(
@@ -5802,7 +5804,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showSourcesSheet(sources: List<Pair<String, String>>) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = sheetRoot("Sources", dialog)
         val panel = roundedPanel()
         sources.forEachIndexed { index, (title, url) ->
@@ -5947,7 +5949,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showThinkingSheet(fixedSteps: List<String>?, live: Boolean) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = sheetRoot("Summary", dialog)
         val list = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -6082,7 +6084,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Second sheet opened from a Summary row: the request the model sent to the tool and what came back. */
     internal fun showStepDetailSheet(title: String, detail: String) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = sheetRoot(title, dialog, back = true)
         val request = detail.substringBefore('\u001d')
         val response = detail.substringAfter('\u001d', "")
@@ -7163,7 +7165,7 @@ class MainActivity : AppCompatActivity() {
         subtitle: String,
         content: (LinearLayout, BottomSheetDialog) -> Unit
     ) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val radius = resources.getDimension(R.dimen.modal_sheet_corner_radius)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -11702,6 +11704,25 @@ class MainActivity : AppCompatActivity() {
         return result
     }
 
+    private fun assistantAvatarView(): ImageView = ImageView(this).apply {
+        setImageResource(R.drawable.ic_oreshnik_assistant_avatar)
+        scaleType = ImageView.ScaleType.CENTER_INSIDE
+        contentDescription = "Oreshnik AI assistant"
+    }
+
+    /** A consistent assistant row: sparkle avatar first, then the reply content. */
+    private fun assistantReplyRow(content: View): LinearLayout = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = android.view.Gravity.TOP
+        clipChildren = false
+        clipToPadding = false
+        addView(assistantAvatarView(), LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+            marginEnd = dp(10)
+            topMargin = dp(4)
+        })
+        addView(content, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+
     internal fun bubble(m: ChatMessage, isLast: Boolean = false) {
         val isUser = m.role == "user"
         val extras = extrasStore.get(m.role, m.createdAt)
@@ -11748,19 +11769,23 @@ class MainActivity : AppCompatActivity() {
         if (live) {
             // Streamed replies use the same Markdown and full-width, scrollable code cards as completed replies.
             // The Summary row remains above this content and the parent chat ScrollView owns vertical scrolling.
-            liveAnswer = LinearLayout(this).apply {
+            val liveAnswerView = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.START
                 clipChildren = false
                 clipToPadding = false
                 visibility = if (streamBuffer.isEmpty()) View.GONE else View.VISIBLE
             }
-            wrap.addView(liveAnswer, LinearLayout.LayoutParams(-1, -2))
+            liveAnswer = liveAnswerView
+            val liveReplyRow = assistantReplyRow(liveAnswerView).apply {
+                visibility = if (streamBuffer.isEmpty()) View.GONE else View.VISIBLE
+            }
+            wrap.addView(liveReplyRow, LinearLayout.LayoutParams(-1, -2))
         }
         val namesOnly = isUser && extras.attachments.isNotEmpty() && m.content == extras.attachments.joinToString { it.name }
         if (!live && !namesOnly) {
             val messageCard = MaterialCardView(this).apply {
-                radius = dp(22).toFloat()
+                radius = dp(if (isUser) 26 else 22).toFloat()
                 cardElevation = 0f
                 strokeWidth = 0
                 setCardBackgroundColor(getColor(if (isUser) R.color.user_message else R.color.assistant_message))
@@ -11778,19 +11803,19 @@ class MainActivity : AppCompatActivity() {
                 if (!isUser && extras.richResults.isNotEmpty()) addRichResults(column, extras.richResults)
                 addView(column, FrameLayout.LayoutParams(-1, -2))
             }
-            val width = if (isUser) (resources.displayMetrics.widthPixels * .82f).toInt() else -1
-            val cardParams = LinearLayout.LayoutParams(width, -2)
-            if (!isUser) {
-                cardParams.marginStart = dp(2)
-                cardParams.marginEnd = dp(2)
-                cardParams.topMargin = dp(3)
-                cardParams.bottomMargin = dp(3)
+            if (isUser) {
+                val width = (resources.displayMetrics.widthPixels * .82f).toInt()
+                wrap.addView(messageCard, LinearLayout.LayoutParams(width, -2))
+            } else {
+                wrap.addView(assistantReplyRow(messageCard), LinearLayout.LayoutParams(-1, -2))
             }
-            wrap.addView(messageCard, cardParams)
         }
         if (!isUser && !live) {
             val sources = sourcesOf(extras.steps)
-            if (sources.isNotEmpty()) wrap.addView(sourcesPill(sources), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
+            if (sources.isNotEmpty()) wrap.addView(sourcesPill(sources), LinearLayout.LayoutParams(-2, -2).apply {
+                topMargin = dp(2)
+                marginStart = dp(50)
+            })
         }
         if (!isUser && !live && m.content.isNotBlank()) {
             val actions = LinearLayout(this).apply {
@@ -11841,7 +11866,9 @@ class MainActivity : AppCompatActivity() {
             down = action(R.drawable.ic_thumb_down) { setFeedback(-1) }
             paintFeedback()
             if (isLast && !running) action(R.drawable.ic_refresh) { retryLast() }
-            wrap.addView(actions)
+            wrap.addView(actions, LinearLayout.LayoutParams(-2, -2).apply {
+                marginStart = dp(50)
+            })
         }
         body.addView(wrap, LinearLayout.LayoutParams(-1, -2))
     }

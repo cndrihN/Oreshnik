@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.drawable.GradientDrawable
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.R
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 
 /**
@@ -24,3 +25,12 @@ internal fun oreshnikAlertDialogBuilder(context: Context): MaterialAlertDialogBu
     return MaterialAlertDialogBuilder(context, R.style.ThemeOverlay_AICN_AlertDialog)
         .setBackground(modalBackground)
 }
+
+
+/**
+ * Creates app-owned bottom sheets with a dedicated Oreshnik theme overlay.
+ * The overlay pins Material 3 surface roles to the app's light/dark modal tokens,
+ * preventing Android 12+ dynamic system palettes from tinting sheet surfaces.
+ */
+internal fun oreshnikBottomSheetDialog(context: Context): BottomSheetDialog =
+    BottomSheetDialog(context, R.style.ThemeOverlay_AICN_BottomSheetDialog)

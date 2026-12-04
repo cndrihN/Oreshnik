@@ -82,7 +82,7 @@ class VoiceModeController(
     private val canContinue: () -> Boolean = { true }
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private val dialog = Dialog(activity, android.R.style.Theme_DeviceDefault_NoActionBar_Fullscreen)
+    private val dialog = Dialog(activity, R.style.Theme_AICN_VoiceDialog)
     private val wave = WaveformView(activity)
     private val status = TextView(activity)
     private val transcript = TextView(activity)
