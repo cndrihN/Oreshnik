@@ -817,6 +817,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         }
         val password = EditText(context).apply {
             hint = "Password"
+            setAutofillHints(View.AUTOFILL_HINT_PASSWORD)
+            importantForAutofill = View.IMPORTANT_FOR_AUTOFILL_YES
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
             transformationMethod = android.text.method.PasswordTransformationMethod.getInstance()
             setSingleLine(true)
@@ -918,6 +920,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             (function() {
               const form = document.forms[$formIndex];
               if (!form) return JSON.stringify({ok:false,message:'No form at that index.'});
+              if (typeof form.checkValidity === 'function' && !form.checkValidity()) {
+                form.reportValidity();
+                return JSON.stringify({ok:false,message:'The form has invalid or required fields. Review the highlighted fields before submitting.'});
+              }
               if (typeof form.requestSubmit === 'function') form.requestSubmit();
               else form.submit();
               return JSON.stringify({ok:true,message:'Form submission requested.'});
@@ -970,7 +976,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         return when (action) {
             "extract_page" -> {
                 awaitPageLoad()
-                BrowserActionResult(true, extractPageContext())
+                val page = extractPageContext()
+                BrowserActionResult(!page.startsWith("Page context could not be read"), page)
             }
             "inspect" -> {
                 awaitPageLoad()
@@ -978,7 +985,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 val errors = pageDiagnostics.toList()
                 val diagnostics = if (errors.isEmpty()) "No browser network/TLS/JavaScript errors were recorded." else
                     errors.joinToString("\n") { "• " + it }
-                BrowserActionResult(true, page + "\n\nBrowser diagnostics:\n" + diagnostics)
+                BrowserActionResult(!page.startsWith("Page context could not be read"),
+                    page + "\n\nBrowser diagnostics:\n" + diagnostics)
             }
             "screenshot" -> {
                 awaitPageLoad()
@@ -1007,11 +1015,14 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 awaitPageLoad()
                 val index = args["index"]?.toIntOrNull() ?: return BrowserActionResult(false, "A link index is required.")
                 val output = downloadLink(index)
-                BrowserActionResult(!output.startsWith("Download failed") && !output.startsWith("No link"), output)
+                BrowserActionResult(output.startsWith("Download queued:"), output)
             }
             "download_status" -> {
                 val output = queryDownload(args["download_id"].orEmpty())
-                BrowserActionResult(!output.startsWith("A valid") && !output.startsWith("No download"), output)
+                BrowserActionResult(
+                    Regex("^Download \\d+:").containsMatchIn(output),
+                    output
+                )
             }
             "type_text" -> {
                 val output = typeIntoFocusedField(args["text"].orEmpty())
@@ -1049,7 +1060,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     pageLoading = true
                     val output = submitForm(index)
                     awaitPageLoad(12000L)
-                    BrowserActionResult(!output.startsWith("No form") && !output.startsWith("The page did not"), output)
+                    BrowserActionResult(output.startsWith("Form submission requested."), output)
                 }
             }
             else -> {
