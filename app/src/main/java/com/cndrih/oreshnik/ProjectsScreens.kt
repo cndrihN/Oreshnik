@@ -200,6 +200,7 @@ internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Proje
         // Header: close control at the left and a genuinely centered title.
         val titleRow = FrameLayout(this)
         val close = iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() }.apply {
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         titleRow.addView(close, FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
@@ -590,8 +591,9 @@ internal fun MainActivity.showAddContentSheet(id: String) {
         root.addView(handleRow, LinearLayout.LayoutParams(-1, dp(12)))
 
         val header = FrameLayout(this)
-        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() },
-            FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
+        header.addView(iconButton(R.drawable.ic_close, "Close") { dialog.dismiss() }.apply {
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
+        }, FrameLayout.LayoutParams(dp(48), dp(48), android.view.Gravity.START or android.view.Gravity.CENTER_VERTICAL).apply {
                 marginStart = -dp(8)
             })
         val titleColumn = LinearLayout(this).apply {
