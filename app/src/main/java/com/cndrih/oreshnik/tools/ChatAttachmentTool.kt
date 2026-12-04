@@ -7,6 +7,8 @@ import com.cndrih.oreshnik.data.AttachmentUtils
 import com.cndrih.oreshnik.projects.DocumentTextExtractor
 import java.io.File
 import java.security.MessageDigest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Controlled access to files explicitly attached to the current chat task.
@@ -46,7 +48,7 @@ class ChatAttachmentTool(
                 "list" -> ToolResult(true, listText(attachments))
                 "info" -> {
                     val (id, attachment) = selected(attachments, request.arguments["attachment_id"])
-                    ToolResult(true, describe(id, attachment))
+                    ToolResult(true, withContext(Dispatchers.IO) { describe(id, attachment) })
                 }
                 "read" -> {
                     val (id, attachment) = selected(attachments, request.arguments["attachment_id"])
@@ -129,6 +131,10 @@ class ChatAttachmentTool(
             }
         }
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
+        val imageAnalysis = if (attachment.kind == "image") {
+            runCatching { ImageFingerprint.analyze(file) }
+                .getOrElse { "Local pixel analysis unavailable (${it.javaClass.simpleName})." }
+        } else ""
         val header = ByteArray(minOf(32L, file.length()).toInt())
         file.inputStream().use { input ->
             var offset = 0
@@ -156,6 +162,10 @@ class ChatAttachmentTool(
             appendLine("Detected signature: ${signature(header)}")
             appendLine("First bytes: $hex")
             appendLine("SHA-256: $hash")
+            if (imageAnalysis.isNotBlank()) {
+                appendLine("Local image data analysis:")
+                appendLine(imageAnalysis)
+            }
             if (mediaMetadata.isNotBlank()) {
                 appendLine()
                 appendLine("Media metadata (read locally when attached or re-inspected):")

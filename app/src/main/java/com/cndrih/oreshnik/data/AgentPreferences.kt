@@ -24,6 +24,14 @@ class AgentPreferences(context: Context) {
     var autoResourceManagementEnabled: Boolean
         get() = p.getBoolean("auto_resource_management_enabled", true)
         set(v) { p.edit().putBoolean("auto_resource_management_enabled", v).apply() }
+    /** Enable evidence-based image identification using local image analysis, vision models and search tools. */
+    var advancedImageVerificationEnabled: Boolean
+        get() = p.getBoolean("advanced_image_verification_enabled", false)
+        set(v) { p.edit().putBoolean("advanced_image_verification_enabled", v).apply() }
+    /** Rebuild and safely retry eligible read-only local tools after an unexpected execution exception. */
+    var autoRepairToolsEnabled: Boolean
+        get() = p.getBoolean("auto_repair_tools_enabled", true)
+        set(v) { p.edit().putBoolean("auto_repair_tools_enabled", v).apply() }
     /** Compact older chat history and retry on an explicit model context-window overflow. */
     var autoSummarizeContextOnLimit: Boolean
         get() = p.getBoolean("auto_summarize_context_on_limit", true)

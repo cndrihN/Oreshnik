@@ -5,8 +5,20 @@ import android.os.SystemClock
 import com.cndrih.oreshnik.AppFileLogger
 import java.util.UUID
 
+data class ToolRegistryAudit(
+    val registeredIds: List<String>,
+    val missingRequiredIds: List<String>,
+    val invalidDescriptors: List<String>
+) {
+    val healthy: Boolean get() = missingRequiredIds.isEmpty() && invalidDescriptors.isEmpty()
+}
+
 /** Tools run unless the user switched them off; sensitive tools still confirm each call in the UI. */
-class ToolRegistry(private val permissions: ToolPermissionStore) {
+class ToolRegistry(
+    private val permissions: ToolPermissionStore,
+    /** App-owned recovery callback. It must not replay unsafe or mutating requests. */
+    private val failureRecovery: (suspend (String, ToolRequest, Exception) -> ToolResult?)? = null
+) {
     private val tools = linkedMapOf<String, AgentTool>()
 
     fun register(tool: AgentTool) {
@@ -18,6 +30,25 @@ class ToolRegistry(private val permissions: ToolPermissionStore) {
     fun unregister(toolId: String) { tools.remove(toolId) }
     fun find(toolId: String): AgentTool? = tools[toolId]
     fun list(): List<ToolDescriptor> = tools.values.map { it.descriptor }
+
+    /** Verify registry completeness and descriptor validity after registration or a repair pass. */
+    fun audit(requiredToolIds: Set<String>): ToolRegistryAudit {
+        val descriptors = tools.values.map { it.descriptor }
+        val invalid = descriptors.mapNotNull { descriptor ->
+            when {
+                descriptor.id.isBlank() -> "blank-id"
+                descriptor.name.isBlank() -> "${descriptor.id}:blank-name"
+                descriptor.description.isBlank() -> "${descriptor.id}:blank-description"
+                descriptor.permissionLabel.isBlank() -> "${descriptor.id}:blank-permission-label"
+                else -> null
+            }
+        }.sorted()
+        return ToolRegistryAudit(
+            registeredIds = descriptors.map { it.id }.sorted(),
+            missingRequiredIds = (requiredToolIds - tools.keys).sorted(),
+            invalidDescriptors = invalid
+        )
+    }
 
     /**
      * Central execution boundary: every registered tool invocation gets a durable start and
@@ -46,8 +77,28 @@ class ToolRegistry(private val permissions: ToolPermissionStore) {
             return result
         }
 
+        suspend fun recover(error: Exception): ToolResult? {
+            return try {
+                failureRecovery?.invoke(toolId, request, error)
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (repairError: Exception) {
+                AppFileLogger.error(
+                    "ToolRepair",
+                    "Automatic recovery failed tool=$toolId type=${repairError.javaClass.simpleName}",
+                    repairError
+                )
+                null
+            }
+        }
+
         if (tool == null) {
-            return finish(ToolResult(false, "Tool not found", "tool_not_found"), "not_found")
+            val recovered = recover(IllegalStateException("Tool is not registered: $toolId"))
+            return if (recovered != null) {
+                finish(recovered, if (recovered.success) "recovered_missing_registration" else "repair_incomplete")
+            } else {
+                finish(ToolResult(false, "Tool not found", "tool_not_found"), "not_found")
+            }
         }
         if (!permissions.isGranted(toolId)) {
             return finish(
@@ -56,7 +107,32 @@ class ToolRegistry(private val permissions: ToolPermissionStore) {
             )
         }
         return try {
-            finish(tool.execute(request), "completed")
+            val result = tool.execute(request)
+            val code = result.errorCode.orEmpty().lowercase()
+            val infrastructureFailure = !result.success && (
+                code in setOf(
+                    "execution_failed", "tool_not_found", "tool_internal_error", "runtime_unavailable",
+                    "runtime_missing", "registry_inconsistent", "tool_exception"
+                ) || code.contains("internal_error") || code.endsWith("_exception") ||
+                code.endsWith("_failed") || code.endsWith("_failure") ||
+                code.endsWith("_unavailable") || code.endsWith("_missing") ||
+                code.endsWith("_inconsistent")
+            )
+            if (!infrastructureFailure) {
+                finish(result, if (result.success) "completed" else "tool_reported_failure")
+            } else {
+                val recovered = recover(IllegalStateException("Tool returned infrastructure error: $code"))
+                if (recovered != null) {
+                    AppFileLogger.info(
+                        "ToolRepair",
+                        "Automatic recovery completed tool=$toolId retrySuccess=${recovered.success} " +
+                            "retryErrorCode=${recovered.errorCode ?: "-"}"
+                    )
+                    finish(recovered, if (recovered.success) "recovered" else "recovery_incomplete")
+                } else {
+                    finish(result, "infrastructure_failure")
+                }
+            }
         } catch (cancelled: CancellationException) {
             val elapsedMs = (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
             AppFileLogger.warn("ToolRun", "CANCELLED id=$invocationId tool=$toolId durationMs=$elapsedMs")
@@ -65,7 +141,17 @@ class ToolRegistry(private val permissions: ToolPermissionStore) {
             AppFileLogger.error("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
                 (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) +
                 " type=${error.javaClass.simpleName}", error)
-            finish(ToolResult(false, error.message ?: "Tool execution failed", "execution_failed"), "exception")
+            val recovered = recover(error)
+            if (recovered != null) {
+                AppFileLogger.info(
+                    "ToolRepair",
+                    "Automatic recovery completed tool=$toolId retrySuccess=${recovered.success} " +
+                        "retryErrorCode=${recovered.errorCode ?: "-"}"
+                )
+                finish(recovered, if (recovered.success) "recovered" else "recovery_retry_failed")
+            } else {
+                finish(ToolResult(false, error.message ?: "Tool execution failed", "execution_failed"), "exception")
+            }
         }
     }
 }

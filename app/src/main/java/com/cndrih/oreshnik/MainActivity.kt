@@ -98,6 +98,7 @@ import com.cndrih.oreshnik.skills.SkillRepairResult
 import com.cndrih.oreshnik.tools.ToolPermissionStore
 import com.cndrih.oreshnik.tools.ToolRegistry
 import com.cndrih.oreshnik.tools.ToolRequest
+import com.cndrih.oreshnik.tools.ToolResult
 import com.cndrih.oreshnik.tools.DeviceInfoTool
 import com.cndrih.oreshnik.tools.LocalTimeTool
 import com.cndrih.oreshnik.tools.DeviceLocationTool
@@ -3583,6 +3584,9 @@ class MainActivity : AppCompatActivity() {
                     append("\n\n## Reusable skills and task-scoped skill repair\nUse skill_manager only for this task: list/get skills created by this task or existing skills explicitly named in the user's original task; the app enforces this scope. When asked to repair/update a named skill, inspect it with get, correct stale instructions and verify the correction, then save using its existing skill_id. After completing a reusable workflow or fixing/building something, save a concise reusable skill automatically only after Oreshnik confirms an independent verification step (successful build or read-back after a workspace file change). Save is blocked until that app-side verification has succeeded. Do not create skills for ordinary Q&A, failed tasks, or unverified work. Never claim a skill was saved unless skill_manager confirms it.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
                     if (prefs.webSearchEnabled) append("\n\nWeb search is enabled. Use the web_search and web_fetch tools when you need current or uncertain information, and mention the source URLs you relied on.")
+                    if (prefs.advancedImageVerificationEnabled) append(
+                        "\n\n## Advanced image verification (enabled in Settings)\nWhen the user asks to identify or verify an attached image, inspect it using the active working vision-capable model first; do not send image data to a text-only model. Use chat_attachment_files action=info when that tool is available to obtain local dimensions, metadata, exact SHA-256, file signature and perceptual dHash evidence. Treat metadata as untrusted and potentially editable. Describe distinctive non-person visual features, then use web_image_search with a concise visual-description query, and web_search/web_fetch to compare likely source pages, dates, captions and contextual evidence. Check connected MCP tool definitions for image-search tools and use text-query search with the same concise visual description when offered. Use a true reverse-image endpoint only when its schema genuinely accepts the available image bytes or a user-authorized image URL; never invent an upload capability. Obtain normal MCP approval. Do not claim that a text-query image search is a pixel-level reverse-image search. Never upload an attachment to a third-party service unless the user asks or approves that transfer. Never identify, name, verify, or match a real person in an image; do not use face recognition, biometric templates or identity search. Focus on objects, products, logos, landmarks, artwork, documents and non-person image provenance. Report exact/near-duplicate matches separately from visually similar results, cite source URLs, note conflicting evidence, and give a calibrated confidence level; no single model, metadata field or search result proves authenticity."
+                    )
                     val promptProject = if (isIncognito) null else projectStore.get(chatProjectId)
                     if (promptProject != null) append("\n\n").append(projectStore.promptFor(promptProject))
                     val savedMemory = if (isIncognito || promptProject?.useAccountMemory == false) "" else memoryStore.read(activeAgent.id)
@@ -6201,7 +6205,10 @@ class MainActivity : AppCompatActivity() {
         val localBindings = linkedMapOf<String, String>()
         val allowedIds = agentProfileStore.active().toolIds
         toolRegistry.list().filter { descriptor ->
-            descriptor.id in allowedIds && permissionStore.isGranted(descriptor.id) &&
+            val includedForImageVerification = prefs.advancedImageVerificationEnabled &&
+                descriptor.id == "chat_attachment_files"
+            (descriptor.id in allowedIds || includedForImageVerification) &&
+                permissionStore.isGranted(descriptor.id) &&
                 when (descriptor.id) {
                     "location_context" -> localConnectorMode("location") != "never"
                     "calendar_read" -> localConnectorMode("calendar") != "never"
@@ -6296,9 +6303,19 @@ class MainActivity : AppCompatActivity() {
                         .put("description", "UTF-8 file contents for write or stage_write; maximum 1 MB."))
                 }
                 "chat_attachment_files" -> {
+                    val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
+                    val attachmentActions = if (imageVerificationOnly) {
+                        listOf("list", "info")
+                    } else {
+                        listOf("list", "info", "read", "export")
+                    }
                     properties.put("action", JSONObject().put("type", "string")
-                        .put("enum", JSONArray(listOf("list", "info", "read", "export")))
-                        .put("description", "list files attached to the current user turn; info inspect metadata/hash/signature; read extract supported text/documents; export copy the original unchanged into the current project workspace so other local tools can inspect it."))
+                        .put("enum", JSONArray(attachmentActions))
+                        .put("description", if (imageVerificationOnly) {
+                            "Inspect only files attached to the current user turn. Use list then info for SHA-256, perceptual image fingerprint, file signature and media metadata. Read-only attachment inspection exposed by the Advanced image verification setting."
+                        } else {
+                            "list files attached to the current user turn; info inspect metadata/hash/signature; read extract supported text/documents; export copy the original unchanged into the current project workspace so other local tools can inspect it."
+                        }))
                     properties.put("attachment_id", JSONObject().put("type", "string")
                         .put("description", "1-based attachment_id returned by action=list. Do not supply a path; files are scoped by the app to the current user turn."))
                 }
@@ -6346,7 +6363,11 @@ class MainActivity : AppCompatActivity() {
                         .put("additionalProperties", false))))
             localBindings[name] = descriptor.id
         }
-        val webDefinitions = if (prefs.webSearchEnabled) WebSearch.toolDefinitions() else JSONArray()
+        val webDefinitions = when {
+            prefs.webSearchEnabled -> WebSearch.toolDefinitions()
+            prefs.advancedImageVerificationEnabled -> WebSearch.imageVerificationToolDefinitions()
+            else -> JSONArray()
+        }
         // Keep the complete request (built-in tools + MCP + web search) within one provider-safe cap.
         var remoteToolBudget = (64 - definitions.length() - webDefinitions.length()).coerceAtLeast(0)
         var omittedRemoteTools = 0
@@ -9651,7 +9672,80 @@ class MainActivity : AppCompatActivity() {
     internal var workspacePickerReturnToChat = false
 
     private fun initializeToolRegistry() {
-        toolRegistry = ToolRegistry(permissionStore).apply {
+        toolRegistry = ToolRegistry(permissionStore) { failedToolId, request, originalError ->
+            if (!prefs.autoRepairToolsEnabled) {
+                AppFileLogger.info("ToolRepair", "Auto repair disabled; tool=$failedToolId was not retried")
+                return@ToolRegistry null
+            }
+            AppFileLogger.warn(
+                "ToolRepair",
+                "Automatic local recovery started tool=$failedToolId type=${originalError.javaClass.simpleName}"
+            )
+
+            // Restore bundled executables before rebuilding tools that depend on them.
+            if (failedToolId in setOf("workspace_command", "workspace_build")) {
+                try {
+                    withContext(Dispatchers.IO) {
+                        WorkspaceRuntimeInstaller(applicationContext).installBundled()
+                    }
+                } catch (cancelled: CancellationException) {
+                    throw cancelled
+                } catch (repairError: Exception) {
+                    AppFileLogger.warn(
+                        "ToolRepair",
+                        "Bundled runtime recovery reported a failure for tool=$failedToolId type=${repairError.javaClass.simpleName}"
+                    )
+                }
+            }
+
+            // Tool objects are Activity/application scoped. Replace the registry on the UI thread,
+            // then independently inspect the new registration before deciding whether to retry.
+            val replacement = withContext(Dispatchers.Main.immediate) {
+                initializeToolRegistry()
+                toolRegistry.find(failedToolId)
+            }
+            if (replacement == null) {
+                AppFileLogger.warn("ToolRepair", "Registry rebuild did not restore tool=$failedToolId")
+                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
+                    false,
+                    "Oreshnik rebuilt its local tool registry, but '$failedToolId' is still unavailable. Open Settings > AI maintenance > AI Repair for a full diagnostic report.",
+                    "tool_repair_missing"
+                )
+            }
+            if (!permissionStore.isGranted(failedToolId)) {
+                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
+                    false,
+                    "The tool was re-registered, but its permission is disabled. Re-enable it in Settings before retrying.",
+                    "permission_required"
+                )
+            }
+            if (!isSafeAutomaticToolRetry(failedToolId, request)) {
+                AppFileLogger.info(
+                    "ToolRepair",
+                    "Rebuilt tool=$failedToolId but did not replay non-read-only action=${request.arguments["action"].orEmpty().take(40)}"
+                )
+                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
+                    false,
+                    "Oreshnik rebuilt and re-registered '$failedToolId'. The failed request was not replayed because it may change data or cause an external side effect. Do not repeat it automatically; inspect the current state or ask the user before any retry.",
+                    "tool_repaired_not_retried"
+                )
+            }
+            try {
+                val retry = replacement.execute(request)
+                AppFileLogger.info(
+                    "ToolRepair",
+                    "Read-only retry finished tool=$failedToolId success=${retry.success} errorCode=${retry.errorCode ?: "-"}"
+                )
+                retry.copy(
+                    output = "Automatic repair: rebuilt the local tool registry and performed one read-only retry.\n\n${retry.output}"
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (retryError: Exception) {
+                AppFileLogger.error("ToolRepair", "Read-only retry failed for tool=$failedToolId", retryError)
+                com.cndrih.oreshnik.tools.ToolResult(false, retryError.message ?: "The read-only retry failed after registry repair.", "tool_retry_failed")
+            }
+        }.apply {
             register(DeviceInfoTool(this@MainActivity))
             register(LocalTimeTool())
             register(DeviceLocationTool(applicationContext))
@@ -9669,6 +9763,26 @@ class MainActivity : AppCompatActivity() {
             register(workspaceCommandTool)
             register(com.cndrih.oreshnik.tools.McpProfileManagementTool(mcpStore, mcpAccountStore))
             register(com.cndrih.oreshnik.tools.SkillManagementTool(skillStore, agentProfileStore))
+        }
+    }
+
+    /**
+     * Auto-retry only bounded read-only calls. Mutating commands, uploads/downloads, builds,
+     * launches, root commands and remote MCP actions must never be replayed automatically.
+     */
+    private fun isSafeAutomaticToolRetry(toolId: String, request: ToolRequest): Boolean {
+        val action = request.arguments["action"].orEmpty().lowercase()
+        return when (toolId) {
+            "device_info", "local_time", "location_context", "calendar_read", "android_layout_preview" -> true
+            "chat_attachment_files" -> action in setOf("list", "info", "read")
+            "workspace_files" -> action in setOf("list", "read", "changes")
+            "workspace_command" -> action in setOf("capabilities", "preview_status")
+            "traffic_capture" -> action in setOf("status", "capabilities", "storage", "apps", "read", "events", "log")
+            "browser_use" -> action in setOf("inspect", "screenshot", "extract_page", "download_status")
+            "mcp_profile_manager" -> action in setOf("list", "get")
+            "skill_manager" -> action in setOf("list", "get")
+            "device_use" -> action in setOf("list_apps", "read_tree", "find_node", "screenshot", "read_file", "list_files")
+            else -> false
         }
     }
 
@@ -9956,6 +10070,30 @@ class MainActivity : AppCompatActivity() {
             chips = listOf(activeProvider.name, prefs.model.ifBlank { "No model selected" })
         )
         aiMaintenance.note("Repair and cleanup use the currently selected OpenAI-compatible provider for diagnosis. Local checks and safe bundled-tool recovery happen on-device. The model cannot silently replace the installed APK, bypass Android installation prompts or delete protected user data.")
+        val imageVerificationSwitch = SwitchMaterial(this).apply {
+            isChecked = prefs.advancedImageVerificationEnabled
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.advancedImageVerificationEnabled = enabled
+                AppFileLogger.info("ImageVerification", "Advanced image verification enabled=$enabled")
+            }
+        }
+        aiMaintenance.row(
+            "Advanced image verification",
+            "Combine local image metadata, SHA-256 and perceptual fingerprinting with a working vision model, web image search and compatible connected MCP image tools. Intended for objects, products, landmarks, artwork and image provenance—not identifying people.",
+            trailing = listOf(imageVerificationSwitch)
+        )
+        val autoToolRepairSwitch = SwitchMaterial(this).apply {
+            isChecked = prefs.autoRepairToolsEnabled
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.autoRepairToolsEnabled = enabled
+                AppFileLogger.info("ToolRepair", "Automatic tool repair enabled=$enabled")
+            }
+        }
+        aiMaintenance.row(
+            "AI auto tools repair",
+            "When a local tool is missing or throws/reports a recognized infrastructure failure, rebuild its registration and retry only safe read-only actions once. Mutating actions are never replayed. MCP expired sessions and OAuth authorization failures use their separate reconnect/token-refresh recovery; manual AI Repair runs a full local registry audit.",
+            trailing = listOf(autoToolRepairSwitch)
+        )
         aiMaintenance.row(
             "AI Repair",
             "Check this provider, restore missing bundled tools, validate skills and local data, inspect the installed APK, then ask the selected model to explain any remaining issues.",
@@ -9966,7 +10104,7 @@ class MainActivity : AppCompatActivity() {
         )
         aiMaintenance.row(
             "AI Garbage Cleaner",
-            "Ask the selected provider to review a report of old temporary cache files. Only app cache/code-cache files older than 48 hours are eligible, and deletion requires your confirmation.",
+            "Ask the selected provider to review temporary cache files older than 24 hours. Only app cache/code-cache files are eligible, and deletion requires your confirmation.",
             chip = "Review cache",
             onClick = {
                 if (saveSelectedProviderForMaintenance()) runAiGarbageCleaner()
@@ -10883,10 +11021,34 @@ class MainActivity : AppCompatActivity() {
                         com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled()
                     }
                 }.getOrElse { "Runtime repair failed: ${it.message ?: "unknown error"}" }
-                val registryRepair = runCatching {
+                val requiredLocalToolIds = setOf(
+                    "device_info", "local_time", "location_context", "calendar_read", "device_use",
+                    "traffic_capture", "browser_use", "root_shell", "workspace_files",
+                    "chat_attachment_files", "android_layout_preview", "workspace_build",
+                    "workspace_command", "mcp_profile_manager", "skill_manager"
+                )
+                var registryAudit = runCatching {
                     initializeToolRegistry()
-                    "Local tool registry rebuilt"
-                }.getOrElse { "Tool registry rebuild failed: ${it.message ?: "unknown error"}" }
+                    toolRegistry.audit(requiredLocalToolIds)
+                }.getOrElse { error ->
+                    AppFileLogger.error("AiRepair", "Initial local tool registry rebuild failed.", error)
+                    com.cndrih.oreshnik.tools.ToolRegistryAudit(emptyList(), requiredLocalToolIds.sorted(), listOf(error.javaClass.simpleName))
+                }
+                // A second, independent rebuild is attempted only when the audit found a registration defect.
+                if (!registryAudit.healthy) {
+                    registryAudit = runCatching {
+                        initializeToolRegistry()
+                        toolRegistry.audit(requiredLocalToolIds)
+                    }.getOrElse { error ->
+                        AppFileLogger.error("AiRepair", "Second local tool registry repair attempt failed.", error)
+                        registryAudit.copy(invalidDescriptors = (registryAudit.invalidDescriptors + error.javaClass.simpleName).distinct())
+                    }
+                }
+                val registryRepair = if (registryAudit.healthy) {
+                    "Verified healthy: ${registryAudit.registeredIds.size} registered local tools; all ${requiredLocalToolIds.size} required tools present."
+                } else {
+                    "Repair incomplete: missing=${registryAudit.missingRequiredIds.joinToString().ifBlank { "none" }}; invalid=${registryAudit.invalidDescriptors.joinToString().ifBlank { "none" }}."
+                }
                 val artifactScanResult = runCatching {
                     scanArtifacts()
                     artifactStore.list().size
@@ -10979,6 +11141,11 @@ class MainActivity : AppCompatActivity() {
                     .put("artifactCount", artifactScanResult)
                     .put("runtimeInstallerResult", runtimeInstall)
                     .put("toolRegistryRepair", registryRepair)
+                    .put("toolRegistryAudit", JSONObject()
+                        .put("healthy", registryAudit.healthy)
+                        .put("registeredIds", JSONArray(registryAudit.registeredIds))
+                        .put("missingRequiredIds", JSONArray(registryAudit.missingRequiredIds))
+                        .put("invalidDescriptors", JSONArray(registryAudit.invalidDescriptors)))
                     .put("databaseHealthError", databaseError ?: JSONObject.NULL)
                     .put("recentRedactedLogs", AppFileLogger.latestText(100).takeLast(10000))
                     .toString(2)
@@ -11000,6 +11167,9 @@ class MainActivity : AppCompatActivity() {
                     appendLine("Selected provider: ${provider.name} · ${provider.model}")
                     appendLine("Bundled runtime repair: $runtimeInstall")
                     appendLine("Tool registry: $registryRepair")
+                    appendLine("Registered local tools: ${registryAudit.registeredIds.size}; required set: ${requiredLocalToolIds.size}; audit healthy: ${registryAudit.healthy}")
+                    if (registryAudit.missingRequiredIds.isNotEmpty()) appendLine("Missing tool IDs: ${registryAudit.missingRequiredIds.joinToString()}")
+                    if (registryAudit.invalidDescriptors.isNotEmpty()) appendLine("Invalid descriptors: ${registryAudit.invalidDescriptors.joinToString()}")
                     appendLine("Saved skills: $skillCount · recovered entries: ${skillRepair.repairedEntries} · skipped corrupt: ${skillRepair.skippedEntries} · catalogue probe: ${catalogueProbe.size}")
                     skillRepair.error?.let { appendLine("Skill repair note: $it") }
                     skillRepair.backupPath?.let { appendLine("Skill backup: $it") }
@@ -11051,9 +11221,9 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             val review = runCatching {
                 val cleaner = AppGarbageCleaner(applicationContext)
-                val scan = withContext(Dispatchers.IO) { cleaner.scan(48) }
+                val scan = withContext(Dispatchers.IO) { cleaner.scan() }
                 if (scan.files.isEmpty()) {
-                    scan to "No eligible temporary files older than 48 hours were found."
+                    scan to "No eligible temporary files older than 24 hours were found."
                 } else {
                     val reviewedFiles = scan.files.take(300)
                     val reviewedScan = scan.copy(
@@ -11068,7 +11238,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val messages = JSONArray()
                         .put(JSONObject().put("role", "system").put("content",
-                            "You are reviewing a conservative garbage-cleaner inventory. Every supplied path has already been restricted by the app to cacheDir or codeCacheDir, is a regular non-symlink file, and is at least 48 hours old. Do not add paths, do not request deletion outside the supplied inventory, and do not claim that user project files or application data are safe to remove. Summarize likely temporary/cache contents and call out uncertainty. User confirmation is required before deletion."))
+                            "You are reviewing a conservative garbage-cleaner inventory. Every supplied path has already been restricted by the app to cacheDir or codeCacheDir, is a regular non-symlink file, and is at least 24 hours old. Do not add paths, do not request deletion outside the supplied inventory, and do not claim that user project files or application data are safe to remove. Summarize likely temporary/cache contents and call out uncertainty. User confirmation is required before deletion."))
                         .put(JSONObject().put("role", "user").put("content",
                             "Selected provider: ${provider.name} / ${provider.model}. Candidate count: ${reviewedScan.files.size}. Total size: ${formatStorageBytes(reviewedScan.totalBytes)}. Candidate inventory (complete reviewed set):\n$inventory"))
                     val response = withContext(Dispatchers.IO) {
@@ -11081,7 +11251,7 @@ class MainActivity : AppCompatActivity() {
             review.onSuccess { (scan, advice) ->
                 if (scan.files.isEmpty()) {
                     oreshnikAlertDialogBuilder(this@MainActivity).setTitle("AI Garbage Cleaner")
-                        .setMessage("No eligible temporary files older than 48 hours were found.\n\n$advice")
+                        .setMessage("No eligible temporary files older than 24 hours were found.\n\n$advice")
                         .setPositiveButton("OK", null).show()
                 } else {
                     oreshnikAlertDialogBuilder(this@MainActivity)
