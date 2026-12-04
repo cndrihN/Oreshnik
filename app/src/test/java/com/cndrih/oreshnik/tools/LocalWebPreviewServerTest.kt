@@ -8,6 +8,7 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.net.HttpURLConnection
 import java.net.URL
+import java.nio.file.Files
 
 class LocalWebPreviewServerTest {
     @get:Rule
@@ -19,6 +20,11 @@ class LocalWebPreviewServerTest {
         root.resolve("index.html").writeText("<!doctype html><title>Oreshnik Preview</title>")
         root.resolve("app.css").writeText("body{margin:0}")
         root.resolve(".env").writeText("API_KEY=must-not-be-served")
+        root.resolve("app+modern.js").writeText("window.previewReady=true")
+        val hiddenDirectory = root.resolve(".privatefolder").apply { mkdirs() }
+        hiddenDirectory.resolve("config.json").writeText("{\"secret\":true}")
+        Files.createSymbolicLink(root.toPath().resolve("hidden-alias"), hiddenDirectory.toPath())
+        val outside = temporaryFolder.root.resolve("outside.txt").apply { writeText("outside-root") }
         val server = LocalWebPreviewServer(root, 0)
 
         try {
@@ -46,6 +52,26 @@ class LocalWebPreviewServerTest {
             secret.readTimeout = 3000
             assertEquals(404, secret.responseCode)
             secret.disconnect()
+
+            val plusPath = URL("http://127.0.0.1:$port/app%2Bmodern.js").openConnection() as HttpURLConnection
+            plusPath.connectTimeout = 3000
+            plusPath.readTimeout = 3000
+            assertEquals(200, plusPath.responseCode)
+            assertTrue(plusPath.inputStream.bufferedReader().use { it.readText() }.contains("previewReady"))
+            plusPath.disconnect()
+
+            val hiddenAlias = URL("http://127.0.0.1:$port/hidden-alias/config.json").openConnection() as HttpURLConnection
+            hiddenAlias.connectTimeout = 3000
+            hiddenAlias.readTimeout = 3000
+            assertEquals(404, hiddenAlias.responseCode)
+            hiddenAlias.disconnect()
+
+            val traversal = URL("http://127.0.0.1:$port/%2e%2e/outside.txt").openConnection() as HttpURLConnection
+            traversal.connectTimeout = 3000
+            traversal.readTimeout = 3000
+            assertEquals(403, traversal.responseCode)
+            traversal.disconnect()
+            assertTrue(outside.exists())
 
             val head = URL(server.url).openConnection() as HttpURLConnection
             head.requestMethod = "HEAD"
