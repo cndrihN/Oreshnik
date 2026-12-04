@@ -18,6 +18,7 @@ import kotlinx.coroutines.SupervisorJob
 import com.cndrih.oreshnik.data.AdaptiveResourceManager
 import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
 import com.cndrih.oreshnik.data.ChatSubmissionGate
+import com.cndrih.oreshnik.data.AgentTaskProgress
 import com.cndrih.oreshnik.mcp.McpSdkConnectionManager
 
 /** App-private diagnostics. Credentials and authorization headers are redacted before persistence. */
@@ -188,6 +189,72 @@ class OreshnikApplication : Application() {
     @Volatile var activeAgentPlaceholderTimestamp: Long? = null
     @Volatile var activeAgentSessionId: String? = null
     @Volatile var activeAgentIncognito: Boolean = false
+    @Volatile var activeAgentProgress: AgentTaskProgress? = null
+        private set
+    @Volatile private var lastProgressDiagnosticAt: Long = 0L
+
+    /**
+     * Publish long-running process state to the active chat without persisting it as assistant text.
+     * ETA is derived only when an operation reports a numeric fraction; otherwise the row remains indeterminate.
+     */
+    fun updateAgentProgress(
+        placeholderTimestamp: Long,
+        title: String,
+        detail: String = "",
+        completedUnits: Long? = null,
+        totalUnits: Long? = null,
+        etaMillis: Long? = null
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        val previous = activeAgentProgress?.takeIf {
+            it.placeholderTimestamp == placeholderTimestamp && it.title == title
+        }
+        val startedAt = previous?.startedAtElapsedRealtime ?: now
+        val measuredPercent = if (completedUnits != null && totalUnits != null && totalUnits > 0L) {
+            ((completedUnits.coerceAtLeast(0L).toDouble() / totalUnits.toDouble()) * 100.0)
+                .toInt().coerceIn(0, 100)
+        } else null
+        val percent = measuredPercent ?: previous?.percent
+        val elapsed = (now - startedAt).coerceAtLeast(0L)
+        val estimatedRemaining = etaMillis?.takeIf { it > 0L }
+            ?: percent?.takeIf { it in 1..98 }?.let { value ->
+                ((elapsed.toDouble() / value) * (100 - value)).toLong().coerceAtLeast(0L)
+            }
+        val snapshot = AgentTaskProgress(
+            placeholderTimestamp = placeholderTimestamp,
+            title = title.take(100),
+            detail = detail.take(180),
+            percent = percent,
+            etaMillis = estimatedRemaining,
+            startedAtElapsedRealtime = startedAt,
+            updatedAtElapsedRealtime = now
+        )
+        activeAgentProgress = snapshot
+        if (previous == null || previous.percent != snapshot.percent ||
+            previous.detail != snapshot.detail || now - lastProgressDiagnosticAt >= 5_000L
+        ) {
+            lastProgressDiagnosticAt = now
+            AppFileLogger.functionEvent(
+                "AgentProgress", "update", "VISIBLE",
+                "title=${snapshot.title} percent=${snapshot.percent ?: "indeterminate"} " +
+                    "etaAvailable=${snapshot.etaMillis != null} elapsedMs=$elapsed"
+            )
+        }
+        foregroundActivity?.get()?.let { activity ->
+            activity.runOnUiThread { activity.renderAgentProgress(snapshot) }
+        }
+    }
+
+    fun clearAgentProgress(placeholderTimestamp: Long) {
+        val current = activeAgentProgress
+        if (current?.placeholderTimestamp != placeholderTimestamp) return
+        activeAgentProgress = null
+        AppFileLogger.functionEvent("AgentProgress", "clear", "COMPLETE", "elapsedMs=" +
+            (SystemClock.elapsedRealtime() - current.startedAtElapsedRealtime).coerceAtLeast(0L))
+        foregroundActivity?.get()?.let { activity ->
+            activity.runOnUiThread { activity.renderAgentProgress(null) }
+        }
+    }
 
     /** Shared, synchronized follow-up and composer idempotency gates for the process-scoped task. */
     internal val agentTaskFollowUpGate = AgentTaskFollowUpGate()
