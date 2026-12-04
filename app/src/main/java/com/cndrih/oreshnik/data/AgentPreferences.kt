@@ -18,8 +18,12 @@ class AgentPreferences(context: Context) {
         set(v) { p.edit().putInt("max_chat_attachments", v.coerceIn(1, 8)).apply() }
     /** Per-file attachment size in MiB, editable in Settings. */
     var maxChatAttachmentSizeMb: Int
-        get() = p.getInt("max_chat_attachment_size_mb", 40).coerceIn(1, 40)
-        set(v) { p.edit().putInt("max_chat_attachment_size_mb", v.coerceIn(1, 40)).apply() }
+        get() = p.getInt("max_chat_attachment_size_mb", 500).coerceIn(1, 500)
+        set(v) { p.edit().putInt("max_chat_attachment_size_mb", v.coerceIn(1, 500)).apply() }
+    /** Automatically adapt child-process worker counts and release disposable caches under RAM pressure. */
+    var autoResourceManagementEnabled: Boolean
+        get() = p.getBoolean("auto_resource_management_enabled", true)
+        set(v) { p.edit().putBoolean("auto_resource_management_enabled", v).apply() }
     /** Compact older chat history and retry on an explicit model context-window overflow. */
     var autoSummarizeContextOnLimit: Boolean
         get() = p.getBoolean("auto_summarize_context_on_limit", true)
