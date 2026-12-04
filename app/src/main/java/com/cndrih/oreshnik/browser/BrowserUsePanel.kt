@@ -1271,7 +1271,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             else -> "https://" + value
         }
         val parsed = runCatching { Uri.parse(url) }.getOrNull()
-        if (parsed?.scheme?.lowercase() !in setOf("http", "https") || parsed.host.isNullOrBlank()) {
+        if (parsed?.scheme?.lowercase() !in setOf("http", "https") || parsed?.host.isNullOrBlank()) {
             status.text = "Only HTTP and HTTPS pages are supported."
             return
         }
