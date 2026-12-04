@@ -5061,6 +5061,8 @@ class MainActivity : AppCompatActivity() {
                                 text.append("\n\n[Video frames for ${att.name} could not be decoded]")
                             } else {
                                 text.append("\n\n[Video \"${att.name}\": ${frames.size} keyframes sampled chronologically from the selected interval. Analyze the images as a visual timeline and relate changes to the audio transcript.]")
+                                AppFileLogger.functionEvent("MediaAnalysis", "appendVideoFrames", "SUCCESS",
+                                    "video=${att.name.take(80)} frameCount=${frames.size} countedAsUserAttachment=false configuredFileLimit=${prefs.maxChatAttachments}")
                                 images.addAll(frames)
                             }
                         } else {
