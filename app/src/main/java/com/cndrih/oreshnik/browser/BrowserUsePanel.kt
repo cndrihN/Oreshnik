@@ -21,6 +21,7 @@ import com.google.android.material.card.MaterialCardView
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.data.RichResult
 import com.cndrih.oreshnik.tools.WebSearchQueryBuilder
+import com.cndrih.oreshnik.tools.normalizeBrowserSearchQuery
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -975,7 +976,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         return when (action) {
             "search" -> {
                 val startedAt = android.os.SystemClock.elapsedRealtime()
-                val query = args["query"].orEmpty().trim().take(800)
+                val normalizedQuery = normalizeBrowserSearchQuery(args)
+                val query = normalizedQuery.query
                 val requestedEngine = args["engine"].orEmpty().lowercase()
                 val engine = requestedEngine.takeIf { it in WebSearchQueryBuilder.supportedEngines } ?: "google"
                 val excluded = args["exclude_terms"].orEmpty()
@@ -987,11 +989,15 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 AppFileLogger.functionEvent(
                     "BrowserSearch", "search", "START",
                     "engine=" + engine + " engineFallback=" + (requestedEngine.isNotBlank() && requestedEngine != engine) +
-                        " queryChars=" + query.length + " filterGroups=" + filterCount
+                        " querySource=" + normalizedQuery.sourceArgument + " queryChars=" + query.length +
+                        " filterGroups=" + filterCount
                 )
                 if (query.isBlank()) {
                     AppFileLogger.functionEvent("BrowserSearch", "search", "REJECTED", "reason=empty_query")
-                    return BrowserActionResult(false, "A search query is required.")
+                    return BrowserActionResult(
+                        false,
+                        "A search query is required. Pass it as query (recommended), search_query, q, text, value, or exact_phrase."
+                    )
                 }
                 val searchQuery = WebSearchQueryBuilder.buildQuery(
                     query = query,
