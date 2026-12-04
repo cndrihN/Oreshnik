@@ -15,5 +15,13 @@
 -dontwarn com.gemalto.jp2.**
 -dontwarn com.tom_roush.pdfbox.**
 -keep class com.tom_roush.pdfbox.** { *; }
-# Eclipse JGit uses transport/provider and configuration classes discovered at runtime.
+# Eclipse JGit references several desktop-JDK-only facilities in optional code paths.
+# Android does not provide ProcessHandle, JMX/ManagementFactory or GSSAPI. These features
+# are not used by Oreshnik's local Git operations; suppress only those optional references.
+-dontwarn java.lang.ProcessHandle
+-dontwarn java.lang.management.**
+-dontwarn javax.management.**
+-dontwarn org.ietf.jgss.**
+
+# Keep JGit's runtime-discovered transport/provider/configuration implementations.
 -keep class org.eclipse.jgit.** { *; }
