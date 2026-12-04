@@ -149,7 +149,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 }
             }
             resourceManager.configureChildProcess(builder.environment(), "gradle", gradleCommand, forceHeavyTask = true)
-            request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Starting Gradle · " + task))
+            request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Starting Gradle · " + task, newOperation = true))
             process = builder.start()
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Gradle is preparing project tasks…"))
             activeProcess.set(process)
