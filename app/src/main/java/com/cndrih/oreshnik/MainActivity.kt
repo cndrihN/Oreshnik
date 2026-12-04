@@ -5918,19 +5918,24 @@ class MainActivity : AppCompatActivity() {
                         .put("type", "string").put("enum", JSONArray(listOf("status", "capabilities", "storage", "apps", "read", "events", "log")))
                         .put("description", "Read-only network inspection. status checks active capture and available data; capabilities reports real SU/kernel support; storage reports actual ring-file sizes and free space; apps lists package UIDs, socket owners and optional aggregate UID usage; read/events/log inspect captured packet metadata. Capture must be explicitly started by the user in Add to chat."))
                 }
-                "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
+                "root_shell" -> {
+                    properties.put("command", JSONObject().put("type", "string")
+                        .put("description", "One exact non-interactive root command; the user must approve it. Do not request interactive prompts or leave a daemon in the foreground."))
+                    properties.put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 300)
+                        .put("description", "Optional execution timeout in seconds, default 30. Use 60–300 only for a known bounded long operation; endless/foreground service commands are not allowed."))
+                }
                 "workspace_command" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
                         "capabilities", "run", "pipeline", "preview_start", "preview_status", "preview_stop"
-                    ))).put("description", "Use capabilities without a command; run MUST include command; pipeline MUST include steps. preview_start serves a built static website folder from the selected project on loopback; preview_status lists it and preview_stop closes it."))
+                    ))).put("description", "Action requirements: capabilities needs no command; run MUST include command and args (args is an array of separate strings, and an omitted command is an error); pipeline MUST include steps with a command in every step; preview_start serves a built static website folder from the selected project on loopback; preview_status lists it and preview_stop closes it."))
                     val availableCommands = workspaceCommandTool.availableCommands()
                     properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
-                        .put("description", "Required when action=run. Only installed commands in currently enabled Settings categories are listed. Available now: " +
-                            availableCommands.joinToString(", ").take(1800) + ". Omit command for capabilities, pipeline and preview lifecycle actions. Call action=capabilities for full status."))
+                        .put("description", "Required for action=run. Never omit it when running a command. Only installed commands in currently enabled Settings categories are listed. Available now: " +
+                            availableCommands.joinToString(", ").take(1800) + ". Example: action=run, command=jadx, args=[\"-d\",\"decompiled\",\"app.apk\"]. Omit command only for capabilities, pipeline and preview lifecycle actions."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
                     properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
-                        .put("description", "Command arguments as individual strings. For Git, set command=git and put subcommands here, for example [\"status\"]; Git is embedded and is not available as a shell executable."))
-                    properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
+                        .put("description", "Command arguments as individual strings, not one shell command string. For JADX include the APK/Dex/JAR/AAB input path, for example [\"-d\",\"decompiled\",\"app.apk\"]. For Git, set command=git and put subcommands here, for example [\"status\"]; Git is embedded and is not available as a shell executable."))
+                    properties.put("steps", JSONObject().put("type", "array").put("description", "Required when action=pipeline. Pipeline of 1 to 12 steps; every step must include command and args as separate argument strings. JADX steps must include an actual APK/Dex/JAR/AAB path.")
                         .put("items", JSONObject().put("type", "object").put("properties", JSONObject()
                             .put("command", JSONObject().put("type", "string").put("enum", JSONArray(workspaceCommandTool.availableCommands())))
                             .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
