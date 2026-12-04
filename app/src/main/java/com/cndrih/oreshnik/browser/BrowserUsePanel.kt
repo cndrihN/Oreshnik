@@ -670,7 +670,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
               const key = ${org.json.JSONObject.quote(field)};
               const css = ${org.json.JSONObject.quote(selector)};
               const value = ${org.json.JSONObject.quote(value)};
-              const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.disabled;
+              const visible = e => !!(e.offsetWidth || e.offsetHeight || e.getClientRects().length) && !e.disabled && !e.readOnly;
               const all = Array.from(document.querySelectorAll('input,textarea,select,[contenteditable="true"]'));
               let el = null;
               if (css) { try { el = document.querySelector(css); } catch (_) {} }
@@ -690,13 +690,15 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 .filter(Boolean).join(' ').toLowerCase();
               const sensitive = kind === 'password' ||
                 /(password|passwd|passphrase|one.?time|otp|token|secret|security.?code|verification.?code|cc.?number|cc.?csc|cvv|credit.?card)/i.test(hints);
-              if (sensitive) return JSON.stringify({ok:false,sensitive:true,message:'This is a password, one-time code, token or other sensitive field. Enter it manually using the device keyboard; Oreshnik will not auto-fill or read it.'});
               const mode = ${org.json.JSONObject.quote(action)};
               if (mode === 'focus') {
                 el.focus();
                 el.scrollIntoView({block:'center',behavior:'smooth'});
-                return JSON.stringify({ok:true,message:'Field focused. Enter private sign-in details manually if required.'});
+                return JSON.stringify({ok:true,message:sensitive
+                  ? 'Sensitive field focused. Enter the password or verification code manually with the device keyboard.'
+                  : 'Field focused. Enter text with the device keyboard.'});
               }
+              if (sensitive) return JSON.stringify({ok:false,sensitive:true,message:'This is a password, one-time code, token or other sensitive field. Enter it manually using the device keyboard; Oreshnik will not auto-fill or read it.'});
               if (mode === 'select') {
                 if (!(el instanceof HTMLSelectElement)) return JSON.stringify({ok:false,message:'The target is not a select field.'});
                 const choice = Array.from(el.options).find(o => o.value === value || o.text.trim() === value);
@@ -733,6 +735,14 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         val json = runCatching { org.json.JSONObject(decoded) }.getOrNull()
             ?: return "The page did not return a valid form response."
         return json.optString("message", "The form action completed.")
+    }
+
+    private fun showKeyboardForCurrentWebView() {
+        val web = current ?: return
+        web.requestFocus()
+        web.requestFocusFromTouch()
+        val inputMethod = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+        inputMethod?.showSoftInput(web, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
     }
 
     private suspend fun typeIntoFocusedField(text: String): String {
@@ -981,7 +991,9 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             }
             "focus_field" -> {
                 val output = runFieldAction("focus", args["field"].orEmpty(), args["selector"].orEmpty(), "")
-                BrowserActionResult(output.startsWith("Field focused"), output)
+                val focused = output.startsWith("Field focused") || output.startsWith("Sensitive field focused")
+                if (focused) showKeyboardForCurrentWebView()
+                BrowserActionResult(focused, output)
             }
             "select_option" -> {
                 val output = runFieldAction("select", args["field"].orEmpty(), args["selector"].orEmpty(), args["value"].orEmpty())
@@ -1083,7 +1095,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 if (url.isBlank()) "URL required" else {
                     moveCursor(web.width * 0.5f, dp(24).toFloat(), true)
                     navigate(url)
-                    "Opened " + url
+                    val host = runCatching { Uri.parse(url).host }.getOrNull().orEmpty()
+                    "Opened website" + if (host.isBlank()) "." else ": " + host
                 }
             }
             "new_tab" -> {
@@ -1183,7 +1196,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 try {
                   const u = new URL(raw, location.href);
                   for (const key of Array.from(u.searchParams.keys())) {
-                    if (/(token|auth|secret|signature|session|password|passwd|otp|code|credential|api.?key)/i.test(key))
+                    if (/(token|auth|secret|signature|session|password|passwd|otp|code|credential|api.?key|state|nonce)/i.test(key))
                       u.searchParams.set(key,'<redacted>');
                   }
                   if (u.hash && /(token|auth|secret|session|code)/i.test(u.hash)) u.hash = '#<redacted>';
