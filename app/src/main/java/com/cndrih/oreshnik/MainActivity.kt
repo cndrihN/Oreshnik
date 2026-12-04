@@ -11094,7 +11094,10 @@ class MainActivity : AppCompatActivity() {
                     withContext(Dispatchers.IO) {
                         com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled()
                     }
-                }.getOrElse { "Runtime repair failed: ${it.message ?: "unknown error"}" }
+                }.getOrElse {
+                    if (it is CancellationException) throw it
+                    "Runtime repair failed: ${it.message ?: "unknown error"}"
+                }
                 AppFileLogger.functionEvent(
                     "AiRepair", "runtimeRepair",
                     if (runtimeInstall.startsWith("Runtime repair failed:")) "FAILED" else "SUCCESS",
@@ -11269,6 +11272,7 @@ class MainActivity : AppCompatActivity() {
                             " durationMs=" + (android.os.SystemClock.elapsedRealtime() - aiStartedAt)
                     )
                 }.getOrElse { error ->
+                    if (error is CancellationException) throw error
                     AppFileLogger.warn("AiRepair", "Provider analysis failed type=" + error.javaClass.simpleName)
                     AppFileLogger.functionEvent(
                         "AiRepair", "providerAnalysis", "FAILED",
@@ -11315,6 +11319,13 @@ class MainActivity : AppCompatActivity() {
                     }
                     .show()
             }.onFailure { error ->
+                if (error is CancellationException) {
+                    AppFileLogger.functionEvent(
+                        "AiRepair", "runAiRepair", "CANCELLED",
+                        "durationMs=" + (android.os.SystemClock.elapsedRealtime() - repairStartedAt)
+                    )
+                    throw error
+                }
                 AppFileLogger.warn("AiRepair", "AI Repair failed type=" + error.javaClass.simpleName)
                 AppFileLogger.functionEvent(
                     "AiRepair", "runAiRepair", "FAILED",
@@ -11435,6 +11446,13 @@ class MainActivity : AppCompatActivity() {
                                     )
                                     toast("Removed ${deleted.first} temporary files · ${formatStorageBytes(deleted.second)} freed")
                                 }.onFailure { error ->
+                                    if (error is CancellationException) {
+                                        AppFileLogger.functionEvent(
+                                            "AiGarbageCleaner", "delete", "CANCELLED",
+                                            "durationMs=" + (android.os.SystemClock.elapsedRealtime() - deleteStartedAt)
+                                        )
+                                        throw error
+                                    }
                                     AppFileLogger.warn("AiGarbageCleaner", "Confirmed cache deletion failed type=" + error.javaClass.simpleName)
                                     AppFileLogger.functionEvent(
                                         "AiGarbageCleaner", "delete", "FAILED",
@@ -11448,6 +11466,13 @@ class MainActivity : AppCompatActivity() {
                         .show()
                 }
             }.onFailure { error ->
+                if (error is CancellationException) {
+                    AppFileLogger.functionEvent(
+                        "AiGarbageCleaner", "run", "CANCELLED",
+                        "durationMs=" + (android.os.SystemClock.elapsedRealtime() - cleanupStartedAt)
+                    )
+                    throw error
+                }
                 AppFileLogger.warn("AiGarbageCleaner", "AI cache review failed type=" + error.javaClass.simpleName)
                 AppFileLogger.functionEvent(
                     "AiGarbageCleaner", "run", "FAILED",
