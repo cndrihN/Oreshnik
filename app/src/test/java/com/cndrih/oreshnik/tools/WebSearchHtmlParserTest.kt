@@ -69,6 +69,22 @@ class WebSearchHtmlParserTest {
     }
 
     @Test
+    fun parsesGoogleImageThumbnailAndOriginalImageMetadata() {
+        val html = """
+            <a class="wXeWr" href="/imgres?imgurl=https%3A%2F%2Fimg.example.test%2Foriginal.jpg&imgrefurl=https%3A%2F%2Fexample.test%2Fphoto">
+              <img alt="Google result photo" src="https://encrypted-tbn0.gstatic.com/images?q=tbn:example" data-iurl="https://img.example.test/original.jpg">
+            </a>
+        """.trimIndent()
+
+        val image = WebSearchHtmlParser.parseGoogleImageResults(html).single()
+
+        assertEquals("Google result photo", image.title)
+        assertEquals("https://img.example.test/original.jpg", image.imageUrl)
+        assertEquals("https://encrypted-tbn0.gstatic.com/images?q=tbn:example", image.previewUrl)
+        assertEquals("https://example.test/photo", image.pageUrl)
+    }
+
+    @Test
     fun parsesBingImageMetadataAndLazyImageFallbacks() {
         val metadataHtml = """
             <a class="iusc" m="{&quot;murl&quot;:&quot;https://img.example.test/photo.jpg&quot;,&quot;turl&quot;:&quot;https://thumb.example.test/photo.jpg&quot;,&quot;purl&quot;:&quot;https://example.test/source&quot;,&quot;t&quot;:&quot;Photo title&quot;,&quot;desc&quot;:&quot;Photo description&quot;}"></a>
