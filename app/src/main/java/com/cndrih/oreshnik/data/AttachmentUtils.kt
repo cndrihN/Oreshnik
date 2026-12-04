@@ -24,10 +24,16 @@ import java.util.UUID
 object AttachmentUtils {
     private const val MAX_FILE_BYTES = 40L * 1024 * 1024
     private val TEXT_EXTENSIONS = setOf(
-        "txt", "md", "csv", "tsv", "json", "xml", "html", "htm", "kt", "kts", "java", "py", "js", "ts", "tsx", "jsx",
-        "css", "yml", "yaml", "log", "sql", "sh", "gradle", "ini", "toml", "c", "cpp", "h", "hpp", "rs", "go", "php",
-        "rb", "swift", "properties", "conf", "env", "bat"
+        "txt", "md", "markdown", "rst", "adoc", "csv", "tsv", "json", "jsonl", "ndjson", "ipynb",
+        "xml", "html", "htm", "xhtml", "svg", "kt", "kts", "java", "py", "pyi", "js", "mjs", "cjs", "ts", "tsx", "jsx",
+        "css", "scss", "sass", "less", "yml", "yaml", "log", "sql", "sh", "bash", "zsh", "fish", "ps1", "gradle",
+        "ini", "toml", "c", "cc", "cpp", "h", "hpp", "cs", "rs", "go", "php", "rb", "swift", "lua", "r", "dart",
+        "scala", "groovy", "properties", "conf", "cfg", "env", "bat", "cmd", "diff", "patch", "proto", "graphql",
+        "gql", "vue", "svelte", "tf", "hcl", "tfvars", "dockerfile", "makefile", "mk", "cmake", "tex", "bib", "pem"
     )
+    private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif", "avif")
+    private val VIDEO_EXTENSIONS = setOf("mp4", "m4v", "mov", "3gp", "webm", "mkv", "avi")
+
 
     fun dir(context: Context): File = File(context.filesDir, "attachments").apply { mkdirs() }
 
@@ -47,10 +53,11 @@ object AttachmentUtils {
     fun copyFromUri(context: Context, uri: Uri): Attachment? {
         val name = displayName(context, uri)
         val mime = context.contentResolver.getType(uri).orEmpty()
+        val extension = name.substringAfterLast('.', "").lowercase()
         val kind = when {
-            mime.startsWith("image/") -> "image"
-            mime.startsWith("video/") -> "video"
-            mime.startsWith("audio/") || name.substringAfterLast('.', "").lowercase() in AUDIO_EXTENSIONS -> "audio"
+            mime.startsWith("image/") || extension in IMAGE_EXTENSIONS -> "image"
+            mime.startsWith("video/") || extension in VIDEO_EXTENSIONS -> "video"
+            mime.startsWith("audio/") || extension in AUDIO_EXTENSIONS -> "audio"
             else -> "file"
         }
         AppFileLogger.functionEvent("Attachment", "copyFromUri", "START", "kind=" + kind + " mime=" + mime.take(80))
@@ -630,14 +637,36 @@ object AttachmentUtils {
 
     fun readText(path: String, name: String, maxChars: Int = 60_000): String? {
         val ext = name.substringAfterLast('.', "").lowercase()
-        if (ext !in TEXT_EXTENSIONS) return null
+        if (ext !in TEXT_EXTENSIONS || maxChars <= 0) return null
         return runCatching {
-            val text = File(path).bufferedReader(Charsets.UTF_8).use { r ->
-                val buf = CharArray(maxChars + 1)
-                val n = r.read(buf)
-                if (n <= 0) "" else String(buf, 0, n)
+            val file = File(path)
+            require(file.isFile) { "attachment file is missing" }
+            val byteLimit = (maxChars.toLong() * 4L + 8L).coerceAtMost(file.length()).coerceAtMost(2L * 1024L * 1024L).toInt()
+            val bytes = file.inputStream().use { input ->
+                val output = ByteArrayOutputStream()
+                val buffer = ByteArray(16 * 1024)
+                var remaining = byteLimit
+                while (remaining > 0) {
+                    val count = input.read(buffer, 0, minOf(buffer.size, remaining))
+                    if (count < 0) break
+                    output.write(buffer, 0, count)
+                    remaining -= count
+                }
+                output.toByteArray()
             }
-            if (text.length > maxChars) text.take(maxChars) + "\n[truncated]" else text
+            val text = when {
+                bytes.size >= 2 && bytes[0] == 0xff.toByte() && bytes[1] == 0xfe.toByte() ->
+                    bytes.copyOfRange(2, bytes.size).toString(Charsets.UTF_16LE)
+                bytes.size >= 2 && bytes[0] == 0xfe.toByte() && bytes[1] == 0xff.toByte() ->
+                    bytes.copyOfRange(2, bytes.size).toString(Charsets.UTF_16BE)
+                bytes.size >= 3 && bytes[0] == 0xef.toByte() && bytes[1] == 0xbb.toByte() && bytes[2] == 0xbf.toByte() ->
+                    bytes.copyOfRange(3, bytes.size).toString(Charsets.UTF_8)
+                bytes.any { it == 0.toByte() } -> throw IllegalArgumentException("binary data is not a text/code file")
+                else -> bytes.toString(Charsets.UTF_8)
+            }
+            if (text.length > maxChars || file.length() > bytes.size) {
+                text.take(maxChars) + "\n[truncated]"
+            } else text.take(maxChars)
         }.onFailure {
             AppFileLogger.warn("Attachment", "Text attachment read failed (${it.javaClass.simpleName}).")
         }.getOrNull()
