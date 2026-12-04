@@ -48,7 +48,10 @@ class McpProfileStore(context: Context) {
         val current = list()
         val knownIds = current.map { it.id }.toHashSet()
         val additions = McpPreconfiguredCatalog.profiles().filterNot { it.id in knownIds }
-        val flowbyte = flowbyteDefaultMcpProfile().takeIf { profile -> knownIds.none { it == profile.id } }
+        val shouldSeedLegacyFlowbyte = !prefs.getBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, false)
+        val flowbyte = flowbyteDefaultMcpProfile().takeIf { profile ->
+            shouldSeedLegacyFlowbyte && profile.id !in knownIds
+        }
         persist(current + listOfNotNull(flowbyte) + additions)
         prefs.edit()
             .putBoolean(KEY_SEEDED, true)
