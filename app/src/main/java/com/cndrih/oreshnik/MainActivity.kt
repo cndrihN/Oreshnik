@@ -4446,7 +4446,7 @@ class MainActivity : AppCompatActivity() {
                     else {
                         val clip = AttachmentUtils.audioPayload(att.path)
                         if (clip != null) audioClips.add(clip)
-                        else text.append("\n\n[Audio \"${att.name}\" could not be sent: only .wav and .mp3 files up to 20 MB are supported]")
+                        else text.append("\n\n[Audio \"${att.name}\" could not be decoded by this device or exceeds the audio processing limit. WAV and MP3 are the most portable options; other formats depend on the Android audio codecs installed on this device.]")
                     }
                 }
                 "image" -> {
