@@ -3534,7 +3534,7 @@ class MainActivity : AppCompatActivity() {
                     liveAnswer?.visibility = View.GONE
                     val modelStep = step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
                     val modelStartedAt = android.os.SystemClock.elapsedRealtime()
-                    val assistant = try {
+                    val assistant: JSONObject? = try {
                         try {
                             api.streamWithTools(
                                 runtimeMessages, toolDefs.first, activeAgent.model, activeAgent.reasoningEffort,
@@ -3547,11 +3547,31 @@ class MainActivity : AppCompatActivity() {
                             throw cancelled
                         } catch (failure: Exception) {
                             val safeFailure = AppFileLogger.redactForDiagnostics(failure.message ?: failure.javaClass.simpleName, 500)
-                            setStepDetail(modelStep, "model=$taskModel round=$rounds",
-                                "${failure.javaClass.simpleName}: $safeFailure", "Failed")
-                            AppFileLogger.error("AgentTask", "Provider request failed at model round $rounds (model=$taskModel)", failure)
-                            trace("error", "Model request failed", "round=$rounds type=${failure.javaClass.simpleName}: $safeFailure")
-                            throw failure
+                            val isContextLimit = isContextWindowLimitError(failure)
+                            if (prefs.autoSummarizeContextOnLimit && isContextLimit && contextCompactionAttempts < 3) {
+                                AppFileLogger.functionEvent("ConversationContext", "contextLimitDetected", "DETECTED",
+                                    "round=$rounds attempt=${contextCompactionAttempts + 1} errorType=${failure.javaClass.simpleName}")
+                                val compacted = compactRuntimeContext()
+                                if (compacted) {
+                                    contextCompactionAttempts++
+                                    streamBuffer.setLength(0)
+                                    setStepDetail(modelStep, "model=$taskModel round=$rounds",
+                                        "The provider reported a context-window limit. Older turns were summarized; retrying with a shorter context.", "Retrying")
+                                    null
+                                } else {
+                                    setStepDetail(modelStep, "model=$taskModel round=$rounds",
+                                        "${failure.javaClass.simpleName}: $safeFailure", "Failed")
+                                    AppFileLogger.error("AgentTask", "Context compaction could not recover the model request.", failure)
+                                    trace("error", "Model request failed", "contextLimit=true type=${failure.javaClass.simpleName}")
+                                    throw failure
+                                }
+                            } else {
+                                setStepDetail(modelStep, "model=$taskModel round=$rounds",
+                                    "${failure.javaClass.simpleName}: $safeFailure", "Failed")
+                                AppFileLogger.error("AgentTask", "Provider request failed at model round $rounds (model=$taskModel)", failure)
+                                trace("error", "Model request failed", "contextLimit=$isContextLimit type=${failure.javaClass.simpleName}: $safeFailure")
+                                throw failure
+                            }
                         }
                     } finally {
                         // Device images are request-only: erase their base64 strings as soon as this model round ends.
@@ -3566,6 +3586,7 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
+                    if (assistant == null) continue
                     val modelElapsedMs = (android.os.SystemClock.elapsedRealtime() - modelStartedAt).coerceAtLeast(0L)
                     val returnedToolCount = assistant.optJSONArray("tool_calls")?.length() ?: 0
                     val returnedTextChars = assistant.optString("content").length
@@ -11449,4 +11470,23 @@ internal class TitleIconSpan(
         icon.draw(canvas)
         canvas.restore()
     }
+}
+
+
+/** Only explicit context-window/token-length errors trigger history compaction; generic 400s do not. */
+private fun isContextWindowLimitError(error: Throwable): Boolean {
+    val signatures = listOf(
+        "context_length_exceeded", "context_window_exceeded", "maximum context length",
+        "context length exceeded", "context window", "max context", "prompt is too long",
+        "too many tokens", "maximum input tokens", "input is too long",
+        "token limit exceeded", "request exceeds the model context"
+    )
+    var current: Throwable? = error
+    val visited = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Throwable, Boolean>())
+    while (current != null && visited.add(current)) {
+        val message = current.message.orEmpty().lowercase()
+        if (signatures.any { it in message }) return true
+        current = current.cause
+    }
+    return false
 }
