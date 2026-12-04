@@ -1128,7 +1128,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "r2", "radare2" -> listOf("radare2/bin/r2")
             "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" -> listOf("security-tools/rizin/bin/rizin")
             "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf" -> listOf("security-tools/bin/$command")
-            "ffmpeg", "ffprobe" -> listOf("media/bin/$command")
             "ssh" -> listOf("network/bin/ssh")
             "sftp" -> listOf("network/bin/sftp")
             "ftp", "curl" -> listOf("network/bin/curl")
