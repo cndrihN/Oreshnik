@@ -81,4 +81,5 @@
     <color name="chip_background">#2C2C2B</color>
     <color name="danger_red">#FF8A80</color>
     <color name="send_active">#9CC2FF</color>
+    <color name="assistant_avatar_purple">#6558F5</color>
 </resources>
