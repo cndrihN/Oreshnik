@@ -5223,7 +5223,7 @@ class MainActivity : AppCompatActivity() {
                     if (!includeMedia) text.append("\n\n[Earlier audio attached: ${att.name}]")
                     else if (!audioOk) text.append("\n\n[Audio \"${att.name}\" is attached, but no configured provider has a working audio-capable model. Raw audio will not be sent to the selected text model.]")
                     else {
-                        val clip = AttachmentUtils.audioPayload(att.path)
+                        val clip = AttachmentUtils.audioPayload(att.path, context = applicationContext)
                         if (clip != null) audioClips.add(clip)
                         else text.append("\n\n[Audio \"${att.name}\" could not be decoded by this device or exceeds the audio processing limit. WAV and MP3 are the most portable options; other formats depend on the Android audio codecs installed on this device.]")
                     }
@@ -5244,7 +5244,8 @@ class MainActivity : AppCompatActivity() {
                             val frames = AttachmentUtils.videoFrameDataUrls(
                                 att.path,
                                 startMs = att.videoStartMs,
-                                endMs = att.videoEndMs
+                                endMs = att.videoEndMs,
+                                context = applicationContext
                             )
                             if (frames.isEmpty()) {
                                 text.append("\n\n[Video frames for ${att.name} could not be decoded]")
@@ -5261,7 +5262,8 @@ class MainActivity : AppCompatActivity() {
                             val clip = AttachmentUtils.videoAudioPayload(
                                 att.path,
                                 startMs = att.videoStartMs,
-                                endMs = att.videoEndMs
+                                endMs = att.videoEndMs,
+                                context = applicationContext
                             )
                             if (clip != null) audioClips.add(clip)
                             else text.append("\n\n[Oreshnik could not extract decodable audio from the selected interval of video ${att.name}. The clip may have no audio stream, a protected stream, or an audio codec unsupported by this Android device.]")
