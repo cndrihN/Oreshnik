@@ -2,6 +2,17 @@ package com.cndrih.oreshnik.tools
 
 import com.cndrih.oreshnik.data.Attachment
 
+/** Progress from a long-running tool. Counts are optional; unknown progress stays indeterminate. */
+data class ToolProgressUpdate(
+    val title: String,
+    val detail: String = "",
+    val completedUnits: Long? = null,
+    val totalUnits: Long? = null,
+    val etaMillis: Long? = null,
+    /** Starts a fresh ETA/percentage window for a new operation with the same display title. */
+    val newOperation: Boolean = false
+)
+
 data class ToolRequest(
     val arguments: Map<String, String> = emptyMap(),
     /** Stable task identity supplied by the agent loop; never model-controlled. */
@@ -11,7 +22,9 @@ data class ToolRequest(
     /** Set only by the app after an independent verification step has succeeded. */
     val verificationPassed: Boolean = false,
     /** Files explicitly attached to this exact chat task; model arguments cannot provide filesystem paths. */
-    val attachments: List<Attachment> = emptyList()
+    val attachments: List<Attachment> = emptyList(),
+    /** App-owned callback; tool arguments cannot override or invoke it. */
+    val onProgress: ((ToolProgressUpdate) -> Unit)? = null
 )
 
 data class ToolResult(

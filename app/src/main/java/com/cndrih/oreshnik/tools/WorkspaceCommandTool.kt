@@ -171,7 +171,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             workspaceAccess.syncFromSelected()
             val action = request.arguments["action"].orEmpty().ifBlank { "run" }
             if (action == "capabilities") {
-                WorkspaceRuntimeInstaller(app).installBundled()
+                WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(
+                            "Extracting workspace runtimes", name.substringAfterLast('/'),
+                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
+                        )
+                    )
+                }
                 return@withContext ToolResult(true, capabilityReport())
             }
             if (action == "pipeline") return@withContext executePipeline(request)
@@ -223,7 +230,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             require(project.isDirectory) { "Project directory does not exist: " + relative }
 
             if (command in BUNDLED_RUNTIME_COMMANDS) {
-                WorkspaceRuntimeInstaller(app).installBundled()
+                WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(
+                            "Extracting workspace runtimes", name.substringAfterLast('/'),
+                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
+                        )
+                    )
+                }
             }
             if (command == "find" && args.isNotEmpty() && !args.first().startsWith("-")) {
                 val basePath = runCatching { File(args.first()).canonicalPath }.getOrNull()
@@ -432,6 +446,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 AppFileLogger.functionEvent("NdkToolchain", "execute", "START",
                     "command=$command argumentCount=${args.size} timeoutSeconds=$timeout")
             }
+            val progressTitle = processProgressTitle(command, args)
+            request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Starting " + command + "…", newOperation = true))
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project).redirectErrorStream(true).redirectOutput(log)
                 .apply {
@@ -474,6 +490,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     request.arguments["input_file"]?.takeIf { it.isNotBlank() }?.let { environment()["ORESHNIK_PREVIOUS_OUTPUT_FILE"] = it }
                     resourceManager.configureChildProcess(environment(), command, commandArgs)
                 }.start()
+            request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Process started · monitoring operation…"))
             active.set(process)
             var reported = 0L
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout)
@@ -484,7 +501,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     val content = log.readText(Charsets.UTF_8)
                     val start = reported.coerceAtMost(content.length.toLong()).toInt()
                     val chunk = content.substring(start)
-                    if (chunk.isNotBlank()) onProgress?.invoke(chunk.takeLast(3500))
+                    if (chunk.isNotBlank()) {
+                        onProgress?.invoke(chunk.takeLast(3500))
+                        val percent = if (command == "7zz") {
+                            Regex("""(?m)^ *([0-9]{1,3})%""").findAll(chunk).lastOrNull()
+                                ?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it in 0L..100L }
+                        } else null
+                        request.onProgress?.invoke(
+                            ToolProgressUpdate(
+                                title = progressTitle,
+                                detail = processProgressDetail(command, args, chunk),
+                                completedUnits = percent,
+                                totalUnits = percent?.let { 100L }
+                            )
+                        )
+                    }
                     reported = size
                 }
             }
@@ -501,6 +532,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = process.exitValue()
+                request.onProgress?.invoke(
+                    ToolProgressUpdate(
+                        title = progressTitle,
+                        detail = if (code == 0) "Process finished successfully." else "Process ended with exit code " + code + ".",
+                        completedUnits = if (code == 0) 100L else null,
+                        totalUnits = if (code == 0) 100L else null
+                    )
+                )
                 if (command in NDK_TOOLCHAIN_COMMANDS) {
                     AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
                         "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
@@ -1220,11 +1259,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 argsArray.optString(argIndex).replace("{{previous_output_file}}", previousFile?.absolutePath.orEmpty())
             }
             val argsJson = JSONArray().apply { args.forEach { put(it) } }.toString()
-            val stepRequest = ToolRequest(mapOf(
-                "action" to "run", "project" to project, "command" to command,
-                "args" to argsJson, "timeout_seconds" to timeout,
-                "input_file" to (previousFile?.absolutePath ?: "")
-            ))
+            request.onProgress?.invoke(
+                ToolProgressUpdate("Running workspace pipeline", "Step " + (index + 1) + " of " + steps.length() + " · " + command,
+                    index.toLong(), steps.length().toLong())
+            )
+            val stepRequest = ToolRequest(
+                arguments = mapOf(
+                    "action" to "run", "project" to project, "command" to command,
+                    "args" to argsJson, "timeout_seconds" to timeout,
+                    "input_file" to (previousFile?.absolutePath ?: "")
+                ),
+                onProgress = request.onProgress
+            )
             val result = execute(stepRequest)
             finalStepSucceeded = result.success
             lastStepRole = role
@@ -1238,6 +1284,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             report.append("STEP ").append(index + 1).append(" [").append(role).append("]: ").append(label)
                 .append(if (result.success) " · completed\n" else " · failed\n")
                 .append(result.output.take(12000)).append("\n\n")
+            request.onProgress?.invoke(
+                ToolProgressUpdate("Running workspace pipeline", "Completed step " + (index + 1) + " of " + steps.length(),
+                    (index + 1).toLong(), steps.length().toLong())
+            )
             val outputFile = File(app.cacheDir, "oreshnik-pipeline-" + UUID.randomUUID() + ".txt")
             outputFile.writeText(result.output.take(48000))
             previousFile = outputFile
@@ -1257,6 +1307,63 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             else -> "Pipeline failed in its final step."
         }
         return ToolResult(pipelineSucceeded, report.toString() + summary, if (pipelineSucceeded) null else "pipeline_not_verified")
+    }
+
+    private fun processProgressTitle(command: String, args: List<String>): String {
+        val first = args.firstOrNull()?.lowercase().orEmpty()
+        return when (command) {
+            "jadx" -> "Decompiling APK"
+            "apktool" -> if (first in setOf("b", "build")) "Rebuilding APK" else "Decoding APK"
+            "baksmali" -> "Disassembling DEX bytecode"
+            "smali" -> "Assembling DEX bytecode"
+            "dexdump" -> "Analyzing DEX bytecode"
+            "7zz" -> if (first == "a") "Compressing files" else "Extracting archive"
+            "zip" -> "Compressing files"
+            "unzip", "tar", "cpio", "funzip" -> "Extracting archive"
+            "xz", "zstd" -> if (args.any { it in setOf("-d", "--decompress") }) "Decompressing data" else "Compressing data"
+            "d8" -> "Converting bytecode to DEX"
+            "r8" -> "Optimizing and shrinking DEX"
+            "aapt", "aapt2", "aidl" -> "Building Android resources"
+            "zipalign", "split-select", "apksigner" -> "Packaging Android application"
+            "kotlinc", "kotlin", "javac", "clang", "clang++", "ld.lld", "llvm-ar", "make", "cmake", "ninja" -> "Compiling project"
+            "gradle" -> "Building project"
+            "curl", "wget" -> "Downloading files"
+            "rsync" -> "Synchronizing files"
+            else -> "Running " + command
+        }
+    }
+
+    private fun processProgressDetail(command: String, args: List<String>, output: String): String {
+        val lower = output.lowercase()
+        return when (command) {
+            "jadx" -> when {
+                lower.contains("save") || lower.contains("writing") -> "Writing decompiled source and resources…"
+                lower.contains("process") || lower.contains("class") -> "Analyzing bytecode and application resources…"
+                else -> "Loading APK and preparing decompilation…"
+            }
+            "apktool" -> if (args.firstOrNull()?.lowercase() in setOf("b", "build")) {
+                "Rebuilding decoded resources and manifest…"
+            } else "Decoding application resources and manifest…"
+            "baksmali" -> "Disassembling classes into Smali source…"
+            "smali" -> "Assembling Smali source into DEX…"
+            "dexdump" -> "Inspecting methods, classes and DEX metadata…"
+            "7zz" -> if (args.firstOrNull()?.lowercase() == "a") "Compressing selected workspace files…" else "Extracting archive entries…"
+            "zip" -> "Compressing workspace files…"
+            "unzip", "tar", "cpio", "funzip" -> "Extracting archive entries…"
+            "xz", "zstd" -> if (args.any { it in setOf("-d", "--decompress") }) "Decompressing data…" else "Compressing data…"
+            "d8" -> "Converting Java bytecode to Android DEX…"
+            "r8" -> "Optimizing DEX bytecode and shrinking resources…"
+            "aapt", "aapt2" -> "Compiling and linking Android resources…"
+            "aidl" -> "Generating Android interface sources…"
+            "zipalign" -> "Aligning APK entries…"
+            "apksigner" -> "Signing and verifying the APK…"
+            "split-select" -> "Selecting compatible APK splits…"
+            "kotlinc", "kotlin", "javac", "clang", "clang++", "ld.lld", "llvm-ar", "make", "cmake", "ninja" -> "Compiling and linking source files…"
+            "gradle" -> "Executing Gradle project tasks…"
+            "curl", "wget" -> "Downloading remote file data…"
+            "rsync" -> "Copying and verifying changed files…"
+            else -> "Process is active · collecting progress updates…"
+        }
     }
 
     private fun categoryForCommand(command: String): String? = when (command) {

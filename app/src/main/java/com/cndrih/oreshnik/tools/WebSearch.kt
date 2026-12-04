@@ -43,6 +43,7 @@ object WebSearch {
     const val FILE_SEARCH = "web_file_search"
     private const val UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
     private const val MAX_BYTES = 1_500_000L
+    private const val MAX_IMAGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
 
     /**
      * True for any address the model must never reach: loopback, wildcard, link-local, private (RFC 1918 / IPv6 ULA),
@@ -87,7 +88,13 @@ object WebSearch {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS)
         .dns(publicOnlyDns)
         .addNetworkInterceptor(connectionGuard)
-        .followRedirects(true).build()
+.followRedirects(true).build()
+
+    /** Candidate image downloads never follow redirects; DNS and connected-socket guards are inherited. */
+    private val imageFetchHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     private val ipv4Literal = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
@@ -174,11 +181,25 @@ object WebSearch {
     suspend fun run(name: String, args: JSONObject): String = runWithResults(name, args).output
 
     /** Text goes to the model; structured items are shown separately in the user's assistant reply card. */
-    suspend fun runWithResults(name: String, args: JSONObject): WebToolResponse = withContext(Dispatchers.IO) {
+    suspend fun runWithResults(
+        name: String,
+        args: JSONObject,
+        onProgress: ((ToolProgressUpdate) -> Unit)? = null
+    ): WebToolResponse = withContext(Dispatchers.IO) {
         val startedAt = SystemClock.elapsedRealtime()
         val query = args.optString("query").trim()
         val host = if (name == FETCH) hostOf(args.optString("url").trim()) else ""
         val toolName = name.take(48)
+        val progressTitle = when (name) {
+            IMAGE_SEARCH -> "Searching images"
+            VIDEO_SEARCH -> "Searching videos"
+            FILE_SEARCH -> "Searching files"
+            FETCH -> "Reading web page"
+            else -> "Searching the web"
+        }
+        onProgress?.invoke(
+            ToolProgressUpdate(progressTitle, "Preparing search request…", newOperation = true)
+        )
         AppFileLogger.functionEvent(
             "WebSearch", "runWithResults", "START",
             "tool=" + toolName + " queryChars=" + query.length +
@@ -188,16 +209,28 @@ object WebSearch {
         )
         try {
             val result = when (name) {
-                SEARCH -> advancedSearch(args)
+                SEARCH -> advancedSearch(args, onProgress)
                 FETCH -> WebToolResponse(fetch(args.optString("url").trim()))
                 IMAGE_SEARCH -> imageSearch(query)
                 VIDEO_SEARCH -> videoSearch(query)
                 FILE_SEARCH -> fileSearch(query, args.optString("file_type", "any"))
                 else -> WebToolResponse("Unknown web tool: $name")
             }
+            val failed = result.output.startsWith("Tool error:") ||
+                result.output.contains(" search failed:", true)
+            if (failed) {
+                onProgress?.invoke(ToolProgressUpdate(progressTitle, "Search could not complete; check the reported error."))
+            } else {
+                onProgress?.invoke(
+                    ToolProgressUpdate(
+                        progressTitle, "Search operation completed.",
+                        completedUnits = 100L, totalUnits = 100L
+                    )
+                )
+            }
             AppFileLogger.functionEvent(
                 "WebSearch", "runWithResults",
-                if (result.output.startsWith("Tool error:") || result.output.contains(" search failed:", true)) "COMPLETED_WITH_WARNING" else "SUCCESS",
+                if (failed) "COMPLETED_WITH_WARNING" else "SUCCESS",
                 "tool=" + toolName + " richResults=" + result.richResults.size +
                     " outputChars=" + result.output.length +
                     " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
@@ -369,7 +402,10 @@ object WebSearch {
         }
     }
 
-    private suspend fun advancedSearch(args: JSONObject): WebToolResponse {
+    private suspend fun advancedSearch(
+        args: JSONObject,
+        onProgress: ((ToolProgressUpdate) -> Unit)? = null
+    ): WebToolResponse {
         val query = args.optString("query").trim().take(800)
         if (query.isBlank()) return WebToolResponse("Tool error: empty query")
 
@@ -391,10 +427,15 @@ object WebSearch {
         )
         if (variants.isEmpty()) return WebToolResponse("Tool error: the search query contains no searchable text.")
         val limit = args.optInt("max_results", 12).coerceIn(3, 15)
-        val hits = collectSearchHits(variants, engines, limit)
+        val hits = collectSearchHits(
+            variants, engines, limit, onProgress = onProgress, progressTitle = "Searching the web"
+        )
         val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
         val output = if (hits.isEmpty()) {
             AppFileLogger.functionEvent("WebSearch", "advancedFallback", "START", "source=wikipedia")
+            onProgress?.invoke(
+                ToolProgressUpdate("Searching the web", "Trying the Wikipedia fallback search…", newOperation = true)
+            )
             val fallback = attempt { wikipedia(query) }.orEmpty()
             AppFileLogger.functionEvent(
                 "WebSearch", "advancedFallback", if (fallback.isBlank()) "EMPTY" else "SUCCESS",
@@ -444,7 +485,9 @@ object WebSearch {
     private suspend fun collectSearchHits(
         queries: List<String>,
         engines: List<String>,
-        limit: Int
+        limit: Int,
+        onProgress: ((ToolProgressUpdate) -> Unit)? = null,
+        progressTitle: String = "Searching the web"
     ): List<SearchHit> = coroutineScope {
         val queryList = queries.take(3)
         val engineList = engines.take(3)
@@ -452,9 +495,32 @@ object WebSearch {
 
         // Keep every engine represented in the merged results instead of letting the first
         // provider consume the entire result limit before the other providers are considered.
+        val totalAttempts = queryList.size * engineList.size
+        val completedAttempts = java.util.concurrent.atomic.AtomicInteger(0)
+        onProgress?.invoke(
+            ToolProgressUpdate(
+                progressTitle,
+                "Searching " + engineList.joinToString(", ") + " across " + queryList.size + " query variation(s)…",
+                completedUnits = 0L,
+                totalUnits = totalAttempts.toLong()
+            )
+        )
         val tasks = queryList.flatMap { query ->
             engineList.map { engine ->
-                async(Dispatchers.IO) { searchWithDiagnostics(query, engine) }
+                async(Dispatchers.IO) {
+                    val hits = searchWithDiagnostics(query, engine)
+                    val completed = completedAttempts.incrementAndGet()
+                    onProgress?.invoke(
+                        ToolProgressUpdate(
+                            progressTitle,
+                            engine.replaceFirstChar { it.uppercase() } + " finished · " +
+                                completed + " of " + totalAttempts + " search attempts",
+                            completedUnits = completed.toLong(),
+                            totalUnits = totalAttempts.toLong()
+                        )
+                    )
+                    hits
+                }
             }
         }
         val taskResults = tasks.awaitAll()
@@ -654,7 +720,8 @@ object WebSearch {
             appendLine("Image search results for \"$query\":")
             rich.forEachIndexed { index, item ->
                 appendLine("${index + 1}. ${item.title}")
-                appendLine("   Source page: ${item.url}")\n                if (item.sourceUrl.isNotBlank()) appendLine("   Image URL: ${item.sourceUrl}")
+                appendLine("   Source page: ${item.url}")
+                if (item.sourceUrl.isNotBlank()) appendLine("   Image URL: ${item.sourceUrl}")
                 if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
         }.trim()

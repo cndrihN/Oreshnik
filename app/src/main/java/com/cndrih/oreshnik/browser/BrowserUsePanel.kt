@@ -1012,13 +1012,16 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 }
                 val searchUrl = WebSearchQueryBuilder.searchUrl(engine, searchQuery)
                 val opened = performAction(mapOf("action" to "navigate", "url" to searchUrl))
-                if (!opened.success) {
+                val rejected = opened.startsWith("Browser is closed") ||
+                    opened.startsWith("Unsupported browser action") ||
+                    opened.startsWith("No active browser tab")
+                if (rejected) {
                     AppFileLogger.functionEvent(
                         "BrowserSearch", "search", "FAILED",
                         "stage=navigate engine=" + engine + " durationMs=" +
                             (android.os.SystemClock.elapsedRealtime() - startedAt)
                     )
-                    return opened
+                    return BrowserActionResult(false, opened)
                 }
                 val completed = awaitPageLoad()
                 AppFileLogger.functionEvent(
@@ -1030,7 +1033,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     true,
                     "Opened " + engine + " search in the in-chat browser for \"" + query + "\". " +
                         if (completed) "The results page finished loading; use inspect or extract_page to review results."
-                        else opened.output + " Results are still loading; inspect again shortly."
+                        else opened + " Results are still loading; inspect again shortly."
                 )
             }
             "extract_page" -> {
