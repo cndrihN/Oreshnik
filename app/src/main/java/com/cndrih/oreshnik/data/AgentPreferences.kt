@@ -12,6 +12,18 @@ class AgentPreferences(context: Context) {
     var maxAgentSteps: Int
         get() = p.getInt("max_agent_steps", 5_000).coerceIn(12, 5_000)
         set(v) { p.edit().putInt("max_agent_steps", v.coerceIn(12, 5_000)).apply() }
+    /** Per-message attachment count, editable in Settings. */
+    var maxChatAttachments: Int
+        get() = p.getInt("max_chat_attachments", 8).coerceIn(1, 8)
+        set(v) { p.edit().putInt("max_chat_attachments", v.coerceIn(1, 8)).apply() }
+    /** Per-file attachment size in MiB, editable in Settings. */
+    var maxChatAttachmentSizeMb: Int
+        get() = p.getInt("max_chat_attachment_size_mb", 40).coerceIn(1, 40)
+        set(v) { p.edit().putInt("max_chat_attachment_size_mb", v.coerceIn(1, 40)).apply() }
+    /** Compact older chat history and retry on an explicit model context-window overflow. */
+    var autoSummarizeContextOnLimit: Boolean
+        get() = p.getBoolean("auto_summarize_context_on_limit", true)
+        set(v) { p.edit().putBoolean("auto_summarize_context_on_limit", v).apply() }
     var systemPrompt: String get() = p.getString("system_prompt", "You are a helpful AI assistant.") ?: "You are a helpful AI assistant."
         set(v) { p.edit().putString("system_prompt", v).apply() }
     var fallbackModels: String get() = p.getString("fallback_models", "") ?: ""

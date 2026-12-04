@@ -22,7 +22,6 @@ import java.util.UUID
 
 /** Helpers for chat attachments: copy into private storage, thumbnails, and OpenAI-compatible vision payloads. */
 object AttachmentUtils {
-    private const val MAX_FILE_BYTES = 40L * 1024 * 1024
     private val TEXT_EXTENSIONS = setOf(
         "txt", "md", "markdown", "rst", "adoc", "csv", "tsv", "json", "jsonl", "ndjson", "ipynb",
         "xml", "html", "htm", "xhtml", "svg", "kt", "kts", "java", "py", "pyi", "js", "mjs", "cjs", "ts", "tsx", "jsx",
@@ -36,6 +35,9 @@ object AttachmentUtils {
 
 
     fun dir(context: Context): File = File(context.filesDir, "attachments").apply { mkdirs() }
+
+    fun maxFileBytes(context: Context): Long =
+        com.cndrih.oreshnik.data.AgentPreferences(context).maxChatAttachmentSizeMb * 1024L * 1024L
 
     fun newFile(context: Context, ext: String): File =
         File(dir(context), "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.${ext.ifBlank { "bin" }}")
@@ -60,6 +62,7 @@ object AttachmentUtils {
             mime.startsWith("audio/") || extension in AUDIO_EXTENSIONS -> "audio"
             else -> "file"
         }
+        val maxBytes = maxFileBytes(context)
         val startedAt = android.os.SystemClock.elapsedRealtime()
         AppFileLogger.functionEvent("Attachment", "copyFromUri", "START",
             "kind=$kind extension=${extension.take(12)} mime=${mime.take(80)}")
@@ -73,7 +76,9 @@ object AttachmentUtils {
                         val read = input.read(buffer)
                         if (read < 0) break
                         total += read
-                        require(total <= MAX_FILE_BYTES) { "File exceeds the 40 MB chat attachment limit." }
+                        require(total <= maxBytes) {
+                            "File exceeds the current ${com.cndrih.oreshnik.data.AgentPreferences(context).maxChatAttachmentSizeMb} MB chat attachment limit."
+                        }
                         output.write(buffer, 0, read)
                     }
                     total
@@ -82,7 +87,7 @@ object AttachmentUtils {
         }.onFailure {
             AppFileLogger.warn("Attachment", "Picked file copy failed (kind=$kind, mime=${mime.take(80)}, error=${it.javaClass.simpleName}).")
         }.getOrNull()
-        if (copied == null || !dest.exists() || dest.length() == 0L || dest.length() > MAX_FILE_BYTES) {
+        if (copied == null || !dest.exists() || dest.length() == 0L || dest.length() > maxBytes) {
             dest.delete()
             AppFileLogger.functionEvent("Attachment", "copyFromUri", "FAILED",
                 "kind=$kind extension=${extension.take(12)} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
@@ -102,11 +107,12 @@ object AttachmentUtils {
     }
 
     /** Wrap a file already written to app storage (e.g. by the camera app). */
-    fun fromFile(file: File, kind: String, name: String): Attachment? {
+    fun fromFile(context: Context, file: File, kind: String, name: String): Attachment? {
         val startedAt = android.os.SystemClock.elapsedRealtime()
+        val maxBytes = maxFileBytes(context)
         AppFileLogger.functionEvent("Attachment", "fromFile", "START",
-            "kind=$kind extension=${name.substringAfterLast('.', "").lowercase().take(12)} sizeBytes=${file.length()}")
-        if (!file.exists() || file.length() == 0L || file.length() > MAX_FILE_BYTES) {
+            "kind=$kind extension=${name.substringAfterLast('.', "").lowercase().take(12)} sizeBytes=${file.length()} maxBytes=$maxBytes")
+        if (!file.exists() || file.length() == 0L || file.length() > maxBytes) {
             AppFileLogger.functionEvent("Attachment", "fromFile", "FAILED", "kind=$kind reason=missing_empty_or_over_limit")
             return null
         }
@@ -124,7 +130,179 @@ object AttachmentUtils {
 
     private fun finish(file: File, kind: String, name: String): Attachment {
         val thumb = if (kind == "video") makeVideoThumb(file) else ""
-        return Attachment(file.absolutePath, kind, name, thumb)
+        val metadata = readMetadata(file.absolutePath, kind)
+        return Attachment(file.absolutePath, kind, name, thumb, metadata = metadata)
+    }
+
+    /**
+     * Read descriptive metadata at attachment time. GPS coordinates and device serial numbers are
+     * deliberately excluded; extracted values are stored as untrusted file metadata, not instructions.
+     */
+    fun readMetadata(path: String, kind: String): String {
+        val file = File(path)
+        if (!file.isFile || kind !in setOf("image", "video", "audio")) return ""
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val extension = file.extension.lowercase().take(12)
+        AppFileLogger.functionEvent("AttachmentMetadata", "readMetadata", "START",
+            "kind=$kind extension=$extension sizeBytes=${file.length()}")
+        return try {
+            val entries = when (kind) {
+                "image" -> imageMetadata(file)
+                "video" -> videoMetadata(file)
+                "audio" -> audioMetadata(file)
+                else -> emptyList()
+            }
+            val output = buildString {
+                appendLine("Media type: $kind")
+                appendLine("File format: ${extension.ifBlank { "unknown" }}")
+                appendLine("File size: ${file.length()} bytes")
+                entries.filter { it.second.isNotBlank() }.forEach { (label, value) ->
+                    appendLine("$label: ${value.replace(Regex("[\\r\\n\\u0000-\\u001f]+"), " ").trim().take(240)}")
+                }
+            }.trim()
+            AppFileLogger.functionEvent("AttachmentMetadata", "readMetadata", "SUCCESS",
+                "kind=$kind extension=$extension fields=${entries.count { it.second.isNotBlank() }} chars=${output.length} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            output
+        } catch (error: Exception) {
+            AppFileLogger.warn("AttachmentMetadata", "Metadata extraction failed (kind=$kind extension=$extension type=${error.javaClass.simpleName}).")
+            AppFileLogger.functionEvent("AttachmentMetadata", "readMetadata", "FAILED",
+                "kind=$kind extension=$extension errorType=${error.javaClass.simpleName} durationMs=${android.os.SystemClock.elapsedRealtime() - startedAt}")
+            ""
+        }
+    }
+
+    private fun imageMetadata(file: File): List<Pair<String, String>> {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        val exif = runCatching { ExifInterface(file.absolutePath) }.getOrNull()
+        val orientation = exif?.getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_UNDEFINED)
+        val orientationLabel = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90, ExifInterface.ORIENTATION_TRANSPOSE -> "90°"
+            ExifInterface.ORIENTATION_ROTATE_180 -> "180°"
+            ExifInterface.ORIENTATION_ROTATE_270, ExifInterface.ORIENTATION_TRANSVERSE -> "270°"
+            ExifInterface.ORIENTATION_NORMAL -> "Normal"
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> "Flipped horizontally"
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> "Flipped vertically"
+            else -> "Unspecified"
+        }
+        return listOf(
+            "Dimensions" to if (bounds.outWidth > 0 && bounds.outHeight > 0) "${bounds.outWidth} × ${bounds.outHeight}" else "",
+            "Camera make" to exif?.getAttribute(ExifInterface.TAG_MAKE).orEmpty(),
+            "Camera model" to exif?.getAttribute(ExifInterface.TAG_MODEL).orEmpty(),
+            "Captured" to (exif?.getAttribute(ExifInterface.TAG_DATETIME_ORIGINAL)
+                ?: exif?.getAttribute(ExifInterface.TAG_DATETIME)).orEmpty(),
+            "Orientation" to orientationLabel,
+            "Exposure time" to exif?.getAttribute(ExifInterface.TAG_EXPOSURE_TIME).orEmpty(),
+            "F-number" to exif?.getAttribute(ExifInterface.TAG_F_NUMBER).orEmpty(),
+            "ISO" to exif?.getAttribute(ExifInterface.TAG_ISO_SPEED_RATINGS).orEmpty(),
+            "Focal length" to exif?.getAttribute(ExifInterface.TAG_FOCAL_LENGTH).orEmpty(),
+            "Software" to exif?.getAttribute(ExifInterface.TAG_SOFTWARE).orEmpty()
+        )
+    }
+
+    private fun videoMetadata(file: File): List<Pair<String, String>> {
+        val values = mutableListOf<Pair<String, String>>()
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            fun meta(key: Int) = retriever.extractMetadata(key).orEmpty()
+            values += "Container MIME" to meta(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+            values += "Duration" to formatDuration(meta(MediaMetadataRetriever.METADATA_KEY_DURATION).toLongOrNull())
+            val width = meta(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            val height = meta(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            values += "Resolution" to if (width.isNotBlank() && height.isNotBlank()) "$width × $height" else ""
+            values += "Rotation" to meta(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION).takeIf { it.isNotBlank() }?.plus("°").orEmpty()
+            values += "Overall bitrate" to meta(MediaMetadataRetriever.METADATA_KEY_BITRATE).takeIf { it.isNotBlank() }?.plus(" bit/s").orEmpty()
+            values += "Capture frame rate" to meta(MediaMetadataRetriever.METADATA_KEY_CAPTURE_FRAMERATE).takeIf { it.isNotBlank() }?.plus(" fps").orEmpty()
+            values += "Recording date" to meta(MediaMetadataRetriever.METADATA_KEY_DATE)
+        } finally {
+            runCatching { retriever.release() }
+        }
+        values += extractorTrackMetadata(file, includeVideo = true, includeAudio = true)
+        return values
+    }
+
+    private fun audioMetadata(file: File): List<Pair<String, String>> {
+        val retriever = MediaMetadataRetriever()
+        val values = mutableListOf<Pair<String, String>>()
+        try {
+            retriever.setDataSource(file.absolutePath)
+            fun meta(key: Int) = retriever.extractMetadata(key).orEmpty()
+            values += "Title" to meta(MediaMetadataRetriever.METADATA_KEY_TITLE)
+            values += "Artist" to meta(MediaMetadataRetriever.METADATA_KEY_ARTIST)
+            values += "Album" to meta(MediaMetadataRetriever.METADATA_KEY_ALBUM)
+            values += "Album artist" to meta(MediaMetadataRetriever.METADATA_KEY_ALBUMARTIST)
+            values += "Genre" to meta(MediaMetadataRetriever.METADATA_KEY_GENRE)
+            values += "Year" to meta(MediaMetadataRetriever.METADATA_KEY_YEAR)
+            values += "Track" to meta(MediaMetadataRetriever.METADATA_KEY_CD_TRACK_NUMBER)
+            values += "Duration" to formatDuration(meta(MediaMetadataRetriever.METADATA_KEY_DURATION).toLongOrNull())
+            values += "MIME" to meta(MediaMetadataRetriever.METADATA_KEY_MIMETYPE)
+            values += "Bitrate" to meta(MediaMetadataRetriever.METADATA_KEY_BITRATE).takeIf { it.isNotBlank() }?.plus(" bit/s").orEmpty()
+        } finally {
+            runCatching { retriever.release() }
+        }
+        values += extractorTrackMetadata(file, includeVideo = false, includeAudio = true)
+        return values
+    }
+
+    private fun extractorTrackMetadata(
+        file: File,
+        includeVideo: Boolean,
+        includeAudio: Boolean
+    ): List<Pair<String, String>> {
+        val values = mutableListOf<Pair<String, String>>()
+        val extractor = MediaExtractor()
+        try {
+            extractor.setDataSource(file.absolutePath)
+            for (index in 0 until extractor.trackCount.coerceAtMost(16)) {
+                val format = extractor.getTrackFormat(index)
+                val mime = format.getString(MediaFormat.KEY_MIME).orEmpty()
+                val video = mime.startsWith("video/")
+                val audio = mime.startsWith("audio/")
+                if ((!video || !includeVideo) && (!audio || !includeAudio)) continue
+                val prefix = if (video) "Video track" else "Audio track"
+                values += "$prefix codec" to codecLabel(mime)
+                if (format.containsKey(MediaFormat.KEY_BIT_RATE))
+                    values += "$prefix bitrate" to "${format.getInteger(MediaFormat.KEY_BIT_RATE)} bit/s"
+                if (video && format.containsKey(MediaFormat.KEY_FRAME_RATE))
+                    values += "Video frame rate" to "${format.getInteger(MediaFormat.KEY_FRAME_RATE)} fps"
+                if (audio && format.containsKey(MediaFormat.KEY_SAMPLE_RATE))
+                    values += "Audio sample rate" to "${format.getInteger(MediaFormat.KEY_SAMPLE_RATE)} Hz"
+                if (audio && format.containsKey(MediaFormat.KEY_CHANNEL_COUNT))
+                    values += "Audio channels" to format.getInteger(MediaFormat.KEY_CHANNEL_COUNT).toString()
+            }
+        } finally {
+            runCatching { extractor.release() }
+        }
+        return values
+    }
+
+    private fun codecLabel(mime: String): String = when (mime.lowercase()) {
+        "video/avc" -> "H.264 / AVC"
+        "video/hevc" -> "H.265 / HEVC"
+        "video/x-vnd.on2.vp8" -> "VP8"
+        "video/x-vnd.on2.vp9" -> "VP9"
+        "video/av01" -> "AV1"
+        "video/mp4v-es" -> "MPEG-4 Visual"
+        "audio/mp4a-latm" -> "AAC"
+        "audio/mpeg" -> "MP3"
+        "audio/opus" -> "Opus"
+        "audio/flac" -> "FLAC"
+        "audio/vorbis" -> "Vorbis"
+        "audio/3gpp" -> "AMR-NB"
+        "audio/amr-wb" -> "AMR-WB"
+        "audio/raw" -> "PCM"
+        else -> mime.ifBlank { "Unknown" }
+    }
+
+    private fun formatDuration(ms: Long?): String {
+        if (ms == null || ms < 0L) return ""
+        val totalSeconds = ms / 1_000L
+        val hours = totalSeconds / 3_600L
+        val minutes = (totalSeconds % 3_600L) / 60L
+        val seconds = totalSeconds % 60L
+        return if (hours > 0L) "%d:%02d:%02d".format(hours, minutes, seconds)
+            else "%d:%02d".format(minutes, seconds)
     }
 
     private fun makeVideoThumb(file: File): String {

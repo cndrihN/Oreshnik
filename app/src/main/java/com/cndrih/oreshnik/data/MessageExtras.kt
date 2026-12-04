@@ -4,8 +4,16 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** A file the user attached to a message (photo, camera shot, video clip or document). Stored in app-private storage. */
-data class Attachment(val path: String, val kind: String, val name: String, val thumb: String = "", val videoStartMs: Long = 0L, val videoEndMs: Long = -1L)
+/** A file attached to a message. Descriptive metadata is extracted locally and stored with the record. */
+data class Attachment(
+    val path: String,
+    val kind: String,
+    val name: String,
+    val thumb: String = "",
+    val videoStartMs: Long = 0L,
+    val videoEndMs: Long = -1L,
+    val metadata: String = ""
+)
 
 /**
  * Per-message extras that do not fit the plain role/content chat history:
@@ -21,7 +29,11 @@ data class MessageExtras(
     val feedback: Int = 0,
     val attachments: List<Attachment> = emptyList(),
     val seconds: Int = 0,
-    val richResults: List<RichResult> = emptyList()
+    val richResults: List<RichResult> = emptyList(),
+    /** Compact continuity notes written only after a model reports a context-window overflow. */
+    val contextSummary: String = "",
+    /** Latest persisted chat-message timestamp already covered by contextSummary. */
+    val contextSummaryThroughTimestamp: Long = 0L
 )
 
 class MessageExtrasStore(context: Context) {
@@ -76,6 +88,8 @@ class MessageExtrasStore(context: Context) {
         .put("steps", JSONArray(e.steps.takeLast(120)))
         .put("feedback", e.feedback)
         .put("seconds", e.seconds)
+        .put("contextSummary", e.contextSummary.take(6_000))
+        .put("contextSummaryThroughTimestamp", e.contextSummaryThroughTimestamp)
         .put("richResults", JSONArray().also { arr ->
             e.richResults.take(24).forEach { item ->
                 arr.put(JSONObject()
@@ -89,7 +103,7 @@ class MessageExtrasStore(context: Context) {
         .put("attachments", JSONArray().also { arr ->
             e.attachments.forEach {
                 arr.put(JSONObject().put("path", it.path).put("kind", it.kind).put("name", it.name).put("thumb", it.thumb)
-                    .put("videoStartMs", it.videoStartMs).put("videoEndMs", it.videoEndMs))
+                    .put("videoStartMs", it.videoStartMs).put("videoEndMs", it.videoEndMs).put("metadata", it.metadata.take(8_000)))
             }
         })
 
@@ -97,7 +111,10 @@ class MessageExtrasStore(context: Context) {
         val steps = o.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
         val atts = o.optJSONArray("attachments")?.let { a ->
             (0 until a.length()).mapNotNull { i ->
-                a.optJSONObject(i)?.let { Attachment(it.optString("path"), it.optString("kind"), it.optString("name"), it.optString("thumb"), it.optLong("videoStartMs", 0L), it.optLong("videoEndMs", -1L)) }
+                a.optJSONObject(i)?.let { Attachment(
+                    it.optString("path"), it.optString("kind"), it.optString("name"), it.optString("thumb"),
+                    it.optLong("videoStartMs", 0L), it.optLong("videoEndMs", -1L), it.optString("metadata")
+                ) }
             }
         }.orEmpty()
         val rich = o.optJSONArray("richResults")?.let { a ->
@@ -121,6 +138,9 @@ class MessageExtrasStore(context: Context) {
                 }
             }
         }.orEmpty()
-        return MessageExtras(steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0), rich)
+        return MessageExtras(
+            steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0), rich,
+            o.optString("contextSummary").take(6_000), o.optLong("contextSummaryThroughTimestamp", 0L)
+        )
     }
 }
