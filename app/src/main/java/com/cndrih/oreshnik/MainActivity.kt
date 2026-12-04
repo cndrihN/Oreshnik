@@ -293,6 +293,90 @@ class MainActivity : AppCompatActivity() {
         prefs = AgentPreferences(this)
         applyThemeMode(prefs.themeMode)
         super.onCreate(savedInstanceState)
+        showStartupLoading()
+        // Let Android draw a visible startup state before opening stores, migrating data and
+        // constructing the chat shell on the main thread.
+        window.decorView.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                try {
+                    initializeMainActivity(savedInstanceState)
+                } catch (failure: Exception) {
+                    AppFileLogger.error("Lifecycle", "MainActivity startup initialization failed.", failure)
+                    showStartupFailure(failure)
+                }
+            }
+        }, 32L)
+    }
+
+    private fun showStartupLoading() {
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(getColor(R.color.app_background))
+        }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(28), dp(20), dp(28), dp(20))
+        }
+        content.addView(ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            contentDescription = "Oreshnik"
+        }, LinearLayout.LayoutParams(dp(56), dp(56)).apply {
+            bottomMargin = dp(14)
+        })
+        content.addView(TextView(this).apply {
+            text = getString(R.string.app_name)
+            textSize = 27f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            gravity = android.view.Gravity.CENTER
+        }, LinearLayout.LayoutParams(-2, -2).apply {
+            bottomMargin = dp(26)
+        })
+        content.addView(ProgressBar(this).apply {
+            isIndeterminate = true
+            indeterminateTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_blue))
+            contentDescription = "Loading"
+        }, LinearLayout.LayoutParams(dp(32), dp(32)).apply {
+            bottomMargin = dp(14)
+        })
+        content.addView(TextView(this).apply {
+            text = "Preparing your workspace…"
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            gravity = android.view.Gravity.CENTER
+        }, LinearLayout.LayoutParams(-2, -2))
+        root.addView(content, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.CENTER))
+        setContentView(root)
+        AppFileLogger.functionEvent("Lifecycle", "showStartupLoading", "VISIBLE")
+    }
+
+    private fun showStartupFailure(failure: Exception) {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = android.view.Gravity.CENTER
+            setPadding(dp(28), dp(24), dp(28), dp(24))
+            setBackgroundColor(getColor(R.color.app_background))
+        }
+        root.addView(TextView(this).apply {
+            text = "Oreshnik couldn't finish starting"
+            textSize = 20f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.text_primary))
+            gravity = android.view.Gravity.CENTER
+        })
+        root.addView(TextView(this).apply {
+            text = "Close and reopen the app. A diagnostic entry was saved."
+            textSize = 14f
+            setTextColor(getColor(R.color.text_secondary))
+            gravity = android.view.Gravity.CENTER
+            setPadding(0, dp(12), 0, 0)
+        })
+        setContentView(root)
+        AppFileLogger.error("Lifecycle", "Startup failed: ${failure.javaClass.simpleName}", failure)
+    }
+
+    private fun initializeMainActivity(savedInstanceState: Bundle?) {
         onBackPressedDispatcher.addCallback(this, object : androidx.activity.OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (handleInternalBackNavigation()) return
@@ -1938,29 +2022,33 @@ class MainActivity : AppCompatActivity() {
         } else null
 
         val micButton = roundIcon(R.drawable.ic_composer_mic) {
-            val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(
-                    android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
-                    android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
-                )
-            }
-            pendingDictation = { spoken ->
-                val current = input.text?.toString().orEmpty()
-                input.setText(if (current.isBlank()) spoken else "$current $spoken")
-                input.setSelection(input.text?.length ?: 0)
-                input.requestFocus()
-            }
-            try {
-                startExternalActivityForResult(intent, requestDictation)
-            } catch (e: Exception) {
-                AppFileLogger.warn("Voice", "Speech recognizer could not be launched.", e)
-                pendingDictation = null
-                toast("Speech input isn't available on this device")
-            }
+            if (activeTaskJob?.isActive == true) {
+                toast("Voice input is unavailable while an agent task is running")
+            } else {
+                val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                    putExtra(
+                        android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                        android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM
+                    )
+                }
+                pendingDictation = { spoken ->
+                    val current = input.text?.toString().orEmpty()
+                    input.setText(if (current.isBlank()) spoken else "$current $spoken")
+                    input.setSelection(input.text?.length ?: 0)
+                    input.requestFocus()
+                }
+                try {
+                    startExternalActivityForResult(intent, requestDictation)
+                } catch (e: Exception) {
+                    AppFileLogger.warn("Voice", "Speech recognizer could not be launched.", e)
+                    pendingDictation = null
+                    toast("Speech input isn't available on this device")
+                }
+                }
         }
 
-        // One round button: send/follow up when text is present, stop when a task is running and input is empty, otherwise voice mode.
-        val running = activeTaskJob?.isActive == true
+        // The Stop action lives beside the live task status, so this composer button is
+        // always a send or voice action and can never accidentally cancel agent work.
         val primary = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(6), dp(6), dp(6), dp(6))
@@ -1969,27 +2057,15 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
             setOnClickListener {
                 val message = input.text?.toString()?.trim().orEmpty()
-                val taskRunningNow = activeTaskJob?.isActive == true
-                when {
-                    message.isNotEmpty() || pendingAttachments.isNotEmpty() -> send(message)
-                    taskRunningNow -> {
-                        activeTaskJob?.cancel()
-                        toast("Stopping agent task…")
-                    }
-                    else -> startVoiceMode()
-                }
+                if (message.isNotEmpty() || pendingAttachments.isNotEmpty()) send(message)
+                else startVoiceMode()
             }
         }
         refreshPrimary = {
             val hasInput = draftText.isNotBlank() || pendingAttachments.isNotEmpty()
             val taskRunningNow = activeTaskJob?.isActive == true
-            primary.setImageResource(when {
-                hasInput -> R.drawable.ic_arrow_up
-                taskRunningNow -> R.drawable.ic_stop
-                else -> R.drawable.ic_composer_waveform
-            })
+            primary.setImageResource(if (hasInput) R.drawable.ic_arrow_up else R.drawable.ic_composer_waveform)
             primary.imageTintList = if (hasInput) android.content.res.ColorStateList.valueOf(getColor(R.color.white)) else null
-            // Send remains available during an active task; the stop action is shown when the input is empty.
             primary.background = if (hasInput) android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.OVAL
                 setColor(getColor(R.color.send_active))
@@ -1997,7 +2073,7 @@ class MainActivity : AppCompatActivity() {
             primary.contentDescription = when {
                 hasInput && taskRunningNow -> "Send follow-up"
                 hasInput -> "Send"
-                taskRunningNow -> "Stop"
+                taskRunningNow -> "Voice mode unavailable while a task is running"
                 else -> "Voice mode"
             }
         }
@@ -3399,29 +3475,39 @@ class MainActivity : AppCompatActivity() {
                         "assistantChars=${history.filter { it.role == "assistant" }.sumOf { it.content.length }} " +
                         "firstRole=${history.firstOrNull()?.role ?: "none"}"
                 )
-                // Only the 3 most recent messages with attachments carry their images/frames; older ones become text notes.
+                // Keep recent attachment context, but do not re-discover remote media models on
+                // every text-only turn just because an older message contained an image or audio file.
                 val mediaIndexes = history.indices.filter {
                     history[it].role == "user" && extrasStore.get("user", history[it].createdAt).attachments.isNotEmpty()
                 }.takeLast(3).toSet()
                 val mediaModel = if (activeAgent.model.isNotBlank()) activeAgent.model else prefs.model
-                val needsVisualWork = history.any { item ->
-                    item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any { it.kind == "image" || it.kind == "video" }
-                } || ("device_use" in activeAgent.toolIds && permissionStore.isGranted("device_use"))
-                val needsAudioWork = history.any { item ->
-                    item.role == "user" && extrasStore.get("user", item.createdAt).attachments.any {
-                        it.kind == "audio" || it.kind == "video"
-                    }
-                }
-                // Probe the selected provider first; other saved provider profiles are only used when
-                // the selected provider has no model that accepts the actual image/audio payload.
+                val currentAttachmentKinds = attachments.map { it.kind }.toSet()
+                val needsVisualWork = currentAttachmentKinds.any { it == "image" || it == "video" }
+                val needsAudioWork = currentAttachmentKinds.any { it == "audio" || it == "video" }
+                // Expensive provider discovery is limited to newly attached media. For older media
+                // in the transcript, reuse the selected model only when its capability is explicit.
                 val visionModelCandidates = if (prefs.visionMode != "off" && needsVisualWork) {
                     discoverMediaModelCandidates("vision", mediaModel)
                 } else emptyList()
                 val audioModelCandidates = if (prefs.audioMode != "off" && needsAudioWork) {
                     discoverMediaModelCandidates("audio", mediaModel)
                 } else emptyList()
-                val visionOk = visionModelCandidates.isNotEmpty()
-                val audioOk = audioModelCandidates.isNotEmpty()
+                val visionOk = prefs.visionMode != "off" && if (needsVisualWork) {
+                    visionModelCandidates.isNotEmpty()
+                } else {
+                    com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, mediaModel)
+                }
+                val audioOk = prefs.audioMode != "off" && if (needsAudioWork) {
+                    audioModelCandidates.isNotEmpty()
+                } else {
+                    com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, mediaModel)
+                }
+                AppFileLogger.functionEvent(
+                    "MediaAnalysis",
+                    "requestCapabilitySelection",
+                    "COMPLETE",
+                    "newAttachmentCount=${attachments.size} visual=$needsVisualWork audio=$needsAudioWork"
+                )
                 if (needsVisualWork) {
                     step("note", if (visionOk) {
                         "Checking vision models on the selected provider first, then other saved providers if needed."
@@ -4075,19 +4161,7 @@ class MainActivity : AppCompatActivity() {
                     taskState.activeAgentIncognito = false
                     taskState.agentTaskFollowUpGate.closeAndDrain()
                     com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
-                    if (isIncognito) {
-                        // Incognito turns never reach Room. Refreshing from the active saved session here
-                        // would replace the in-memory user/assistant bubbles with an unrelated saved chat
-                        // (or an empty timeline), silently deleting the completed incognito exchange.
-                        AppFileLogger.functionEvent(
-                            "AgentTask",
-                            "refreshForegroundChat",
-                            "SKIPPED",
-                            "reason=incognito_transcript_is_ephemeral"
-                        )
-                    } else {
-                        taskState.refreshForegroundChat()
-                    }
+                    taskState.refreshForegroundChat(taskSessionId, isIncognito)
                 }
             }
         }
@@ -4195,6 +4269,38 @@ class MainActivity : AppCompatActivity() {
             }.getOrNull()
         }
 
+    internal fun onAgentTaskFinished(taskSessionId: String?, taskWasIncognito: Boolean) {
+        if (!chatScreenActive || isFinishing || isDestroyed) return
+        val visibleSessionId = if (!incognito && ::sessionStore.isInitialized) sessionStore.activeId() else null
+        val isTaskConversationVisible = ConversationRefreshPolicy.shouldRefreshVisibleChat(
+            taskWasIncognito = taskWasIncognito,
+            visibleIsIncognito = incognito,
+            taskSessionId = taskSessionId,
+            visibleSessionId = visibleSessionId
+        )
+        if (isTaskConversationVisible) {
+            AppFileLogger.functionEvent(
+                "ConversationRefresh",
+                "onAgentTaskFinished",
+                "REDRAW",
+                "incognito=$taskWasIncognito sessionMatches=${taskWasIncognito || taskSessionId == visibleSessionId}"
+            )
+            // Rebuild even when Room is already identical: the old live clock row and composer
+            // Stop state are view state, not persisted conversation data.
+            liveStepLabel = null
+            liveAnswer = null
+            chat()
+        } else {
+            AppFileLogger.functionEvent(
+                "ConversationRefresh",
+                "onAgentTaskFinished",
+                "SKIPPED",
+                "reason=task_chat_not_visible incognitoTask=$taskWasIncognito"
+            )
+            if (!incognito && !taskWasIncognito) refreshActiveConversationIfIdle()
+        }
+    }
+
     internal fun refreshActiveConversationIfIdle() {
         if (!ConversationRefreshPolicy.shouldReloadFromRoom(incognito)) {
             AppFileLogger.functionEvent(
@@ -4276,7 +4382,7 @@ class MainActivity : AppCompatActivity() {
         liveSteps.add("$kind|${text.take(if (kind == "source") 520 else 280)}")
         val state = application as? OreshnikApplication
         AppFileLogger.chatStep(state?.activeAgentRunId, kind, text)
-        if (kind != "source") liveStepLabel?.text = text.take(90)
+        if (kind != "source") liveStepLabel?.text = text.take(280)
         persistLiveStepsSnapshot()
         liveSheetRefresh?.invoke()
         return liveSteps.lastIndex
@@ -5542,17 +5648,38 @@ class MainActivity : AppCompatActivity() {
         row.addView(clockIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
         val label = TextView(this).apply {
             textSize = 14f
-            maxLines = 1
-            ellipsize = android.text.TextUtils.TruncateAt.END
+            maxLines = if (live) 3 else 1
+            ellipsize = if (live) null else android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_secondary))
             setPadding(dp(12), 0, dp(8), 0)
-            text = if (live) liveSteps.lastOrNull()?.substringAfter('|')?.substringBefore('\u001e')?.take(90) ?: "Thinking…"
+            text = if (live) liveSteps.lastOrNull()?.substringAfter('|')?.substringBefore('\u001e')?.take(280) ?: "Thinking…"
             else {
                 val count = extras.steps.count { !it.startsWith("source|") }
                 if (extras.seconds > 0) "Thought for ${extras.seconds}s · $count steps" else "$count steps"
             }
         }
         row.addView(label, LinearLayout.LayoutParams(0, -2, 1f))
+        if (live) {
+            row.addView(ImageView(this).apply {
+                setImageResource(R.drawable.ic_stop)
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.danger_red))
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(getColor(R.color.icon_circle))
+                }
+                contentDescription = "Stop agent task"
+                isClickable = true
+                isFocusable = true
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setOnClickListener {
+                    val task = activeTaskJob
+                    if (task?.isActive == true) {
+                        toast("Stopping agent task…")
+                        task.cancel()
+                    }
+                }
+            }, LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginEnd = dp(6) })
+        }
         row.addView(ImageView(this).apply {
             setImageResource(R.drawable.ic_chevron_right)
             imageTintList = secondary
@@ -5840,11 +5967,18 @@ class MainActivity : AppCompatActivity() {
         if (activeTaskJob?.isActive == true) { toast("Wait for the running task to finish first"); return }
         if ((agentProfileStore.active().model.ifBlank { prefs.model }).isBlank()) { toast("Choose a model in Settings first."); return }
         withMicPermission {
+            // A task may have started while Android's permission dialog was open.
+            if (activeTaskJob?.isActive == true || isFinishing || isDestroyed) {
+                pendingMicAction = null
+                toast("Voice mode is unavailable while an agent task is running")
+                return@withMicPermission
+            }
             val controller = VoiceModeController(
                 this,
                 askModel = { askVoiceModel(it) },
                 onTurn = { user, reply -> addVoiceTurn(user, reply) },
-                onClosed = { voiceMode = null; chat() }
+                onClosed = { voiceMode = null; chat() },
+                canContinue = { activeTaskJob?.isActive != true && !isFinishing && !isDestroyed }
             )
             voiceMode = controller
             controller.show()
@@ -5865,9 +5999,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun addVoiceTurn(userText: String, reply: String) {
-        messages.add(ChatMessage("user", userText))
-        messages.add(ChatMessage("assistant", reply))
-        if (!incognito) lifecycleScope.launch { sessionStore.saveActiveInRoom(messages, agentProfileStore.active().id) }
+        val normalizedText = userText.trim()
+        if (normalizedText.isBlank()) return
+        val state = application as OreshnikApplication
+        val userMessage = ChatMessage("user", normalizedText, state.nextChatMessageTimestamp())
+        val assistantMessage = ChatMessage("assistant", reply, state.nextChatMessageTimestamp())
+        messages.add(userMessage)
+        messages.add(assistantMessage)
+        AppFileLogger.functionEvent(
+            "Voice",
+            "addVoiceTurn",
+            "SAVED_TO_TIMELINE",
+            "userChars=${normalizedText.length} replyChars=${reply.length} incognito=$incognito"
+        )
+        if (!incognito) lifecycleScope.launch {
+            sessionStore.saveActiveInRoom(messages.toList(), agentProfileStore.active().id)
+        }
     }
 
     /** Mark all server-supplied schema descriptions as untrusted metadata and bound their size. */
