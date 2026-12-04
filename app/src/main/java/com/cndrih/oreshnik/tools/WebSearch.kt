@@ -303,18 +303,54 @@ object WebSearch {
         engines: List<String>,
         limit: Int
     ): List<SearchHit> = coroutineScope {
-        val tasks = queries.take(3).flatMap { query ->
-            engines.take(3).map { engine ->
-                async(Dispatchers.IO) {
-                    attempt { searchWithEngine(query, engine) }.orEmpty()
-                }
+        val queryList = queries.take(3)
+        val engineList = engines.take(3)
+        if (queryList.isEmpty() || engineList.isEmpty()) return@coroutineScope emptyList()
+
+        // Keep every engine represented in the merged results instead of letting the first
+        // provider consume the entire result limit before the other providers are considered.
+        val tasks = queryList.flatMap { query ->
+            engineList.map { engine ->
+                async(Dispatchers.IO) { searchWithDiagnostics(query, engine) }
             }
         }
-        tasks.awaitAll().flatten()
+        val taskResults = tasks.awaitAll()
+        val perEngine = engineList.indices.map { engineIndex ->
+            queryList.indices.flatMap { queryIndex ->
+                taskResults.getOrNull(queryIndex * engineList.size + engineIndex).orEmpty()
+            }
+        }
+        val interleaved = mutableListOf<SearchHit>()
+        var offset = 0
+        while (interleaved.size < limit) {
+            var added = false
+            perEngine.forEach { results ->
+                results.getOrNull(offset)?.let {
+                    interleaved += it
+                    added = true
+                }
+            }
+            if (!added) break
+            offset++
+        }
+        interleaved
             .filter { RichResult.isHttpUrl(it.url) && it.title.isNotBlank() }
             .distinctBy { it.url.substringBefore('#').trimEnd('/').lowercase() }
             .take(limit)
     }
+
+    private suspend fun searchWithDiagnostics(query: String, engine: String): List<SearchHit> =
+        try {
+            searchWithEngine(query, engine)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            AppFileLogger.warn(
+                "WebSearch",
+                "Search engine " + engine + " failed · type=" + error.javaClass.simpleName
+            )
+            emptyList()
+        }
 
     private suspend fun searchWithEngine(query: String, engine: String): List<SearchHit> =
         when (engine) {
