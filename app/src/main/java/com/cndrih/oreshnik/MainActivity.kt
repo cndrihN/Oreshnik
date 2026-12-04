@@ -2991,7 +2991,7 @@ class MainActivity : AppCompatActivity() {
             AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult",
                 if (failed == 0) "SUCCESS" else "PARTIAL",
                 "selectedCount=${uris.size} added=${(pendingAttachments.size - pendingBefore).coerceAtLeast(0)} failed=$failed pendingCount=${pendingAttachments.size} configuredMax=${prefs.maxChatAttachments}")
-            if (failed > 0) toast("$failed file(s) couldn't be attached (unreadable, over 40 MB, or more than 8 attachments)")
+            if (failed > 0) toast("$failed file(s) couldn't be attached. Check file access, the ${prefs.maxChatAttachmentSizeMb} MB per-file limit, and the ${prefs.maxChatAttachments}-file original-attachment limit.")
             chat()
         }
     }
@@ -9559,7 +9559,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val chatAttachmentSettings = panel("Chat attachments")
-        chatAttachmentSettings.note("Choose the maximum number of files accepted per chat message and the maximum size of each file. These limits apply to Files, Photos and camera attachments.")
+        chatAttachmentSettings.note("Choose the maximum number of original files per chat message and the maximum size of each file. Generated video frames are internal analysis data and do not count toward the file limit.")
         chatAttachmentSettings.row(
             "Maximum attachments per message",
             "Current limit: ${prefs.maxChatAttachments} file(s). Allowed range: 1–8.",
@@ -9589,7 +9589,7 @@ class MainActivity : AppCompatActivity() {
         )
         chatAttachmentSettings.row(
             "Maximum file size",
-            "Current limit: ${prefs.maxChatAttachmentSizeMb} MB per file. Allowed range: 1–40 MB.",
+            "Current limit: ${prefs.maxChatAttachmentSizeMb} MB per file. Allowed range: 1–500 MB.",
             chip = "${prefs.maxChatAttachmentSizeMb} MB",
             onClick = {
                 val field = EditText(this).apply {
@@ -9600,18 +9600,31 @@ class MainActivity : AppCompatActivity() {
                 }
                 oreshnikAlertDialogBuilder(this)
                     .setTitle("Maximum chat attachment size")
-                    .setMessage("Enter a size from 1 to 40 MB per file.")
+                    .setMessage("Enter a size from 1 to 500 MB per file.")
                     .setView(field)
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Save") { _, _ ->
                         val value = field.text?.toString()?.toIntOrNull()
-                        if (value == null || value !in 1..40) toast("Enter a whole number from 1 to 40.")
+                        if (value == null || value !in 1..500) toast("Enter a whole number from 1 to 500.")
                         else {
                             prefs.maxChatAttachmentSizeMb = value
                             AppFileLogger.functionEvent("ChatAttachmentSettings", "maxFileSizeMb", "UPDATED", "value=$value")
                             settings()
                         }
                     }.show()
+            }
+        )
+
+        val performanceSettings = panel("Performance")
+        performanceSettings.row(
+            "Automatic RAM management",
+            if (prefs.autoResourceManagementEnabled) "Enabled. Oreshnik adapts build/decompile worker counts and releases disposable image caches when Android reports memory pressure. It does not force-stop other apps." else "Disabled. Child tools use their normal worker settings.",
+            chip = if (prefs.autoResourceManagementEnabled) "On" else "Off",
+            onClick = {
+                prefs.autoResourceManagementEnabled = !prefs.autoResourceManagementEnabled
+                AppFileLogger.functionEvent("ResourceManagementSettings", "automaticRamManagement", "UPDATED",
+                    "enabled=${prefs.autoResourceManagementEnabled}")
+                settings()
             }
         )
 
