@@ -641,7 +641,7 @@ internal fun MainActivity.showAddContentSheet(id: String) {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                 addCategory(Intent.CATEGORY_OPENABLE); type = "*/*"; putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
             }
-            startActivityForResult(intent, requestAddProjectFile)
+            startExternalActivityForResult(intent, requestAddProjectFile)
         }
         option("Create new document", R.drawable.ic_edit) { editProjectFile(id, null) }
 

@@ -105,7 +105,7 @@ internal fun MainActivity.pickWorkspaceFolder(returnToChat: Boolean = false) {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).apply {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)
         }
-        startActivityForResult(intent, requestPickWorkspaceFolder)
+        startExternalActivityForResult(intent, requestPickWorkspaceFolder)
     }
 
 internal fun MainActivity.workspaceRoot(): File = workspaceFolderAccess.root

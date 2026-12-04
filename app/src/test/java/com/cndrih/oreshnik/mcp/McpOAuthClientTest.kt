@@ -28,6 +28,46 @@ class McpOAuthClientTest {
     )
 
     @Test
+    fun automaticRegistrationPrefersCimdWhenTheProviderAdvertisesIt() {
+        val metadata = this.metadata.copy(
+            registrationEndpoint = "https://auth.example.test/register",
+            clientIdMetadataDocumentSupported = true
+        )
+        assertEquals(
+            McpConnectorManifest.Registration.CIMD,
+            selectAutomaticMcpOAuthRegistration(metadata)
+        )
+        assertEquals(
+            "https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json",
+            ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL
+        )
+    }
+
+    @Test
+    fun automaticRegistrationFallsBackToDynamicRegistrationWhenCimdIsNotSupported() {
+        val metadata = this.metadata.copy(
+            registrationEndpoint = "https://auth.example.test/register",
+            clientIdMetadataDocumentSupported = false
+        )
+        assertEquals(
+            McpConnectorManifest.Registration.DYNAMIC,
+            selectAutomaticMcpOAuthRegistration(metadata)
+        )
+    }
+
+    @Test
+    fun automaticRegistrationDoesNotAssumeUnadvertisedRegistrationSupport() {
+        val metadata = this.metadata.copy(
+            registrationEndpoint = null,
+            clientIdMetadataDocumentSupported = false
+        )
+        assertEquals(
+            McpConnectorManifest.Registration.PRE_REGISTERED,
+            selectAutomaticMcpOAuthRegistration(metadata)
+        )
+    }
+
+    @Test
     fun pendingAuthorizationRoundTripsWithoutLosingPkceOrResourceState() {
         val client = McpOAuthClient()
         val restored = client.deserializePending(client.serializePending(pending))

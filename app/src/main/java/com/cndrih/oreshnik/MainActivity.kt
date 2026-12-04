@@ -72,6 +72,7 @@ import com.cndrih.oreshnik.mcp.McpMarketplaceMetadataStore
 import com.cndrih.oreshnik.mcp.McpRegistryClient
 import com.cndrih.oreshnik.mcp.McpRegistryEntry
 import com.cndrih.oreshnik.mcp.McpProfileStore
+import com.cndrih.oreshnik.mcp.McpPreconfiguredCatalog
 import com.cndrih.oreshnik.mcp.McpAccount
 import com.cndrih.oreshnik.mcp.McpOAuthClient
 import com.cndrih.oreshnik.mcp.McpGitHubDeviceAuthClient
@@ -173,6 +174,9 @@ class MainActivity : AppCompatActivity() {
     private var pendingGoogleMcpAccount: McpAccount? = null
     private var pendingGoogleMcpScopes: List<String> = emptyList()
     private var removeGoogleMcpAccountOnCancel = true
+    // True only when the user leaves Oreshnik for the launcher/task switcher; app-started external activities preserve the current route.
+    private var returnToChatWhenResumedFromLauncher = false
+    private var appInitiatedActivityLaunch = false
 
     private val mcpRegistryClient = McpRegistryClient()
     // Rotates visual-model probe order while still choosing the fastest successful endpoint.
@@ -471,7 +475,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.rootAccessEnabled = rootSwitch.isChecked
                 prefs.firstRunSetupComplete = true
                 dialog.dismiss()
-                if (deviceUseSwitch.isChecked) startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+                if (deviceUseSwitch.isChecked) startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                 requestFirstRunPermissionsIfNeeded()
                 runRuntimeSetupProgress()
             }
@@ -581,7 +585,7 @@ class MainActivity : AppCompatActivity() {
                             type = "application/zip"
                             putExtra(Intent.EXTRA_TITLE, "Oreshnik-decompilers.zip")
                         }
-                        startActivityForResult(intent, requestSaveDecompilerArchive)
+                        startExternalActivityForResult(intent, requestSaveDecompilerArchive)
                     }
                     .setCancelable(true)
                     .show()
@@ -625,11 +629,73 @@ class MainActivity : AppCompatActivity() {
         (application as OreshnikApplication).attachForegroundActivity(this)
     }
 
+    /** Starts an app-initiated external Activity without treating its return as a launcher reopen. */
+    internal fun startExternalActivity(intent: Intent) {
+        appInitiatedActivityLaunch = true
+        try {
+            super.startActivity(intent)
+        } catch (failure: Throwable) {
+            appInitiatedActivityLaunch = false
+            throw failure
+        }
+    }
+
+    /** Starts an app-initiated result Activity (picker, camera, speech UI) while preserving its return route. */
+    internal fun startExternalActivityForResult(intent: Intent, requestCode: Int) {
+        appInitiatedActivityLaunch = true
+        try {
+            super.startActivityForResult(intent, requestCode)
+        } catch (failure: Throwable) {
+            appInitiatedActivityLaunch = false
+            throw failure
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        // Reopening Oreshnik from Home/Recents should land on Chat, not the last open MCP/GitHub page.
+        // Activities started by Oreshnik (OAuth browser, file picker, Android settings) do not trigger this callback.
+        if (::topBar.isInitialized && !appInitiatedActivityLaunch) {
+            returnToChatWhenResumedFromLauncher = true
+            AppFileLogger.functionEvent(
+                "Navigation",
+                "onUserLeaveHint",
+                "LEAVING_TO_LAUNCHER",
+                "screen=" + currentScreenHistoryTitle.ifBlank { topBar.title?.toString().orEmpty() }.take(80)
+            )
+        }
+    }
+
     override fun onResume() {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onResume", "START")
         super.onResume()
-        // Refresh permission status after returning from Android's app-settings screen.
-        if (::topBar.isInitialized && topBar.title.toString() == "Connectors") connectors()
+        appInitiatedActivityLaunch = false
+        val returningFromLauncher = returnToChatWhenResumedFromLauncher
+        returnToChatWhenResumedFromLauncher = false
+        if (returningFromLauncher && ::topBar.isInitialized && ::sessionStore.isInitialized) {
+            if (!chatScreenActive) {
+                AppFileLogger.functionEvent(
+                    "Navigation",
+                    "resumeHomeRoute",
+                    "RETURN_TO_CHAT",
+                    "previousScreen=" + currentScreenHistoryTitle.take(80)
+                )
+                // Returning from the launcher starts a fresh navigation visit at the Chat root.
+                // Suppress normal history recording so Back cannot reopen the stale MCP screen.
+                screenHistory.clear()
+                chatProjectId = null
+                val wasRestoring = restoringScreenHistory
+                restoringScreenHistory = true
+                try {
+                    chat()
+                } finally {
+                    restoringScreenHistory = wasRestoring
+                }
+            }
+        } else if (::topBar.isInitialized && topBar.title.toString() == "Connectors") {
+            // Refresh permission status after returning from Android's app-settings screen.
+            connectors()
+        }
         refreshActiveConversationIfIdle()
     }
 
@@ -969,12 +1035,12 @@ class MainActivity : AppCompatActivity() {
             addCategory(Intent.CATEGORY_OPENABLE); type = "application/json"
             putExtra(Intent.EXTRA_TITLE, session.title.replace(Regex("[^A-Za-z0-9_-]"), "_").take(48) + ".aicn.json")
         }
-        startActivityForResult(intent, requestExportSession)
+        startExternalActivityForResult(intent, requestExportSession)
     }
 
     internal fun importSession() {
         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "application/json" }
-        startActivityForResult(intent, requestImportSession)
+        startExternalActivityForResult(intent, requestImportSession)
     }
 
     internal lateinit var appDrawer: androidx.drawerlayout.widget.DrawerLayout
@@ -1254,7 +1320,7 @@ class MainActivity : AppCompatActivity() {
                             type = "text/plain"
                             putExtra(Intent.EXTRA_TEXT, url)
                         }
-                        if (url.isNotBlank()) startActivity(Intent.createChooser(send, "Share connector"))
+                        if (url.isNotBlank()) startExternalActivity(Intent.createChooser(send, "Share connector"))
                     }
                     else -> startNewSession(chatProjectId)
                 }
@@ -1532,7 +1598,7 @@ class MainActivity : AppCompatActivity() {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "*/*"
                 }
-                startActivityForResult(pick, requestBrowserFile)
+                startExternalActivityForResult(pick, requestBrowserFile)
             }
             onClose = {
                 if (browserPanel === this) {
@@ -1838,7 +1904,7 @@ class MainActivity : AppCompatActivity() {
                 input.requestFocus()
             }
             try {
-                startActivityForResult(intent, requestDictation)
+                startExternalActivityForResult(intent, requestDictation)
             } catch (e: Exception) {
                 AppFileLogger.warn("Voice", "Speech recognizer could not be launched.", e)
                 pendingDictation = null
@@ -2378,7 +2444,7 @@ class MainActivity : AppCompatActivity() {
                             setRouteSwitchChecked(false)
                             proxyRepository.setEnabled(true)
                             dialog.dismiss()
-                            startActivityForResult(permission, requestVpnPermission)
+                            startExternalActivityForResult(permission, requestVpnPermission)
                         } else {
                             routeChip.text = "Starting VPN…"
                             com.cndrih.oreshnik.network.OreshnikVpnService.start(
@@ -2615,7 +2681,7 @@ class MainActivity : AppCompatActivity() {
                         .setNegativeButton("Not now", null)
                         .setPositiveButton("Open Usage Access settings") { _, _ ->
                             runCatching {
-                                startActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
+                                startExternalActivity(Intent(android.provider.Settings.ACTION_USAGE_ACCESS_SETTINGS))
                             }.onFailure {
                                 toast("Could not open Usage Access settings: ${it.message}")
                             }
@@ -2667,7 +2733,7 @@ class MainActivity : AppCompatActivity() {
             putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
         }
         try {
-            startActivityForResult(pick, code)
+            startExternalActivityForResult(pick, code)
             AppFileLogger.functionEvent("ChatAttachment", "pickMedia", "SUCCESS", "requestCode=$code")
         } catch (e: Exception) {
             AppFileLogger.error("Attachment", "Android document picker could not be launched.", e)
@@ -2698,7 +2764,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         try {
-            startActivityForResult(intent, if (video) requestRecordVideo else requestTakePhoto)
+            startExternalActivityForResult(intent, if (video) requestRecordVideo else requestTakePhoto)
         } catch (e: Exception) {
             AppFileLogger.error("Attachment", "System camera capture could not be launched (video=$video).", e)
             pendingCapturePath = null
@@ -4985,7 +5051,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 addView(content, FrameLayout.LayoutParams(-1, -1))
                 setOnClickListener {
-                    runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(seeMoreUrl))) }
+                    runCatching { startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(seeMoreUrl))) }
                         .onFailure { toast("Unable to open the search source in your browser.") }
                 }
             }
@@ -5211,7 +5277,7 @@ class MainActivity : AppCompatActivity() {
             if (launch == null) {
                 toast("This app has no launchable activity")
             } else {
-                runCatching { startActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
+                runCatching { startExternalActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
             }
             return
         }
@@ -5233,7 +5299,7 @@ class MainActivity : AppCompatActivity() {
                         val mime = item.mimeType.ifBlank { RichResult.mimeFor(file.extension) }
                         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime)
                             .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        startActivity(Intent.createChooser(view, "Open ${file.name}"))
+                        startExternalActivity(Intent.createChooser(view, "Open ${file.name}"))
                     }.onFailure { toast("No app can open this file: ${it.message}") }
                 }
                 .show()
@@ -5264,7 +5330,7 @@ class MainActivity : AppCompatActivity() {
             )
             .setPositiveButton("Open Link") { _, _ ->
                 try {
-                    startActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
+                    startExternalActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (e: Exception) {
                     AppFileLogger.warn("Navigation", "External browser could not open the requested link.", e)
                     toast("No external browser can open this link")
@@ -6194,21 +6260,21 @@ class MainActivity : AppCompatActivity() {
                     "Agent memory" to { memories() },
                     "Import skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "text/*" }
-                        startActivityForResult(intent, requestImportSkills)
+                        startExternalActivityForResult(intent, requestImportSkills)
                     },
                     "Export my skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "text/csv"
                             putExtra(Intent.EXTRA_TITLE, "ai-cn-skills.csv")
                         }
-                        startActivityForResult(intent, requestExportSkills)
+                        startExternalActivityForResult(intent, requestExportSkills)
                     },
                     "Export all 10,000 professional skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
                             addCategory(Intent.CATEGORY_OPENABLE); type = "text/csv"
                             putExtra(Intent.EXTRA_TITLE, "ai-cn-professional-skills-10000.csv")
                         }
-                        startActivityForResult(intent, requestExportCatalogue)
+                        startExternalActivityForResult(intent, requestExportCatalogue)
                     }
                 ))
             )
@@ -6469,14 +6535,14 @@ class MainActivity : AppCompatActivity() {
             actions = listOf(overflowButton(listOf(
                 "Choose which tools are on" to { chooseTools() },
                 "Turn all tools on" to { permissionStore.grantAll(); tools() },
-                "Set up Device Use" to { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                "Set up Device Use" to { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             )))
         )
         column.row("Model connection", "${prefs.model.ifBlank { "No model selected" }} · ${prefs.baseUrl}",
             chip = com.cndrih.oreshnik.network.ModelCapabilities.label(prefs, prefs.model), onClick = { settings() })
         column.row("Device Use", "Read the foreground accessibility tree, find and click nodes, enter text, swipe, scroll, and send temporary screenshots to the selected vision model. Accessibility is preferred; enabled SU can be used as a fallback.",
             chip = if (deviceReady) "Connected" else "Setup needed",
-            onClick = { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+            onClick = { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         column.row("Browser Use", "Live browsing in a compact in-chat browser with address bar, zoom and scrolling.", chip = "In-chat")
         column.row("Project workspace", workspaceFolderAccess.selectedName?.let { "Connected directly to $it. File edits and agent operations sync to that folder." } ?: "Private sandbox is active. Select any existing project folder to work directly with it.",
             chip = if (workspaceFolderAccess.isExternalSelected) "Direct folder" else "Sandbox", onClick = { projects() })
@@ -6893,13 +6959,19 @@ class MainActivity : AppCompatActivity() {
         }
         profiles.forEach { profile ->
             val info = mcpMarketplaceMetadataStore.get(profile.id)
+            val catalog = McpPreconfiguredCatalog.get(profile.id)
             val accounts = mcpAccountStore.list(profile.id)
             val connectedAccount = accounts.firstOrNull { mcpDiscoveredTools.containsKey(it.id) }
             val toolCount = connectedAccount?.let { mcpDiscoveredTools[it.id]?.size } ?: 0
-            val status = if (connectedAccount != null) toolCount.toString() else "Connect"
+            val status = when {
+                connectedAccount != null -> toolCount.toString()
+                profile.endpoint.isBlank() -> "Configure"
+                accounts.isEmpty() -> "Add account"
+                else -> "Connect"
+            }
             services.row(
                 profile.name,
-                info?.category ?: "Custom connector",
+                info?.category ?: catalog?.category ?: "Custom connector",
                 trailing = listOf(statusText(status), iconButton(R.drawable.ic_more, "More options") {
                     showConnectorOverflow(it, profile)
                 }),
@@ -6925,7 +6997,7 @@ class MainActivity : AppCompatActivity() {
     internal fun requestConnectorPermissions(permissions: Array<String>, requestCode: Int) {
         val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+            startExternalActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
         } else {
             requestPermissions(missing.toTypedArray(), requestCode)
         }
@@ -7276,7 +7348,11 @@ class MainActivity : AppCompatActivity() {
             setPadding(0, dp(4), 0, dp(3))
         })
         textColumn.addView(TextView(this).apply {
-            text = if (connected) "Connected" else "${entry.category} · Remote MCP"
+            text = when {
+                connected -> "Connected"
+                existing != null -> "Installed · ${entry.category}"
+                else -> "Not installed · ${entry.category}"
+            }
             textSize = 12f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(getColor(if (connected) R.color.accent_blue else R.color.text_secondary))
@@ -7290,14 +7366,13 @@ class MainActivity : AppCompatActivity() {
         return card
     }
 
+    /**
+     * Viewing marketplace details is read-only. A profile and its metadata are saved only after
+     * the user explicitly presses Install on the detail screen.
+     */
     private fun openMarketplaceEntry(entry: McpRegistryEntry) {
-        val existing = mcpStore.list().firstOrNull { it.id == entry.profileId }
-        val profile = existing ?: entry.toProfile()
-        runCatching {
-            mcpStore.save(profile)
-            mcpMarketplaceMetadataStore.save(entry)
-        }.onSuccess { connectorDetails(profile) }
-            .onFailure { toast(it.message ?: "Unable to add this MCP server.") }
+        val profile = mcpStore.list().firstOrNull { it.id == entry.profileId } ?: entry.toProfile()
+        connectorDetails(profile, marketplaceEntry = entry)
     }
 
     private fun statusText(value: String): TextView = TextView(this).apply {
@@ -7382,12 +7457,19 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    internal fun connectorDetails(profile: McpServerProfile) {
+    internal fun connectorDetails(
+        profile: McpServerProfile,
+        marketplaceEntry: McpRegistryEntry? = null
+    ) {
         AppFileLogger.functionEvent("Screen", "connectorDetails", "ENTER", "profileId=" + profile.id)
         resetBody()
-        configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint)
-        val current = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
-        val info = mcpMarketplaceMetadataStore.get(current.id)
+        configureConnectorToolbar(profile.name, back = { connectors() }, shareUrl = profile.endpoint.takeIf { it.isNotBlank() })
+        val storedProfile = mcpStore.list().firstOrNull { it.id == profile.id }
+        val installed = storedProfile != null
+        val current = storedProfile ?: profile
+        // Marketplace metadata is ephemeral while viewing; it is persisted only by the Install action.
+        val info = mcpMarketplaceMetadataStore.get(current.id) ?: marketplaceEntry
+        val catalog = McpPreconfiguredCatalog.get(current.id)
         val accounts = mcpAccountStore.list(current.id)
         val chatAccountId = mcpConversationAccountStore.selected(sessionStore.activeId(), current.id)
         val activeAccount = accounts.firstOrNull { it.id == chatAccountId }
@@ -7412,7 +7494,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.text_primary))
         })
         providerText.addView(TextView(this).apply {
-            text = info?.description ?: "Connect a trusted remote MCP server to Oreshnik."
+            text = info?.description ?: catalog?.description ?: "Connect a trusted remote MCP server to Oreshnik."
             textSize = 14f
             setTextColor(getColor(R.color.text_secondary))
             setLineSpacing(dp(2).toFloat(), 1f)
@@ -7422,8 +7504,14 @@ class MainActivity : AppCompatActivity() {
         body.addView(providerHeader, LinearLayout.LayoutParams(-1, -2))
 
         val details = panel("Details", bottom = 18)
-        details.row("Registry publisher", info?.publisher ?: "Custom provider", divided = false, titleSize = 16f, subSize = 13f)
-        details.row("Categories", info?.category ?: "Custom integration", titleSize = 16f, subSize = 13f)
+        details.row(
+            if (info != null) "Registry publisher" else "Provider",
+            info?.publisher ?: catalog?.profile?.name ?: "Custom provider",
+            divided = false,
+            titleSize = 16f,
+            subSize = 13f
+        )
+        details.row("Categories", info?.category ?: catalog?.category ?: "Custom integration", titleSize = 16f, subSize = 13f)
         if (info != null) {
             details.row("Registry version", info.version, titleSize = 16f, subSize = 13f)
             info.publishedAt?.let { published ->
@@ -7431,16 +7519,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
         val signInLabel = when {
+            !installed && marketplaceEntry != null -> "Not installed"
+            current.endpoint.isBlank() -> "Remote endpoint not configured"
             connectedAccount != null -> connectedAccount.identity?.let { "Connected as $it" } ?: "Connected"
             activeAccount?.status == McpAccount.Status.NEEDS_REAUTH -> "Sign in required"
             activeAccount?.status == McpAccount.Status.ERROR -> "Sign-in error"
-            else -> if (info != null) "Provider authorization" else "Provider sign-in or token required"
+            else -> if (info != null || catalog != null) "Provider authorization" else "Provider sign-in or token required"
         }
         details.row("Sign-in", signInLabel, titleSize = 16f, subSize = 13f)
         details.row(
             "Connector URL",
-            current.endpoint.ifBlank { "Not configured" },
-            trailing = listOf(iconButton(R.drawable.ic_copy, "Copy connector URL") {
+            current.endpoint.ifBlank { "Not configured — set an HTTPS Streamable HTTP endpoint before adding an account" },
+            trailing = if (current.endpoint.isBlank()) emptyList() else listOf(iconButton(R.drawable.ic_copy, "Copy connector URL") {
                 (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
                     ClipData.newPlainText("MCP endpoint", current.endpoint)
                 )
@@ -7449,23 +7539,27 @@ class MainActivity : AppCompatActivity() {
             titleSize = 16f,
             subSize = 13f
         )
+        fun addProviderLink(label: String, url: String?) {
+            if (url.isNullOrBlank()) return
+            details.row(
+                label,
+                url,
+                trailing = listOf(iconButton(R.drawable.ic_share, "Open $label") {
+                    runCatching { startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        .onFailure { toast("Unable to open $label.") }
+                }),
+                titleSize = 16f,
+                subSize = 12.5f
+            )
+        }
         if (info != null) {
-            details.note("Listed in the official MCP Registry; this is not an Oreshnik security endorsement. Review the publisher, source and endpoint before connecting. New profiles remain disabled and tool calls require approval. If the server supports OAuth, Oreshnik opens the provider's authorization page; passwords are never collected in Oreshnik.")
-            fun addProviderLink(label: String, url: String?) {
-                if (url.isNullOrBlank()) return
-                details.row(
-                    label,
-                    url,
-                    trailing = listOf(iconButton(R.drawable.ic_share, "Open $label") {
-                        runCatching { startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
-                            .onFailure { toast("Unable to open $label.") }
-                    }),
-                    titleSize = 16f,
-                    subSize = 12.5f
-                )
-            }
+            details.note("Listed in the official MCP Registry; this is not an Oreshnik security endorsement. Review the publisher, source and endpoint before connecting. Installing a server does not create an account or sign in. Tool calls require approval.")
             addProviderLink("Website / documentation", info.websiteUrl)
             addProviderLink("Source repository", info.repositoryUrl)
+        } else if (catalog != null) {
+            details.note(catalog.setupNote)
+            catalog.authenticationNote?.let { details.note(it) }
+            addProviderLink("Official setup guide", catalog.docsUrl)
         } else if (current.id == "builtin-flowbyte-agentshell") {
             details.note(
                 "Flowbyte AgentShell is a WordPress MCP server. Connect your own authorized WordPress account using a WordPress username and Application Password (HTTP Basic), or use the site-issued X-AgentShell-Token as a custom header. The server checks WordPress capabilities for each operation; no Flowbyte account is pre-connected."
@@ -7483,13 +7577,45 @@ class MainActivity : AppCompatActivity() {
             details.note("Authentication opens the provider's authorization website when OAuth is supported. Passwords are never collected by Oreshnik.")
         }
 
+        if (!installed && marketplaceEntry != null) {
+            val installButton = MaterialButton(this).apply {
+                text = "Install"
+                isAllCaps = false
+                textSize = 16f
+                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                cornerRadius = dp(28)
+                insetTop = 0
+                insetBottom = 0
+                backgroundTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.send_button))
+                setTextColor(getColor(R.color.send_button_text))
+                setOnClickListener {
+                    runCatching {
+                        val installedProfile = current.copy(enabled = false, requiresApproval = true)
+                        mcpStore.save(installedProfile)
+                        mcpMarketplaceMetadataStore.save(marketplaceEntry)
+                    }.onSuccess {
+                        toast("${current.name} installed. Add an account when you're ready to connect.")
+                        connectorDetails(current.copy(enabled = false, requiresApproval = true), marketplaceEntry)
+                    }.onFailure { error ->
+                        toast(error.message ?: "Unable to install this MCP server.")
+                    }
+                }
+            }
+            body.addView(installButton, LinearLayout.LayoutParams(-1, dp(50)).apply {
+                topMargin = dp(2)
+                bottomMargin = dp(18)
+            })
+        } else if (installed) {
         val accountPanel = panel("Accounts", chips = listOf("${accounts.size} saved"), bottom = 18)
         if (accounts.isEmpty()) {
             accountPanel.note(
-                if (current.id == "builtin-flowbyte-agentshell") {
-                    "No account is saved. Add your own Flowbyte/WordPress identity to connect. Use a WordPress Application Password, not your normal website password."
-                } else {
-                    "No account is saved. Add an identity for this connector; Oreshnik does not create default accounts or credentials for marketplace providers."
+                when {
+                    current.endpoint.isBlank() && catalog != null ->
+                        "No account is saved. This provider's documented implementation is local/stdio. Host it behind a trusted HTTPS Streamable HTTP endpoint and configure the endpoint first; then add an account only if the hosted server requires one."
+                    current.id == "builtin-flowbyte-agentshell" ->
+                        "No account is saved. Add your own Flowbyte/WordPress identity to connect. Use a WordPress Application Password, not your normal website password."
+                    else ->
+                        "No account is saved. Installations do not create default accounts or credentials. Add an identity only when you are ready to connect this service."
                 }
             )
         }
@@ -7561,19 +7687,25 @@ class MainActivity : AppCompatActivity() {
             )
         }
         accountPanel.row(
-            "Add account",
-            "Sign in with another identity for this service.",
-            trailing = listOf(iconButton(R.drawable.ic_plus, "Add account") { addConnectorAccount(current) }),
+            if (current.endpoint.isBlank()) "Configure remote endpoint" else "Add account",
+            if (current.endpoint.isBlank()) {
+                "Set an HTTPS Streamable HTTP endpoint for this local/stdio server before connecting."
+            } else {
+                "Sign in with another identity for this service. No account is created until you add one."
+            },
+            trailing = listOf(iconButton(R.drawable.ic_plus, if (current.endpoint.isBlank()) "Configure endpoint" else "Add account") {
+                if (current.endpoint.isBlank()) addCustomConnector(current) else addConnectorAccount(current)
+            }),
             leading = FrameLayout(this).apply {
                 background = roundedBg(getColor(R.color.icon_circle), 12)
                 addView(ImageView(this@MainActivity).apply {
-                    setImageResource(R.drawable.ic_plus)
+                    setImageResource(if (current.endpoint.isBlank()) R.drawable.ic_settings else R.drawable.ic_plus)
                     imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
                 }, FrameLayout.LayoutParams(dp(22), dp(22), android.view.Gravity.CENTER))
             },
             titleSize = 16f,
             subSize = 13f,
-            onClick = { addConnectorAccount(current) }
+            onClick = { if (current.endpoint.isBlank()) addCustomConnector(current) else addConnectorAccount(current) }
         )
         accountPanel.row(
             "Account for this chat",
@@ -7598,7 +7730,7 @@ class MainActivity : AppCompatActivity() {
                     if (activeAccount.authMode == "google_workspace" && activeAccount.status == McpAccount.Status.NEEDS_REAUTH)
                         startGoogleWorkspaceSignIn(current, activeAccount, activeAccount.grantedScopes, removeAccountIfCancelled = false)
                     else connectMcp(current, activeAccount)
-                } else addConnectorAccount(current)
+                } else if (current.endpoint.isBlank()) addCustomConnector(current) else addConnectorAccount(current)
             }),
             leading = FrameLayout(this).apply {
                 background = roundedBg(getColor(R.color.icon_circle), 12)
@@ -7612,7 +7744,9 @@ class MainActivity : AppCompatActivity() {
             divided = false,
             onClick = {
                 if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) showAccountToolAccess(current, activeAccount)
-                else if (activeAccount != null) connectMcp(current, activeAccount) else addConnectorAccount(current)
+                else if (activeAccount != null) connectMcp(current, activeAccount)
+                else if (current.endpoint.isBlank()) addCustomConnector(current)
+                else addConnectorAccount(current)
             }
         )
         if (activeAccount != null && mcpDiscoveredTools.containsKey(activeAccount.id)) {
@@ -7634,7 +7768,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         val actionButton = MaterialButton(this).apply {
-            text = if (connectedAccount != null) "Disconnect" else if (activeAccount != null) "Connect" else "Sign in"
+            text = when {
+                connectedAccount != null -> "Disconnect"
+                current.endpoint.isBlank() -> "Configure server"
+                activeAccount != null -> "Connect"
+                else -> "Add account"
+            }
             isAllCaps = false
             textSize = 16f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -7648,6 +7787,7 @@ class MainActivity : AppCompatActivity() {
             setOnClickListener {
                 when {
                     connectedAccount != null -> disconnectConnector(current, connectedAccount)
+                    current.endpoint.isBlank() -> addCustomConnector(current)
                     activeAccount != null -> connectMcp(current, activeAccount)
                     else -> addConnectorAccount(current)
                 }
@@ -7657,6 +7797,7 @@ class MainActivity : AppCompatActivity() {
             bottomMargin = dp(18)
             topMargin = dp(2)
         })
+        }
     }
 
     internal fun chooseConversationAccount(profile: McpServerProfile, accounts: List<McpAccount>) {
@@ -7732,6 +7873,10 @@ class MainActivity : AppCompatActivity() {
     private fun isDropboxConnector(profile: McpServerProfile): Boolean =
         profile.id == "default-dropbox" || connectorHost(profile).endsWith("dropbox.com") ||
             profile.name.contains("dropbox", ignoreCase = true)
+
+    private fun isVercelConnector(profile: McpServerProfile): Boolean =
+        profile.id == "builtin-vercel" || connectorHost(profile) == "mcp.vercel.com" ||
+            profile.name.contains("vercel", ignoreCase = true)
 
     private fun isFigmaConnector(profile: McpServerProfile): Boolean =
         profile.id == "default-figma" || connectorHost(profile).endsWith("figma.com") ||
@@ -8002,7 +8147,7 @@ class MainActivity : AppCompatActivity() {
         )
         val defaultOAuthScopes = when {
             isFigmaConnector(profile) -> "mcp:connect"
-            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.modify https://www.googleapis.com/auth/gmail.settings.basic"
+            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
             googleWorkspaceConnectorKind(profile) == "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
             else -> ""
         }
@@ -8067,8 +8212,11 @@ class MainActivity : AppCompatActivity() {
                     "Flowbyte AgentShell uses WordPress HTTP Basic authentication. Use your WordPress username and an Application Password created in your WordPress profile (not your normal login password). Alternatively select Custom HTTP header and use the X-AgentShell-Token issued by the site administrator. Credentials are encrypted on this device."
                 mode == 7 ->
                     "Use HTTP Basic authentication only when the provider explicitly issues a username/password pair. The password is encrypted with Android Keystore and is never sent to the model."
+                isVercelConnector(profile) && mode == 0 ->
+                    "Vercel now supports Client ID Metadata Documents for MCP clients. Oreshnik publishes its OAuth client metadata document at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json; Oreshnik will use it automatically when Vercel advertises CIMD support. Review the client hostname shown on Vercel's consent screen before allowing access."
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
+                isVercelConnector(profile) -> "Vercel's current MCP OAuth flow uses Client ID Metadata Documents. Oreshnik publishes one at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json. Check the Vercel consent page and OAuth server metadata if automatic CIMD discovery is rejected."
                 isFigmaConnector(profile) && mode == 4 ->
                     "Use the Client ID and Client Secret from your Figma OAuth app. Keep the scope as mcp:connect and register this exact redirect URI in the app: $MCP_OAUTH_REDIRECT_URI. Oreshnik will submit your registered credentials to Figma's hosted MCP authorization server. Figma may still reject a client that is not approved for the MCP catalog; a REST API OAuth app does not itself grant MCP-catalog approval."
                 isFigmaConnector(profile) ->
@@ -8279,6 +8427,12 @@ class MainActivity : AppCompatActivity() {
                             mcpConversationAccountStore.removeAccount(account.id)
                             mcpAccountStore.remove(account.id)
                             val guidance = when {
+                                isVercelConnector(profile) ->
+                                    "Vercel added Client ID Metadata Document (CIMD) support for MCP clients on November 2, 2026. Oreshnik should identify itself using its published OAuth metadata document. Check that Vercel's authorization-server metadata advertises CIMD and that its consent page shows the Oreshnik client metadata URL; do not substitute another app's client ID."
+                                isFigmaConnector(profile) ->
+                                    "Figma's hosted MCP service requires Oreshnik to be in Figma's supported MCP client catalog. A normal Figma REST OAuth app does not grant MCP-client approval; request approval from Figma before retrying."
+                                isDropboxConnector(profile) ->
+                                    "Dropbox's hosted MCP currently restricts dynamic client registration to its trusted client list. Oreshnik needs Dropbox allowlisting before this browser OAuth flow can succeed."
                                 detail.contains("neither Client ID Metadata Documents nor dynamic client registration", ignoreCase = true) ->
                                     "This authorization server does not offer automatic client registration. Ask the provider to register Oreshnik and issue a client ID, then choose 'OAuth · registered client ID'."
                                 detail.contains("dynamic client registration", ignoreCase = true) ->
@@ -8306,10 +8460,22 @@ class MainActivity : AppCompatActivity() {
 
     private fun launchOAuthBrowser(url: String) {
         val uri = Uri.parse(url)
+        require(uri.scheme.equals("https", ignoreCase = true) && !uri.host.isNullOrBlank()) {
+            "Provider OAuth authorization URL must be a valid HTTPS URL."
+        }
+        val customTab = CustomTabsIntent.Builder().setShowTitle(true).build().apply {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+        }
+        appInitiatedActivityLaunch = true
         try {
-            CustomTabsIntent.Builder().build().launchUrl(this, uri)
-        } catch (_: Exception) {
-            startActivity(Intent(Intent.ACTION_VIEW, uri))
+            customTab.launchUrl(this, uri)
+        } catch (customTabError: Exception) {
+            appInitiatedActivityLaunch = false
+            val browserIntent = Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
+            if (browserIntent.resolveActivity(packageManager) == null) {
+                throw IllegalStateException("No browser is installed to open the provider's sign-in page.", customTabError)
+            }
+            startExternalActivity(browserIntent)
         }
     }
 
@@ -9041,7 +9207,7 @@ class MainActivity : AppCompatActivity() {
     internal fun shareConversation() {
         if (messages.isEmpty()) { toast("Nothing to share yet"); return }
         val text = messages.filterNot { it.isTransientNotice }.joinToString("\n\n") { (if (it.role == "user") "You: " else "Oreshnik: ") + it.content }
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share conversation"))
+        startExternalActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share conversation"))
     }
 
     internal fun showConversationOutline() {
@@ -9739,14 +9905,14 @@ class MainActivity : AppCompatActivity() {
                     type = "application/json"
                     putExtra(Intent.EXTRA_TITLE, "ai-cn-backup-${System.currentTimeMillis()}.aicn-backup.json")
                 }
-                startActivityForResult(intent, requestExportDatabase)
+                startExternalActivityForResult(intent, requestExportDatabase)
             },
             "Restore database backup" to {
                 val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
                     addCategory(Intent.CATEGORY_OPENABLE)
                     type = "application/json"
                 }
-                startActivityForResult(intent, requestImportDatabase)
+                startExternalActivityForResult(intent, requestImportDatabase)
             },
             "Check database health" to { checkDatabaseHealth() },
             "Check SU access" to {
@@ -9779,10 +9945,10 @@ class MainActivity : AppCompatActivity() {
             } else toast("Notification permission is already granted")
         })
         device.row("Manage Android permissions", "Open Oreshnik's system permission page to review microphone, notifications and other grants.", onClick = {
-            startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
+            startExternalActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
         })
         device.row("Accessibility permission", "Required only for optional on-screen Device Use automation. Android asks you to enable the service manually.", onClick = {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         })
         device.row("Import saved decompiler ZIP", "Select a previously saved OpenJDK/JADX/Apktool archive and safely extract it into Oreshnik's private runtime folder.", onClick = {
             val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
@@ -9790,7 +9956,7 @@ class MainActivity : AppCompatActivity() {
                 type = "*/*"
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed"))
             }
-            startActivityForResult(intent, requestImportDecompilerArchive)
+            startExternalActivityForResult(intent, requestImportDecompilerArchive)
         })
         device.row("Extract / repair bundled tools", "Re-check and extract the tools shipped in this APK. Shows file-by-file progress and estimated time.", onClick = {
             runRuntimeSetupProgress()
@@ -9819,7 +9985,7 @@ class MainActivity : AppCompatActivity() {
                     addCategory(Intent.CATEGORY_OPENABLE); type = "text/plain"
                     putExtra(Intent.EXTRA_TITLE, "oreshnik-diagnostics-${System.currentTimeMillis()}.txt")
                 }
-                startActivityForResult(intent, requestExportDiagnostics)
+                startExternalActivityForResult(intent, requestExportDiagnostics)
             }.setPositiveButton("Close", null).show()
     }
 
@@ -9898,7 +10064,7 @@ class MainActivity : AppCompatActivity() {
 
         fun openLink(url: String) {
             runCatching {
-                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+                startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
             }.onFailure {
                 toast("Unable to open link")
             }
@@ -10758,7 +10924,7 @@ class MainActivity : AppCompatActivity() {
             }
             action(R.drawable.ic_share) {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, m.content)
-                startActivity(Intent.createChooser(intent, "Share message"))
+                startExternalActivity(Intent.createChooser(intent, "Share message"))
             }
             // Read aloud: tap to speak this reply, tap again to stop.
             lateinit var readIcon: ImageView

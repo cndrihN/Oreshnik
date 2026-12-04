@@ -208,7 +208,7 @@ internal fun MainActivity.copyArtifact(a: Artifact) {
     }
 
 internal fun MainActivity.shareArtifact(a: Artifact) {
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+        startExternalActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
             type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, a.title); putExtra(Intent.EXTRA_TEXT, a.content)
         }, "Share artifact"))
     }
