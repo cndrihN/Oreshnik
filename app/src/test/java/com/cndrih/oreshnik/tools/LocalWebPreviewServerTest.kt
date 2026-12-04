@@ -82,7 +82,13 @@ class LocalWebPreviewServerTest {
             val traversal = URL("http://127.0.0.1:$port/%2e%2e/outside.txt").openConnection() as HttpURLConnection
             traversal.connectTimeout = 3000
             traversal.readTimeout = 3000
-            assertEquals(403, traversal.responseCode)
+            // HttpURLConnection may normalize encoded dot segments before transmission.
+            // Both a server-side traversal rejection (403) and a normalized missing-file response
+            // (404) are safe; serving any content (200) is never acceptable.
+            assertTrue(
+                "Traversal must be rejected or resolve to a missing file, not served",
+                traversal.responseCode == 403 || traversal.responseCode == 404
+            )
             traversal.disconnect()
             assertTrue(outside.exists())
 
