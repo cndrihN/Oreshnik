@@ -6204,7 +6204,10 @@ class MainActivity : AppCompatActivity() {
         val localBindings = linkedMapOf<String, String>()
         val allowedIds = agentProfileStore.active().toolIds
         toolRegistry.list().filter { descriptor ->
-            descriptor.id in allowedIds && permissionStore.isGranted(descriptor.id) &&
+            val includedForImageVerification = prefs.advancedImageVerificationEnabled &&
+                descriptor.id == "chat_attachment_files"
+            (descriptor.id in allowedIds || includedForImageVerification) &&
+                permissionStore.isGranted(descriptor.id) &&
                 when (descriptor.id) {
                     "location_context" -> localConnectorMode("location") != "never"
                     "calendar_read" -> localConnectorMode("calendar") != "never"
@@ -6299,9 +6302,19 @@ class MainActivity : AppCompatActivity() {
                         .put("description", "UTF-8 file contents for write or stage_write; maximum 1 MB."))
                 }
                 "chat_attachment_files" -> {
+                    val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
+                    val attachmentActions = if (imageVerificationOnly) {
+                        listOf("list", "info")
+                    } else {
+                        listOf("list", "info", "read", "export")
+                    }
                     properties.put("action", JSONObject().put("type", "string")
-                        .put("enum", JSONArray(listOf("list", "info", "read", "export")))
-                        .put("description", "list files attached to the current user turn; info inspect metadata/hash/signature; read extract supported text/documents; export copy the original unchanged into the current project workspace so other local tools can inspect it."))
+                        .put("enum", JSONArray(attachmentActions))
+                        .put("description", if (imageVerificationOnly) {
+                            "Inspect only files attached to the current user turn. Use list then info for SHA-256, perceptual image fingerprint, file signature and media metadata. Read-only attachment inspection exposed by the Advanced image verification setting."
+                        } else {
+                            "list files attached to the current user turn; info inspect metadata/hash/signature; read extract supported text/documents; export copy the original unchanged into the current project workspace so other local tools can inspect it."
+                        }))
                     properties.put("attachment_id", JSONObject().put("type", "string")
                         .put("description", "1-based attachment_id returned by action=list. Do not supply a path; files are scoped by the app to the current user turn."))
                 }
