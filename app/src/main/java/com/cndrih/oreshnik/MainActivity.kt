@@ -275,9 +275,9 @@ class MainActivity : AppCompatActivity() {
     internal var liveStepLabel: TextView? = null
     internal var liveSheetRefresh: (() -> Unit)? = null
     internal val thumbCache = android.util.LruCache<String, android.graphics.Bitmap>(30)
-    // Streaming: the answer text received so far, and the live bubble view that shows it while the task runs.
+    // Streaming response text and a full-width container that can render live Markdown/code blocks.
     internal val streamBuffer = StringBuilder()
-    internal var liveAnswer: TextView? = null
+    internal var liveAnswer: LinearLayout? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onCreate", "START", "restoring=" + (savedInstanceState != null))
@@ -3814,11 +3814,38 @@ class MainActivity : AppCompatActivity() {
 
     internal fun showStreamedText() {
         val view = liveAnswer ?: return
+        val streamed = streamBuffer.toString()
+        if (streamed.isEmpty()) return
+
         val child = chatScroll.getChildAt(0)
         val nearBottom = child == null || child.bottom - (chatScroll.scrollY + chatScroll.height) < dp(160)
+
+        // A response may still be inside its final fenced code block. Close a display-only
+        // copy so the existing code-card renderer can show the partial source while it streams;
+        // the real streamBuffer remains untouched and receives no synthetic fence.
+        val fenceCount = streamed.lineSequence().count { it.trimStart().startsWith("```") }
+        val displayContent = if (fenceCount % 2 == 1) {
+            streamed + (if (streamed.endsWith("\n")) "" else "\n") + "```"
+        } else {
+            streamed
+        }
+
+        view.removeAllViews()
         view.visibility = View.VISIBLE
-        view.text = streamBuffer.toString()
-        if (nearBottom) chatScroll.post { chatScroll.getChildAt(0)?.let { chatScroll.scrollTo(0, it.bottom) } }
+        view.clipChildren = false
+        view.clipToPadding = false
+        addMessageContent(
+            view,
+            displayContent,
+            getColor(R.color.text_primary),
+            serif = true,
+            markdown = true
+        )
+        if (nearBottom) {
+            chatScroll.post {
+                chatScroll.getChildAt(0)?.let { chatScroll.scrollTo(0, it.bottom) }
+            }
+        }
     }
 
     /** Persist every timeline mutation so a process death does not erase the in-progress Summary. */
@@ -10246,13 +10273,13 @@ class MainActivity : AppCompatActivity() {
             wrap.addView(thinkingRow(extras, live), LinearLayout.LayoutParams(-1, -2))
         }
         if (live) {
-            // Streamed answer text appears here token by token; the finished reply is re-rendered as Markdown.
-            liveAnswer = TextView(this).apply {
-                textSize = 15f
-                typeface = Typeface.SERIF
-                setTextColor(getColor(R.color.text_primary))
-                setLineSpacing(dp(3).toFloat(), 1f)
-                text = streamBuffer.toString()
+            // Streamed replies use the same Markdown and full-width, scrollable code cards as completed replies.
+            // The Summary row remains above this content and the parent chat ScrollView owns vertical scrolling.
+            liveAnswer = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = android.view.Gravity.START
+                clipChildren = false
+                clipToPadding = false
                 visibility = if (streamBuffer.isEmpty()) View.GONE else View.VISIBLE
             }
             wrap.addView(liveAnswer, LinearLayout.LayoutParams(-1, -2))
