@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik
 
+import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
+
 
 import android.os.Bundle
 import android.os.Handler
@@ -104,7 +106,6 @@ import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.google.android.material.switchmaterial.SwitchMaterial
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
@@ -459,7 +460,7 @@ class MainActivity : AppCompatActivity() {
                 setPadding(0, dp(10), 0, dp(8))
             })
         }
-        val dialog = MaterialAlertDialogBuilder(this)
+        val dialog = oreshnikAlertDialogBuilder(this)
             .setTitle("Welcome to Oreshnik · Workspace setup")
             .setView(content)
             .setCancelable(false)
@@ -519,7 +520,7 @@ class MainActivity : AppCompatActivity() {
         layout.addView(progress, LinearLayout.LayoutParams(-1, dp(8)).apply { topMargin = dp(14) })
         layout.addView(percent)
         layout.addView(file)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("Preparing your workspace")
+        val dialog = oreshnikAlertDialogBuilder(this).setTitle("Preparing your workspace")
             .setView(layout)
             .setNeutralButton("Hide", null)
             .setCancelable(false).create()
@@ -567,7 +568,7 @@ class MainActivity : AppCompatActivity() {
                 taskNotifications.runtimeFinished(false, error.message ?: "Runtime extraction failed. Open Oreshnik and retry setup.")
                 dialog.dismiss()
                 file.text = "Setup failed: " + (error.message ?: "unknown error")
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Workspace setup failed")
                     .setMessage(
                         (error.message ?: "Unknown extraction error") +
@@ -748,7 +749,7 @@ class MainActivity : AppCompatActivity() {
                             WorkspaceRuntimeInstaller(applicationContext).exportDecompilerArchive(uri)
                         }
                     }.onSuccess {
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Decompiler ZIP saved")
                             .setMessage(
                                 "The compressed OpenJDK/JADX/Apktool bundle was saved. To install it later, open Settings > Import saved decompiler ZIP and select this file. Oreshnik will validate it and extract the files into:\n\n" +
@@ -773,7 +774,7 @@ class MainActivity : AppCompatActivity() {
                             WorkspaceRuntimeInstaller(applicationContext).importDecompilerArchive(uri)
                         }
                     }.onSuccess { message ->
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Decompiler runtime imported")
                             .setMessage(message + "\n\nOpen Settings > Extract / repair bundled tools to complete the remaining workspace setup.")
                             .setPositiveButton("OK", null)
@@ -878,7 +879,7 @@ class MainActivity : AppCompatActivity() {
             } else if (requestCode == requestImportDatabase) {
                 val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() } ?: error("Unable to read backup")
                 require(raw.length <= AgentDatabaseBackup.MAX_BACKUP_CHARS) { "Backup file exceeds the 20 MB limit" }
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Restore database backup?")
                     .setMessage("This replaces local conversations and task history, and restores provider and MCP server profile settings from the backup. API keys and MCP tokens are excluded from the backup. Existing credentials on this device are left untouched; a new device will need them entered again.")
                     .setNegativeButton("Cancel", null)
@@ -1648,7 +1649,7 @@ class MainActivity : AppCompatActivity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener {
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("About incognito chats")
                         .setMessage("Incognito chats are kept only in this open conversation. Oreshnik does not add them to chat history or long-term memory. Messages are still sent to your selected AI provider, so that provider’s privacy and retention policy applies.")
                         .setPositiveButton("Got it", null)
@@ -2144,7 +2145,7 @@ class MainActivity : AppCompatActivity() {
             null,
             null,
             onClick = {
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Reasoning effort")
                     .setSingleChoiceItems(
                         efforts.toTypedArray(),
@@ -2343,7 +2344,7 @@ class MainActivity : AppCompatActivity() {
             val fullVpn = routeMode == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN
             if (fullVpn && selected.protocol != "SOCKS5") {
                 setRouteSwitchChecked(false)
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Full-device VPN requires SOCKS5")
                     .setMessage("Choose and verify a SOCKS5 server in Settings. HTTP proxies can route Oreshnik API traffic only.")
                     .setPositiveButton("OK", null).show()
@@ -2351,13 +2352,13 @@ class MainActivity : AppCompatActivity() {
             }
             if (selected.protocol == "SOCKS5" && credentials.first.isNotBlank()) {
                 setRouteSwitchChecked(false)
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Authenticated SOCKS5 cannot route Oreshnik chat")
                     .setMessage("Oreshnik excludes its own package from the Android VPN to prevent a tunnel loop. Use an unauthenticated SOCKS5 endpoint for combined app + full-device routing, or choose App proxy mode with an HTTP proxy that supports Basic authentication.")
                     .setPositiveButton("OK", null).show()
                 return@setOnCheckedChangeListener
             }
-            MaterialAlertDialogBuilder(this@MainActivity)
+            oreshnikAlertDialogBuilder(this@MainActivity)
                 .setTitle(if (fullVpn) "Enable VPN and proxy?" else "Enable proxy for AI chat?")
                 .setMessage(
                     "Traffic will be routed through the proxy server you selected. Public proxy operators are untrusted and can observe destination IPs and connection metadata. HTTPS provider endpoints protect request contents with TLS; an http:// provider endpoint is not encrypted by TLS and should only be used on a trusted network. Oreshnik will not silently fall back to a direct route if the app proxy fails." +
@@ -2421,7 +2422,7 @@ class MainActivity : AppCompatActivity() {
                 if (!rootAccessManager.enabled) {
                     button.isChecked = false
                     captureChip.text = "Needs root"
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Root access required")
                         .setMessage("Traffic inspection requires Device Root (SU). Enable Device Root in Settings → Device & data first. If tcpdump is installed, Oreshnik captures bounded packet snapshots across visible interfaces, including outgoing, incoming and forwarded hotspot traffic where exposed. Plaintext HTTP can expose URLs, methods, headers and body content. HTTPS/TLS payloads remain encrypted unless the inspected app independently trusts a user-installed inspection CA; pinned apps are not bypassed.")
                         .setNegativeButton("Cancel", null)
@@ -2429,7 +2430,7 @@ class MainActivity : AppCompatActivity() {
                         .show()
                     return@setOnCheckedChangeListener
                 }
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Start traffic capture?")
                     .setMessage("Oreshnik will collect outgoing OUTPUT, incoming INPUT and forwarded FORWARD traffic using root. It always records rate-limited IP/port/protocol/UID metadata. If tcpdump is installed, it also keeps a bounded 8 MiB rotating packet snapshot on visible interfaces; the AI can decode DNS names, TLS SNI/handshake details and plaintext HTTP methods, URLs, headers and body bytes. HTTPS/TLS, HTTP/2 over TLS and QUIC/HTTP/3 application data remain encrypted. Decryption would require a user-installed inspection CA trusted by that app; certificate-pinned apps are not bypassed. Hotspot clients are visible only when tethered packets traverse a root-visible interface/FORWARD chain. Captured plaintext can contain personal data; common credentials/cookies are redacted before model delivery. Nothing from the capture is written to diagnostic logs. An ongoing notification remains visible while active.")
                     .setNegativeButton("Cancel") { _, _ -> button.isChecked = false }
@@ -2498,7 +2499,7 @@ class MainActivity : AppCompatActivity() {
                 val pcapCount = numberField("Number of PCAP files (2–4)", currentLimits.pcapFileCount)
                 val eventMiB = numberField("Event log file size (1–4 MiB each)", currentLimits.eventFileMiB)
                 val eventCount = numberField("Number of event log files (2–8)", currentLimits.eventFileCount)
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Capture storage limits")
                     .setMessage("Both rings are local and size-bounded. PCAP stores packet snapshots; the event log stores packet metadata only. Combined storage is capped at 128 MiB. Existing files are kept until the next capture starts.")
                     .setView(editor)
@@ -2546,7 +2547,7 @@ class MainActivity : AppCompatActivity() {
                             addView(body)
                             layoutParams = LinearLayout.LayoutParams(-1, dp(420))
                         }
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Root/kernel capability report")
                             .setView(scroll)
                             .setPositiveButton("Close", null)
@@ -2583,7 +2584,7 @@ class MainActivity : AppCompatActivity() {
                             addView(body)
                             layoutParams = LinearLayout.LayoutParams(-1, dp(300))
                         }
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Capture storage")
                             .setView(scroll)
                             .setPositiveButton("Close", null)
@@ -2609,7 +2610,7 @@ class MainActivity : AppCompatActivity() {
                 if (trafficCaptureManager.hasUsageStatsAccess()) {
                     toast("Android Usage Access is already enabled")
                 } else {
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Optional per-app network accounting")
                         .setMessage("Android can expose bucketed received/transmitted byte totals by app UID after you grant Usage Access. This is aggregate accounting, not a packet-by-packet or domain-level log. Oreshnik will not enable this access automatically.")
                         .setNegativeButton("Not now", null)
@@ -2936,7 +2937,7 @@ class MainActivity : AppCompatActivity() {
             if (result == null) deleteAttachmentFiles(attachment)
             onSelected(result)
         }
-        val dialog = MaterialAlertDialogBuilder(this)
+        val dialog = oreshnikAlertDialogBuilder(this)
             .setTitle("Preview video")
             .setView(content)
             .setNegativeButton("Remove", null)
@@ -3123,7 +3124,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if ((agentProfileStore.active().model.ifBlank { prefs.model }).isBlank()) {
-            MaterialAlertDialogBuilder(this).setMessage("Choose a model in Settings first.")
+            oreshnikAlertDialogBuilder(this).setMessage("Choose a model in Settings first.")
                 .setPositiveButton("Open settings") { _, _ -> settings() }.setNegativeButton("Cancel", null).show()
             return
         }
@@ -5223,7 +5224,7 @@ class MainActivity : AppCompatActivity() {
                 toast("This local workspace file is no longer available")
                 return
             }
-            MaterialAlertDialogBuilder(this)
+            oreshnikAlertDialogBuilder(this)
                 .setTitle("Open local file?")
                 .setMessage("The file will be opened by another app on this device. Only continue if you trust the app that handles ${file.name}.")
                 .setNegativeButton("Cancel", null)
@@ -5255,7 +5256,7 @@ class MainActivity : AppCompatActivity() {
             toast("Only valid HTTP or HTTPS links can be opened")
             return
         }
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle("Check this link is safe")
             .setMessage(
                 "This link isn't verified and may contain data from your conversation " +
@@ -5930,7 +5931,7 @@ class MainActivity : AppCompatActivity() {
         return suspendCancellableCoroutine { continuation ->
             val command = args["command"].orEmpty()
             val message = "Oreshnik requests superuser access to run this exact command:\n\n$command\n\nThis runs with Android root privileges and may modify the operating system, apps, data or security settings. Only approve if you trust it."
-            val dialog = MaterialAlertDialogBuilder(this)
+            val dialog = oreshnikAlertDialogBuilder(this)
                 .setTitle("Approve root (SU) command?")
                 .setMessage(message)
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
@@ -5984,7 +5985,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "The requested action is already enabled."
             }
             val message = "The model wants to use ${descriptor.name}.\n\n$actionDetail\n\nContinue?"
-            val dialog = MaterialAlertDialogBuilder(this)
+            val dialog = oreshnikAlertDialogBuilder(this)
                 .setTitle(if (localConnectorKey != null) "Approve local data access?" else "Local tool permission")
                 .setMessage(message)
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
@@ -6040,7 +6041,7 @@ class MainActivity : AppCompatActivity() {
         waitUntilForeground()
         return suspendCancellableCoroutine { continuation ->
             val identity = account.identity?.takeIf { it.isNotBlank() }?.let { " · " + it }.orEmpty()
-            val dialog = MaterialAlertDialogBuilder(this)
+            val dialog = oreshnikAlertDialogBuilder(this)
                 .setTitle(if (highRisk) "Confirm sensitive connector action" else "Approve agent tool call?")
                 .setMessage("Server: ${binding.profile.name}\nAccount: ${account.alias}$identity\nTool: ${binding.tool.name}\nRisk: ${if (highRisk) "Sensitive action · always confirm" else "Approval required"}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the selected remote account only if you approve.")
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
@@ -6120,7 +6121,7 @@ class MainActivity : AppCompatActivity() {
                 "$marker  ${formatter.format(java.util.Date(event.at))}  ${event.label}$detail"
             }.toTypedArray()
         }
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle("Execution trace")
             .setItems(lines, null)
             .setPositiveButton("Close", null)
@@ -6146,7 +6147,7 @@ class MainActivity : AppCompatActivity() {
             addView(TextView(this@MainActivity).apply { text = "Reasoning effort" })
             addView(effort); addView(skills); addView(tools)
         }
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle(if (existing == null) "New agent profile" else "Edit agent profile")
             .setView(ScrollView(this).apply { addView(panel) })
             .setNegativeButton("Cancel", null)
@@ -6307,7 +6308,7 @@ class MainActivity : AppCompatActivity() {
         val description = dialogField("Description", existing?.description.orEmpty())
         val instructions = dialogField("Instructions", existing?.instructions.orEmpty(), multiline = true)
         val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(description); addView(instructions) }
-        MaterialAlertDialogBuilder(this).setTitle(if (existing == null) "New skill" else "Edit skill")
+        oreshnikAlertDialogBuilder(this).setTitle(if (existing == null) "New skill" else "Edit skill")
             .setView(layout).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
                 val label = name.editableText?.toString()?.trim().orEmpty()
                 if (label.isBlank()) { toast("Skill name is required"); return@setPositiveButton }
@@ -6443,7 +6444,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun renameSession(session: ConversationSession) {
         val title = dialogField("Conversation title", session.title)
-        MaterialAlertDialogBuilder(this).setTitle("Rename conversation")
+        oreshnikAlertDialogBuilder(this).setTitle("Rename conversation")
             .setView(title).setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 val value = title.text?.toString().orEmpty()
@@ -6481,7 +6482,7 @@ class MainActivity : AppCompatActivity() {
         column.row("Project workspace", workspaceFolderAccess.selectedName?.let { "Connected directly to $it. File edits and agent operations sync to that folder." } ?: "Private sandbox is active. Select any existing project folder to work directly with it.",
             chip = if (workspaceFolderAccess.isExternalSelected) "Direct folder" else "Sandbox", onClick = { projects() })
         column.row("Runtimes", workspaceCommandTool.runtimeStatus(), chip = "Runtime manager", onClick = {
-            MaterialAlertDialogBuilder(this).setTitle("Runtimes")
+            oreshnikAlertDialogBuilder(this).setTitle("Runtimes")
                 .setMessage(workspaceCommandTool.runtimeDetails() +
                     "\n\nNode.js/npm (ARM64), PHP 8.4 and Composer 2.11.3 are packaged into the APK and installed automatically on first launch. No runtime import or Termux setup is required. SSH/SFTP, FTP and SMB adapters are still pending integration.")
                 .setPositiveButton("OK", null).show()
@@ -6491,7 +6492,7 @@ class MainActivity : AppCompatActivity() {
     internal fun chooseTools() {
         val known = toolRegistry.list()
         val checked = BooleanArray(known.size) { permissionStore.isGranted(known[it].id) }
-        MaterialAlertDialogBuilder(this).setTitle("Tools that are on")
+        oreshnikAlertDialogBuilder(this).setTitle("Tools that are on")
             .setMultiChoiceItems(known.map { it.name }.toTypedArray(), checked) { _, index, on -> checked[index] = on }
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
@@ -7785,7 +7786,7 @@ class MainActivity : AppCompatActivity() {
         pendingGoogleMcpScopes = scopes
         removeGoogleMcpAccountOnCancel = removeAccountIfCancelled
         val request = googleWorkspaceAuthorizationRequest(scopes, forceAccountChoice = true)
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle("Continue with Google")
             .setMessage(
                 "Oreshnik will open Google's account chooser and request the selected Gmail or Drive permissions. " +
@@ -8252,7 +8253,7 @@ class MainActivity : AppCompatActivity() {
                         started.onSuccess { authorization ->
                             val saved = runCatching { mcpAccountStore.save(account) }
                             if (saved.isFailure) {
-                                MaterialAlertDialogBuilder(this@MainActivity)
+                                oreshnikAlertDialogBuilder(this@MainActivity)
                                     .setTitle("Account could not be saved")
                                     .setMessage("Provider authorization was discovered, but Oreshnik could not save this account. No provider tokens were stored. Details: " + (saved.exceptionOrNull()?.message ?: "Storage error").take(180))
                                     .setPositiveButton("Close") { _, _ -> connectorDetails(profile) }
@@ -8266,7 +8267,7 @@ class MainActivity : AppCompatActivity() {
                                     mcpCredentialVault.deleteAccount(account.id)
                                     mcpConversationAccountStore.removeAccount(account.id)
                                     mcpAccountStore.remove(account.id)
-                                    MaterialAlertDialogBuilder(this@MainActivity)
+                                    oreshnikAlertDialogBuilder(this@MainActivity)
                                         .setTitle("Provider sign-in could not open")
                                         .setMessage("Oreshnik could not open a browser to continue authorization. No account was kept. Check that a browser is installed, then try again.")
                                         .setPositiveButton("Retry") { _, _ -> addConnectorAccount(profile) }
@@ -8289,7 +8290,7 @@ class MainActivity : AppCompatActivity() {
                                 else ->
                                     "Oreshnik could not start the provider's OAuth flow. Check that the server publishes valid OAuth protected-resource and authorization-server metadata, supports PKCE S256, and accepts the configured redirect URI.\n\nDetails: " + detail.take(240)
                             }
-                            MaterialAlertDialogBuilder(this@MainActivity)
+                            oreshnikAlertDialogBuilder(this@MainActivity)
                                 .setTitle("Provider sign-in could not start")
                                 .setMessage(guidance + "\n\nNo empty account or partial credentials were kept.")
                                 .setPositiveButton("Choose another sign-in method") { _, _ ->
@@ -8329,7 +8330,7 @@ class MainActivity : AppCompatActivity() {
             if (codeResult.isFailure) {
                 onFinished()
                 if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("GitHub sign-in unavailable")
                     .setMessage(codeResult.exceptionOrNull()?.message ?: "Could not start GitHub Device Flow.")
                     .setPositiveButton("Close", null)
@@ -8339,7 +8340,7 @@ class MainActivity : AppCompatActivity() {
             val device = codeResult.getOrThrow()
             var pollingJob: Job? = null
             var completed = false
-            val dialog = MaterialAlertDialogBuilder(this@MainActivity)
+            val dialog = oreshnikAlertDialogBuilder(this@MainActivity)
                 .setTitle("Connect GitHub")
                 .setMessage(
                     "Enter this one-time code on GitHub:\n\n" + device.userCode +
@@ -8385,7 +8386,7 @@ class MainActivity : AppCompatActivity() {
                         val detail = pollResult.exceptionOrNull()?.message ?: "GitHub authorization could not be checked."
                         if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
                         dialog.dismiss()
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("GitHub sign-in failed")
                             .setMessage(detail)
                             .setPositiveButton("Close", null)
@@ -8397,7 +8398,7 @@ class MainActivity : AppCompatActivity() {
                         is GitHubDevicePoll.Failed -> {
                             if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
                             dialog.dismiss()
-                            MaterialAlertDialogBuilder(this@MainActivity)
+                            oreshnikAlertDialogBuilder(this@MainActivity)
                                 .setTitle("GitHub sign-in failed")
                                 .setMessage(status.error)
                                 .setPositiveButton("Close", null)
@@ -8430,7 +8431,7 @@ class MainActivity : AppCompatActivity() {
                 if (!authorized && System.currentTimeMillis() >= deadline) {
                     if (removeAccountIfCancelled) mcpAccountStore.remove(account.id)
                     dialog.dismiss()
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("GitHub code expired")
                         .setMessage("The device code expired before approval. Start GitHub sign-in again.")
                         .setPositiveButton("Close", null)
@@ -8457,7 +8458,7 @@ class MainActivity : AppCompatActivity() {
             minLines = 2
             maxLines = 4
         }
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle(if (forceReauthorize) "Sign in again" else "Add permissions")
             .setMessage(
                 "Enter additional OAuth scopes this account needs. Existing scopes are " +
@@ -8501,7 +8502,7 @@ class MainActivity : AppCompatActivity() {
                             toast("No browser is available to complete sign-in.")
                         }
                     }.onFailure { error ->
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Unable to request permissions")
                             .setMessage(error.message ?: "OAuth authorization could not be started.")
                             .setPositiveButton("Close", null)
@@ -8557,7 +8558,7 @@ class MainActivity : AppCompatActivity() {
                     AppFileLogger.error("McpOAuth", "OAuth succeeded but the account could not be persisted.", error)
                     runCatching { mcpAccountStore.updateStatus(account.id, McpAccount.Status.ERROR) }
                     mcpCredentialVault.clearPendingOAuth(account.id)
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Account saved with an issue")
                         .setMessage("The provider authorized Oreshnik, but the account record could not be updated. Your app stayed open. " +
                             (error.message ?: "Please retry sign-in."))
@@ -8590,7 +8591,7 @@ class MainActivity : AppCompatActivity() {
                     mcpAccountStore.remove(account.id)
                 }
                 AppFileLogger.error("McpOAuth", "OAuth authorization could not be completed.", error)
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Sign-in failed")
                     .setMessage(
                         (error.message ?: "OAuth authorization could not be completed.") +
@@ -8796,7 +8797,7 @@ class MainActivity : AppCompatActivity() {
                 mcpAccountStore.updateStatus(account.id, status)
                 val anotherConnected = mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
                 if (!anotherConnected) mcpStore.save(saved.copy(enabled = false))
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Connector connection failed")
                     .setMessage(connectorConnectionError(saved, error))
                     .setPositiveButton(if (status == McpAccount.Status.NEEDS_REAUTH) "Sign in again" else "Edit connector") { _, _ ->
@@ -9047,7 +9048,7 @@ class MainActivity : AppCompatActivity() {
     internal fun showConversationOutline() {
         val items = messages.filter { it.role == "user" }.map { it.content.lineSequence().firstOrNull().orEmpty().take(80).ifBlank { "(attachment)" } }
         if (items.isEmpty()) { toast("No messages in this conversation yet"); return }
-        MaterialAlertDialogBuilder(this).setTitle("Conversation outline")
+        oreshnikAlertDialogBuilder(this).setTitle("Conversation outline")
             .setItems(items.toTypedArray()) { _, which ->
                 // Jump roughly to the chosen exchange.
                 chatScroll.post { chatScroll.smoothScrollTo(0, chatScroll.getChildAt(0).height * which / items.size.coerceAtLeast(1)) }
@@ -9114,7 +9115,7 @@ class MainActivity : AppCompatActivity() {
                     selectAll()
                     setPadding(dp(14), dp(10), dp(14), dp(10))
                 }
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Maximum attachments per message")
                     .setMessage("Enter a number from 1 to 8.")
                     .setView(field)
@@ -9141,7 +9142,7 @@ class MainActivity : AppCompatActivity() {
                     selectAll()
                     setPadding(dp(14), dp(10), dp(14), dp(10))
                 }
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Maximum chat attachment size")
                     .setMessage("Enter a size from 1 to 40 MB per file.")
                     .setView(field)
@@ -9191,7 +9192,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 result.onSuccess { report ->
                     val status = if (report.isHealthy) "Healthy" else "Needs attention"
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Database health · $status")
                         .setMessage(
                             "SQLite integrity: ${report.integrity}\n" +
@@ -9252,12 +9253,12 @@ class MainActivity : AppCompatActivity() {
                         }
                         if (completionProbe == null) append("\nChat completion: skipped because the selected model was not listed.")
                     }
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle(when { !selectedAvailable -> "Provider reachable · model needs attention"; completionProbe?.isFailure == true -> "Provider reachable · completion failed"; else -> "Provider connection successful" })
                         .setMessage(report)
                         .setPositiveButton("OK", null)
                         .setNeutralButton("Choose model") { _, _ ->
-                            if (available.isNotEmpty()) MaterialAlertDialogBuilder(this@MainActivity)
+                            if (available.isNotEmpty()) oreshnikAlertDialogBuilder(this@MainActivity)
                                 .setTitle("Available models")
                                 .setItems(available.toTypedArray()) { _, chosen ->
                                     model.setText(available[chosen])
@@ -9274,7 +9275,7 @@ class MainActivity : AppCompatActivity() {
                         message.contains("timeout", ignoreCase = true) -> "The provider did not respond in time. Check network access and endpoint availability."
                         else -> "Check the base URL, TLS certificate, API key and provider status."
                     }
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Provider connection failed")
                         .setMessage("Endpoint: $endpointLabel\nElapsed: ${elapsedMs} ms\n\n$message\n\n$hint")
                         .setPositiveButton("OK", null)
@@ -9291,7 +9292,7 @@ class MainActivity : AppCompatActivity() {
                 val result = runCatching { withContext(Dispatchers.IO) { api.listModels() } }
                 result.onSuccess { list ->
                     if (list.isEmpty()) toast("No models returned")
-                    else MaterialAlertDialogBuilder(this@MainActivity).setTitle("Available models")
+                    else oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Available models")
                         .setItems(list.toTypedArray()) { _, i ->
                             model.setText(list[i])
                             prefs.model = list[i]
@@ -9416,7 +9417,7 @@ class MainActivity : AppCompatActivity() {
                     "Full-device VPN · all apps except Oreshnik"
                 )
                 val selectedIndex = if (proxyRepository.routingMode() == com.cndrih.oreshnik.network.PublicProxyRepository.ROUTE_FULL_DEVICE_VPN) 1 else 0
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("VPN / proxy routing method")
                     .setSingleChoiceItems(methods, selectedIndex) { picker, which ->
                         val next = if (which == 1)
@@ -9439,7 +9440,7 @@ class MainActivity : AppCompatActivity() {
             val cached = proxyRepository.cached()
             fun showServers(servers: List<com.cndrih.oreshnik.network.PublicProxyServer>) {
                 if (servers.isEmpty()) {
-                    MaterialAlertDialogBuilder(this@MainActivity).setTitle("No public proxies")
+                    oreshnikAlertDialogBuilder(this@MainActivity).setTitle("No public proxies")
                         .setMessage("The public directory returned no usable candidates. Refresh again later.")
                         .setPositiveButton("OK", null).show()
                     return
@@ -9448,7 +9449,7 @@ class MainActivity : AppCompatActivity() {
                     val latency = if (server.latencyMs >= 0) "${server.latencyMs} ms" else "latency unknown"
                     "${server.protocol} · ${server.country} · $latency · ${server.status}"
                 }.toTypedArray()
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Choose a proxy · test before use")
+                oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Choose a proxy · test before use")
                     .setItems(labels) { _, index ->
                         val candidate = servers[index]
                         toast("Testing ${candidate.protocol} proxy…")
@@ -9460,13 +9461,13 @@ class MainActivity : AppCompatActivity() {
                                 if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity))
                                     com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
                                 settings()
-                                MaterialAlertDialogBuilder(this@MainActivity)
+                                oreshnikAlertDialogBuilder(this@MainActivity)
                                     .setTitle("Proxy verified")
                                     .setMessage("HTTPS traffic successfully passed through this server.\n\nProtocol: ${verified.protocol}\nCountry: ${verified.country}\nMeasured latency: ${verified.latencyMs} ms\nExit IP: ${verified.exitIp}\n\nThis verifies connectivity only; it does not establish that the operator is trustworthy.")
                                     .setPositiveButton("OK", null).show()
                             }.onFailure { error ->
                                 AppFileLogger.warn("Proxy", "Public proxy failed on-device verification: ${error.javaClass.simpleName}")
-                                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Proxy test failed")
+                                oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Proxy test failed")
                                     .setMessage(error.message ?: "The proxy did not pass the HTTPS connectivity check. Choose another server.")
                                     .setPositiveButton("OK", null).show()
                             }
@@ -9504,7 +9505,7 @@ class MainActivity : AppCompatActivity() {
                 fields.addView(endpoint)
                 fields.addView(username)
                 fields.addView(password)
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("Add custom proxy")
                     .setMessage("Enter an HTTP or SOCKS5 address. HTTP Basic credentials are supported for app-level proxy traffic. SOCKS5 credentials are passed to full-device VPN mode; test the endpoint before using it.")
                     .setView(fields)
@@ -9529,12 +9530,12 @@ class MainActivity : AppCompatActivity() {
                                     if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity))
                                         com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
                                     settings()
-                                    MaterialAlertDialogBuilder(this@MainActivity)
+                                    oreshnikAlertDialogBuilder(this@MainActivity)
                                         .setTitle("Custom proxy verified")
                                         .setMessage("HTTPS traffic passed through this custom proxy.\n\nProtocol: ${verified.protocol}\nLatency: ${verified.latencyMs} ms\nExit IP: ${verified.exitIp}")
                                         .setPositiveButton("OK", null).show()
                                 }.onFailure { error ->
-                                    MaterialAlertDialogBuilder(this@MainActivity)
+                                    oreshnikAlertDialogBuilder(this@MainActivity)
                                         .setTitle("Custom proxy test failed")
                                         .setMessage(error.message ?: "The proxy did not pass the on-device HTTPS test.")
                                         .setPositiveButton("OK", null).show()
@@ -9602,7 +9603,7 @@ class MainActivity : AppCompatActivity() {
                         else -> "%,d steps".format(java.util.Locale.US, it)
                     }
                 }.toTypedArray()
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Maximum agent/tool steps")
                     .setMessage("Choose a preset or enter a custom limit (12–5,000). A 5,000-step task can make many provider calls and run for a long time; you can stop a running task at any time.")
                     .setSingleChoiceItems(labels, options.indexOf(prefs.maxAgentSteps).coerceAtLeast(0), null)
@@ -9625,7 +9626,7 @@ class MainActivity : AppCompatActivity() {
                             }, LinearLayout.LayoutParams(-1, -2))
                             addView(customInput, LinearLayout.LayoutParams(-1, -2))
                         }
-                        MaterialAlertDialogBuilder(this)
+                        oreshnikAlertDialogBuilder(this)
                             .setTitle("Custom agent step limit")
                             .setView(customContent)
                             .setNegativeButton("Cancel", null)
@@ -9655,12 +9656,12 @@ class MainActivity : AppCompatActivity() {
         approvalPolicy.note("Choose how Oreshnik handles in-app approval prompts. Android permissions, VPN consent, Accessibility activation, Android superuser (SU) authorization, category switches and individual tool switches remain independently controlled.")
         approvalPolicy.row("Approval mode", permissionStore.approvalModeDescription(), chip = permissionStore.approvalModeLabel(), onClick = {
             val choices = arrayOf("Confirm sensitive actions (recommended)", "Ask before every tool call", "Allow ordinary enabled tools without prompts")
-            MaterialAlertDialogBuilder(this)
+            oreshnikAlertDialogBuilder(this)
                 .setTitle("Tool approval policy")
                 .setSingleChoiceItems(choices, permissionStore.approvalModeIndex()) { dialog, selected ->
                     if (selected == ToolPermissionStore.MODE_ALLOW_ALL) {
                         dialog.dismiss()
-                        MaterialAlertDialogBuilder(this)
+                        oreshnikAlertDialogBuilder(this)
                             .setTitle("Allow all enabled tools?")
                             .setMessage("This skips Oreshnik's in-app confirmation dialogs for enabled ordinary local tools, Device Use and ordinary connected MCP tools. Sensitive MCP actions classified as destructive or open-world still require a fresh confirmation, and blocked connector tools remain unavailable. Android still controls app permissions, VPN consent, Accessibility and root/SU authorization. Only enable this on a device and with providers you trust.")
                             .setNegativeButton("Cancel", null)
@@ -9717,7 +9718,7 @@ class MainActivity : AppCompatActivity() {
                     maxLines = 5
                     setPadding(dp(12), dp(12), dp(12), dp(12))
                 }
-                MaterialAlertDialogBuilder(this)
+                oreshnikAlertDialogBuilder(this)
                     .setTitle("Authorized security target scope")
                     .setMessage("Enter only domains or IP addresses you own or have written permission to assess. Use commas or new lines. Subdomains are included automatically. Bulk target lists are blocked.")
                     .setView(editor)
@@ -9752,7 +9753,7 @@ class MainActivity : AppCompatActivity() {
             "Check SU access" to {
                 lifecycleScope.launch {
                     val result = withContext(Dispatchers.IO) { rootAccessManager.checkRoot() }
-                    MaterialAlertDialogBuilder(this@MainActivity).setTitle("Root access check").setMessage(result)
+                    oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Root access check").setMessage(result)
                         .setPositiveButton("OK", null).show()
                 }
                 Unit
@@ -9812,7 +9813,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showDiagnosticLogs() {
-        MaterialAlertDialogBuilder(this).setTitle("Oreshnik diagnostic logs")
+        oreshnikAlertDialogBuilder(this).setTitle("Oreshnik diagnostic logs")
             .setMessage(AppFileLogger.latestText(350))
             .setNeutralButton("Export .txt") { _, _ ->
                 val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
@@ -9983,7 +9984,7 @@ class MainActivity : AppCompatActivity() {
         content.addView(licenseLink, LinearLayout.LayoutParams(-1, -2))
 
         scroll.addView(content)
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle("About Oreshnik")
             .setView(scroll)
             .setPositiveButton("Close", null)
@@ -10045,7 +10046,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(20), dp(8), dp(20), 0)
             addView(name); addView(url); addView(model); addView(fallback); addView(key)
         }
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle(if (existing == null) "New provider profile" else "Edit provider profile")
             .setView(ScrollView(this).apply { addView(panel) })
             .setNegativeButton("Cancel", null)
@@ -10162,7 +10163,7 @@ class MainActivity : AppCompatActivity() {
     private fun confirmAndroidSdkInstall() {
         val manager = AndroidSdkManager(this)
         val current = manager.status()
-        MaterialAlertDialogBuilder(this)
+        oreshnikAlertDialogBuilder(this)
             .setTitle(if (current.installed) "Repair Android SDK?" else "Install Android SDK?")
             .setMessage(
                 "Oreshnik will download official Google Android platform/build-tools packages for APIs 35 and 36, verify their checksums, replace desktop-host AAPT/AIDL/zipalign with packaged Android/Bionic executables, and install the SDK into private app storage.\n\n" +
@@ -10186,7 +10187,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 container.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
                 container.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
-                val dialog = MaterialAlertDialogBuilder(this)
+                val dialog = oreshnikAlertDialogBuilder(this)
                     .setTitle("Android build environment")
                     .setView(container)
                     .setCancelable(false)
@@ -10213,14 +10214,14 @@ class MainActivity : AppCompatActivity() {
                     }
                     dialog.dismiss()
                     result.onSuccess { installed ->
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Android SDK verified")
                             .setMessage(installed.message + "\n\nSDK path: " + installed.root.absolutePath +
                                 "\n\nAndroid NDK/CMake native compilation remains unavailable on-device.")
                             .setPositiveButton("OK") { _, _ -> settings() }
                             .show()
                     }.onFailure { error ->
-                        MaterialAlertDialogBuilder(this@MainActivity)
+                        oreshnikAlertDialogBuilder(this@MainActivity)
                             .setTitle("Android SDK setup failed")
                             .setMessage(error.message ?: "Unknown SDK installation error")
                             .setPositiveButton("OK") { _, _ -> settings() }
@@ -10265,7 +10266,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val (provider, client) = selected
-        val progress = MaterialAlertDialogBuilder(this)
+        val progress = oreshnikAlertDialogBuilder(this)
             .setTitle("AI Repair · ${provider.name}")
             .setMessage("Checking provider connection, bundled tools, project runtimes, saved skills, local data and installed APK integrity…")
             .setCancelable(false)
@@ -10411,7 +10412,7 @@ class MainActivity : AppCompatActivity() {
             }
             progress.dismiss()
             result.onSuccess { report ->
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("AI Repair report")
                     .setMessage(report)
                     .setPositiveButton("Close", null)
@@ -10421,7 +10422,7 @@ class MainActivity : AppCompatActivity() {
                     .show()
             }.onFailure { error ->
                 AppFileLogger.error("AiRepair", "AI Repair failed.", error)
-                MaterialAlertDialogBuilder(this@MainActivity)
+                oreshnikAlertDialogBuilder(this@MainActivity)
                     .setTitle("AI Repair incomplete")
                     .setMessage("Local repair or selected-provider analysis failed: ${error.message ?: "Unknown error"}\n\nCheck the provider connection and diagnostic logs. No APK replacement or destructive user-data cleanup was attempted.")
                     .setPositiveButton("OK", null)
@@ -10437,7 +10438,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val (provider, client) = selected
-        val progress = MaterialAlertDialogBuilder(this)
+        val progress = oreshnikAlertDialogBuilder(this)
             .setTitle("AI Garbage Cleaner")
             .setMessage("Scanning only old app cache and code-cache files. Your conversations, skills, attachments, artifacts, projects, runtimes and APK will be excluded.")
             .setCancelable(false)
@@ -10475,11 +10476,11 @@ class MainActivity : AppCompatActivity() {
             progress.dismiss()
             review.onSuccess { (scan, advice) ->
                 if (scan.files.isEmpty()) {
-                    MaterialAlertDialogBuilder(this@MainActivity).setTitle("AI Garbage Cleaner")
+                    oreshnikAlertDialogBuilder(this@MainActivity).setTitle("AI Garbage Cleaner")
                         .setMessage("No eligible temporary files older than 48 hours were found.\n\n$advice")
                         .setPositiveButton("OK", null).show()
                 } else {
-                    MaterialAlertDialogBuilder(this@MainActivity)
+                    oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Review temporary cache cleanup")
                         .setMessage(
                             "Selected provider: ${provider.name} · ${provider.model}\n" +
@@ -10498,7 +10499,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }.onFailure { error ->
                 AppFileLogger.error("AiGarbageCleaner", "AI cache review failed.", error)
-                MaterialAlertDialogBuilder(this@MainActivity).setTitle("Cleanup review failed")
+                oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Cleanup review failed")
                     .setMessage("The selected provider could not review the cache inventory: ${error.message ?: "Unknown error"}. Nothing was deleted.")
                     .setPositiveButton("OK", null).show()
             }
@@ -11176,7 +11177,7 @@ class MainActivity : AppCompatActivity() {
         iconButton(R.drawable.ic_more, "More options") { showMenu(it, items) }
 
     internal fun confirm(message: String, positive: String, onConfirm: () -> Unit) {
-        MaterialAlertDialogBuilder(this).setMessage(message)
+        oreshnikAlertDialogBuilder(this).setMessage(message)
             .setNegativeButton("Cancel", null)
             .setPositiveButton(positive) { _, _ -> onConfirm() }.show()
     }
@@ -11322,7 +11323,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun pickFromList(title: String, options: List<String>, current: String?, onPick: (String) -> Unit) {
-        MaterialAlertDialogBuilder(this).setTitle(title)
+        oreshnikAlertDialogBuilder(this).setTitle(title)
             .setSingleChoiceItems(options.toTypedArray(), options.indexOf(current), null)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Select") { dialog, _ ->
