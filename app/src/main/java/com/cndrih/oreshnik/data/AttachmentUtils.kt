@@ -218,7 +218,9 @@ object AttachmentUtils {
         } finally {
             runCatching { retriever.release() }
         }
-        values += extractorTrackMetadata(file, includeVideo = true, includeAudio = true)
+        values += runCatching { extractorTrackMetadata(file, includeVideo = true, includeAudio = true) }
+            .onFailure { AppFileLogger.warn("AttachmentMetadata", "Video track metadata was unavailable (type=${it.javaClass.simpleName}).") }
+            .getOrDefault(emptyList())
         return values
     }
 
@@ -241,7 +243,9 @@ object AttachmentUtils {
         } finally {
             runCatching { retriever.release() }
         }
-        values += extractorTrackMetadata(file, includeVideo = false, includeAudio = true)
+        values += runCatching { extractorTrackMetadata(file, includeVideo = false, includeAudio = true) }
+            .onFailure { AppFileLogger.warn("AttachmentMetadata", "Audio track metadata was unavailable (type=${it.javaClass.simpleName}).") }
+            .getOrDefault(emptyList())
         return values
     }
 

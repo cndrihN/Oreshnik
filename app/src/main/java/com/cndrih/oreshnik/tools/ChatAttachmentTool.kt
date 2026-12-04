@@ -135,6 +135,13 @@ class ChatAttachmentTool(
         }
         val hex = header.joinToString(" ") { "%02x".format(it) }
         val extension = attachment.name.substringAfterLast('.', "").lowercase().ifBlank { "(none)" }
+        val mediaMetadata = if (attachment.kind in setOf("image", "video", "audio")) {
+            attachment.metadata.ifBlank { AttachmentUtils.readMetadata(file.absolutePath, attachment.kind) }
+        } else ""
+        if (mediaMetadata.isNotBlank()) {
+            AppFileLogger.functionEvent("ChatAttachmentTool", "inspectMediaMetadata", "SUCCESS",
+                "attachmentId=$id kind=${attachment.kind} metadataChars=${mediaMetadata.length}")
+        }
         return buildString {
             appendLine("Attachment #$id: ${attachment.name}")
             appendLine("Kind: ${attachment.kind}")
@@ -144,10 +151,10 @@ class ChatAttachmentTool(
             appendLine("Detected signature: ${signature(header)}")
             appendLine("First bytes: $hex")
             appendLine("SHA-256: $hash")
-            if (attachment.metadata.isNotBlank()) {
+            if (mediaMetadata.isNotBlank()) {
                 appendLine()
-                appendLine("Media metadata (read locally when attached):")
-                appendLine(attachment.metadata)
+                appendLine("Media metadata (read locally when attached or re-inspected):")
+                appendLine(mediaMetadata)
             }
             append("Original file is preserved unchanged. Use action=export to make it available to the selected workspace's analysis tools.")
         }.also {
