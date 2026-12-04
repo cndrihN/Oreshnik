@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik
 
+import com.cndrih.oreshnik.ui.oreshnikBottomSheetDialog
+
 import com.cndrih.oreshnik.ui.oreshnikAlertDialogBuilder
 
 import android.app.Activity
@@ -162,7 +164,7 @@ internal fun MainActivity.projects() {
     /** Bottom sheet used for "Create a project" and "Edit details". */
 
 internal fun MainActivity.showProjectForm(existing: Project?, onCreated: ((Project) -> Unit)? = null) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         // Claude's project composer is a near-full-screen modal sheet, not a centered dialog.
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -566,7 +568,7 @@ internal fun MainActivity.projectContext(id: String) {
     }
 
 internal fun MainActivity.showAddContentSheet(id: String) {
-        val dialog = BottomSheetDialog(this)
+        val dialog = oreshnikBottomSheetDialog(this)
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
@@ -628,7 +630,9 @@ internal fun MainActivity.showAddContentSheet(id: String) {
                 setImageResource(icon)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setColorFilter(getColor(R.color.modal_icon_tint))
-            }, LinearLayout.LayoutParams(dp(26), dp(26)).apply { marginEnd = dp(14) })
+                setPadding(dp(7), dp(7), dp(7), dp(7))
+                background = roundedBg(getColor(R.color.modal_icon_background), 12)
+            }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
             row.addView(TextView(this).apply {
                 text = label
                 textSize = 16f
