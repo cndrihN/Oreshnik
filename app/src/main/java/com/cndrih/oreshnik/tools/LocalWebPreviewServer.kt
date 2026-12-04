@@ -127,7 +127,13 @@ class LocalWebPreviewServer(
                 val target = when {
                     requested.isDirectory -> File(requested, "index.html").canonicalFile
                     requested.isFile -> requested
-                    else -> File(root, "index.html").canonicalFile // SPA route fallback.
+                    // Missing assets must stay 404; only extensionless client routes get SPA fallback.
+                    requested.extension.isNotBlank() -> {
+                        respond(output, 404, "Not Found", "Not found.".toByteArray(),
+                            "text/plain; charset=utf-8", method == "HEAD")
+                        return@runCatching
+                    }
+                    else -> File(root, "index.html").canonicalFile
                 }
                 val canonicalTargetSegments = target.relativeTo(root).path
                     .split(File.separatorChar).filter { it.isNotBlank() }
