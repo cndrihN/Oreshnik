@@ -214,6 +214,8 @@ class McpSdkConnectionManager {
         } catch (error: Throwable) {
             runCatching { client.close() }
             runCatching { http.close() }
+            // Activity/process shutdown cancels in-flight handshakes normally; do not report cancellation as a server failure.
+            if (error is kotlinx.coroutines.CancellationException) throw error
             AppFileLogger.error("McpSdk", "SDK connection failed for account=" + accountId.take(8), error)
             throw error
         }
