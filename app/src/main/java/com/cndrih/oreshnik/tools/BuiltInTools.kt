@@ -256,7 +256,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
+        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Device file listing/reading is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders; Android/data and Android/obb are protected and must not be probed. For other files ask the user to attach them through Android's system file picker and use the current chat attachment. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -317,7 +317,18 @@ class DeviceUseTool(
                     }
                     else -> readUserFile(request.arguments["path"].orEmpty())
                 }
-            }.getOrElse { ToolResult(false, it.message ?: "User-storage file operation failed.", "DEVICE_FILE_ACCESS_FAILED") }
+            }.getOrElse { error ->
+                val message = error.message ?: "User-storage file operation failed."
+                val pathRejected = message.startsWith("Device file access is limited") ||
+                    message.startsWith("Provide a file path in Download")
+                ToolResult(
+                    false,
+                    if (pathRejected) {
+                        message + " Android/data and Android/obb are protected; do not retry those paths. Ask the user to attach the file using Android's system file picker, or select a supported shared folder."
+                    } else message,
+                    if (pathRejected) "PATH_NOT_ALLOWED" else "DEVICE_FILE_ACCESS_FAILED"
+                )
+            }
         }
 
         if (action == "screenshot") {
