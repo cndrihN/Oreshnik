@@ -43,6 +43,7 @@ object WebSearch {
     const val FILE_SEARCH = "web_file_search"
     private const val UA = "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
     private const val MAX_BYTES = 1_500_000L
+    private const val MAX_IMAGE_DOWNLOAD_BYTES = 8L * 1024L * 1024L
 
     /**
      * True for any address the model must never reach: loopback, wildcard, link-local, private (RFC 1918 / IPv6 ULA),
@@ -87,7 +88,13 @@ object WebSearch {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS)
         .dns(publicOnlyDns)
         .addNetworkInterceptor(connectionGuard)
-        .followRedirects(true).build()
+.followRedirects(true).build()
+
+    /** Candidate image downloads never follow redirects; DNS and connected-socket guards are inherited. */
+    private val imageFetchHttp = http.newBuilder()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     private val ipv4Literal = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
 
@@ -654,7 +661,8 @@ object WebSearch {
             appendLine("Image search results for \"$query\":")
             rich.forEachIndexed { index, item ->
                 appendLine("${index + 1}. ${item.title}")
-                appendLine("   Source page: ${item.url}")\n                if (item.sourceUrl.isNotBlank()) appendLine("   Image URL: ${item.sourceUrl}")
+                appendLine("   Source page: ${item.url}")
+                if (item.sourceUrl.isNotBlank()) appendLine("   Image URL: ${item.sourceUrl}")
                 if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
         }.trim()
