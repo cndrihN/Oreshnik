@@ -80,7 +80,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 File(nativeLibraryDirectory, "libexec_clang.so").canExecute() &&
                 File(nativeLibraryDirectory, "libexec_lld.so").canExecute()
         )
-        val installManifest = manifest + "\nradare2=" + radare2Manifest + "\nndk=" + ndkManifest
+        val installManifest = manifest + "\nradare2=" + radare2Manifest + "\nndk=" + ndkManifest +
+            "\nmedia=" + mediaManifest
         val decompilerBundlePresent = app.assets.list("decompilers")?.contains("decompilers.zip") == true
         val decompilerManifest = if (decompilerBundlePresent) {
             app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
@@ -110,6 +111,19 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val composerPhar = File(root, "composer/composer.phar")
         val hasNodeAsset = app.assets.list("$assetPath/node")?.isNotEmpty() == true
         val hasNetworkAssets = app.assets.list("$assetPath/network/bin")?.isNotEmpty() == true
+        val mediaAssetEntries = app.assets.list("$assetPath/media/bin").orEmpty().toSet()
+        val hasMediaAssets = mediaAssetEntries.containsAll(setOf("ffmpeg", "ffprobe"))
+        val mediaManifest = if (hasMediaAssets) {
+            app.assets.open("$assetPath/media/manifest.txt").bufferedReader().use { it.readText().trim() }
+        } else ""
+        require(hasMediaAssets) { "The bundled FFmpeg/FFprobe media runtime is missing for $abi." }
+        val mediaRoot = File(root, "media")
+        val mediaBin = File(mediaRoot, "bin")
+        val mediaMarker = File(root, ".media-tools-installed")
+        val mediaReady = hasMediaAssets && mediaMarker.isFile &&
+            mediaMarker.readText() == mediaManifest &&
+            listOf("ffmpeg", "ffprobe").all { File(mediaBin, it).isFile && File(mediaBin, it).canExecute() } &&
+            File(mediaRoot, "licenses/COPYING.LGPLv2.1").isFile
         val networkBin = File(root, "network/bin")
         val networkTools = listOf("ssh", "sftp", "scp", "curl", "smb2-ls", "smb2-cp")
         val networkFilesMissingExecutePermission = if (hasNetworkAssets) {
@@ -132,7 +146,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val radare2Ready = !hasRadare2Assets || (radare2Marker.isFile && radare2Marker.readText() == radare2Manifest &&
             r2Binary.isFile && r2Binary.canExecute() && File(app.filesDir, "libs/libc++_shared.so").isFile &&
             File(app.filesDir, "r2work/radare2/plugins").isDirectory)
-        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady) {
+        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
             AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
             return "Bundled runtimes already installed for $abi: $manifest"
@@ -149,7 +163,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 val eta = (totalFiles - extractedFiles).coerceAtLeast(0) * (elapsed / extractedFiles.coerceAtLeast(1))
                 onProgress?.invoke(relative, extractedFiles, totalFiles, eta)
             }
-            listOf("node", "php", "composer", "network", "radare2", "ndk").forEach { folder ->
+            listOf("node", "php", "composer", "network", "radare2", "ndk", "media").forEach { folder ->
                 val staged = File(staging, folder)
                 if (staged.exists()) {
                     val destination = File(root, folder)
@@ -167,6 +181,25 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 }
                 require(File(root, "node/lib/node_modules/npm/bin/npm-cli.js").isFile) { "Bundled npm package is incomplete" }
                 require(File(root, "node/lib/node_modules/npm/bin/npx-cli.js").isFile) { "Bundled npx package is incomplete" }
+            }
+            if (hasMediaAssets) {
+                require(mediaBin.isDirectory) { "Bundled FFmpeg media directory is missing" }
+                listOf("ffmpeg", "ffprobe").forEach { name ->
+                    val binary = File(mediaBin, name)
+                    require(binary.isFile && binary.length() > 0L) { "Bundled media tool is missing: $name" }
+                    binary.setReadable(true, false)
+                    binary.setExecutable(true, false)
+                    require(binary.canExecute()) { "Bundled media tool is not executable: $name" }
+                }
+                require(File(mediaRoot, "licenses/COPYING.LGPLv2.1").isFile) {
+                    "FFmpeg LGPL license notice is missing."
+                }
+                verifyMediaExecutable(File(mediaBin, "ffmpeg"), "ffmpeg version 9.1")
+                verifyMediaExecutable(File(mediaBin, "ffprobe"), "ffprobe version 9.1")
+                mediaMarker.writeText(mediaManifest)
+                AppFileLogger.info("MediaRuntimeInstaller",
+                    "Installed verified FFmpeg/FFprobe $mediaManifest for $abi")
+                onProgress?.invoke("FFmpeg/FFprobe installed", 1, 1, 0L)
             }
             if (hasNetworkAssets) {
                 require(networkBin.isDirectory) { "Bundled network tools folder is missing" }
@@ -220,6 +253,35 @@ class WorkspaceRuntimeInstaller(context: Context) {
         }
     }
 
+
+    /**
+     * Smoke-test a bundled media executable before marking its runtime installed.
+     * Capture output to a private temp file so a broken binary cannot block the installer.
+     */
+    private fun verifyMediaExecutable(binary: File, expectedVersion: String) {
+        val output = File(app.cacheDir, "media-version-${binary.name}-${System.nanoTime()}.txt")
+        var process: Process? = null
+        try {
+            process = ProcessBuilder(binary.absolutePath, "-version")
+                .directory(app.cacheDir)
+                .redirectErrorStream(true)
+                .redirectOutput(output)
+                .start()
+            if (!process.waitFor(15, TimeUnit.SECONDS)) {
+                process.destroy()
+                if (process.isAlive) process.destroyForcibly()
+                throw IOException("${binary.name} version check timed out.")
+            }
+            val text = output.takeIf { it.isFile }?.readText()?.take(8_000).orEmpty()
+            require(process.exitValue() == 0 && text.contains(expectedVersion, ignoreCase = true)) {
+                "${binary.name} failed its version smoke test (exit=${process.exitValue()}): " +
+                    text.take(600).ifBlank { "no version output" }
+            }
+        } finally {
+            runCatching { process?.destroy() }
+            output.delete()
+        }
+    }
 
     /** Save the bundled decompiler ZIP through Android's Storage Access Framework. */
     fun exportDecompilerArchive(destination: Uri) {
