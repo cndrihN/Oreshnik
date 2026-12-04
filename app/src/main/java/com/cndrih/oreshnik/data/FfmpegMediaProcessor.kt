@@ -78,7 +78,7 @@ internal object FfmpegMediaProcessor {
     private const val MAX_VIDEO_FRAMES = 12
 
     private fun binary(context: Context, name: String): File =
-        File(context.applicationContext.filesDir, "runtimes/media/bin/$name")
+        File(context.applicationContext.applicationInfo.nativeLibraryDir, "libexec_media_$name.so")
 
     fun extractAudioWav(
         context: Context,
