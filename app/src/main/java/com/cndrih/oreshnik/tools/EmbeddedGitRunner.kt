@@ -25,7 +25,7 @@ class EmbeddedGitRunner(private val project: File) {
         val args = arguments.drop(1)
         return try {
             when (command) {
-                "--version", "version" -> ToolResult(true, "git version 2.0.0 (Eclipse JGit 7.8.1.202611041320-r; pure Java)")
+                "--version", "version" -> ToolResult(true, "git version 7.8.1.202611041320-r (Eclipse JGit; pure Java Git command subset)")
                 "init" -> initRepository()
                 "clone" -> cloneRepository(args)
                 "status" -> withRepository { git -> status(git, args) }
@@ -99,6 +99,18 @@ class EmbeddedGitRunner(private val project: File) {
     private fun status(git: Git, args: List<String>): ToolResult {
         val status = git.status().call()
         val branch = runCatching { git.repository.branch }.getOrDefault("(unborn)")
+        if (args.contains("--short") || args.contains("-s")) {
+            val rows = buildList {
+                status.added.forEach { add("A  $it") }
+                status.changed.forEach { add("M  $it") }
+                status.removed.forEach { add("D  $it") }
+                status.modified.forEach { add(" M $it") }
+                status.missing.forEach { add(" D $it") }
+                status.untracked.forEach { add("?? $it") }
+                status.conflicting.forEach { add("UU $it") }
+            }
+            return ToolResult(true, rows.sorted().joinToString("\n").ifBlank { "Working tree clean." })
+        }
         val output = buildString {
             appendLine("On branch $branch")
             if (status.isClean) {
@@ -115,10 +127,6 @@ class EmbeddedGitRunner(private val project: File) {
                 section("Changes not staged for commit", status.modified + status.missing)
                 section("Untracked files", status.untracked)
                 section("Conflicts", status.conflicting)
-            }
-            if (args.contains("--short") || args.contains("-s")) {
-                appendLine()
-                appendLine("Tip: use the normal status sections above for full file-state details.")
             }
         }
         return ToolResult(true, output.trim())
