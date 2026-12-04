@@ -20,6 +20,7 @@ import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.data.RichResult
+import com.cndrih.oreshnik.tools.WebSearchQueryBuilder
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -972,6 +973,34 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         if (destroyed) return BrowserActionResult(false, "Browser is closed. Open it again from Add to chat.")
         val action = args["action"]?.lowercase().orEmpty()
         return when (action) {
+            "search" -> {
+                val query = args["query"].orEmpty().trim().take(800)
+                if (query.isBlank()) return BrowserActionResult(false, "A search query is required.")
+                val requestedEngine = args["engine"].orEmpty().lowercase()
+                val engine = requestedEngine.takeIf { it in WebSearchQueryBuilder.supportedEngines } ?: "google"
+                val excluded = args["exclude_terms"].orEmpty()
+                    .split(',', ';').map { it.trim() }.filter { it.isNotBlank() }
+                val searchQuery = WebSearchQueryBuilder.buildQuery(
+                    query = query,
+                    site = args["site"].orEmpty(),
+                    fileType = args["file_type"].orEmpty(),
+                    exactPhrase = args["exact_phrase"].orEmpty(),
+                    excludeTerms = excluded,
+                    after = args["after"].orEmpty(),
+                    before = args["before"].orEmpty(),
+                    operators = args["operators"].orEmpty()
+                )
+                if (searchQuery.isBlank()) return BrowserActionResult(false, "The search query could not be prepared.")
+                val searchUrl = WebSearchQueryBuilder.searchUrl(engine, searchQuery)
+                val opened = performAction(mapOf("action" to "navigate", "url" to searchUrl))
+                val completed = awaitPageLoad()
+                BrowserActionResult(
+                    true,
+                    "Opened $engine search in the in-chat browser for \"$query\". " +
+                        if (completed) "The results page finished loading; use inspect or extract_page to review results."
+                        else "$opened Results are still loading; inspect again shortly."
+                )
+            }
             "extract_page" -> {
                 awaitPageLoad()
                 val page = extractPageContext()
