@@ -268,7 +268,7 @@ internal object FfmpegMediaProcessor {
         var process: Process? = null
         try {
             process = ProcessBuilder(listOf(binary.absolutePath) + arguments)
-                .directory(binary.parentFile?.parentFile?.parentFile)
+                .directory(binary.parentFile)
                 .redirectErrorStream(true)
                 .redirectOutput(log)
                 .start()
