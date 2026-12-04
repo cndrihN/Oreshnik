@@ -55,6 +55,9 @@ for ABI in arm64-v8a x86_64; do
   mkdir -p "${BUILD_DIR}" "${PREFIX}"
 
   echo "Configuring FFmpeg ${FFMPEG_VERSION} for ${ABI} (Android API ${API})"
+  # This binary runs as a standalone Android child process, not inside the app's ART VM.
+  # Keep decoding/encoding in FFmpeg's software codecs; Oreshnik's Java MediaCodec path
+  # is already tried first and remains the hardware-accelerated path.
   (
     cd "${BUILD_DIR}"
     "${FFMPEG_SOURCE}/configure" \
@@ -82,9 +85,6 @@ for ABI in arm64-v8a x86_64; do
       --disable-ffplay \
       --enable-ffmpeg \
       --enable-ffprobe \
-      # This binary runs as a standalone Android child process, not inside the app's ART VM.
-      # Keep decoding/encoding in FFmpeg's software codecs; Oreshnik's Java MediaCodec path
-      # is already tried first and remains the hardware-accelerated path.
       --disable-gpl \
       --disable-version3 \
       --disable-nonfree \
@@ -117,7 +117,9 @@ LICENSE=LGPL-2.1-or-later (no GPL or nonfree components enabled)
 SOURCE=https://ffmpeg.org/releases/ffmpeg-${FFMPEG_VERSION}.tar.xz
 SOURCE_SHA256=${FFMPEG_SHA256}
 NETWORK_PROTOCOLS=disabled (local files and pipes only)
-MEDIACODEC=enabled
+SOFTWARE_CODECS=enabled
+JNI=disabled
+MEDIACODEC=disabled
 EOF
   printf 'FFmpeg=${FFMPEG_VERSION} (LGPL-2.1-or-later; local media processing; software codecs; ABI=${ABI})\n' \
     >> "app/src/main/assets/runtimes/${ABI}/manifest.txt"
