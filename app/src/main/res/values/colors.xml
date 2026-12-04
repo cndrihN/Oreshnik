@@ -88,4 +88,5 @@
     <color name="black">#000000</color>
     <color name="danger_red">#BA1A1A</color>
     <color name="send_active">#1E6FD9</color>
+    <color name="assistant_avatar_purple">#6558F5</color>
 </resources>
