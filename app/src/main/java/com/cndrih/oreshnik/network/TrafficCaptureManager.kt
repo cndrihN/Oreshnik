@@ -327,8 +327,9 @@ class TrafficCaptureManager(
                 appendLine("Packet decoding: " + when {
                     deep && hasHeaderCapture() -> "tcpdump packet snapshot plus iptables header logs (root-only rotating PCAP ring with configured size: ${captureLimits().pcapMaxMiB} MiB, snap length 16 KiB)"
                     deep -> "tcpdump packet snapshot available; this kernel does not support Oreshnik's prefixed iptables LOG rules"
-                    hasHeaderCapture() -> "iptables header logs only; tcpdump was not present when capture started"
-                    else -> "No packet capture snapshot or prefixed iptables header logs were available"
+                    eventLog -> "timestamped packet-event metadata only; full PCAP and prefixed iptables header capture are unavailable on this device"
+                    hasHeaderCapture() -> "iptables header logs only; tcpdump packet capture was unavailable when capture started"
+                    else -> "No packet capture snapshot, packet-event log or prefixed iptables header logs were available"
                 })
                 appendLine("Decoded when visible: DNS queries/responses, destination IPs, ports, protocols, TCP flags, TLS/SSL ClientHello SNI/ALPN/version and certificate-handshake metadata, plus plaintext HTTP methods/URLs/headers/body snippets.")
                 appendLine("Encryption: TLS/SSL application data, HTTPS headers/bodies, HTTP/2 over TLS, QUIC/HTTP3 and other encrypted payloads remain ciphertext. No CA is silently installed; no certificate pinning or encryption is bypassed.")
@@ -362,6 +363,7 @@ class TrafficCaptureManager(
                     tcpdumpAvailable && eventLogAvailable -> "PCAP + timestamped packet event log · TLS stays encrypted"
                     tcpdumpAvailable && headerCaptureAvailable -> "Packet snapshots + kernel headers · TLS stays encrypted"
                     tcpdumpAvailable -> "Packet snapshots active · event log unavailable"
+                    eventLogAvailable -> "Timestamped packet metadata only · full PCAP and kernel headers unavailable"
                     headerCaptureAvailable -> "Packet headers and counters only · install tcpdump for protocol decoding"
                     else -> "Capture unavailable · this device lacks supported capture backends"
                 }
@@ -628,11 +630,590 @@ class TrafficCaptureManager(
             echo "OUTPUT_HOOK_ADDRESS_FAMILIES=${'$'}OUTPUT_HOOK_FAMILIES"
             echo "INPUT_HOOK_ADDRESS_FAMILIES=${'$'}INPUT_HOOK_FAMILIES"
             echo "FORWARD_HOOK_ADDRESS_FAMILIES=${'$'}FORWARD_HOOK_FAMILIES"
-            if [ "${'$'}HEADER_FAMILIES" -eq 0 ] && [ "${'$'}TCPDUMP_OK" -eq 0 ]; then
-              echo "No supported capture backend: this kernel lacks prefixed iptables LOG support and tcpdump is unavailable or failed to start." >&2
+            if [ "${'
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TSHARK" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}HEADER_FAMILIES" -eq 0 ] && [ "${'
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TSHARK" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}TCPDUMP_OK" -eq 0 ] && [ "${'
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TSHARK" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}EVENT_LOG_OK" -eq 0 ]; then
+              echo "No supported capture backend: kernel LOG, PCAP and the bounded tcpdump event logger are all unavailable." >&2
               exit 1
             fi
-            echo "Oreshnik capture attached to available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
+            if [ "${'
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TSHARK" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}HEADER_FAMILIES" -eq 0 ] && [ "${'
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TSHARK" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}TCPDUMP_OK" -eq 0 ] && [ "${'
+        """.trimIndent()
+
+        private val STOP_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            for PIDFILE in "$PID_FILE" "$EVENT_PID_FILE" "$EVENT_LOGGER_PID_FILE"; do
+              if [ -f "${'$'}PIDFILE" ]; then
+                PID=$(cat "${'$'}PIDFILE" 2>/dev/null || true)
+                case "${'$'}PID" in ''|*[!0-9]*) ;; *) kill "${'$'}PID" 2>/dev/null || true ;; esac
+                rm -f "${'$'}PIDFILE"
+              fi
+            done
+            rm -f "$EVENT_FIFO"
+            for IPT in iptables ip6tables; do
+              command -v "${'$'}IPT" >/dev/null 2>&1 || continue
+              while "${'$'}IPT" -C OUTPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D OUTPUT -j $CHAIN; done
+              while "${'$'}IPT" -C INPUT -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D INPUT -j $CHAIN; done
+              while "${'$'}IPT" -C FORWARD -j $CHAIN 2>/dev/null; do "${'$'}IPT" -D FORWARD -j $CHAIN; done
+              "${'$'}IPT" -F $CHAIN 2>/dev/null || true
+              "${'$'}IPT" -X $CHAIN 2>/dev/null || true
+            done
+            echo "Oreshnik traffic capture stopped; bounded packet and event snapshots retained for review."
+        """.trimIndent()
+
+        private val READ_SCRIPT = """
+            [ "$(id -u 2>/dev/null)" = "0" ] || { echo "ROOT_NOT_GRANTED: su did not grant UID 0." >&2; exit 77; }
+            echo "---- Capture counters (IPv4 / IPv6 INPUT, OUTPUT, FORWARD) ----"
+            iptables -nvxL $CHAIN 2>/dev/null || true
+            ip6tables -nvxL $CHAIN 2>/dev/null || true
+
+            echo "---- Package to UID inventory ----"
+            cmd package list packages -U 2>/dev/null | sort | head -n 600
+            echo "---- Live sockets/process ownership (best effort snapshot) ----"
+            (ss -H -tunape 2>/dev/null | head -n 320) || (ss -tunap 2>/dev/null | head -n 320) || (netstat -tunap 2>/dev/null | head -n 320) || true
+            echo "---- Legacy Android per-UID byte accounting (xt_qtaguid) ----"
+            if [ -r /proc/net/xt_qtaguid/stats ]; then
+              head -n 180 /proc/net/xt_qtaguid/stats
+            else
+              echo "xt_qtaguid is not exposed on this kernel."
+            fi
+            echo "---- Android netd per-UID network accounting (best effort) ----"
+            dumpsys netstats 2>/dev/null | grep -E 'uid=|uid |UID|iface=' | tail -n 220 || true
+            echo "---- eBPF attribution capability (read-only) ----"
+            [ -d /sys/fs/bpf ] && echo "BPF filesystem mounted" || echo "BPF filesystem unavailable"
+            [ -r /sys/kernel/btf/vmlinux ] && echo "Kernel BTF available" || echo "Kernel BTF unavailable"
+            [ -d /sys/fs/bpf/netd_shared ] && ls -la /sys/fs/bpf/netd_shared 2>/dev/null | head -n 80 || true
+            echo "---- Kernel socket UID and inode snapshots (/proc/net) ----"
+            echo "### /proc/net/tcp"
+            head -n 60 /proc/net/tcp 2>/dev/null || true
+            echo "### /proc/net/tcp6"
+            head -n 60 /proc/net/tcp6 2>/dev/null || true
+            echo "### /proc/net/udp"
+            head -n 60 /proc/net/udp 2>/dev/null || true
+            echo "### /proc/net/udp6"
+            head -n 60 /proc/net/udp6 2>/dev/null || true
+            echo "---- Conntrack table (best effort; original and reply tuples) ----"
+            (conntrack -L -o extended 2>/dev/null | head -n 180) || true
+            echo "---- Interface counters ----"
+            (ip -s link 2>/dev/null | head -n 160) || true
+            echo "---- Recent packet-header logs with UID annotations ----"
+            (dmesg 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) ||
+              (logcat -d -b kernel 2>/dev/null | grep 'ORESHNIK_CAPTURE' | tail -n 160) || true
+            echo "---- Timestamped packet event log (chronological bounded ring) ----"
+            for FILE in "$EVENT_BASE.7" "$EVENT_BASE.6" "$EVENT_BASE.5" "$EVENT_BASE.4" "$EVENT_BASE.3" "$EVENT_BASE.2" "$EVENT_BASE.1" "$EVENT_BASE.0"; do
+              [ -f "${'$'}FILE" ] || continue
+              echo "### ${'$'}FILE"
+              tail -n 100 "${'$'}FILE" 2>/dev/null || true
+            done
+            echo "---- Decoded packet snapshot (chronological ring files) ----"
+            TSHARK=$(command -v tshark 2>/dev/null || true)
+            TCPDUMP=$(command -v tcpdump 2>/dev/null || true)
+            if [ -n "${'$'}TSHARK" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE · visible DNS metadata"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y dns -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e dns.qry.name -e dns.a -e dns.aaaa 2>/dev/null | head -n 180 || true
+                echo "### ${'$'}FILE · visible TLS ClientHello metadata (not decrypted application data)"
+                "${'$'}TSHARK" -n -r "${'$'}FILE" -Y 'tls.handshake.type == 1' -T fields -E separator='|' -e frame.time -e ip.src -e ipv6.src -e ip.dst -e ipv6.dst -e tcp.srcport -e udp.srcport -e tcp.dstport -e udp.dstport -e tls.handshake.extensions_server_name -e tls.handshake.extensions_alpn_str -e tls.handshake.version 2>/dev/null | head -n 180 || true
+              done
+            elif [ -n "${'$'}TCPDUMP" ]; then
+              # Read either an unsuffixed first savefile or numbered first file; tcpdump
+              # versions differ in how the -C/-W rotating ring names its initial file.
+              for FILE in "$CAPTURE_BASE" "${CAPTURE_BASE}0" "${CAPTURE_BASE}1" "${CAPTURE_BASE}2" "${CAPTURE_BASE}3" "${CAPTURE_BASE}4" "$CAPTURE_BASE.0" "$CAPTURE_BASE.1" "$CAPTURE_BASE.2" "$CAPTURE_BASE.3" "$CAPTURE_BASE.4"; do
+                [ -f "${'$'}FILE" ] || continue
+                echo "### ${'$'}FILE"
+                "${'$'}TCPDUMP" -nn -tttt -vvv -A -r "${'$'}FILE" 2>/dev/null | tail -c 15000
+              done
+            else
+              echo "tshark/tcpdump are unavailable; only kernel header and socket metadata can be inspected."
+            fi
+            echo "---- End of bounded traffic snapshot ----"
+        """.trimIndent()
+    }
+}
+}EVENT_LOG_OK" -eq 1 ]; then
+              echo "CAPTURE_MODE=EVENT_METADATA_ONLY (bounded timestamped packet metadata is active; full PCAP and kernel headers are unavailable)"
+            fi
+            echo "Oreshnik capture attached to the available IPv4/IPv6 INPUT, OUTPUT and FORWARD chains."
         """.trimIndent()
 
         private val STOP_SCRIPT = """

@@ -3826,15 +3826,14 @@ class MainActivity : AppCompatActivity() {
                     .filter { com.cndrih.oreshnik.network.ModelCapabilities.isGenerativeChatModel(it) }
                 val explicitlyCapable = generative.filter { model ->
                     when (capability) {
-                        "vision" -> com.cndrih.oreshnik.network.ModelCapabilities.detectVision(model)
-                        "audio" -> com.cndrih.oreshnik.network.ModelCapabilities.detectAudio(model)
+                        "vision" -> com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, model)
+                        "audio" -> com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, model)
                         else -> false
                     }
                 }
-                // Model IDs are inconsistent across providers. Add a small generic candidate tail so
-                // real request probes can discover multimodal support even when the name has no hint.
-                val unlabelledFallbacks = generative.filterNot { it in explicitlyCapable }.take(3)
-                val supported = (explicitlyCapable + unlabelledFallbacks).distinct().take(10)
+                // Auto mode probes only model IDs advertising the requested capability. Generic
+                // fallback probes caused repeated 404/422 errors against text and extraction models.
+                val supported = explicitlyCapable.distinct().take(10)
                 supported.map { model ->
                     MediaModelCandidate(profile.id, profile.name, model, client)
                 }
@@ -5352,13 +5351,14 @@ class MainActivity : AppCompatActivity() {
                 "root_shell" -> properties.put("command", JSONObject().put("type", "string").put("description", "Exact root shell command; requires user approval."))
                 "workspace_command" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("capabilities", "run", "pipeline")))
-                        .put("description", "Use capabilities without a command; run MUST include command; pipeline MUST include steps."))
+                        .put("description", "Use capabilities without a command; run MUST include command; pipeline MUST include steps. Invoke embedded Git directly with command=git; do not call Git from bash/sh."))
                     val availableCommands = workspaceCommandTool.availableCommands()
                     properties.put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands))
                         .put("description", "Required when action=run. Only installed commands in currently enabled Settings categories are listed. Available now: " +
                             availableCommands.joinToString(", ").take(1800) + ". For capabilities or pipeline, omit command. Call action=capabilities for full status."))
                     properties.put("project", JSONObject().put("type", "string").put("description", "Project folder relative to the currently selected project root."))
-                    properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
+                    properties.put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string"))
+                        .put("description", "Command arguments as individual strings. For Git, set command=git and put subcommands here, for example [\"status\"]; Git is embedded and is not available as a shell executable."))
                     properties.put("steps", JSONObject().put("type", "array").put("description", "Pipeline of 1 to 12 command steps.")
                         .put("items", JSONObject().put("type", "object").put("properties", JSONObject()
                             .put("command", JSONObject().put("type", "string").put("enum", JSONArray(workspaceCommandTool.availableCommands())))
@@ -5383,9 +5383,13 @@ class MainActivity : AppCompatActivity() {
                         .put("description", "Build timeout in seconds; defaults to 600."))
                 }
                 "workspace_files" -> {
-                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf("list", "read", "write", "mkdir", "delete"))))
-                    properties.put("path", JSONObject().put("type", "string").put("description", "Relative path inside the currently selected project folder."))
-                    properties.put("content", JSONObject().put("type", "string").put("description", "UTF-8 file contents for write action; max 1 MB."))
+                    properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
+                        "list", "read", "write", "mkdir", "delete", "stage_write", "stage_delete", "changes", "discard_changes"
+                    ))).put("description", "Use only the listed actions. list with no path lists the workspace root. Staged changes require user review before applying."))
+                    properties.put("path", JSONObject().put("type", "string")
+                        .put("description", "Optional workspace-relative path. Omit or leave empty to list the workspace root. Never use an absolute Android path or ../ traversal. Example: app/src/main/AndroidManifest.xml."))
+                    properties.put("content", JSONObject().put("type", "string")
+                        .put("description", "UTF-8 file contents for write or stage_write; maximum 1 MB."))
                 }
                 "android_layout_preview" -> {
                     properties.put("activity", JSONObject().put("type", "string")
@@ -5422,7 +5426,9 @@ class MainActivity : AppCompatActivity() {
                         .put("additionalProperties", false))))
             localBindings[name] = descriptor.id
         }
-        var remoteToolBudget = 64
+        val webDefinitions = if (prefs.webSearchEnabled) WebSearch.toolDefinitions() else JSONArray()
+        // Keep the complete request (built-in tools + MCP + web search) within one provider-safe cap.
+        val remoteToolBudget = (64 - definitions.length() - webDefinitions.length()).coerceAtLeast(0)
         var omittedRemoteTools = 0
         mcpStore.list().filter { it.enabled }.forEach { profile ->
             val knownAccounts = mcpAccountStore.list(profile.id)
@@ -5482,10 +5488,7 @@ class MainActivity : AppCompatActivity() {
         if (omittedRemoteTools > 0) {
             AppFileLogger.warn("McpTools", "Omitted $omittedRemoteTools remote MCP tools because the model tool budget is 64. Connect fewer servers or disable unused connectors to expose the remaining tools.")
         }
-        if (prefs.webSearchEnabled) {
-            val web = WebSearch.toolDefinitions()
-            for (i in 0 until web.length()) definitions.put(web.getJSONObject(i))
-        }
+        for (i in 0 until webDefinitions.length()) definitions.put(webDefinitions.getJSONObject(i))
         return Triple(definitions, remoteBindings, localBindings)
     }
 

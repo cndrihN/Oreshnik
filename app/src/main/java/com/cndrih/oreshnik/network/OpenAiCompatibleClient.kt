@@ -561,7 +561,13 @@ class OpenAiCompatibleClient(
                     if (data == "[DONE]") break
                     val json = runCatching { JSONObject(data) }.getOrNull() ?: continue
                     json.optJSONObject("error")?.let { err ->
-                        error("Provider stream error: " + err.optString("message", err.toString()).take(300))
+                        val message = err.optString("message").ifBlank { err.toString() }
+                        val metadata = listOf(
+                            err.optString("type").takeIf { it.isNotBlank() }?.let { "type=$it" },
+                            err.optString("code").takeIf { it.isNotBlank() }?.let { "code=$it" },
+                            err.optString("param").takeIf { it.isNotBlank() }?.let { "param=$it" }
+                        ).filterNotNull().joinToString(", ")
+                        error("Provider stream error" + (if (metadata.isBlank()) "" else " [$metadata]") + ": " + message.take(300))
                     }
                     val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
                     val piece = delta.text("content")

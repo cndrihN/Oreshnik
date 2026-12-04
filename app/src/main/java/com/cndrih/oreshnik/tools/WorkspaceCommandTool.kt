@@ -35,7 +35,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes), Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. Java/Kotlin Android APK builds can run on-device; projects declaring externalNativeBuild/ndkBuild require the desktop CI builder because an Android-host NDK Clang/CMake toolchain is not bundled. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. Java/Kotlin Android APK builds can run on-device; projects declaring externalNativeBuild/ndkBuild require the desktop CI builder because an Android-host NDK Clang/CMake toolchain is not bundled. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -197,6 +197,20 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 (0 until array.length()).map { array.getString(it) }
             } else rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
+            if (command == "bash") {
+                val shellText = args.joinToString(" ")
+                val gitInvocation = Regex(
+                    "\\bgit\\s+(init|clone|status|add|commit|log|branch|checkout|switch|diff|remote|fetch|pull|push|config|reset|rm|tag|rev-parse|show)\\b",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(shellText)
+                if (gitInvocation) {
+                    return@withContext ToolResult(
+                        false,
+                        "Git is embedded in Oreshnik and cannot be launched from bash. Call workspace_command with action=run, command=git, and pass the Git subcommand as the first args item (for example args=[\"status\"]).",
+                        "embedded_git_direct_only"
+                    )
+                }
+            }
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
             }
@@ -291,6 +305,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             log = File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log")
             val path = listOf(
+                nativeCommandPath().path,
                 File(runtimeRoot, "python/bin").path, File(runtimeRoot, "php/bin").path,
                 javaHome.resolve("bin").path, File(app.applicationInfo.nativeLibraryDir).path,
                 File(runtimeRoot, "composer/bin").path, File(runtimeRoot, "network/bin").path,
@@ -768,6 +783,42 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             org.json.JSONObject.quote(base.absolutePath) + "); sys.path.insert(0," + org.json.JSONObject.quote(script.parentFile.absolutePath) + "); sys.argv=[" + scriptPath +
             "]+json.loads(" + argsJson + "); runpy.run_path(" + scriptPath + ",run_name='__main__')"
         return runEmbeddedPython("python", project, listOf("-c", code), timeout)
+    }
+
+    /**
+     * Expose APK-extracted native command launchers under normal command names for child shells.
+     * Runtime data in filesDir may be on a noexec mount; the APK nativeLibraryDir launchers are executable.
+     */
+    private fun nativeCommandPath(): File {
+        val directory = File(app.cacheDir, "workspace-native-command-path").apply { mkdirs() }
+        val nativeDirectory = File(app.applicationInfo.nativeLibraryDir)
+        nativeDirectory.listFiles().orEmpty()
+            .filter { it.isFile && it.canExecute() && it.name.startsWith("libexec_") && it.name.endsWith(".so") }
+            .forEach { executable ->
+                val commandName = executable.name
+                    .removePrefix("libexec_net_")
+                    .removePrefix("libexec_sec_")
+                    .removePrefix("libexec_")
+                    .removeSuffix(".so")
+                val aliases = when (commandName) {
+                    "curl" -> listOf("curl", "ftp")
+                    "r2" -> listOf("r2", "radare2")
+                    "rizin" -> listOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax")
+                    else -> listOf(commandName)
+                }
+                aliases.filter { it.isNotBlank() }.forEach { alias ->
+                    val link = File(directory, alias)
+                    val alreadyLinked = link.exists() && runCatching {
+                        link.canonicalPath == executable.canonicalPath
+                    }.getOrDefault(false)
+                    if (!alreadyLinked) {
+                        runCatching { android.system.Os.remove(link.absolutePath) }
+                        runCatching { android.system.Os.symlink(executable.absolutePath, link.absolutePath) }
+                            .onFailure { AppFileLogger.warn("WorkspaceCommand", "Could not expose native command $alias on shell PATH: " + it.javaClass.simpleName) }
+                    }
+                }
+            }
+        return directory
     }
 
     private fun resolve(command: String): File? {

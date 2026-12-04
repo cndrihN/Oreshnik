@@ -20,7 +20,9 @@ object ModelCapabilities {
         "audio", "gpt-4o-realtime", "gemini", "omni", "voxtral", "phi-4-multimodal", "qwen2-audio", "qwen-audio", "ultravox"
     )
     private val textOnlyOverrides = listOf("o1-mini", "o1-preview", "o3-mini", "gpt-4o-mini-transcribe", "embedding", "whisper", "tts")
-    private val nonGenerativeModelHints = listOf("embed", "embedding", "retriever", "rerank", "cross-encoder", "classifier")
+    private val nonGenerativeModelHints = listOf(
+        "embed", "embedding", "retriever", "rerank", "cross-encoder", "classifier", "gliner", "pii", "ner"
+    )
 
     /** Embedding/retrieval/ranking endpoints cannot generate a chat response, even in forced media mode. */
     fun isGenerativeChatModel(model: String): Boolean {

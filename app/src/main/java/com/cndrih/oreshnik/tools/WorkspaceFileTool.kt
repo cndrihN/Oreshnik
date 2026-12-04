@@ -6,7 +6,7 @@ import com.cndrih.oreshnik.data.RichResult
 import android.content.Context
 import java.io.File
 
-/** Project files are confined to AI-CN's app-specific workspace directory. */
+/** Project files are confined to Oreshnik's app-private workspace directory. */
 class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChangeSetStore = WorkspaceChangeSetStore(context), private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)) : AgentTool {
     private val root = workspaceAccess.root
     override val descriptor = ToolDescriptor(
@@ -72,6 +72,9 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
             }
             else -> ToolResult(false, "Unsupported action. Use list, read, write, mkdir, delete, stage_write, stage_delete, changes or discard_changes.", "invalid_action")
         }
+    } catch (error: IllegalArgumentException) {
+        AppFileLogger.warn("WorkspaceFiles", "Rejected workspace file request: " + (error.message ?: "invalid arguments"))
+        ToolResult(false, error.message ?: "Invalid workspace request", "invalid_arguments")
     } catch (error: Exception) {
         AppFileLogger.error("WorkspaceFiles", "Workspace file operation failed", error)
         ToolResult(false, error.message ?: "Workspace operation failed", "workspace_error")
