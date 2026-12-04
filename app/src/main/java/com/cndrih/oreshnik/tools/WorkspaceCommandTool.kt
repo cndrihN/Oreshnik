@@ -42,7 +42,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -107,7 +107,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if ("ssh" in available && "sftp" in available && "scp" in available) bundled += "SSH/SFTP/SCP · bundled"
         if ("curl" in available) bundled += "FTP/FTPS via curl · bundled"
         if ("smb2-ls" in available && "smb2-cp" in available) bundled += "SMB2/3 · bundled"
-        if ("ffmpeg" in available && "ffprobe" in available) bundled += "FFmpeg 9.1 + FFprobe 9.1 · Android/Bionic · video/audio conversion and probing"
+        val mediaFfmpeg = File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffmpeg.so")
+        val mediaFfprobe = File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffprobe.so")
+        if (mediaFfmpeg.canExecute() && mediaFfprobe.canExecute()) {
+            bundled += "FFmpeg 9.1 + FFprobe 9.1 · Android/Bionic · local video/audio conversion and probing"
+        }
         if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
         if (isHeadlessToolAvailable("rizin")) bundled += "Rizin · Android ARM64"
         if (isHeadlessToolAvailable("binsider")) bundled += "Binsider headless static-analysis bridge · Rizin"
@@ -159,7 +163,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
         "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
         "\nSMB2/3: " + (if (File(runtimeRoot, "network/bin/smb2-ls").isFile && File(runtimeRoot, "network/bin/smb2-cp").isFile) "libsmb2 CLI (smb2-ls/smb2-cp)" else "not bundled") +
-        "\nFFmpeg/FFprobe: " + (if (File(runtimeRoot, "media/bin/ffmpeg").canExecute() && File(runtimeRoot, "media/bin/ffprobe").canExecute()) {
+        "\nFFmpeg/FFprobe: " + (if (
+            File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffmpeg.so").canExecute() &&
+            File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffprobe.so").canExecute()
+        ) {
             File(runtimeRoot, "media/manifest.txt").takeIf { it.isFile }?.readText()?.lineSequence()?.firstOrNull { it.startsWith("FFmpeg=") } ?: "installed"
         } else "not installed") +
         "\nAdditional Bionic utilities: " + listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { File(app.applicationInfo.nativeLibraryDir, "libexec_net_" + it + ".so").canExecute() }.joinToString(", ") +
@@ -1074,6 +1081,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     .removeSuffix(".so")
                 val aliases = when (commandName) {
                     "curl" -> listOf("curl", "ftp")
+                    "media_ffmpeg", "media_ffprobe" -> listOf(commandName.removePrefix("media_"))
                     "clang" -> listOf("clang", "clang++", "clang-21", "clang++-21")
                     "lld" -> listOf("lld", "ld.lld")
                     "r2" -> listOf("r2", "radare2")
@@ -1107,6 +1115,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (command in ANDROID_SDK_NATIVE_COMMANDS) {
             val sdk = findAndroidSdkRoot() ?: return null
             return File(sdk, "build-tools/36.0.0/" + command).takeIf { it.isFile && it.canExecute() }
+        }
+        if (command == "ffmpeg" || command == "ffprobe") {
+            return File(nativeCommandPath(), command).takeIf { it.isFile && it.canExecute() }
         }
         val relative = when (command) {
             "java", "jadx", "apktool", "smali", "baksmali", "dexdump" -> emptyList()
