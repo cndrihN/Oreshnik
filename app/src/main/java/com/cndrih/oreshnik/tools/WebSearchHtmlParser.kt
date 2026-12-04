@@ -174,7 +174,13 @@ internal object WebSearchHtmlParser {
     ): ParsedWebSearchHit? {
         val url = unwrapUrl(attribute(anchor.attributes, "href"), engine)
         if (url.isBlank() || title.isBlank()) return null
-        val snippets = snippetRegex.findAll(contextHtml).map { clean(it.groupValues[1]) }
+        val anchorOffset = contextHtml.indexOf(anchor.fullHtml)
+        val localContext = if (anchorOffset >= 0) {
+            val from = (anchorOffset - 120).coerceAtLeast(0)
+            val until = (anchorOffset + anchor.fullHtml.length + 2200).coerceAtMost(contextHtml.length)
+            contextHtml.substring(from, until)
+        } else contextHtml
+        val snippets = snippetRegex.findAll(localContext).map { clean(it.groupValues[1]) }
             .firstOrNull { it.isNotBlank() }.orEmpty()
         return ParsedWebSearchHit(title.take(300), url, snippets.take(900))
     }
