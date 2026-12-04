@@ -9706,14 +9706,14 @@ class MainActivity : AppCompatActivity() {
             }
             if (replacement == null) {
                 AppFileLogger.warn("ToolRepair", "Registry rebuild did not restore tool=$failedToolId")
-                return@ToolRegistry ToolResult(
+                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
                     false,
                     "Oreshnik rebuilt its local tool registry, but '$failedToolId' is still unavailable. Open Settings > AI maintenance > AI Repair for a full diagnostic report.",
                     "tool_repair_missing"
                 )
             }
             if (!permissionStore.isGranted(failedToolId)) {
-                return@ToolRegistry ToolResult(
+                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
                     false,
                     "The tool was re-registered, but its permission is disabled. Re-enable it in Settings before retrying.",
                     "permission_required"
@@ -9724,7 +9724,7 @@ class MainActivity : AppCompatActivity() {
                     "ToolRepair",
                     "Rebuilt tool=$failedToolId but did not replay non-read-only action=${request.arguments["action"].orEmpty().take(40)}"
                 )
-                return@ToolRegistry ToolResult(
+                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
                     false,
                     "Oreshnik rebuilt and re-registered '$failedToolId'. The failed request was not replayed because it may change data or cause an external side effect. Do not repeat it automatically; inspect the current state or ask the user before any retry.",
                     "tool_repaired_not_retried"
@@ -9743,7 +9743,7 @@ class MainActivity : AppCompatActivity() {
                 throw cancelled
             } catch (retryError: Exception) {
                 AppFileLogger.error("ToolRepair", "Read-only retry failed for tool=$failedToolId", retryError)
-                ToolResult(false, retryError.message ?: "The read-only retry failed after registry repair.", "tool_retry_failed")
+                com.cndrih.oreshnik.tools.ToolResult(false, retryError.message ?: "The read-only retry failed after registry repair.", "tool_retry_failed")
             }
         }.apply {
             register(DeviceInfoTool(this@MainActivity))
