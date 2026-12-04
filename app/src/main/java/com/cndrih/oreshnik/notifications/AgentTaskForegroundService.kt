@@ -15,6 +15,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.MainActivity
 import com.cndrih.oreshnik.R
+import com.cndrih.oreshnik.AppFileLogger
 
 /**
  * Keeps the process important while an AI task is running after the Activity is backgrounded
@@ -25,6 +26,7 @@ class AgentTaskForegroundService : Service() {
     private var taskWakeLock: PowerManager.WakeLock? = null
     override fun onCreate() {
         super.onCreate()
+        AppFileLogger.functionEvent("AgentTaskService", "onCreate", "START")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             getSystemService(NotificationManager::class.java).createNotificationChannel(
                 NotificationChannel(CHANNEL_ID, "AI task in progress", NotificationManager.IMPORTANCE_LOW).apply {
@@ -36,7 +38,10 @@ class AgentTaskForegroundService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AppFileLogger.functionEvent("AgentTaskService", "onStartCommand", "START",
+            "action=${intent?.action?.substringAfterLast('.') ?: "start"} startId=$startId")
         if (intent?.action == ACTION_STOP) {
+            AppFileLogger.info("AgentTaskService", "Stop action received")
             stopForeground(STOP_FOREGROUND_REMOVE)
             releaseTaskWakeLock()
             stopSelf()
@@ -82,7 +87,9 @@ class AgentTaskForegroundService : Service() {
         }
         if (!lock.isHeld) {
             // A hard ceiling avoids a stuck service holding the CPU awake indefinitely.
-            lock.acquire(6L * 60L * 60L * 1000L)
+            runCatching { lock.acquire(6L * 60L * 60L * 1000L) }
+                .onSuccess { AppFileLogger.info("AgentTaskService", "Task wake lock acquired with six-hour safety timeout") }
+                .onFailure { AppFileLogger.error("AgentTaskService", "Unable to acquire task wake lock", it) }
         }
     }
 
@@ -92,6 +99,7 @@ class AgentTaskForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        AppFileLogger.functionEvent("AgentTaskService", "onDestroy", "STOPPED")
         releaseTaskWakeLock()
         super.onDestroy()
     }

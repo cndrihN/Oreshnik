@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.data
 
 import android.content.Context
+import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -55,14 +56,18 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
                 }.orEmpty()
             )
         }.sortedByDescending { it.startedAt }
-    }.getOrDefault(emptyList())
+    }.onFailure { AppFileLogger.error("TaskRunStore", "Unable to parse local task history", it) }
+        .getOrDefault(emptyList())
 
     suspend fun listFromRoom(): List<TaskRun> {
         val mirror = roomMirror ?: return list()
         val rows = mirror.loadTasks()
         if (rows.isEmpty()) return if (mirror.isLegacyImportComplete()) emptyList() else list()
-        return rows.mapNotNull { row -> runCatching { parseTaskRun(JSONObject(row.payloadJson)) }.getOrNull() }
-            .sortedByDescending { it.startedAt }
+        return rows.mapNotNull { row ->
+            runCatching { parseTaskRun(JSONObject(row.payloadJson)) }
+                .onFailure { AppFileLogger.warn("TaskRunStore", "Unable to parse Room task row id=${row.id.take(8)}", it) }
+                .getOrNull()
+        }.sortedByDescending { it.startedAt }
     }
 
     suspend fun startInRoom(prompt: String, agentName: String, model: String): String {

@@ -253,16 +253,19 @@ class OpenAiCompatibleClient(
                 when {
                     !retriedReasoning && rejectsReasoning(attempt, detail) -> {
                         retriedReasoning = true
+                        AppFileLogger.warn("ProviderRetry", "Retrying completion without unsupported reasoning_effort; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("reasoning_effort")
                     }
                     !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, detail) -> {
                         retriedLegacyFunctions = true
+                        AppFileLogger.warn("ProviderRetry", "Retrying completion with legacy function calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt = legacyFunctionPayload(attempt) ?: JSONObject(attempt.toString()).apply {
                             remove("tools"); remove("tool_choice")
                         }
                     }
                     !retriedWithoutFunctions && rejectsTools(attempt, detail) -> {
                         retriedWithoutFunctions = true
+                        AppFileLogger.warn("ProviderRetry", "Retrying completion without tool calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("tools")
                         attempt.remove("tool_choice")
                         attempt.remove("functions")
@@ -322,11 +325,13 @@ class OpenAiCompatibleClient(
                 when {
                     !retriedReasoning && rejectsReasoning(attempt, detail) -> {
                         retriedReasoning = true
+                        AppFileLogger.warn("ProviderRetry", "Stream retry without unsupported reasoning_effort; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("reasoning_effort")
                         onNotice("This provider rejected reasoning_effort. Retrying without that optional parameter.")
                     }
                     !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, detail) -> {
                         retriedLegacyFunctions = true
+                        AppFileLogger.warn("ProviderRetry", "Stream retry using legacy function calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt = legacyFunctionPayload(attempt) ?: JSONObject(attempt.toString()).apply {
                             remove("tools"); remove("tool_choice")
                         }
@@ -334,6 +339,7 @@ class OpenAiCompatibleClient(
                     }
                     !retriedWithoutFunctions && rejectsTools(attempt, detail) -> {
                         retriedWithoutFunctions = true
+                        AppFileLogger.warn("ProviderRetry", "Stream retry without tool calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("tools")
                         attempt.remove("tool_choice")
                         attempt.remove("functions")
@@ -505,15 +511,18 @@ class OpenAiCompatibleClient(
 
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
+            AppFileLogger.functionEvent("ProviderFallback", "openStreamCandidate", "START", "model=$candidate")
             val attempt = JSONObject(body.toString()).put("model", candidate)
             val opened = try {
                 openCompatibleStream(attempt, onNotice)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                AppFileLogger.warn("ProviderFallback", "Streaming candidate failed model=$candidate type=${failure.javaClass.simpleName}: ${AppFileLogger.redactForDiagnostics(failure.message ?: "request failed", 300)}", failure)
                 failures += "$candidate: ${failure.message ?: "request failed"}"
                 continue
             }
+            AppFileLogger.functionEvent("ProviderFallback", "openStreamCandidate", "CONNECTED", "model=$candidate")
             // Once tokens have started flowing we cannot switch models; errors from here on are surfaced as-is.
             return normalizeLegacyFunctionCall(readStream(opened, onToken, onReasoning))
         }

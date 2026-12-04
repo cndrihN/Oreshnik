@@ -3126,7 +3126,15 @@ class MainActivity : AppCompatActivity() {
                 sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
             }
             suspend fun trace(kind: String, title: String, detail: String = "") {
-                if (!isIncognito && runId.isNotBlank()) taskRunStore.recordEventInRoom(runId, kind, title, detail)
+                val safeTitle = AppFileLogger.redactForDiagnostics(title, 120)
+                val safeDetail = AppFileLogger.redactForDiagnostics(detail, 800)
+                if (runId.isNotBlank()) AppFileLogger.functionEvent(
+                    "AgentTask", "trace", kind.uppercase(),
+                    "runId=${runId.take(8)} title=$safeTitle detailChars=${detail.length}"
+                )
+                if (!isIncognito && runId.isNotBlank()) {
+                    taskRunStore.recordEventInRoom(runId, kind, safeTitle, safeDetail)
+                }
             }
             suspend fun finishRun(status: String, detail: String) {
                 if (!isIncognito && runId.isNotBlank()) {
@@ -3271,7 +3279,7 @@ class MainActivity : AppCompatActivity() {
                             if (placeholderAt >= 0) messages.add(placeholderAt, followUp) else messages.add(followUp)
                         }
                         runtimeMessages.put(JSONObject().put("role", "user").put("content", followUp.content))
-                        trace("info", "Follow-up added to running task", followUp.content.take(180))
+                        trace("info", "Follow-up added to running task", "User follow-up accepted; chars=${followUp.content.length}")
                         step("note", "Added your follow-up to the current model context")
                     }
                     persist()
@@ -3337,12 +3345,27 @@ class MainActivity : AppCompatActivity() {
                     step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
                     streamBuffer.setLength(0)
                     liveAnswer?.visibility = View.GONE
+                    val modelStep = step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
+                    val modelStartedAt = android.os.SystemClock.elapsedRealtime()
                     val assistant = try {
-                        api.streamWithTools(
-                            runtimeMessages, toolDefs.first, activeAgent.model, activeAgent.reasoningEffort,
-                            onToken = { delta -> runOnUiThread { streamBuffer.append(delta); showStreamedText() } },
-                            onNotice = { note -> runOnUiThread { step("note", note) } }
-                        )
+                        try {
+                            api.streamWithTools(
+                                runtimeMessages, toolDefs.first, activeAgent.model, activeAgent.reasoningEffort,
+                                onToken = { delta -> runOnUiThread { streamBuffer.append(delta); showStreamedText() } },
+                                onNotice = { note -> runOnUiThread { step("note", note) } }
+                            )
+                        } catch (cancelled: CancellationException) {
+                            setStepDetail(modelStep, "model=$taskModel round=$rounds", "Provider request cancelled.", "Cancelled")
+                            AppFileLogger.functionEvent("AgentTask", "modelRound", "CANCELLED", "round=$rounds model=$taskModel")
+                            throw cancelled
+                        } catch (failure: Exception) {
+                            val safeFailure = AppFileLogger.redactForDiagnostics(failure.message ?: failure.javaClass.simpleName, 500)
+                            setStepDetail(modelStep, "model=$taskModel round=$rounds",
+                                "${failure.javaClass.simpleName}: $safeFailure", "Failed")
+                            AppFileLogger.error("AgentTask", "Provider request failed at model round $rounds (model=$taskModel)", failure)
+                            trace("error", "Model request failed", "round=$rounds type=${failure.javaClass.simpleName}: $safeFailure")
+                            throw failure
+                        }
                     } finally {
                         // Device images are request-only: erase their base64 strings as soon as this model round ends.
                         for (messageIndex in runtimeMessages.length() - 1 downTo 0) {
@@ -3353,6 +3376,13 @@ class MainActivity : AppCompatActivity() {
                             if (textPart.startsWith("ORESHNIK_TEMP_DEVICE_IMAGE:")) runtimeMessages.remove(messageIndex)
                         }
                     }
+                    val modelElapsedMs = (android.os.SystemClock.elapsedRealtime() - modelStartedAt).coerceAtLeast(0L)
+                    val returnedToolCount = assistant.optJSONArray("tool_calls")?.length() ?: 0
+                    val returnedTextChars = assistant.optString("content").length
+                    setStepDetail(modelStep, "model=$taskModel round=$rounds toolsOffered=${toolDefs.first.length()}",
+                        "Response received · textChars=$returnedTextChars · toolCalls=$returnedToolCount · durationMs=$modelElapsedMs", "Completed")
+                    AppFileLogger.functionEvent("AgentTask", "modelRound", "SUCCESS",
+                        "round=$rounds model=$taskModel durationMs=$modelElapsedMs responseChars=$returnedTextChars toolCalls=$returnedToolCount")
                     // Providers that expose reasoning text (reasoning_content / reasoning) feed the Summary sheet.
                     val reasoningText = assistant.optString("reasoning_content").ifBlank { assistant.optString("reasoning") }
                     if (reasoningText.isNotBlank()) step("note", reasoningText.trim().replace(Regex("\\s+"), " ").take(240))
@@ -3407,7 +3437,8 @@ class MainActivity : AppCompatActivity() {
                                         .take(24))
                                 }
                             }
-                            setStepDetail(webStep, "$exposedName\n" + prettyArgs(webArgs.keys().asSequence().associateWith { webArgs.optString(it) }), webOutput)
+                            setStepDetail(webStep, "$exposedName\n" + prettyArgs(webArgs.keys().asSequence().associateWith { webArgs.optString(it) }),
+                                webOutput, if (webOutput.startsWith("Tool error")) "Failed" else "Completed")
                             // Record source links and cards from the same search response.
                             if (exposedName != WebSearch.FETCH) {
                                 WebSearch.parseResults(webOutput).forEach { (title, link) ->
@@ -3569,7 +3600,12 @@ class MainActivity : AppCompatActivity() {
                                 "durationMs=$elapsedMs outputChars=${completedText.length}"
                             if (failed) AppFileLogger.warn("ToolRun", message) else AppFileLogger.info("ToolRun", message)
                         }
-                        setStepDetail(toolStep, "$traceToolName\n" + prettyArgs(argsMap), completedText)
+                        setStepDetail(toolStep, "$traceToolName\n" + prettyArgs(argsMap), completedText,
+                            when (eventKind) {
+                                "error" -> "Failed"
+                                "warning" -> "Cancelled / denied / unavailable"
+                                else -> "Completed"
+                            })
                         val eventKind = when {
                             completedText.startsWith("Tool error") || completedText.startsWith("Root error") -> "error"
                             completedText.contains("denied") || completedText.contains("cancelled") || completedText.contains("unavailable") -> "warning"
@@ -3609,11 +3645,13 @@ class MainActivity : AppCompatActivity() {
                 if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = finalText)
                 saveSteps()
                 persist()
-                trace("success", "Task completed", "Assistant response saved to conversation.")
-                finishRun("completed", finalText.take(500))
+                step("note", "Task completed · ${finalText.length} response characters")
+                trace("success", "Task completed", "Assistant response saved (${finalText.length} characters).")
+                finishRun("completed", "Assistant response saved (${finalText.length} characters).")
                 taskProjectId?.let { maybeUpdateProjectMemory(it, messages.toList(), force = false) }
             } catch (e: CancellationException) {
                 // Keep whatever had already streamed in; otherwise show the stop notice (which is kept out of model context).
+                step("note", "Task cancelled · execution stopped")
                 val partial = streamBuffer.toString().trim()
                 val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
                 if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = partial.ifEmpty { ChatMessage.TASK_STOPPED })
@@ -3626,13 +3664,15 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             } catch (e: Exception) {
+                val safeFailure = AppFileLogger.redactForDiagnostics(e.message ?: e.javaClass.simpleName, 800)
                 AppFileLogger.error("AgentTask", "Chat execution failed (agent=${taskAgent.id}, model=${taskModel}, runId=${runId.ifBlank { "none" }}).", e)
+                step("note", "Task failed · ${e.javaClass.simpleName}: $safeFailure")
                 val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
-                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + e.message)
+                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + safeFailure)
                 saveSteps()
                 persist()
                 if (runId.isNotBlank()) {
-                    trace("error", "Task failed", e.message ?: "Unknown error")
+                    trace("error", "Task failed", "${e.javaClass.simpleName}: $safeFailure")
                     finishRun("failed", e.message ?: "Unknown error")
                 }
             } finally {
@@ -3782,25 +3822,48 @@ class MainActivity : AppCompatActivity() {
         if (nearBottom) chatScroll.post { chatScroll.getChildAt(0)?.let { chatScroll.scrollTo(0, it.bottom) } }
     }
 
-    /** Records one line of live progress. kind: note | model | tool | web. */
+    /** Persist every timeline mutation so a process death does not erase the in-progress Summary. */
+    private fun persistLiveStepsSnapshot() {
+        val state = application as? OreshnikApplication ?: return
+        val timestamp = state.activeAgentPlaceholderTimestamp ?: return
+        if (!::extrasStore.isInitialized) return
+        runCatching {
+            extrasStore.update("assistant", timestamp, persist = !state.activeAgentIncognito) {
+                it.copy(steps = liveSteps.takeLast(120))
+            }
+        }.onFailure { AppFileLogger.error("ChatTimeline", "Could not persist the live Summary timeline", it) }
+    }
+
+    /** Records one visible progress event and writes a privacy-safe diagnostic counterpart. */
     internal fun step(kind: String, text: String): Int {
         liveSteps.add("$kind|${text.take(if (kind == "source") 520 else 280)}")
+        val state = application as? OreshnikApplication
+        AppFileLogger.chatStep(state?.activeAgentRunId, kind, text)
         if (kind != "source") liveStepLabel?.text = text.take(90)
+        persistLiveStepsSnapshot()
         liveSheetRefresh?.invoke()
         return liveSteps.lastIndex
     }
 
-    /**
-     * Attaches the request and response of a tool step so tapping it in the Summary sheet can show them.
-     * Stored as "kind|text\u001erequest\u001dresponse" and kept only on this device (in memory for incognito chats).
-     */
-    internal fun setStepDetail(index: Int, request: String, response: String) {
+    /** Store bounded, redacted request/response summaries on this device; never log raw tool output globally. */
+    internal fun setStepDetail(index: Int, request: String, response: String, outcome: String? = null) {
         if (index !in liveSteps.indices) return
-        liveSteps[index] = liveSteps[index].substringBefore('\u001e') + "\u001e" + request.take(700) + "\u001d" + response.take(1500)
+        val previous = liveSteps[index].substringBefore('\u001e')
+        val kind = previous.substringBefore('|', "note")
+        val label = previous.substringAfter('|', previous)
+        val safeLabel = if (outcome.isNullOrBlank()) label else "$outcome · $label"
+        val safeRequest = AppFileLogger.redactForDiagnostics(request, 700)
+        val safeResponse = AppFileLogger.redactForDiagnostics(response, 1_500)
+        liveSteps[index] = "$kind|$safeLabel" + "\u001e" + safeRequest + "\u001d" + safeResponse
+        AppFileLogger.functionEvent("ChatTimeline", "stepDetail", "UPDATED",
+            "index=$index kind=$kind outcome=${outcome ?: "unspecified"} requestChars=${request.length} responseChars=${response.length}")
+        persistLiveStepsSnapshot()
         liveSheetRefresh?.invoke()
     }
 
-    internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") { "${it.key}: ${it.value}" }
+    internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") {
+        "${it.key}: ${AppFileLogger.redactForDiagnostics(it.value, 250)}"
+    }
 
     /** Discover eligible media models from the active provider first, then every saved provider profile. */
     internal suspend fun discoverMediaModelCandidates(

@@ -9,6 +9,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -21,6 +23,7 @@ import com.cndrih.oreshnik.mcp.McpSdkConnectionManager
 object AppFileLogger {
     private const val TAG = "OreshnikFileLog"
     private const val MAX_FILE_BYTES = 1024 * 1024
+    private const val MAX_TOTAL_BYTES = 16L * 1024L * 1024L
     private const val KEEP_DAYS = 7
     @Volatile private var directory: File? = null
     private val lock = Any()
@@ -42,6 +45,23 @@ object AppFileLogger {
     fun functionEvent(component: String, function: String, phase: String, details: String = "") {
         val suffix = details.takeIf { it.isNotBlank() }?.let { " details=${it.take(500)}" }.orEmpty()
         info(component, "function=${function.take(120)} phase=${phase.take(24)}$suffix")
+    }
+
+    /** Safe, bounded text for diagnostic/event metadata. Never pass prompts, response bodies or media payloads. */
+    fun redactForDiagnostics(value: String, maxChars: Int = 2_000): String =
+        redact(value).take(maxChars.coerceIn(0, 20_000))
+
+    /** Record chat timeline transitions while intentionally omitting private note/reasoning bodies. */
+    fun chatStep(runId: String?, kind: String, label: String) {
+        val safeLabel = when (kind) {
+            "note" -> "note content omitted chars=${label.length}"
+            "source" -> "source captured"
+            "web" -> label.substringBefore('"').trim().take(90)
+            "tool", "model" -> redactForDiagnostics(label, 160)
+            else -> redactForDiagnostics("$kind event", 100)
+        }
+        functionEvent("ChatTimeline", "step", "EVENT",
+            "runId=${runId?.take(8).orEmpty().ifBlank { "pending" }} kind=${kind.take(20)} label=$safeLabel")
     }
 
     /**
@@ -106,6 +126,18 @@ object AppFileLogger {
 
     private fun redact(value: String): String = value
         .replace(
+            Regex("""(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"""),
+            "[REDACTED PRIVATE KEY]"
+        )
+        .replace(
+            Regex("""(?i)(https?://)[^/@:\s]+:[^/@\s]+@"""),
+            "$1[REDACTED]@"
+        )
+        .replace(
+            Regex("""(?i)(--?(?:password|passwd|token|api-key|secret|authorization)\s+)[^\s]+"""),
+            "$1[REDACTED]"
+        )
+        .replace(
             Regex("""(?im)^\s*([\w-]*(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|private[_-]?key)[\w-]*\s*:\s*)[^\r\n]*"""),
             "$1[REDACTED]"
         )
@@ -118,7 +150,16 @@ object AppFileLogger {
 
     private fun pruneOldLogs() {
         val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 60L * 60L * 1000L
-        directory?.listFiles { f -> f.isFile && f.name.endsWith(".txt") }?.filter { it.lastModified() < cutoff }?.forEach { it.delete() }
+        val files = directory?.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
+            ?.sortedByDescending { it.lastModified() }.orEmpty()
+        files.filter { it.lastModified() < cutoff }.forEach { it.delete() }
+        var retainedBytes = files.filter { it.exists() }.sumOf { it.length() }
+        files.filter { it.exists() }.sortedBy { it.lastModified() }.forEach { file ->
+            if (retainedBytes > MAX_TOTAL_BYTES) {
+                retainedBytes -= file.length()
+                file.delete()
+            }
+        }
     }
 }
 
@@ -129,7 +170,13 @@ class OreshnikApplication : Application() {
     }
 
     /** Agent work is process-scoped rather than Activity-scoped so it can continue while the UI is backgrounded. */
-    val agentTaskScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    val agentTaskScope = CoroutineScope(
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, failure ->
+            if (failure !is CancellationException) {
+                AppFileLogger.error("AgentCoroutine", "Uncaught process-scoped agent coroutine failure", failure)
+            }
+        }
+    )
     @Volatile var activeAgentTask: Job? = null
     @Volatile var activeAgentRunId: String? = null
     @Volatile var activeAgentPlaceholderTimestamp: Long? = null
@@ -199,6 +246,31 @@ class OreshnikApplication : Application() {
         }
         runCatching { AppFileLogger.initialize(filesDir) }
             .onFailure { android.util.Log.e("Oreshnik", "Could not initialize private diagnostic logs", it) }
+        registerActivityLifecycleCallbacks(object : Application.ActivityLifecycleCallbacks {
+            override fun onActivityCreated(activity: android.app.Activity, savedInstanceState: android.os.Bundle?) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "CREATED",
+                    "restoring=${savedInstanceState != null}")
+            }
+            override fun onActivityStarted(activity: android.app.Activity) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "STARTED")
+            }
+            override fun onActivityResumed(activity: android.app.Activity) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "RESUMED")
+            }
+            override fun onActivityPaused(activity: android.app.Activity) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "PAUSED")
+            }
+            override fun onActivityStopped(activity: android.app.Activity) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "STOPPED")
+            }
+            override fun onActivitySaveInstanceState(activity: android.app.Activity, outState: android.os.Bundle) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "SAVE_STATE")
+            }
+            override fun onActivityDestroyed(activity: android.app.Activity) {
+                AppFileLogger.functionEvent("Lifecycle", activity.javaClass.simpleName, "DESTROYED",
+                    "finishing=${activity.isFinishing} changingConfig=${activity.isChangingConfigurations}")
+            }
+        })
         AppFileLogger.info("Application", "Oreshnik application process initialized")
     }
 }

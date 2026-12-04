@@ -262,11 +262,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val executable = if (command in JAVA_LAUNCHER_COMMANDS) {
                 javaExecutable.takeIf { it.isFile && it.canExecute() }
             } else resolve(command)
-            executable ?: return@withContext ToolResult(
-                false,
-                command + " is not bundled for this device or is unavailable.\n\n" + runtimeDetails(),
-                "runtime_missing"
-            )
+            if (executable == null) {
+                AppFileLogger.warn("WorkspaceCommand", "Requested runtime command is unavailable: command=$command action=$action appAbi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
+                return@withContext ToolResult(
+                    false,
+                    command + " is not bundled for this device or is unavailable.\n\n" + runtimeDetails(),
+                    "runtime_missing"
+                )
+            }
             val commandArgs = when (command) {
                 "kotlinc" -> listOf("-Djava.awt.headless=true", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
@@ -372,7 +375,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = process.exitValue()
-                if (code != 0) AppFileLogger.warn("WorkspaceCommand", "$command exited with code $code; output: " + output.take(3000))
+                if (code != 0) AppFileLogger.warn("WorkspaceCommand",
+                    "$command exited with code $code; outputChars=${output.length}; " +
+                        AppFileLogger.redactForDiagnostics(output.take(500), 500))
                 ToolResult(code == 0, "Command: " + command + " " + args.joinToString(" ") +
                     "\nProject: " + relative.ifBlank { "." } + "\nExit code: " + code + "\n\n" + output,
                     if (code == 0) null else "command_failed")
