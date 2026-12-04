@@ -35,7 +35,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. Java/Kotlin Android APK builds can run on-device; projects declaring externalNativeBuild/ndkBuild require the desktop CI builder because an Android-host NDK Clang/CMake toolchain is not bundled. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run for one command or action=pipeline for up to 12 coordinated steps. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes), Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. Java/Kotlin Android APK builds can run on-device; projects declaring externalNativeBuild/ndkBuild require the desktop CI builder because an Android-host NDK Clang/CMake toolchain is not bundled. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -67,6 +67,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         isCommandCategoryEnabled(command) && when {
             command in PROCESS_INSPECTION_COMMANDS -> true
             command == "remote-tool" -> isCategoryEnabled("network") && resolve("ssh") != null
+            command == "git" -> true
             command in EMBEDDED_PYTHON_COMMANDS -> true
             command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
             command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
@@ -90,7 +91,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun runtimeStatus(): String {
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
-        val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "grep · built-in", "file inspection · built-in")
+        val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
         if (File(runtimeRoot, "composer/composer.phar").isFile) bundled += "Composer 2.11.3 · bundled"
         if ("node" in available) bundled += "Node.js · bundled"
@@ -124,7 +125,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun runtimeDetails(): String = runtimeCommands().entries.joinToString("\n") { entry ->
         entry.key + ": " + (entry.value?.absolutePath ?: "not a standalone executable")
-    } + "\nPython: bundled CPython 3.13 (Chaquopy)" +
+    } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
+        "\nPython: bundled CPython 3.13 (Chaquopy)" +
         "\nRadare2: " + (if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) "6.2.6 with r2ghidra/r2dec plugins" else "not installed") +
         "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
         "\nFrida: " + (if (isHeadlessToolAvailable("frida-server")) "Android ARM64 server bundled; root required; local Frida client not bundled" else "not installed") +
@@ -234,6 +236,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (command == "php" || command == "composer") {
                 val result = runEmbeddedPhp(command, project, args)
+                workspaceAccess.syncToSelected()
+                return@withContext result
+            }
+            if (command == "git") {
+                val result = EmbeddedGitRunner(project).execute(args)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
@@ -859,7 +866,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
     }
 
-    private fun runtimeCommands(): Map<String, File?> = COMMANDS.associateWith { resolve(it) }
+    private fun runtimeCommands(): Map<String, File?> = COMMANDS.filterNot { it == "git" }.associateWith { resolve(it) }
 
 
     private suspend fun executePipeline(request: ToolRequest): ToolResult {
