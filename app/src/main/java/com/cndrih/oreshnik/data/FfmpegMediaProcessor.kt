@@ -48,7 +48,7 @@ internal object FfmpegCommandBuilder {
         val safeCount = count.coerceIn(1, MAX_VIDEO_FRAMES)
         val intervalMs = if (safeCount <= 1) durationMs else
             (durationMs / (safeCount - 1)).coerceAtLeast(250L)
-        val fps = String.format(Locale.US, "1/%.3f", intervalMs / 1000.0)
+        val fps = String.format(Locale.US, "%.6f", 1000.0 / intervalMs)
         val side = maxSide.coerceIn(128, 1280)
         return listOf(
             "-hide_banner", "-nostdin", "-loglevel", "error", "-y",
