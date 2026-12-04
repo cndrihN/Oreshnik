@@ -607,6 +607,57 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         return enqueueDownload(url, current?.settings?.userAgentString.orEmpty(), disposition, "")
     }
 
+    private suspend fun scrollPage(pixels: Int): String {
+        val safePixels = pixels.coerceIn(-5000, 5000)
+        val script = """
+            (function() {
+              const point = document.elementFromPoint(window.innerWidth/2, window.innerHeight/2);
+              let target = null;
+              for (let node = point; node && node !== document.body && node !== document.documentElement; node = node.parentElement) {
+                const style = getComputedStyle(node);
+                const canScroll = node.scrollHeight > node.clientHeight + 2 &&
+                  (style.overflowY === 'auto' || style.overflowY === 'scroll' || style.overflowY === 'overlay');
+                if (canScroll) { target = node; break; }
+              }
+              target = target || document.scrollingElement || document.documentElement;
+              const before = target.scrollTop;
+              target.scrollBy({top:$safePixels,behavior:'auto'});
+              return JSON.stringify({
+                before:before, after:target.scrollTop,
+                max:Math.max(0,target.scrollHeight-target.clientHeight),
+                container:target === document.scrollingElement ? 'document' : (target.id || target.className || target.tagName)
+              });
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "Scroll action ran, but the page did not return scroll-position details."
+        val before = result.optInt("before")
+        val after = result.optInt("after")
+        val max = result.optInt("max")
+        val container = result.optString("container", "page")
+        return "Scrolled $container: $before → $after (maximum $max)."
+    }
+
+    private suspend fun clickPageLink(index: Int): String {
+        if (index !in 0..200) return "Link index must be between 0 and 200."
+        val script = """
+            (function() {
+              const links = Array.from(document.querySelectorAll('a[href]'));
+              const a = links[$index];
+              if (!a) return JSON.stringify({ok:false,message:'No link at that index.'});
+              const label = (a.innerText || a.getAttribute('aria-label') || a.title || '').trim().slice(0,120);
+              a.scrollIntoView({block:'center',behavior:'auto'});
+              a.click();
+              return JSON.stringify({ok:true,message:'Activated link ' + $index + ': ' + label});
+            })()
+        """.trimIndent()
+        val decoded = evaluateJavascriptString(script)
+        val result = runCatching { org.json.JSONObject(decoded) }.getOrNull()
+            ?: return "The selected page link could not be activated."
+        return result.optString("message", "Link activation completed.")
+    }
+
     private suspend fun runFieldAction(
         action: String,
         field: String,
@@ -888,13 +939,27 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     errors.joinToString("\n") { "• " + it }
                 BrowserActionResult(true, page + "\n\nBrowser diagnostics:\n" + diagnostics)
             }
-            "screenshot" -> captureScreenshot()
+            "screenshot" -> {
+                awaitPageLoad()
+                captureScreenshot()
+            }
+            "scroll" -> {
+                val output = scrollPage(args["pixels"]?.toIntOrNull() ?: 500)
+                BrowserActionResult(output.startsWith("Scrolled "), output)
+            }
+            "click_link" -> {
+                val index = args["index"]?.toIntOrNull() ?: return BrowserActionResult(false, "A link index is required.")
+                val output = clickPageLink(index)
+                awaitPageLoad(8000L)
+                BrowserActionResult(output.startsWith("Activated link "), output)
+            }
             "download" -> {
                 val url = args["url"].orEmpty().ifBlank { current?.url.orEmpty() }
                 val output = enqueueDownload(url, current?.settings?.userAgentString.orEmpty())
                 BrowserActionResult(!output.startsWith("Download failed"), output)
             }
             "download_link" -> {
+                awaitPageLoad()
                 val index = args["index"]?.toIntOrNull() ?: return BrowserActionResult(false, "A link index is required.")
                 val output = downloadLink(index)
                 BrowserActionResult(!output.startsWith("Download failed") && !output.startsWith("No link"), output)
@@ -1083,7 +1148,6 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 val y = args["y"]?.toIntOrNull() ?: return "x and y required"
                 val px = x * web.scale
                 val py = y * web.scale
-                pageLoading = true
                 moveCursor(px, py, true)
                 web.evaluateJavascript(
                     "(function(){const e=document.elementFromPoint($x,$y);if(!e)return false;" +
@@ -1115,11 +1179,22 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 const labels = e.labels ? Array.from(e.labels).map(x => x.innerText) : [];
                 return clean([e.getAttribute('aria-label'),e.getAttribute('placeholder'),...labels].filter(Boolean).join(' '));
               };
+              const safeUrl = raw => {
+                try {
+                  const u = new URL(raw, location.href);
+                  for (const key of Array.from(u.searchParams.keys())) {
+                    if (/(token|auth|secret|signature|session|password|passwd|otp|code|credential|api.?key)/i.test(key))
+                      u.searchParams.set(key,'<redacted>');
+                  }
+                  if (u.hash && /(token|auth|secret|session|code)/i.test(u.hash)) u.hash = '#<redacted>';
+                  return u.toString();
+                } catch (_) { return ''; }
+              };
               const text = clean(document.body ? document.body.innerText : '').slice(0, $limit);
               const links = Array.from(document.querySelectorAll('a[href]')).slice(0, 120)
                 .map((a, i) => ({
                   index:i, text:clean(a.innerText || a.getAttribute('aria-label') || a.title),
-                  href:a.href, download:a.getAttribute('download') || '', target:a.target || ''
+                  href:safeUrl(a.href), download:a.getAttribute('download') || '', target:a.target || ''
                 }))
                 .filter(a => a.text || a.href);
               const fields = Array.from(document.querySelectorAll('input,textarea,select,[contenteditable="true"]')).slice(0, 80)
@@ -1133,7 +1208,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                   options:(e instanceof HTMLSelectElement) ? Array.from(e.options).slice(0,30).map(o => ({text:clean(o.text),value:o.value,selected:o.selected})) : undefined
                 }));
               const forms = Array.from(document.forms).slice(0, 20).map((f, i) => ({
-                index:i, action:f.action, method:(f.method || 'get').toUpperCase(),
+                index:i, action:safeUrl(f.action), method:(f.method || 'get').toUpperCase(),
                 fields:Array.from(f.elements).slice(0, 40).map(e => ({
                   name:e.name || '', id:e.id || '', type:(e.type || e.tagName || '').toLowerCase(),
                   label:labelFor(e), required:!!e.required, disabled:!!e.disabled,
@@ -1143,7 +1218,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
               const buttons = Array.from(document.querySelectorAll('button,input[type=submit],input[type=button],[role=button]')).slice(0,60)
                 .map((b,i)=>({index:i,text:clean(b.innerText || b.value || b.getAttribute('aria-label')),disabled:!!b.disabled}));
               return JSON.stringify({
-                title:document.title,url:location.href,readyState:document.readyState,
+                title:document.title,url:safeUrl(location.href),readyState:document.readyState,
                 viewport:{width:innerWidth,height:innerHeight,scrollY:scrollY,scrollHeight:document.documentElement.scrollHeight},
                 text,links,forms,fields,buttons
               });
