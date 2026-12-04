@@ -74,6 +74,7 @@ internal object FfmpegMediaProcessor {
     private const val MAX_INPUT_BYTES = 500L * 1024L * 1024L
     private const val MAX_AUDIO_DURATION_MS = 120_000L
     private const val MAX_AUDIO_OUTPUT_BYTES = 20L * 1024L * 1024L
+    private const val MAX_VIDEO_SAMPLE_DURATION_MS = 30L * 60L * 1_000L
     private const val COMMAND_TIMEOUT_SECONDS = 90L
     private const val MAX_VIDEO_FRAMES = 12
 
@@ -203,7 +204,7 @@ internal object FfmpegMediaProcessor {
             durationMs != null -> durationMs
             else -> start + MAX_AUDIO_DURATION_MS
         }
-        val end = minOf(requestedEnd, durationMs ?: Long.MAX_VALUE, start + MAX_AUDIO_DURATION_MS)
+        val end = minOf(requestedEnd, durationMs ?: Long.MAX_VALUE, start + MAX_VIDEO_SAMPLE_DURATION_MS)
         val duration = end - start
         if (duration <= 0L) return emptyList()
 
@@ -229,9 +230,10 @@ internal object FfmpegMediaProcessor {
             val frames = files.mapNotNull { file ->
                 var bitmap: Bitmap? = null
                 try {
-                    bitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@mapNotNull null
+                    val decodedBitmap = BitmapFactory.decodeFile(file.absolutePath) ?: return@mapNotNull null
+                    bitmap = decodedBitmap
                     val out = ByteArrayOutputStream()
-                    if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)) return@mapNotNull null
+                    if (!decodedBitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)) return@mapNotNull null
                     "data:image/jpeg;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                 } catch (error: Exception) {
                     AppFileLogger.warn("Ffmpeg", "Frame bitmap encoding failed (${error.javaClass.simpleName}).")
