@@ -103,8 +103,15 @@ internal object WebSearchHtmlParser {
     /** Google Images exposes raster thumbnails inside image-result anchors. */
     fun parseGoogleImageResults(html: String): List<ParsedWebImageHit> {
         val found = anchors(html).mapNotNull { anchor ->
+            val classes = attribute(anchor.attributes, "class").lowercase()
             val imageTag = Regex("""(?is)<img\b[^>]*>""").find(anchor.innerHtml)?.value.orEmpty()
             if (imageTag.isBlank()) return@mapNotNull null
+            val rawHref = attribute(anchor.attributes, "href")
+            val isImageResult = classes.contains("wXeWr", true) ||
+                classes.contains("rg_i", true) || classes.contains("VFACy", true) ||
+                rawHref.contains("imgurl=", ignoreCase = true) ||
+                !attribute(imageTag, "data-iurl").isBlank()
+            if (!isImageResult) return@mapNotNull null
             val imageUrl = firstHttpUrl(
                 attribute(imageTag, "data-iurl"),
                 attribute(imageTag, "data-src"),
@@ -112,7 +119,6 @@ internal object WebSearchHtmlParser {
                 attribute(imageTag, "src")
             )
             if (imageUrl.isBlank()) return@mapNotNull null
-            val rawHref = attribute(anchor.attributes, "href")
             val params = runCatching { URI(rawHref) }.getOrNull()?.rawQuery.orEmpty()
                 .split("&").mapNotNull { part ->
                     val pieces = part.split("=", limit = 2)
@@ -318,8 +324,8 @@ internal object WebSearchHtmlParser {
             val candidate = decodeEntities(value).trim()
             val uri = runCatching { URI(candidate) }.getOrNull()
             candidate.takeIf {
-                uri?.scheme in setOf("http", "https") && !uri?.host.isNullOrBlank() &&
-                    uri?.userInfo == null
+                uri != null && uri.scheme in setOf("http", "https") &&
+                    !uri.host.isNullOrBlank() && uri.userInfo == null
             }
         }.orEmpty()
 
