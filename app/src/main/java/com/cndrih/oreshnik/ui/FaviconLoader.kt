@@ -23,6 +23,9 @@ import java.util.concurrent.TimeUnit
  */
 object FaviconLoader {
     private val memory = LruCache<String, Bitmap>(96)
+
+    /** Release disposable bitmap entries when Android reports memory pressure. */
+    fun clearMemoryCache() { memory.evictAll() }
     private val failed = HashSet<String>()
     private val waiting = HashMap<String, MutableList<(Bitmap?) -> Unit>>()
     private val main = Handler(Looper.getMainLooper())
