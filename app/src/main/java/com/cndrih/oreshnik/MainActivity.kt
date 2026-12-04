@@ -5937,7 +5937,7 @@ class MainActivity : AppCompatActivity() {
                 "browser_use" -> {
                     properties.put("action", JSONObject().put("type", "string").put("enum", JSONArray(listOf(
                         "open", "navigate", "new_tab", "close_tab", "switch_tab", "back", "forward", "reload",
-                        "scroll", "tap", "click", "type_text", "find", "extract_page", "inspect", "screenshot",
+                        "scroll", "tap", "click", "click_link", "type_text", "find", "extract_page", "inspect", "screenshot",
                         "download", "download_link", "download_status", "focus_field", "fill_field",
                         "select_option", "toggle_checkbox", "submit_form", "sign_in", "minimize", "expand", "stop", "close"
                     ))).put("description", "Use inspect/extract_page after navigation to read page structure. Download accepts a URL or a current-page link index. fill_field is only for non-sensitive fields; sign_in opens a private native dialog for one-time credential autofill after the user enters and confirms credentials. Passwords, OTPs and tokens must be entered manually. Form submission always asks the user to confirm. screenshot captures the visible browser viewport for visual inspection."))
