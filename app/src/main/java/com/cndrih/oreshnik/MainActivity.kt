@@ -6401,6 +6401,12 @@ class MainActivity : AppCompatActivity() {
                     ).forEach {
                         properties.put(it, JSONObject().put("type", "string"))
                     }
+                    properties.put("query", JSONObject().put("type", "string")
+                        .put("description", "Preferred, non-empty search text for action=search. If unavailable, Oreshnik also accepts search_query, q, text, value or exact_phrase."))
+                    properties.put("search_query", JSONObject().put("type", "string")
+                        .put("description", "Alternate search text when query is not supplied."))
+                    properties.put("q", JSONObject().put("type", "string")
+                        .put("description", "Alternate short search-text parameter when query is not supplied."))
                     listOf("x", "y", "pixels", "index").forEach {
                         properties.put(it, JSONObject().put("type", "integer"))
                     }
