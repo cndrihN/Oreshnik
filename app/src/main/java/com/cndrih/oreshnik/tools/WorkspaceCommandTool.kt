@@ -107,6 +107,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if ("ssh" in available && "sftp" in available && "scp" in available) bundled += "SSH/SFTP/SCP · bundled"
         if ("curl" in available) bundled += "FTP/FTPS via curl · bundled"
         if ("smb2-ls" in available && "smb2-cp" in available) bundled += "SMB2/3 · bundled"
+        if ("ffmpeg" in available && "ffprobe" in available) bundled += "FFmpeg 9.1 + FFprobe 9.1 · Android/Bionic · video/audio conversion and probing"
         if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
         if (isHeadlessToolAvailable("rizin")) bundled += "Rizin · Android ARM64"
         if (isHeadlessToolAvailable("binsider")) bundled += "Binsider headless static-analysis bridge · Rizin"
@@ -158,6 +159,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
         "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
         "\nSMB2/3: " + (if (File(runtimeRoot, "network/bin/smb2-ls").isFile && File(runtimeRoot, "network/bin/smb2-cp").isFile) "libsmb2 CLI (smb2-ls/smb2-cp)" else "not bundled") +
+        "\nFFmpeg/FFprobe: " + (if (File(runtimeRoot, "media/bin/ffmpeg").canExecute() && File(runtimeRoot, "media/bin/ffprobe").canExecute()) {
+            File(runtimeRoot, "media/manifest.txt").takeIf { it.isFile }?.readText()?.lineSequence()?.firstOrNull { it.startsWith("FFmpeg=") } ?: "installed"
+        } else "not installed") +
         "\nAdditional Bionic utilities: " + listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { File(app.applicationInfo.nativeLibraryDir, "libexec_net_" + it + ".so").canExecute() }.joinToString(", ") +
         "\nThird-party runtime credits: Towartz (GPL-3.0 with additional terms), OpenSSH (BSD-style), curl (curl license), libsmb2 (LGPL-2.1; smb2-cp GPL-3.0), npm CLI (Artistic-2.0), PHPAndro (BSD-2-Clause), Composer (MIT)" +
         "\nApp runtime folder: " + runtimeRoot.absolutePath
@@ -436,6 +440,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 File(runtimeRoot, "python/bin").path, File(runtimeRoot, "php/bin").path,
                 javaHome.resolve("bin").path, File(app.applicationInfo.nativeLibraryDir).path,
                 File(runtimeRoot, "composer/bin").path, File(runtimeRoot, "network/bin").path,
+                File(runtimeRoot, "media/bin").path,
                 File(kotlinHome, "bin").path,
                 File(app.filesDir, "radare2/bin").path, File(runtimeRoot, "security-tools/bin").path, File(runtimeRoot, "security-tools/rizin/bin").path,
                 File(project, "node_modules/.bin").path, File(project, "vendor/bin").path,
@@ -1112,6 +1117,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "r2", "radare2" -> listOf("radare2/bin/r2")
             "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" -> listOf("security-tools/rizin/bin/rizin")
             "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf" -> listOf("security-tools/bin/$command")
+            "ffmpeg", "ffprobe" -> listOf("media/bin/$command")
             "ssh" -> listOf("network/bin/ssh")
             "sftp" -> listOf("network/bin/sftp")
             "ftp", "curl" -> listOf("network/bin/curl")
@@ -1347,6 +1353,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "baksmali" -> "Disassembling classes into Smali source…"
             "smali" -> "Assembling Smali source into DEX…"
             "dexdump" -> "Inspecting methods, classes and DEX metadata…"
+            "ffmpeg" -> "Processing video/audio with FFmpeg…"
+            "ffprobe" -> "Inspecting media streams and metadata…"
             "7zz" -> if (args.firstOrNull()?.lowercase() == "a") "Compressing selected workspace files…" else "Extracting archive entries…"
             "zip" -> "Compressing workspace files…"
             "unzip", "tar", "cpio", "funzip" -> "Extracting archive entries…"
@@ -1384,7 +1392,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox")
+        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox", "ffmpeg", "ffprobe")
         private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
         private val NDK_TOOLCHAIN_COMMANDS = setOf(
             "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
@@ -1404,7 +1412,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         )
         private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
             "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
-            "llvm-as", "llvm-dis", "llvm-link")
+            "llvm-as", "llvm-dis", "llvm-link", "ffmpeg", "ffprobe")
         private const val MAX_OUTPUT = 64000
     }
 }
