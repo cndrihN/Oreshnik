@@ -649,14 +649,23 @@ object AttachmentUtils {
             val preferred = MediaCodecList(MediaCodecList.REGULAR_CODECS).findDecoderForFormat(format)
             val installed = MediaCodecList(MediaCodecList.ALL_CODECS).codecInfos
                 .filter { info -> !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) } }
-                .sortedWith(
-                    compareBy<MediaCodecInfo> {
-                        // Prefer platform/hardware decoders first, but retain software implementations as fallback.
-                        if (it.name.contains("google", true) || it.name.contains("software", true) || it.name.contains("ffmpeg", true)) 1 else 0
-                    }.thenBy { it.name }
-                )
                 .map { it.name }
-            (listOfNotNull(preferred) + installed).distinct().take(3)
+                .distinct()
+            fun isSoftware(name: String): Boolean =
+                name.contains("google", true) ||
+                    name.contains("software", true) ||
+                    name.contains("ffmpeg", true) ||
+                    name.startsWith("c2.android.", true)
+            val software = installed.filter(::isSoftware).sorted()
+            val nonSoftware = installed.filterNot(::isSoftware).sorted()
+            // Always reserve one of the three bounded attempts for an Android software decoder
+            // where available; an OEM hardware decoder can be the source of an empty-PCM failure.
+            buildList {
+                preferred?.let(::add)
+                nonSoftware.firstOrNull { it != preferred }?.let(::add)
+                software.firstOrNull { it != preferred }?.let(::add)
+                nonSoftware.firstOrNull { it != preferred && it !in this }?.let(::add)
+            }.distinct().take(3)
         }.getOrDefault(emptyList())
         return if (candidates.isEmpty()) listOf(null) else candidates
     }
