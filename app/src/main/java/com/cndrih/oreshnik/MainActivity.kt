@@ -3503,6 +3503,7 @@ class MainActivity : AppCompatActivity() {
             .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
         val taskProjectId = if (isIncognito) null else chatProjectId
+        appTaskState.updateAgentProgress(placeholder.createdAt, "AI is working", "Reading your request…")
         liveSteps.clear()
         streamBuffer.setLength(0)
         liveStartedAt = System.currentTimeMillis()
@@ -3552,6 +3553,16 @@ class MainActivity : AppCompatActivity() {
             fun saveSteps() {
                 val seconds = ((System.currentTimeMillis() - liveStartedAt) / 1000).toInt()
                 extrasStore.update("assistant", placeholder.createdAt, !isIncognito) { it.copy(steps = liveSteps.toList(), seconds = seconds) }
+            }
+            val reportToolProgress: (com.cndrih.oreshnik.tools.ToolProgressUpdate) -> Unit = { update ->
+                appTaskState.updateAgentProgress(
+                    placeholder.createdAt,
+                    update.title,
+                    update.detail,
+                    update.completedUnits,
+                    update.totalUnits,
+                    update.etaMillis
+                )
             }
             try {
                 if (!isIncognito) runId = taskRunStore.startInRoom(text.ifBlank { attachmentNames }, taskAgent.name, taskModel)
@@ -4148,7 +4159,10 @@ class MainActivity : AppCompatActivity() {
                             if (localId == "root_shell") {
                                 if (approveRootCommand(argsMap)) {
                                     permissionStore.grant("root_shell")
-                                    val result = toolRegistry.execute(localId, ToolRequest(argsMap))
+                                    val result = toolRegistry.execute(
+                                        localId,
+                                        ToolRequest(arguments = argsMap, onProgress = reportToolProgress)
+                                    )
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
                             } else if (approveLocalTool(localId, argsMap)) {
@@ -4183,7 +4197,8 @@ class MainActivity : AppCompatActivity() {
                                                 taskId = runId,
                                                 allowedSkillIds = taskSkillScopeIds,
                                                 verificationPassed = taskVerificationPassed,
-                                                attachments = attachments
+                                                attachments = attachments,
+                                                onProgress = reportToolProgress
                                             )
                                         )
                                 }
@@ -4317,6 +4332,7 @@ class MainActivity : AppCompatActivity() {
                 val taskState = application as OreshnikApplication
                 val currentJob = currentCoroutineContext()[Job]
                 if (taskState.activeAgentTask === currentJob) {
+                    taskState.clearAgentProgress(placeholder.createdAt)
                     taskState.activeAgentTask = null
                     taskState.activeAgentRunId = null
                     taskState.activeAgentPlaceholderTimestamp = null
@@ -4544,6 +4560,27 @@ class MainActivity : AppCompatActivity() {
     internal fun step(kind: String, text: String): Int {
         liveSteps.add("$kind|${text.take(520)}")
         val state = application as? OreshnikApplication
+        val progressTimestamp = state?.activeAgentPlaceholderTimestamp
+        if (state != null && progressTimestamp != null && kind != "source") {
+            val (title, detail) = when (kind) {
+                "model" -> "AI is thinking" to "Waiting for the model response…"
+                "tool" -> "Running " + text.removePrefix("Using ").take(70) to "Preparing tool execution…"
+                "web" -> when {
+                    text.contains("image", true) -> "Searching images" to "Collecting visual search candidates…"
+                    text.contains("video", true) -> "Searching videos" to "Collecting video search candidates…"
+                    text.contains("file", true) -> "Searching files" to "Finding matching documents and archives…"
+                    else -> "Searching the web" to "Comparing search results…"
+                }
+                "note" -> when {
+                    text.contains("Writing the answer", true) -> "Writing response" to "Preparing the final answer…"
+                    text.contains("Reading your message", true) -> "AI is working" to "Reading your request…"
+                    text.contains("Task completed", true) -> "Finishing response" to "Finalizing the answer…"
+                    else -> "AI is working" to text.take(120)
+                }
+                else -> "AI is working" to text.take(120)
+            }
+            state.updateAgentProgress(progressTimestamp, title, detail)
+        }
         AppFileLogger.chatStep(state?.activeAgentRunId, kind, text)
         if (kind != "source") liveStepLabel?.text = text.take(520)
         persistLiveStepsSnapshot()
