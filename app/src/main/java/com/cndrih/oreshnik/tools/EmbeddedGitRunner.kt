@@ -152,7 +152,7 @@ class EmbeddedGitRunner(private val project: File) {
             .setMessage(message)
             .setAll(args.contains("-a") || args.contains("--all"))
             .call()
-        return ToolResult(true, "Committed ${commit.id.abbreviate(12).name}: ${commit.shortMessage}")
+        return ToolResult(true, "Committed ${commit.id.abbreviate(12).name()}: ${commit.shortMessage}")
     }
 
     private fun log(git: Git, args: List<String>): ToolResult {
@@ -164,7 +164,7 @@ class EmbeddedGitRunner(private val project: File) {
             buildString {
                 append("commit ").append(commit.id.name)
                 append("\nAuthor: ").append(commit.authorIdent.name).append(" <").append(commit.authorIdent.emailAddress).append(">")
-                append("\nDate:   ").append(commit.authorIdent.whenAsDate)
+                append("\nDate:   ").append(commit.authorIdent.getWhenAsInstant())
                 append("\n\n    ").append(commit.fullMessage.trim().replace("\n", "\n    "))
             }
         })
@@ -182,7 +182,7 @@ class EmbeddedGitRunner(private val project: File) {
             return ToolResult(true, "Created branch $create")
         }
         val current = runCatching { git.repository.branch }.getOrDefault("")
-        val refs = git.branchList().setListMode(if (args.contains("-a") || args.contains("--all")) ListBranchCommand.ListMode.ALL else ListBranchCommand.ListMode.LIST).call()
+        val refs = git.branchList().apply { if (args.contains("-a") || args.contains("--all")) setListMode(ListBranchCommand.ListMode.ALL) }.call()
         return ToolResult(true, refs.joinToString("\n") { ref ->
             val name = Repository.shortenRefName(ref.name)
             (if (name == current) "* " else "  ") + name
@@ -227,7 +227,7 @@ class EmbeddedGitRunner(private val project: File) {
             }
             "remove", "rm" -> {
                 val name = args.getOrNull(1) ?: return ToolResult(false, "Usage: git remote remove <name>", "git_invalid_arguments")
-                git.remoteRemove().setName(name).call()
+                git.remoteRemove().setRemoteName(name).call()
                 return ToolResult(true, "Removed remote '$name'")
             }
             else -> return ToolResult(false, "Supported remote actions: list, add, remove.", "git_invalid_arguments")
@@ -340,7 +340,7 @@ class EmbeddedGitRunner(private val project: File) {
         return ToolResult(true, buildString {
             appendLine("commit ${commit.id.name}")
             appendLine("Author: ${commit.authorIdent.name} <${commit.authorIdent.emailAddress}>")
-            appendLine("Date:   ${commit.authorIdent.whenAsDate}")
+            appendLine("Date:   ${commit.authorIdent.getWhenAsInstant()}")
             appendLine()
             appendLine(commit.fullMessage.trim())
         }.trim())
