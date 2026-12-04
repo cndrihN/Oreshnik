@@ -20,6 +20,7 @@ import org.json.JSONObject
 import com.cndrih.oreshnik.data.RichResult
 import com.cndrih.oreshnik.AppFileLogger
 import android.net.Uri
+import android.util.Base64
 import java.io.IOException
 import java.net.InetAddress
 import java.net.URLEncoder
@@ -345,12 +346,12 @@ object WebSearch {
         val blocks = Regex("""(?is)<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>.*?</li>""").findAll(html)
         return blocks.mapNotNull { match ->
             val block = match.value
-            val anchor = Regex("""(?is)<a\b[^>]*>.*?</a>""").findAll(block)
-                .firstOrNull { Regex("""(?is)<h2\b""").containsMatchIn(it.value) }?.value ?: return@mapNotNull null
+            val heading = Regex("""(?is)<h2\b[^>]*>.*?</h2>""").find(block)?.value ?: return@mapNotNull null
+            val anchor = Regex("""(?is)<a\b[^>]*>.*?</a>""").find(heading)?.value ?: return@mapNotNull null
             val opening = anchor.substringBefore('>') + ">"
             val url = unwrapSearchUrl(attribute(opening, "href"), "bing")
             if (url.isBlank()) return@mapNotNull null
-            val title = Regex("""(?is)<h2\b[^>]*>(.*?)</h2>""").find(anchor)?.groupValues?.get(1)?.let(::clean).orEmpty()
+            val title = clean(heading.substringAfter('>').substringBeforeLast("</h2>"))
             val snippet = Regex("""(?is)<p\b[^>]*>(.*?)</p>""").find(block)?.groupValues?.get(1)?.let(::clean).orEmpty()
             if (title.isBlank()) null else SearchHit(title, url, snippet, "Bing")
         }.distinctBy { it.url }.take(10).toList()
@@ -382,6 +383,14 @@ object WebSearch {
         val redirect = when (engine) {
             "google" -> parsed.getQueryParameter("q") ?: parsed.getQueryParameter("url")
             "duckduckgo" -> parsed.getQueryParameter("uddg")
+            "bing" -> {
+                val encoded = parsed.getQueryParameter("u").orEmpty()
+                if (encoded.startsWith("a1")) {
+                    runCatching {
+                        String(Base64.decode(encoded.removePrefix("a1"), Base64.URL_SAFE or Base64.NO_WRAP or Base64.NO_PADDING), Charsets.UTF_8)
+                    }.getOrNull()
+                } else null
+            }
             else -> null
         }
         if (!redirect.isNullOrBlank()) {
