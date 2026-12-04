@@ -441,7 +441,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "command=$command argumentCount=${args.size} timeoutSeconds=$timeout")
             }
             val progressTitle = processProgressTitle(command, args)
-            request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Starting " + command + "…"))
+            request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Starting " + command + "…", newOperation = true))
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project).redirectErrorStream(true).redirectOutput(log)
                 .apply {
