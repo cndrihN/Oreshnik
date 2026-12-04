@@ -498,18 +498,27 @@ class RootShellTool(private val manager: com.cndrih.oreshnik.device.RootAccessMa
     override val descriptor = ToolDescriptor(
         id = "root_shell",
         name = "Device Root (SU)",
-        description = "Run a shell command as Android root using su. Root must be enabled in settings and the user must approve every exact command.",
+        description = "Run one non-interactive shell command as Android root using su. Root must be enabled in Settings and the user must approve the exact command. Standard input is closed after launch, so interactive prompts are not supported. Commands default to a 30-second timeout; set timeout_seconds from 1 to 300 for a known longer operation. Do not run foreground daemons or endless commands; start an approved service in the background with output redirected and return its PID.",
         permissionLabel = "Run an explicitly approved Android root command"
     )
     override suspend fun execute(request: ToolRequest): ToolResult {
-        val command = request.arguments["command"].orEmpty()
+        val command = request.arguments["command"].orEmpty().trim()
         if (command.isBlank()) return ToolResult(false, "A command is required.")
+        val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull() ?: 30L
+        if (timeoutSeconds !in 1L..300L) {
+            return ToolResult(false, "timeout_seconds must be an integer from 1 to 300.", "INVALID_TIMEOUT")
+        }
         return try {
-            ToolResult(true, manager.executeCancellable(command))
+            ToolResult(true, manager.executeCancellable(
+                command,
+                timeoutMs = timeoutSeconds * 1000L,
+                sensitiveOutput = true
+            ))
         } catch (cancelled: kotlinx.coroutines.CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            AppFileLogger.error("RootShell", "Approved root command failed", error)
+            // Root command text and output can contain private paths or secrets; keep them out of logs.
+            AppFileLogger.warn("RootShell", "Approved root command failed (${error.javaClass.simpleName}); command and output omitted from diagnostics.")
             ToolResult(false, error.message ?: "Root command failed", "ROOT_EXECUTION_FAILED")
         }
     }
