@@ -57,7 +57,7 @@ internal object FfmpegCommandBuilder {
             "-t", seconds(durationMs),
             "-map", "0:v:0",
             "-an", "-sn", "-dn",
-            "-vf", "fps=$fps,scale=$side:$side:force_original_aspect_ratio=decrease",
+            "-vf", "fps=$fps,scale=$side:$side:force_original_aspect_ratio=decrease:force_divisible_by=2",
             "-frames:v", safeCount.toString(),
             "-q:v", "4",
             outputPattern
@@ -146,6 +146,36 @@ internal object FfmpegMediaProcessor {
         }
     }
 
+    /** Read container duration using FFprobe; Android metadata retriever remains a fallback. */
+    fun probeDurationMs(context: Context, inputPath: String): Long? {
+        val input = File(inputPath)
+        val ffprobe = binary(context.applicationContext, "ffprobe")
+        if (!input.isFile || !ffprobe.isFile || !ffprobe.canExecute()) return null
+        val output = File(context.cacheDir, "ffprobe-duration-${UUID.randomUUID()}.txt")
+        return try {
+            run(
+                ffprobe,
+                listOf(
+                    "-v", "error",
+                    "-show_entries", "format=duration",
+                    "-of", "default=noprint_wrappers=1:nokey=1",
+                    input.absolutePath
+                ),
+                output,
+                15L
+            )
+            output.readText().trim().toDoubleOrNull()
+                ?.takeIf { it.isFinite() && it > 0.0 }
+                ?.times(1000.0)
+                ?.toLong()
+        } catch (error: Exception) {
+            AppFileLogger.warn("Ffmpeg", "FFprobe duration inspection failed (${error.javaClass.simpleName}).")
+            null
+        } finally {
+            output.delete()
+        }
+    }
+
     fun extractVideoFrames(
         context: Context,
         inputPath: String,
@@ -165,11 +195,15 @@ internal object FfmpegMediaProcessor {
             AppFileLogger.warn("Ffmpeg", "Frame fallback skipped: bundled ffmpeg is not executable.")
             return emptyList()
         }
-        val durationMs = runCatching { AttachmentUtils.videoDurationMs(input.absolutePath) }.getOrDefault(0L)
-        if (durationMs <= 0L) return emptyList()
-        val start = startMs.coerceIn(0L, durationMs)
-        val requestedEnd = if (endMs < 0L) durationMs else endMs.coerceIn(start, durationMs)
-        val end = minOf(requestedEnd, start + MAX_AUDIO_DURATION_MS)
+        val durationMs = probeDurationMs(app, input.absolutePath)
+            ?: AttachmentUtils.videoDurationMs(input.absolutePath).takeIf { it > 0L }
+        val start = startMs.coerceAtLeast(0L)
+        val requestedEnd = when {
+            endMs >= 0L -> endMs.coerceAtLeast(start)
+            durationMs != null -> durationMs
+            else -> start + MAX_AUDIO_DURATION_MS
+        }
+        val end = minOf(requestedEnd, durationMs ?: Long.MAX_VALUE, start + MAX_AUDIO_DURATION_MS)
         val duration = end - start
         if (duration <= 0L) return emptyList()
 
