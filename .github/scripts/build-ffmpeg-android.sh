@@ -82,8 +82,9 @@ for ABI in arm64-v8a x86_64; do
       --disable-ffplay \
       --enable-ffmpeg \
       --enable-ffprobe \
-      --enable-jni \
-      --enable-mediacodec \
+      # This binary runs as a standalone Android child process, not inside the app's ART VM.
+      # Keep decoding/encoding in FFmpeg's software codecs; Oreshnik's Java MediaCodec path
+      # is already tried first and remains the hardware-accelerated path.
       --disable-gpl \
       --disable-version3 \
       --disable-nonfree \
@@ -118,7 +119,7 @@ SOURCE_SHA256=${FFMPEG_SHA256}
 NETWORK_PROTOCOLS=disabled (local files and pipes only)
 MEDIACODEC=enabled
 EOF
-  printf 'FFmpeg=${FFMPEG_VERSION} (LGPL-2.1-or-later; local media processing; MediaCodec enabled; ABI=${ABI})\n' \
+  printf 'FFmpeg=${FFMPEG_VERSION} (LGPL-2.1-or-later; local media processing; software codecs; ABI=${ABI})\n' \
     >> "app/src/main/assets/runtimes/${ABI}/manifest.txt"
   echo "Verified FFmpeg/FFprobe for ${ABI}:"
   file "${JNI_ROOT}/libexec_media_ffmpeg.so" "${JNI_ROOT}/libexec_media_ffprobe.so"
@@ -134,6 +135,7 @@ SHA-256: ${FFMPEG_SHA256}
 License: LGPL-2.1-or-later. This Oreshnik build does not enable GPL or nonfree components.
 Build: Android NDK r30, API ${API}, arm64-v8a and x86_64.
 Network protocols are disabled; the bundled binaries are intended for local media processing.
+Android hardware MediaCodec is handled by Oreshnik's Java media pipeline; these child-process tools use FFmpeg software codecs.
 The corresponding upstream source is available from the FFmpeg project at the source URL above.
 EOF
 
