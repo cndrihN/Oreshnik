@@ -22,7 +22,6 @@ import com.cndrih.oreshnik.AppFileLogger
 import android.net.Uri
 import java.io.IOException
 import java.net.InetAddress
-import java.net.URLDecoder
 import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
@@ -386,7 +385,7 @@ object WebSearch {
             else -> null
         }
         if (!redirect.isNullOrBlank()) {
-            value = runCatching { URLDecoder.decode(redirect, "UTF-8") }.getOrDefault(redirect)
+            value = redirect
         }
         val target = runCatching { Uri.parse(value) }.getOrNull() ?: return ""
         val host = target.host.orEmpty().lowercase()
