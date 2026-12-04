@@ -104,12 +104,12 @@ class VoiceModeController(
     fun show() {
         if (closed) return
         if (!canContinue()) {
-            onClosed()
+            close()
             return
         }
         if (!SpeechRecognizer.isRecognitionAvailable(activity)) {
             android.widget.Toast.makeText(activity, "Speech recognition isn't available on this device", android.widget.Toast.LENGTH_LONG).show()
-            onClosed()
+            close()
             return
         }
         buildUi()
