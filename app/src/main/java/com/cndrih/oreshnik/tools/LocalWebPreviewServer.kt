@@ -25,6 +25,7 @@ class LocalWebPreviewServer(
     private val documentRoot: File,
     requestedPort: Int = 0
 ) : AutoCloseable {
+    private val configuredPort = requestedPort
     private val running = AtomicBoolean(false)
     private val workers: ExecutorService = Executors.newCachedThreadPool { runnable ->
         Thread(runnable, "oreshnik-web-preview-worker").apply { isDaemon = true }
@@ -49,7 +50,7 @@ class LocalWebPreviewServer(
     @Synchronized
     fun start(): Int {
         check(!isRunning) { "Website preview server is already running." }
-        val socket = ServerSocket(requestedPortSafe(), 24, InetAddress.getByName("127.0.0.1"))
+        val socket = ServerSocket(configuredPort, 24, InetAddress.getByName("127.0.0.1"))
         socket.soTimeout = 0
         listener = socket
         running.set(true)
@@ -72,16 +73,6 @@ class LocalWebPreviewServer(
         }
         return socket.localPort
     }
-
-    private fun requestedPortSafe(): Int = requestedPortValue
-
-    private val requestedPortValue: Int
-        get() = configuredPort
-
-    private val configuredPort: Int
-        get() = initialPort
-
-    private val initialPort: Int = requestedPort
 
     private fun handle(socket: Socket) {
         socket.use { client ->
@@ -248,7 +239,7 @@ class LocalWebPreviewServer(
 
     @Synchronized
     override fun close() {
-        if (!running.getAndSet(false)) return
+        running.set(false)
         runCatching { listener?.close() }
         listener = null
         workers.shutdownNow()
