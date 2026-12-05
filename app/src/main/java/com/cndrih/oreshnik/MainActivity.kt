@@ -6308,37 +6308,63 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Discover interview models from the selected provider only. This deliberately does not
+     * probe unrelated saved accounts or send any interview metadata to them.
+     */
     private suspend fun interviewMediaCandidates(capability: String): List<MediaModelCandidate> {
-        val activeProviderId = providerProfileStore.activeId()
-        if (interviewContextProvider != activeProviderId) {
+        val profile = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
+        if (interviewContextProvider != profile.id) {
             interviewContext = ""
-            interviewContextProvider = activeProviderId
+            interviewContextProvider = profile.id
             interviewAudioCandidatesCache = emptyList()
             interviewVisionCandidatesCache = emptyList()
             interviewAudioCandidatesProvider = ""
             interviewVisionCandidatesProvider = ""
             AppFileLogger.info("InterviewAssistant", "Cleared live context after active provider changed.")
         }
-        val preferred = prefs.model.ifBlank { agentProfileStore.active().model }
-        return when (capability) {
-            "audio" -> {
-                if (interviewAudioCandidatesProvider != activeProviderId || interviewAudioCandidatesCache.isEmpty()) {
-                    interviewAudioCandidatesProvider = activeProviderId
-                    interviewAudioCandidatesCache = discoverMediaModelCandidates("audio", preferred)
-                        .filter { it.providerId == activeProviderId }.take(8)
+        val preferred = prefs.model.ifBlank { profile.model }
+        when (capability) {
+            "audio" -> if (interviewAudioCandidatesProvider == profile.id && interviewAudioCandidatesCache.isNotEmpty()) {
+                return interviewAudioCandidatesCache
+            }
+            "vision" -> if (interviewVisionCandidatesProvider == profile.id && interviewVisionCandidatesCache.isNotEmpty()) {
+                return interviewVisionCandidatesCache
+            }
+        }
+        val client = OpenAiCompatibleClient(prefs, { vault.read(profile.id) }, profile.baseUrl)
+        val configured = buildList {
+            if (preferred.isNotBlank()) add(preferred)
+            if (profile.model.isNotBlank()) add(profile.model)
+            addAll(profile.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
+        }.filter { it.isNotBlank() }
+        val discovered = withContext(Dispatchers.IO) {
+            runCatching { client.listModels(timeoutSeconds = 8L) }.getOrDefault(emptyList())
+        }
+        val supported = (configured + discovered).distinct()
+            .filter { ModelCapabilities.isGenerativeChatModel(it) }
+            .filter { model ->
+                when (capability) {
+                    "audio" -> ModelCapabilities.supportsAudio(prefs, model)
+                    "vision" -> ModelCapabilities.supportsVision(prefs, model)
+                    else -> false
                 }
-                interviewAudioCandidatesCache
+            }
+            .take(8)
+            .map { model ->
+                MediaModelCandidate(profile.id, profile.name, model, client, profile.baseUrl)
+            }
+        when (capability) {
+            "audio" -> {
+                interviewAudioCandidatesProvider = profile.id
+                interviewAudioCandidatesCache = supported
             }
             "vision" -> {
-                if (interviewVisionCandidatesProvider != activeProviderId || interviewVisionCandidatesCache.isEmpty()) {
-                    interviewVisionCandidatesProvider = activeProviderId
-                    interviewVisionCandidatesCache = discoverMediaModelCandidates("vision", preferred)
-                        .filter { it.providerId == activeProviderId }.take(8)
-                }
-                interviewVisionCandidatesCache
+                interviewVisionCandidatesProvider = profile.id
+                interviewVisionCandidatesCache = supported
             }
-            else -> emptyList()
         }
+        return supported
     }
 
     private fun interviewPcm16ToWav(pcm: ByteArray): ByteArray {
