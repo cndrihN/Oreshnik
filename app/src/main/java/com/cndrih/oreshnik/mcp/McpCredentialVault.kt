@@ -43,7 +43,14 @@ class McpCredentialVault(context: Context) {
     fun isUnreadable(serverId: String): Boolean =
         prefs.contains(serverId) && runCatching { decrypt(serverId) }.isFailure
 
-    fun isTokenSetUnreadable(accountId: String): Boolean = isUnreadable("oauth_account:$accountId")
+    fun isTokenSetUnreadable(accountId: String): Boolean {
+        val key = "oauth_account:$accountId"
+        if (!prefs.contains(key)) return false
+        val payload = read(key)
+        if (payload.isBlank()) return true
+        return runCatching { JSONObject(payload).getString("accessToken").isNotBlank() }
+            .getOrDefault(false).not()
+    }
 
     private fun decrypt(serverId: String): String {
         val packed = Base64.decode(prefs.getString(serverId, null) ?: return "", Base64.NO_WRAP)
