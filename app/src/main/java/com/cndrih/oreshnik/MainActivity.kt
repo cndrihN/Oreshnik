@@ -6132,10 +6132,11 @@ class MainActivity : AppCompatActivity() {
         if (live) {
             row.addView(ImageView(this).apply {
                 setImageResource(R.drawable.ic_stop)
-                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.danger_red))
+                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.chat_stop_button_icon))
                 background = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.OVAL
-                    setColor(getColor(R.color.icon_circle))
+                    setColor(getColor(R.color.chat_stop_button_background))
+                    setStroke(dp(1), getColor(R.color.chat_stop_button_border))
                 }
                 contentDescription = "Stop agent task"
                 isClickable = true
