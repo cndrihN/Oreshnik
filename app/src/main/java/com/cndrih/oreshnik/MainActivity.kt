@@ -1153,14 +1153,41 @@ class MainActivity : AppCompatActivity() {
                 require(raw.length <= AgentDatabaseBackup.MAX_BACKUP_CHARS) { "Backup file exceeds the 20 MB limit" }
                 oreshnikAlertDialogBuilder(this)
                     .setTitle("Restore database backup?")
-                    .setMessage("This replaces local conversations and task history, and restores provider and MCP server profile settings from the backup. API keys and MCP tokens are excluded from the backup. Existing credentials on this device are left untouched; a new device will need them entered again.")
+                    .setMessage("This replaces local conversations and task history. Backup profiles are treated as untrusted: restored MCP servers are disabled and require approval. API keys and MCP tokens are excluded and existing credentials stay on this device. SHA-256 detects accidental corruption only; it does not prove who created this file. Existing profile endpoint changes require separate confirmation.")
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Restore") { _, _ ->
                         lifecycleScope.launch {
-                            val result = runCatching {
-                                withContext(Dispatchers.IO) { AgentDatabaseBackup(agentDatabase, roomStoreMirror, applicationContext, extrasStore).restoreJson(raw) }
+                            val backupStore = AgentDatabaseBackup(agentDatabase, roomStoreMirror, applicationContext, extrasStore)
+                            val result: Result<RestoreReport> = try {
+                                Result.success(withContext(Dispatchers.IO) { backupStore.restoreJson(raw) })
+                            } catch (confirmation: BackupProfileEndpointChangesRequireConfirmation) {
+                                val approved = suspendCancellableCoroutine<Boolean> { continuation ->
+                                    val dialog = oreshnikAlertDialogBuilder(this@MainActivity)
+                                        .setTitle("Confirm profile endpoint changes")
+                                        .setMessage(
+                                            "The backup changes existing provider or MCP destinations. Saved API keys and MCP tokens remain attached to their profile IDs and may be sent to these new hosts. Continue only if you trust every destination:\\n\\n" +
+                                                confirmation.changes.joinToString("\\n")
+                                        )
+                                        .setNegativeButton("Cancel") { _, _ -> if (continuation.isActive) continuation.resume(false) }
+                                        .setPositiveButton("Trust these endpoints") { _, _ -> if (continuation.isActive) continuation.resume(true) }
+                                        .create()
+                                    continuation.invokeOnCancellation { dialog.dismiss() }
+                                    dialog.show()
+                                }
+                                if (!approved) {
+                                    toast("Restore cancelled; no data or credentials were changed.")
+                                    return@launch
+                                }
+                                runCatching {
+                                    withContext(Dispatchers.IO) {
+                                        backupStore.restoreJson(raw, allowProfileEndpointChanges = true)
+                                    }
+                                }
+                            } catch (error: Exception) {
+                                Result.failure(error)
                             }
                             result.onSuccess { report ->
+                                sessionStore.refreshCompatibilityCacheFromRoom()
                                 providerProfileStore.active()?.let { profile ->
                                     prefs.baseUrl = profile.baseUrl
                                     prefs.model = profile.model
