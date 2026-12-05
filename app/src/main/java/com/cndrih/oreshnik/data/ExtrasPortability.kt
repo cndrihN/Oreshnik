@@ -56,21 +56,56 @@ object ExtrasPortability {
             ?: item.optString("sessionId").takeIf { it.isNotBlank() }
             ?: MessageExtrasStore.UNASSIGNED_SESSION_ID
         val dir = AttachmentUtils.dir(context)
-        item.optJSONArray("files")?.let { arr ->
-            for (i in 0 until arr.length()) {
-                val o = arr.optJSONObject(i) ?: continue
-                val name = File(o.optString("name")).name
-                if (name.isBlank() || name.startsWith(".")) continue
-                val bytes = runCatching { Base64.decode(o.optString("data"), Base64.DEFAULT) }.getOrNull() ?: continue
-                if (bytes.size > MAX_FILE_BYTES) continue
-                File(dir, name).writeBytes(bytes)
+        val importedNames = LinkedHashMap<String, String>()
+        fun safeName(raw: String): String = File(raw).name
+        fun mappedName(raw: String): String {
+            val original = safeName(raw)
+            if (original.isBlank() || original.startsWith(".")) return ""
+            return importedNames.getOrPut(original) {
+                if (!File(dir, original).exists()) original
+                else {
+                    val dot = original.lastIndexOf('.').takeIf { it > 0 } ?: original.length
+                    original.substring(0, dot) + ".import-" + java.util.UUID.randomUUID() + original.substring(dot)
+                }
             }
         }
-        val attachments = item.optJSONArray("attachments")?.let { arr ->
+
+        val attachmentArray = item.optJSONArray("attachments")
+        // Reserve unique names for every attachment reference, even when the backup omitted
+        // the file bytes. Never let a missing attachment accidentally bind to an older same-named file.
+        if (attachmentArray != null) {
+            for (i in 0 until attachmentArray.length()) {
+                val attachment = attachmentArray.optJSONObject(i) ?: continue
+                mappedName(attachment.optString("file"))
+                mappedName(attachment.optString("thumb"))
+            }
+        }
+
+        val filesArray = item.optJSONArray("files")
+        if (filesArray != null) {
+            for (i in 0 until filesArray.length()) {
+                val entry = filesArray.optJSONObject(i) ?: continue
+                val name = mappedName(entry.optString("name"))
+                if (name.isBlank()) continue
+                val bytes = runCatching { Base64.decode(entry.optString("data"), Base64.DEFAULT) }.getOrNull() ?: continue
+                if (bytes.size > MAX_FILE_BYTES) continue
+                val target = File(dir, name)
+                if (target.exists()) throw IllegalStateException("Attachment import target already exists; refusing to overwrite it.")
+                val temp = File(dir, ".import-" + java.util.UUID.randomUUID() + ".tmp")
+                try {
+                    temp.writeBytes(bytes)
+                    if (!temp.renameTo(target)) throw IllegalStateException("Unable to publish imported attachment '$name'.")
+                } finally {
+                    if (temp.exists()) temp.delete()
+                }
+            }
+        }
+
+        val attachments = attachmentArray?.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
                 val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val file = File(o.optString("file")).name
-                val thumb = File(o.optString("thumb")).name
+                val file = mappedName(o.optString("file"))
+                val thumb = mappedName(o.optString("thumb"))
                 Attachment(
                     path = if (file.isBlank()) "" else File(dir, file).absolutePath,
                     kind = o.optString("kind"), name = o.optString("name"),
