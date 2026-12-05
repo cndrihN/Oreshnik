@@ -28,6 +28,8 @@ class AgentDatabaseBackup(
         private const val MAX_SESSIONS = 10_000
         private const val MAX_TASKS = 10_000
         private const val MAX_MESSAGES = 200_000
+        private const val MAX_MESSAGE_CHARS = 200_000
+        private val SUPPORTED_MESSAGE_ROLES = setOf("user", "assistant", "system", "tool")
         private const val EXTRAS_BUDGET_CHARS = 8_000_000L
     }
 
@@ -35,10 +37,21 @@ class AgentDatabaseBackup(
         mirror.flush()
         val dao = database.dataDao()
         val sessions = dao.sessions()
+        val taskCount = dao.taskRunCount()
+        require(taskCount <= MAX_TASKS) {
+            "Database contains " + taskCount + " task runs; export supports at most " + MAX_TASKS +
+                ". Archive older task history before exporting."
+        }
         val tasks = dao.taskRuns(MAX_TASKS)
         val messages = dao.allMessages()
-        require(sessions.size <= MAX_SESSIONS && tasks.size <= MAX_TASKS && messages.size <= MAX_MESSAGES) {
+        require(sessions.size <= MAX_SESSIONS && messages.size <= MAX_MESSAGES) {
             "Database exceeds the supported backup limits"
+        }
+        require(messages.all { it.content.length <= MAX_MESSAGE_CHARS }) {
+            "A conversation message exceeds the " + MAX_MESSAGE_CHARS + "-character backup limit"
+        }
+        require(messages.all { it.role in SUPPORTED_MESSAGE_ROLES }) {
+            "Database contains a message role that this backup version cannot restore"
         }
         val sessionArray = JSONArray().apply {
             sessions.forEach { row ->
@@ -98,16 +111,21 @@ class AgentDatabaseBackup(
             data.put("extras", extrasArray)
         }
         val canonical = data.toString()
-        return JSONObject()
+        val exported = JSONObject()
             .put("format", FORMAT)
             .put("version", VERSION)
             .put("createdAt", System.currentTimeMillis())
+            // This hash detects accidental corruption only; it does not authenticate the source.
             .put("sha256", sha256(canonical))
             .put("data", data)
             .toString(2)
+        require(exported.length <= MAX_BACKUP_CHARS) {
+            "Generated backup exceeds the " + MAX_BACKUP_CHARS + "-character limit. Export a smaller history or remove oversized attachments."
+        }
+        return exported
     }
 
-    suspend fun restoreJson(raw: String): RestoreReport {
+    suspend fun restoreJson(raw: String, allowProfileEndpointChanges: Boolean = false): RestoreReport {
         mirror.flush()
         require(raw.length in 1..MAX_BACKUP_CHARS) { "Backup file is empty or exceeds the 20 MB limit" }
         val root = JSONObject(raw)
@@ -160,8 +178,8 @@ class AgentDatabaseBackup(
             val role = item.getString("role")
             val position = item.getInt("position")
             require(sessionId in sessionIds) { "Message references a missing conversation at index $index" }
-            require(role in setOf("user", "assistant", "system", "tool")) { "Invalid message role at index $index" }
-            require(position >= 0 && item.optString("content").length <= 200_000) { "Invalid message at index $index" }
+            require(role in SUPPORTED_MESSAGE_ROLES) { "Invalid message role at index $index" }
+            require(position >= 0 && item.optString("content").length <= MAX_MESSAGE_CHARS) { "Invalid message at index $index" }
             ConversationMessageEntity(
                 sessionId = sessionId, position = position, role = role,
                 content = item.optString("content"), createdAt = item.optLong("createdAt")
@@ -192,8 +210,8 @@ class AgentDatabaseBackup(
                 val item = array.getJSONObject(index)
                 val profile = McpServerProfile(
                     item.getString("id"), item.optString("name", "MCP server"), item.getString("endpoint"),
-                    item.optString("transport", "streamable_http"), item.optBoolean("enabled", false),
-                    item.optBoolean("requiresApproval", true), item.optString("protocolVersion", "2025-03-26")
+                    item.optString("transport", "streamable_http"), enabled = false,
+                    requiresApproval = true, protocolVersion = item.optString("protocolVersion", "2025-03-26")
                 )
                 require(isValidMcpServerProfile(profile)) {
                     "Invalid MCP profile at index $index: enabled servers need an HTTP(S) endpoint"
@@ -203,6 +221,26 @@ class AgentDatabaseBackup(
         } else null
         val legacyExtraOwners = messages.groupBy { it.role to it.createdAt }.mapValues { (_, rows) ->
             rows.map { it.sessionId }.distinct().singleOrNull()
+        }
+        val endpointChanges = mutableListOf<String>()
+        if (context != null) {
+            val currentProviders = ProviderProfileStore(context).list().associateBy { it.id }
+            val currentMcpProfiles = McpProfileStore(context).list().associateBy { it.id }
+            providerProfiles?.forEach { incoming ->
+                val current = currentProviders[incoming.id]
+                if (current != null && normalizeEndpoint(current.baseUrl) != normalizeEndpoint(incoming.baseUrl)) {
+                    endpointChanges += "Provider profile ID " + incoming.id + " changes its endpoint"
+                }
+            }
+            mcpProfiles?.forEach { incoming ->
+                val current = currentMcpProfiles[incoming.id]
+                if (current != null && normalizeEndpoint(current.endpoint) != normalizeEndpoint(incoming.endpoint)) {
+                    endpointChanges += "MCP profile ID " + incoming.id + " changes its endpoint"
+                }
+            }
+        }
+        if (endpointChanges.isNotEmpty() && !allowProfileEndpointChanges) {
+            throw BackupProfileEndpointChangesRequireConfirmation(endpointChanges.distinct())
         }
         val activeProviderId = data.optString("activeProviderId")
         val extrasArray = data.optJSONArray("extras")
@@ -249,11 +287,20 @@ class AgentDatabaseBackup(
             providerProfiles?.size ?: 0, mcpProfiles?.size ?: 0)
     }
 
+    private fun normalizeEndpoint(value: String): String =
+        value.trim().trimEnd('/').lowercase()
+
     private fun sha256(value: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(value.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
 }
+
+class BackupProfileEndpointChangesRequireConfirmation(
+    val changes: List<String>
+) : IllegalStateException(
+    "The backup changes existing provider or MCP endpoints. Existing credentials remain attached to profile IDs; trust the new destinations before restoring."
+)
 
 data class RestoreReport(
     val conversations: Int,
