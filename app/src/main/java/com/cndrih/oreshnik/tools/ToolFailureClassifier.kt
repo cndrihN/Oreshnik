@@ -8,6 +8,17 @@ package com.cndrih.oreshnik.tools
  * actual error and trigger a repair/retry loop. Keep recovery limited to explicit infrastructure
  * codes emitted by Oreshnik's tool/runtime layer.
  */
+/**
+ * Registry reconstruction only helps when the registry itself or a local runtime is broken.
+ * MCP profile operations use a live SharedPreferences-backed store; rebuilding the registry
+ * cannot repair a profile read/write failure and causes the model-visible re-registration loop.
+ * A genuinely missing registration is handled separately by ToolRegistry's missing-tool path.
+ */
+internal fun shouldAttemptRegistryRecovery(toolId: String, errorCode: String?): Boolean {
+    if (toolId == "mcp_profile_manager") return false
+    return isInfrastructureToolFailure(errorCode)
+}
+
 internal fun isInfrastructureToolFailure(errorCode: String?): Boolean {
     val code = errorCode.orEmpty().trim().lowercase()
     if (code.isBlank()) return false
