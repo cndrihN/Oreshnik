@@ -7267,7 +7267,7 @@ class MainActivity : AppCompatActivity() {
                 unrestricted = permissionStore.isUnrestricted(),
                 highRisk = highRisk
             )) {
-            AppFileLogger.info("ToolApproval", "MCP policy accepted ${binding.profile.name}/${account.alias}/${binding.tool.name}")
+            AppFileLogger.info("ToolApproval", "MCP policy accepted ${binding.profile.name}/${account.alias}/${liveTool.name}")
             return true
         }
         notifyActionNeeded("Remote tool call needs approval", "Open Oreshnik to review a request to send data to a connected server.")
@@ -7276,7 +7276,7 @@ class MainActivity : AppCompatActivity() {
             val identity = account.identity?.takeIf { it.isNotBlank() }?.let { " · " + it }.orEmpty()
             val dialog = oreshnikAlertDialogBuilder(this)
                 .setTitle(if (highRisk) "Confirm sensitive connector action" else "Approve agent tool call?")
-                .setMessage("Server: ${binding.profile.name}\nAccount: ${account.alias}$identity\nTool: ${binding.tool.name}\nRisk: ${if (highRisk) "Sensitive action · always confirm" else "Approval required"}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the selected remote account only if you approve.")
+                .setMessage("Server: ${binding.profile.name}\nAccount: ${account.alias}$identity\nTool: ${liveTool.name}\nRisk: ${if (highRisk) "Sensitive action · always confirm" else "Approval required"}\nArguments:\n${arguments.toString(2)}\n\nThe model requested this action. Data will be sent to the selected remote account only if you approve.")
                 .setNegativeButton("Deny") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(false) }
                 .setPositiveButton("Approve") { _, _ -> taskNotifications.clearActionNeeded(); if (continuation.isActive) continuation.resume(true) }
                 .create()
@@ -8664,7 +8664,7 @@ class MainActivity : AppCompatActivity() {
                 val id = existing?.id ?: UUID.randomUUID().toString()
                 val endpointChanged = existing != null &&
                     !existing.endpoint.trim().trimEnd('/').equals(endpoint.trim().trimEnd('/'), ignoreCase = true)
-                if (endpointChanged && mcpAccountStore.list(id).isNotEmpty()) {
+                if (endpointChanged && (mcpAccountStore.hasUnreadableData() || mcpAccountStore.list(id).isNotEmpty())) {
                     toast("This connector has saved accounts and credentials. Remove those accounts first, or create a separate connector for the new endpoint.")
                     return@setOnClickListener
                 }
