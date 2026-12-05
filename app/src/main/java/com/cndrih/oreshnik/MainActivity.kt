@@ -244,6 +244,7 @@ class MainActivity : AppCompatActivity() {
     internal val requestDictation = 6109
     internal val messages = mutableListOf<ChatMessage>()
     internal val mcpSessions = mutableMapOf<String, String?>()
+    private val mcpTokenRefreshLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     internal val mcpDiscoveredTools = mutableMapOf<String, List<McpRemoteTool>>()
     internal data class McpToolBinding(
         val profile: McpServerProfile,
@@ -7097,7 +7098,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val accountTools = connectedAccounts.mapNotNull { account ->
                     val tool = mcpDiscoveredTools[account.id].orEmpty().firstOrNull { it.name == remoteName }
-                    if (tool == null || mcpToolPolicyStore.access(account.id, remoteName) == McpToolPolicyStore.BLOCKED) {
+                    if (tool == null || mcpToolPolicyStore.access(account.id, tool) == McpToolPolicyStore.BLOCKED) {
                         null
                     } else account to tool
                 }
@@ -7225,7 +7226,7 @@ class MainActivity : AppCompatActivity() {
         account: McpAccount,
         arguments: JSONObject
     ): Boolean {
-        val access = mcpToolPolicyStore.access(account.id, binding.tool.name)
+        val access = mcpToolPolicyStore.access(account.id, binding.tool)
         if (access == McpToolPolicyStore.BLOCKED || !binding.profile.enabled ||
             !mcpDiscoveredTools.containsKey(account.id) || account.status == McpAccount.Status.NEEDS_REAUTH) {
             AppFileLogger.warn("ToolApproval", "Blocked remote tool call for ${binding.profile.name}/${account.alias}/${binding.tool.name}")
@@ -9073,7 +9074,7 @@ class MainActivity : AppCompatActivity() {
                 null,
                 trailing = listOf(
                     TextView(this).apply {
-                        text = when (mcpToolPolicyStore.access(account.id, tool.name)) {
+                        text = when (mcpToolPolicyStore.access(account.id, tool)) {
                             McpToolPolicyStore.ALWAYS_ALLOW -> "Always"
                             McpToolPolicyStore.BLOCKED -> "Blocked"
                             else -> "Ask"
@@ -10016,8 +10017,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun showMcpToolAccessPicker(profile: McpServerProfile, accountId: String, toolName: String?) {
-        val current = if (toolName == null) mcpToolPolicyStore.defaultAccess(accountId)
-            else mcpToolPolicyStore.access(accountId, toolName)
+        val toolsForAccount = mcpDiscoveredTools[accountId].orEmpty()
+        val selectedTool = toolName?.let { name -> toolsForAccount.firstOrNull { it.name == name } }
+        val current = if (toolName == null) mcpToolPolicyStore.summary(accountId, toolsForAccount)
+            else selectedTool?.let { mcpToolPolicyStore.access(accountId, it) }
+                ?: mcpToolPolicyStore.access(accountId, toolName)
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
         data class ToolAccessChoice(val value: String, val title: String, val description: String, val icon: Int)
         val choices = listOf(
@@ -10038,8 +10042,13 @@ class MainActivity : AppCompatActivity() {
                 ) {
                     dialog.dismiss()
                     val applyChoice = {
-                        if (toolName == null) mcpToolPolicyStore.setAll(accountId, value)
-                        else mcpToolPolicyStore.setToolAccess(accountId, toolName, value)
+                        if (toolName == null) {
+                            mcpToolPolicyStore.setAll(accountId, value, toolsForAccount)
+                        } else {
+                            val currentTool = selectedTool
+                            if (currentTool != null) mcpToolPolicyStore.setToolAccess(accountId, currentTool, value)
+                            else mcpToolPolicyStore.setToolAccess(accountId, toolName, value)
+                        }
                         connectorDetails(profile)
                     }
                     if (value == McpToolPolicyStore.ALWAYS_ALLOW) {
@@ -10200,11 +10209,7 @@ class MainActivity : AppCompatActivity() {
                         acquireGoogleWorkspaceAccessToken(account)
                     } else {
                         val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
-                        val refreshed = refreshMcpTokens(currentTokens, connecting.endpoint)
-                        mcpCredentialVault.saveTokenSet(account.id, refreshed)
-                        mcpAccountStore.updateStatus(account.id, McpAccount.Status.DISCONNECTED,
-                            scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
-                        refreshed.accessToken
+                        refreshMcpTokenSet(account.id, connecting.endpoint, currentTokens.accessToken).accessToken
                     }
                     manager.connect(account.id, connecting, mcpSdkRequestHeaders(account, refreshedToken))
                 }
@@ -10285,6 +10290,13 @@ class MainActivity : AppCompatActivity() {
     private fun isMcpUnauthorized(error: Throwable): Boolean =
         generateSequence(error) { it.cause }.take(8).any { it.message.orEmpty().contains("401") }
 
+    private fun isMcpInsufficientScope(error: Throwable): Boolean =
+        generateSequence(error) { it.cause }.take(8).any { cause ->
+            val message = cause.message.orEmpty()
+            message.contains("403") && (message.contains("insufficient_scope", true) ||
+                message.contains("insufficient scope", true))
+        }
+
     private suspend fun refreshMcpTokens(
         current: com.cndrih.oreshnik.mcp.McpOAuthTokenSet,
         resource: String
@@ -10293,6 +10305,31 @@ class MainActivity : AppCompatActivity() {
             McpGitHubDeviceAuthClient().refresh(current)
         } else {
             McpOAuthClient().refresh(current, resource)
+        }
+    }
+
+    /**
+     * Serialize refresh-token rotation per account. When a concurrent request already rotated the
+     * token, return the newer stored token rather than attempting to reuse the invalidated refresh token.
+     */
+    private suspend fun refreshMcpTokenSet(
+        accountId: String,
+        resource: String,
+        failedAccessToken: String? = null
+    ): com.cndrih.oreshnik.mcp.McpOAuthTokenSet {
+        val mutex = mcpTokenRefreshLocks.computeIfAbsent(accountId) { kotlinx.coroutines.sync.Mutex() }
+        mutex.lock()
+        try {
+            val latest = mcpCredentialVault.readTokenSet(accountId)
+                ?: throw IllegalStateException("Saved OAuth credentials are unavailable. Sign in again.")
+            if (failedAccessToken != null && latest.accessToken != failedAccessToken) return latest
+            val refresh = refreshMcpTokens(latest, resource)
+            mcpCredentialVault.saveTokenSet(accountId, refresh)
+            mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
+                scopes = refresh.scopes, expiresAtEpochMs = refresh.expiresAtEpochMs)
+            return refresh
+        } finally {
+            mutex.unlock()
         }
     }
 
@@ -10310,17 +10347,17 @@ class MainActivity : AppCompatActivity() {
             val expiresSoon = stored.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
             val tokens = if (expiresSoon) {
                 try {
-                    val refreshed = refreshMcpTokens(stored, profile.endpoint)
-                    mcpCredentialVault.saveTokenSet(account.id, refreshed)
-                    mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED,
-                        scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
-                    refreshed
+                    refreshMcpTokenSet(account.id, profile.endpoint)
                 } catch (error: Exception) {
                     mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
                     throw IllegalStateException("OAuth access token expired and refresh failed. Sign in again: " + (error.message ?: "token refresh error"))
                 }
             } else stored
             return tokens.accessToken
+        }
+        if (mcpCredentialVault.isTokenSetUnreadable(account.id)) {
+            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+            throw IllegalStateException("Saved OAuth credentials could not be decrypted by Android Keystore. Reconnect this account to sign in again.")
         }
         val accountBearer = mcpCredentialVault.readAccountBearer(account.id)
         if (accountBearer.isNotBlank()) return accountBearer
@@ -10352,11 +10389,7 @@ class MainActivity : AppCompatActivity() {
                 token = if (account.authMode == "google_workspace") {
                     acquireGoogleWorkspaceAccessToken(account)
                 } else {
-                    val current = mcpCredentialVault.readTokenSet(accountId) ?: throw authError
-                    val refreshed = refreshMcpTokens(current, profile.endpoint)
-                    mcpCredentialVault.saveTokenSet(accountId, refreshed)
-                    mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
-                        scopes = refreshed.scopes, expiresAtEpochMs = refreshed.expiresAtEpochMs)
+                    val refreshed = refreshMcpTokenSet(accountId, profile.endpoint, token)
                     refreshed.accessToken
                 }
                 headers = mcpSdkRequestHeaders(account, token)
@@ -10374,9 +10407,12 @@ class MainActivity : AppCompatActivity() {
             mcpDiscoveredTools[accountId] = manager.connectedTools(accountId)
             return result
         } catch (error: Exception) {
-            if (isMcpUnauthorized(error)) {
+            if (isMcpUnauthorized(error) || isMcpInsufficientScope(error)) {
                 mcpAccountStore.updateStatus(accountId, McpAccount.Status.NEEDS_REAUTH)
                 mcpDiscoveredTools.remove(accountId)
+            }
+            if (isMcpInsufficientScope(error)) {
+                throw IllegalStateException("The MCP server returned HTTP 403 insufficient_scope. Reauthorize this account with the scopes required by the server.", error)
             }
             throw error
         }
