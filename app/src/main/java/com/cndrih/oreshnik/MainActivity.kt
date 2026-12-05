@@ -10633,9 +10633,8 @@ class MainActivity : AppCompatActivity() {
                 prefs.aiInterviewAudioEnabled = enabled
                 AppFileLogger.info("InterviewAssistant", "Live microphone analysis enabled=$enabled")
                 if (!enabled) {
-                    interviewAssistantOverlay?.close()
-                    interviewAssistantOverlay = null
                     com.cndrih.oreshnik.interview.InterviewAudioCaptureService.stop(this@MainActivity)
+                    interviewAssistantOverlay?.permissionsChanged()
                 }
             }
         }
@@ -10650,8 +10649,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.aiScreenObservationEnabled = enabled
                 AppFileLogger.info("ScreenObservation", "AI screen observation enabled=$enabled")
                 if (!enabled) {
-                    interviewAssistantOverlay?.close()
-                    interviewAssistantOverlay = null
+                    interviewAssistantOverlay?.permissionsChanged()
                 }
             }
         }
