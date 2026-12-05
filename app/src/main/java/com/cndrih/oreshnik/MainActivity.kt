@@ -1863,9 +1863,17 @@ class MainActivity : AppCompatActivity() {
                                 android.view.MotionEvent.ACTION_DOWN -> {
                                     swipeStartX = event.rawX
                                     swipeStartY = event.rawY
+                                    appDrawer.setDrawerLockMode(
+                                        androidx.drawerlayout.widget.DrawerLayout.LOCK_MODE_LOCKED_OPEN,
+                                        androidx.core.view.GravityCompat.START
+                                    )
                                     false
                                 }
                                 android.view.MotionEvent.ACTION_UP -> {
+                                    appDrawer.setDrawerLockMode(
+                                        androidx.drawerlayout.widget.DrawerLayout.LOCK_MODE_UNLOCKED,
+                                        androidx.core.view.GravityCompat.START
+                                    )
                                     val dx = event.rawX - swipeStartX
                                     val dy = event.rawY - swipeStartY
                                     if (!selectingRecentChats && dx >= dp(76) && dx > kotlin.math.abs(dy) * 1.4f) {
@@ -1876,6 +1884,13 @@ class MainActivity : AppCompatActivity() {
                                         view.animate().translationX(0f).setDuration(120).start()
                                         false
                                     }
+                                }
+                                android.view.MotionEvent.ACTION_CANCEL -> {
+                                    appDrawer.setDrawerLockMode(
+                                        androidx.drawerlayout.widget.DrawerLayout.LOCK_MODE_UNLOCKED,
+                                        androidx.core.view.GravityCompat.START
+                                    )
+                                    false
                                 }
                                 else -> false
                             }
