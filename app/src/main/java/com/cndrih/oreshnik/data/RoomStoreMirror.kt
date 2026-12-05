@@ -62,24 +62,37 @@ class RoomStoreMirror(private val database: AgentDatabase) {
         }
     }
 
+    /**
+     * Extract normalized messages strictly. Silently skipping a malformed row here would make
+     * the next replace-all transaction permanently erase that message from Room.
+     */
     private suspend fun putNormalizedMessages(items: List<ConversationSessionEntity>) {
         val messages = items.flatMap { session ->
-            runCatching {
-                val array = JSONObject(session.payloadJson).optJSONArray("messages") ?: JSONArray()
-                (0 until array.length()).mapNotNull { index ->
-                    val message = array.optJSONObject(index) ?: return@mapNotNull null
-                    ConversationMessageEntity(
-                        sessionId = session.id,
-                        position = index,
-                        role = message.optString("role", "user"),
-                        content = message.optString("content"),
-                        createdAt = message.optLong("createdAt")
-                    )
+            val array = JSONObject(session.payloadJson).optJSONArray("messages") ?: JSONArray()
+            (0 until array.length()).map { index ->
+                val message = array.optJSONObject(index)
+                    ?: error("Conversation ${session.id} contains an unreadable message at position $index")
+                val role = message.optString("role")
+                require(role == "user" || role == "assistant") {
+                    "Conversation ${session.id} has an invalid message role at position $index"
                 }
-            }.getOrDefault(emptyList())
+                ConversationMessageEntity(
+                    sessionId = session.id,
+                    position = index,
+                    role = role,
+                    content = message.optString("content"),
+                    createdAt = message.optLong("createdAt")
+                )
+            }
         }
         if (messages.isNotEmpty()) database.dataDao().putMessages(messages)
     }
+
+    private fun metadataOnly(items: List<ConversationSessionEntity>): List<ConversationSessionEntity> =
+        items.map { item ->
+            val payload = JSONObject(item.payloadJson).apply { remove("messages") }
+            item.copy(payloadJson = payload.toString())
+        }
 
     suspend fun replaceSessionsAndWait(items: List<ConversationSessionEntity>) {
         awaitWrites()
@@ -89,7 +102,7 @@ class RoomStoreMirror(private val database: AgentDatabase) {
             dao.deleteAllMessages()
             dao.deleteAllSessions()
             if (items.isNotEmpty()) {
-                dao.putSessions(items)
+                dao.putSessions(metadataOnly(items))
                 putNormalizedMessages(items)
             }
         }
@@ -103,9 +116,31 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                 dao.deleteAllMessages()
                 dao.deleteAllSessions()
                 if (items.isNotEmpty()) {
-                    dao.putSessions(items)
+                    dao.putSessions(metadataOnly(items))
                     putNormalizedMessages(items)
                 }
+            }
+        }
+    } 
+
+    /** Replace only one session and its child message rows; unrelated conversations are untouched. */
+    suspend fun upsertSessionAndWait(item: ConversationSessionEntity) {
+        awaitWrites()
+        database.withTransaction {
+            val dao = database.dataDao()
+            dao.putSessions(metadataOnly(listOf(item)))
+            dao.deleteMessagesForSession(item.id)
+            putNormalizedMessages(listOf(item))
+        }
+    }
+
+    fun upsertSession(item: ConversationSessionEntity) {
+        enqueueWrite {
+            database.withTransaction {
+                val dao = database.dataDao()
+                dao.putSessions(metadataOnly(listOf(item)))
+                dao.deleteMessagesForSession(item.id)
+                putNormalizedMessages(listOf(item))
             }
         }
     }
