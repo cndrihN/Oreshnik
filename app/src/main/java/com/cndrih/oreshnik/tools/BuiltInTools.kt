@@ -256,7 +256,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Device file listing/reading is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders; Android/data and Android/obb are protected and must not be probed. For other files ask the user to attach them through Android's system file picker and use the current chat attachment. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
+        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Device screenshots require the Live screen observation & AI screenshots setting. User-approved screen recording is available through start_screen_recording, screen_recording_status and stop_screen_recording; start_screen_recording opens Oreshnik and requests Android's explicit MediaProjection approval before recording begins. Recording is disabled unless the corresponding Settings switch is on. Device file listing/reading is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders; Android/data and Android/obb are protected and must not be probed. For other files ask the user to attach them through Android's system file picker and use the current chat attachment. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -300,6 +300,59 @@ class DeviceUseTool(
                 ToolResult(false, error.message ?: "Unable to list installed applications.", "APP_LIST_FAILED")
             }
         }
+        if (action == "screen_recording_status") {
+            val recording = com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording
+            val last = com.cndrih.oreshnik.interview.ScreenRecordingService.lastRecording(app)
+            return ToolResult(
+                true,
+                if (recording) "Screen recording is active. Use stop_screen_recording to finish and save the MP4."
+                else "Screen recording is not active." +
+                    (last?.let { " Last saved recording: ${it.name} · ${it.length() / (1024 * 1024)} MB" } ?: "")
+            )
+        }
+        if (action == "stop_screen_recording") {
+            if (!com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
+                return ToolResult(true, "No screen recording is active.")
+            }
+            com.cndrih.oreshnik.interview.ScreenRecordingService.stop(app)
+            AppFileLogger.functionEvent("ScreenRecording", "toolStop", "REQUESTED")
+            return ToolResult(true, "Screen recording stop requested. Android is finalizing the MP4 in Oreshnik's app-specific Movies folder.")
+        }
+        if (action == "start_screen_recording") {
+            val enabled = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+                .getBoolean("ai_screen_recording_enabled", false)
+            if (!enabled) {
+                return ToolResult(
+                    false,
+                    "Screen recording is disabled. Enable Allow screen recording in Oreshnik Settings first.",
+                    "SCREEN_RECORDING_DISABLED"
+                )
+            }
+            if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
+                return ToolResult(true, "Screen recording is already active.")
+            }
+            return runCatching {
+                val intent = Intent(app, com.cndrih.oreshnik.MainActivity::class.java).apply {
+                    action = "com.cndrih.oreshnik.ACTION_REQUEST_SCREEN_RECORDING"
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                app.startActivity(intent)
+                AppFileLogger.functionEvent("ScreenRecording", "toolStart", "CONSENT_REQUESTED")
+                ToolResult(
+                    true,
+                    "Oreshnik opened the Android screen-capture approval prompt. Recording begins only after the user accepts that system dialog."
+                )
+            }.getOrElse { error ->
+                AppFileLogger.warn("ScreenRecording", "AI tool could not open the Android consent flow (${error.javaClass.simpleName}).")
+                ToolResult(
+                    false,
+                    "Unable to open the screen recording consent flow. Open Oreshnik Settings and start screen recording manually: " +
+                        (error.message ?: error.javaClass.simpleName),
+                    "SCREEN_RECORDING_CONSENT_UNAVAILABLE"
+                )
+            }
+        }
+
         if (backend == "accessibility" && service == null) {
             return ToolResult(false, "Enable Oreshnik under Android Settings > Accessibility first. The requested Accessibility-only action was not routed through root.", "ACCESSIBILITY_DISABLED")
         }
