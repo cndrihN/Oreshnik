@@ -4,10 +4,12 @@ import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.api.ListBranchCommand
 import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.lib.Constants
+import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.transport.URIish
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Git command bridge backed by Eclipse JGit.
@@ -15,7 +17,33 @@ import java.io.File
  * Runs Git operations in-process, so Oreshnik does not depend on a Termux installation,
  * a native executable, or an ABI-specific Git build.
  */
-class EmbeddedGitRunner(private val project: File) {
+class EmbeddedGitRunner(
+    private val project: File,
+    private val cancellation: AtomicBoolean? = null
+) {
+    private class GitExecutionCancelledException : RuntimeException("Git operation cancelled.")
+
+    private fun isCancellationRequested(): Boolean =
+        cancellation?.get() == true || Thread.currentThread().isInterrupted
+
+    private fun checkNotCancelled() {
+        if (isCancellationRequested()) throw GitExecutionCancelledException()
+    }
+
+    private fun progressMonitor(): ProgressMonitor = object : ProgressMonitor {
+        override fun start(totalTasks: Int) = Unit
+        override fun beginTask(title: String, totalWork: Int) {
+            checkNotCancelled()
+        }
+        override fun update(completed: Int) {
+            checkNotCancelled()
+        }
+        override fun endTask() {
+            checkNotCancelled()
+        }
+        override fun isCancelled(): Boolean = isCancellationRequested()
+        override fun showDuration(enabled: Boolean) = Unit
+    }
     fun execute(arguments: List<String>): ToolResult {
         if (arguments.isEmpty() || arguments.first() in setOf("--help", "-h", "help")) {
             return ToolResult(true, helpText())
@@ -24,7 +52,8 @@ class EmbeddedGitRunner(private val project: File) {
         val command = arguments.first().lowercase()
         val args = arguments.drop(1)
         return try {
-            when (command) {
+            checkNotCancelled()
+            val result = when (command) {
                 "--version", "version" -> ToolResult(true, "git version 7.8.1.202611041320-r (Eclipse JGit; pure Java Git command subset)")
                 "init" -> initRepository()
                 "clone" -> cloneRepository(args)
@@ -47,9 +76,14 @@ class EmbeddedGitRunner(private val project: File) {
                 "show" -> withRepository { git -> show(git, args) }
                 else -> ToolResult(false, "Git subcommand '$command' is not available in Oreshnik's embedded Git runtime.\n\n" + helpText(), "git_subcommand_unsupported")
             }
+            if (isCancellationRequested()) ToolResult(false, "Git operation was cancelled.", "git_execution_cancelled") else result
         } catch (error: Exception) {
-            val message = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
-            ToolResult(false, "git $command failed: $message", "git_command_failed")
+            if (isCancellationRequested() || error is GitExecutionCancelledException) {
+                ToolResult(false, "Git operation was cancelled.", "git_execution_cancelled")
+            } else {
+                val message = error.message?.takeIf { it.isNotBlank() } ?: error.javaClass.simpleName
+                ToolResult(false, "git $command failed: $message", "git_command_failed")
+            }
         }
     }
 
@@ -75,9 +109,11 @@ class EmbeddedGitRunner(private val project: File) {
             "Clone destination already exists and is not empty: ${destination.relativeTo(project.canonicalFile).path}"
         }
         destination.parentFile?.mkdirs()
+        checkNotCancelled()
         val git = Git.cloneRepository()
             .setURI(url)
             .setDirectory(destination)
+            .setProgressMonitor(progressMonitor())
             .call()
         git.close()
         return ToolResult(true, "Cloned $url into ${destination.absolutePath}")
@@ -236,19 +272,22 @@ class EmbeddedGitRunner(private val project: File) {
 
     private fun fetch(git: Git, args: List<String>): ToolResult {
         val remote = args.firstOrNull() ?: Constants.DEFAULT_REMOTE_NAME
-        git.fetch().setRemote(remote).call()
+        checkNotCancelled()
+        git.fetch().setRemote(remote).setProgressMonitor(progressMonitor()).call()
         return ToolResult(true, "Fetched from '$remote'.")
     }
 
     private fun pull(git: Git, args: List<String>): ToolResult {
         val remote = args.firstOrNull() ?: Constants.DEFAULT_REMOTE_NAME
-        val result = git.pull().setRemote(remote).call()
+        checkNotCancelled()
+        val result = git.pull().setRemote(remote).setProgressMonitor(progressMonitor()).call()
         return ToolResult(result.isSuccessful, if (result.isSuccessful) "Pulled from '$remote'." else "Pull from '$remote' did not complete successfully.", if (result.isSuccessful) null else "git_pull_failed")
     }
 
     private fun push(git: Git, args: List<String>): ToolResult {
         val remote = args.firstOrNull() ?: Constants.DEFAULT_REMOTE_NAME
-        val results = git.push().setRemote(remote).call()
+        checkNotCancelled()
+        val results = git.push().setRemote(remote).setProgressMonitor(progressMonitor()).call()
         val updates = results.flatMap { it.remoteUpdates }
         val rejected = updates.filter { it.status.name.contains("REJECT") || it.status.name.contains("NONFASTFORWARD") }
         return if (rejected.isEmpty()) {
