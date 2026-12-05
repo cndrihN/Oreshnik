@@ -73,8 +73,8 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                 val message = array.optJSONObject(index)
                     ?: error("Conversation ${session.id} contains an unreadable message at position $index")
                 val role = message.optString("role")
-                require(role == "user" || role == "assistant") {
-                    "Conversation ${session.id} has an invalid message role at position $index"
+                require(role in setOf("user", "assistant", "system", "tool")) {
+                    "Conversation ${session.id} has an unsupported message role '$role' at position $index"
                 }
                 ConversationMessageEntity(
                     sessionId = session.id,
