@@ -1209,7 +1209,7 @@ class MainActivity : AppCompatActivity() {
                         withContext(Dispatchers.IO) {
                             for (i in 0 until extrasArray.length()) {
                                 val item = extrasArray.optJSONObject(i) ?: continue
-                                runCatching { ExtrasPortability.import(this@MainActivity, extrasStore, item) }
+                                runCatching { ExtrasPortability.import(this@MainActivity, extrasStore, item, sessionIdOverride = imported.id) }
                             }
                         }
                     }
@@ -1232,7 +1232,7 @@ class MainActivity : AppCompatActivity() {
         // Thinking steps, thumbs feedback and (small) attachments travel with the conversation.
         val budget = ExtrasPortability.Budget(1_500_000L)
         val extras = JSONArray()
-        session.messages.forEach { m -> ExtrasPortability.export(this, extrasStore, m.role, m.createdAt, budget)?.let { extras.put(it) } }
+        session.messages.forEach { m -> ExtrasPortability.export(this, extrasStore, session.id, m.role, m.createdAt, budget)?.let { extras.put(it) } }
         return JSONObject().put("format", "aicn.session.v1").put("title", session.title).put("agentId", session.agentId)
             .put("createdAt", session.createdAt).put("messages", items).put("extras", extras)
     }

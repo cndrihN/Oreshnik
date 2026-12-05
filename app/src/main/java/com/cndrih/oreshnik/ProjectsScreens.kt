@@ -950,7 +950,7 @@ internal fun MainActivity.deleteProjectChat(session: ConversationSession, after:
             lifecycleScope.launch {
                 val wasActive = session.id == sessionStore.activeId()
                 val replacement = sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
-                purgeMessageExtras(session.messages)
+                purgeMessageExtras(session.id, session.messages)
                 projectStore.link(session.id, null)
                 if (wasActive) {
                     messages.clear()

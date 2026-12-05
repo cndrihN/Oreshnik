@@ -93,7 +93,7 @@ class AgentDatabaseBackup(
             val budget = ExtrasPortability.Budget(EXTRAS_BUDGET_CHARS)
             val extrasArray = JSONArray()
             messages.forEach { row ->
-                ExtrasPortability.export(context, extras, row.role, row.createdAt, budget)?.let { extrasArray.put(it) }
+                ExtrasPortability.export(context, extras, row.sessionId, row.role, row.createdAt, budget)?.let { extrasArray.put(it) }
             }
             data.put("extras", extrasArray)
         }
@@ -201,12 +201,18 @@ class AgentDatabaseBackup(
                 profile
             }.also { require(it.map { p -> p.id }.distinct().size == it.size) { "Duplicate MCP profile IDs" } }
         } else null
+        val legacyExtraOwners = messages.groupBy { it.role to it.createdAt }.mapValues { (_, rows) ->
+            rows.map { it.sessionId }.distinct().singleOrNull()
+        }
         val activeProviderId = data.optString("activeProviderId")
         val extrasArray = data.optJSONArray("extras")
         if (extrasArray != null) {
             require(extrasArray.length() <= MAX_MESSAGES) { "Backup contains too many message extras" }
             for (i in 0 until extrasArray.length()) {
-                ExtrasPortability.validate(extrasArray.optJSONObject(i) ?: error("Invalid extras record at index $i"))
+                val item = extrasArray.optJSONObject(i) ?: error("Invalid extras record at index $i")
+                ExtrasPortability.validate(item)
+                val owner = item.optString("sessionId")
+                if (owner.isNotBlank()) require(owner in sessionIds) { "Message extras reference a missing conversation at index $i" }
             }
         }
 
@@ -229,7 +235,14 @@ class AgentDatabaseBackup(
         if (extrasArray != null && restoreContext != null && restoreExtras != null) {
             for (i in 0 until extrasArray.length()) {
                 val item = extrasArray.optJSONObject(i) ?: continue
-                if (runCatching { ExtrasPortability.import(restoreContext, restoreExtras, item) }.isSuccess) restoredExtras++
+                val role = item.optString("role")
+                val createdAt = item.optLong("createdAt", Long.MIN_VALUE)
+                val ownerSessionId = item.optString("sessionId").takeIf { it in sessionIds }
+                    ?: legacyExtraOwners[role to createdAt]
+                    ?: continue
+                if (runCatching {
+                    ExtrasPortability.import(restoreContext, restoreExtras, item, sessionIdOverride = ownerSessionId)
+                }.isSuccess) restoredExtras++
             }
         }
         return RestoreReport(sessions.size, tasks.size, messages.size, root.optLong("createdAt"), restoredExtras,

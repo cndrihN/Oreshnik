@@ -16,8 +16,8 @@ object ExtrasPortability {
 
     class Budget(var remainingChars: Long)
 
-    fun export(context: Context, store: MessageExtrasStore, role: String, createdAt: Long, budget: Budget): JSONObject? {
-        val e = store.get(role, createdAt)
+    fun export(context: Context, store: MessageExtrasStore, sessionId: String, role: String, createdAt: Long, budget: Budget): JSONObject? {
+        val e = store.get(sessionId, role, createdAt)
         if (e.steps.isEmpty() && e.feedback == 0 && e.attachments.isEmpty() && e.seconds == 0) return null
         val attachments = JSONArray()
         val files = JSONArray()
@@ -28,7 +28,7 @@ object ExtrasPortability {
             embed(a.path, files, budget)
             if (a.thumb.isNotBlank()) embed(a.thumb, files, budget)
         }
-        return JSONObject().put("role", role).put("createdAt", createdAt)
+        return JSONObject().put("sessionId", sessionId).put("role", role).put("createdAt", createdAt)
             .put("steps", JSONArray(e.steps)).put("feedback", e.feedback).put("seconds", e.seconds)
             .put("attachments", attachments).put("files", files)
     }
@@ -46,11 +46,15 @@ object ExtrasPortability {
     fun validate(item: JSONObject) {
         require(item.optString("role") in setOf("user", "assistant")) { "Invalid extras record" }
         require(item.has("createdAt")) { "Invalid extras record" }
+        if (item.has("sessionId")) require(item.optString("sessionId").isNotBlank()) { "Invalid extras record" }
     }
 
     /** Writes embedded files into app storage and saves the extras record. Names are reduced to a bare file name. */
-    fun import(context: Context, store: MessageExtrasStore, item: JSONObject, persist: Boolean = true) {
+    fun import(context: Context, store: MessageExtrasStore, item: JSONObject, persist: Boolean = true, sessionIdOverride: String? = null) {
         validate(item)
+        val sessionId = sessionIdOverride?.takeIf { it.isNotBlank() }
+            ?: item.optString("sessionId").takeIf { it.isNotBlank() }
+            ?: MessageExtrasStore.UNASSIGNED_SESSION_ID
         val dir = AttachmentUtils.dir(context)
         item.optJSONArray("files")?.let { arr ->
             for (i in 0 until arr.length()) {
@@ -78,7 +82,7 @@ object ExtrasPortability {
         }.orEmpty()
         val steps = item.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
         store.put(
-            item.getString("role"), item.getLong("createdAt"),
+            sessionId, item.getString("role"), item.getLong("createdAt"),
             MessageExtras(steps, item.optInt("feedback", 0).coerceIn(-1, 1), attachments, item.optInt("seconds", 0)),
             persist
         )
