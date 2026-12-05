@@ -9475,7 +9475,7 @@ class MainActivity : AppCompatActivity() {
                 mode == 7 ->
                     "Use HTTP Basic authentication only when the provider explicitly issues a username/password pair. The password is encrypted with Android Keystore and is never sent to the model."
                 isVercelConnector(profile) && mode == 0 ->
-                    "Vercel now supports Client ID Metadata Documents for MCP clients. Oreshnik publishes its OAuth client metadata document at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json; Oreshnik will use it automatically when Vercel advertises CIMD support. Review the client hostname shown on Vercel's consent screen before allowing access."
+                    "Vercel now supports Client ID Metadata Documents for MCP clients. Oreshnik publishes its OAuth client metadata document at https://cndrihn.github.io/Oreshnik/oauth-client-metadata.json; Oreshnik will use it automatically when Vercel advertises CIMD support. Review the client hostname shown on Vercel's consent screen before allowing access."
                 isDropboxConnector(profile) && mode == 0 ->
                     "Continue with Dropbox OAuth. Dropbox currently restricts dynamic client registration to supported MCP clients; Oreshnik may need provider allowlisting before authorization succeeds."
                 isVercelConnector(profile) -> "Vercel's current MCP OAuth flow uses Client ID Metadata Documents. Oreshnik publishes one at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json. Check the Vercel consent page and OAuth server metadata if automatic CIMD discovery is rejected."
@@ -9595,25 +9595,6 @@ class MainActivity : AppCompatActivity() {
                     mcpCredentialVault.saveAccountBasicPassword(account.id, password)
                     connectMcp(profile, basicAccount)
                 }
-                8 -> {
-                    if (!githubDeviceFlow) {
-                        mcpAccountStore.remove(account.id)
-                        toast("GitHub Device Flow is only available for the official GitHub MCP endpoint.")
-                        return@setOnClickListener
-                    }
-                    val clientId = clientIdField.text?.toString()?.trim().orEmpty()
-                    if (clientId.isBlank()) {
-                        mcpAccountStore.remove(account.id)
-                        toast("Enter your GitHub OAuth App client ID.")
-                        return@setOnClickListener
-                    }
-                    val scopes = scopesField.text?.toString()?.trim().orEmpty()
-                        .split(Regex("\\s+")).filter { it.isNotBlank() }
-                    saveButton.isEnabled = false
-                    startGitHubDeviceFlow(profile, account, clientId, scopes, removeAccountIfCancelled = true) {
-                        saveButton.isEnabled = true
-                    }
-                }
                 else -> {
                     if (mode == 0 && isGoogleWorkspaceConnector(profile)) {
                         val scopes = scopesField.text?.toString()?.trim().orEmpty()
@@ -9649,6 +9630,10 @@ class MainActivity : AppCompatActivity() {
                     }
                     if (isFigmaConnector(profile) && registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
                         toast("Enter the Figma OAuth client secret from your Figma developer app.")
+                        return@setOnClickListener
+                    }                    if (isGitHubMcpConnector(profile) &&
+                        registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
+                        toast("Enter the client secret from your GitHub OAuth App.")
                         return@setOnClickListener
                     }
                     saveButton.isEnabled = false
