@@ -101,7 +101,7 @@ class LocalWebPreviewServer(
                         "text/plain; charset=utf-8", method == "HEAD", extraHeaders = "Allow: GET, HEAD\r\n")
                     return@runCatching
                 }
-                drainHeaders(reader)
+                val requestHeaders = readHeaders(reader)
                 val uri = runCatching { URI(parts[1]) }.getOrNull()
                 val rawPath = uri?.rawPath?.ifBlank { "/" }
                 if (rawPath == null) {
@@ -115,11 +115,19 @@ class LocalWebPreviewServer(
                     return@runCatching
                 }
                 val tokenPrefix = "/" + accessToken
-                if (accessToken.isBlank() || (decoded != tokenPrefix && !decoded.startsWith(tokenPrefix + "/"))) {
+                val pathAuthorized = accessToken.isNotBlank() &&
+                    (decoded == tokenPrefix || decoded.startsWith(tokenPrefix + "/"))
+                val cookieAuthorized = requestHeaders["cookie"].orEmpty()
+                    .split(';')
+                    .map { it.trim() }
+                    .any { it == PREVIEW_COOKIE_NAME + "=" + accessToken }
+                if (!pathAuthorized && !cookieAuthorized) {
                     respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
                 }
-                val appPath = decoded.removePrefix(tokenPrefix).ifBlank { "/" }
+                // Tokenized entry URL sets an app-scoped capability cookie. Root-relative assets
+                // can then resolve normally without publishing the secret URL prefix in HTML.
+                val appPath = if (pathAuthorized) decoded.removePrefix(tokenPrefix).ifBlank { "/" } else decoded
                 val pathSegments = appPath.split('/').filter { it.isNotBlank() }
                 if (pathSegments.any(::isBlockedSegment)) {
                     respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
@@ -164,6 +172,7 @@ class LocalWebPreviewServer(
                         "Cache-Control: no-store\r\n" +
                         "X-Content-Type-Options: nosniff\r\n" +
                         "Referrer-Policy: no-referrer\r\n" +
+                        "Set-Cookie: " + PREVIEW_COOKIE_NAME + "=" + accessToken + "; Path=/; HttpOnly; SameSite=Strict\r\n" +
                         "Connection: close\r\n\r\n").toByteArray(StandardCharsets.ISO_8859_1)
                 )
                 if (method == "GET") {
@@ -196,11 +205,24 @@ class LocalWebPreviewServer(
     }
 
     private fun drainHeaders(reader: InputStreamReader) {
+        readHeaders(reader)
+    }
+
+    private fun readHeaders(reader: InputStreamReader): Map<String, String> {
+        val headers = linkedMapOf<String, String>()
         var total = 0
         while (total < 16384) {
-            val line = readHttpLine(reader, 4096) ?: return
+            val line = readHttpLine(reader, 4096) ?: return headers
             total += line.length
-            if (line.isEmpty()) return
+            if (line.isEmpty()) return headers
+            val separator = line.indexOf(':')
+            if (separator > 0) {
+                val name = line.substring(0, separator).trim().lowercase()
+                val value = line.substring(separator + 1).trim()
+                if (name.isNotBlank()) {
+                    headers[name] = if (headers[name].isNullOrBlank()) value else headers[name] + ", " + value
+                }
+            }
         }
         throw IllegalArgumentException("HTTP headers are too large.")
     }
@@ -280,5 +302,6 @@ class LocalWebPreviewServer(
 
     companion object {
         private const val DEFAULT_BUFFER_SIZE = 32 * 1024
+        private const val PREVIEW_COOKIE_NAME = "OreshnikPreview"
     }
 }

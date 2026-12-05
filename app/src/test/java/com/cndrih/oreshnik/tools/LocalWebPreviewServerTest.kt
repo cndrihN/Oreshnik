@@ -45,7 +45,15 @@ class LocalWebPreviewServerTest {
             assertEquals(200, page.responseCode)
             assertTrue(page.getHeaderField("Content-Type").startsWith("text/html"))
             assertTrue(page.inputStream.bufferedReader().use { it.readText() }.contains("Oreshnik Preview"))
+            val cookie = page.getHeaderField("Set-Cookie").orEmpty().substringBefore(';')
             page.disconnect()
+
+            val rootRelativeAsset = URL("http://127.0.0.1:$port/app.css").openConnection() as HttpURLConnection
+            rootRelativeAsset.setRequestProperty("Cookie", cookie)
+            rootRelativeAsset.connectTimeout = 3000
+            rootRelativeAsset.readTimeout = 3000
+            assertEquals(200, rootRelativeAsset.responseCode)
+            rootRelativeAsset.disconnect()
 
             val asset = URL(previewUrl + "app.css").openConnection() as HttpURLConnection
             asset.connectTimeout = 3000
