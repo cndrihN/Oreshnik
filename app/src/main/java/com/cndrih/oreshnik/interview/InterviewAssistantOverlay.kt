@@ -252,7 +252,7 @@ class InterviewAssistantOverlay(
             }
             capturing = true
             startButton?.text = "Pause"
-            setStatus("Listening through the microphone · 4-second audio segments")
+            setStatus("Listening via microphone · 4-second segments · use only with everyone’s consent")
             try {
                 InterviewAudioCaptureService.start(activity)
                 AppFileLogger.functionEvent("InterviewAssistant", "startAudio", "SUCCESS")
