@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Dark-only modal geometry. Light Mode keeps the existing values/modal_tokens.xml values. -->
+    <dimen name="modal_icon_corner_radius">20dp</dimen>
+</resources>
