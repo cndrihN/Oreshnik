@@ -75,6 +75,9 @@ interface AgentDataDao {
     @Query("DELETE FROM conversation_messages")
     suspend fun deleteAllMessages()
 
+    @Query("DELETE FROM conversation_messages WHERE sessionId = :sessionId")
+    suspend fun deleteMessagesForSession(sessionId: String)
+
     @Query("SELECT * FROM conversation_messages WHERE sessionId = :sessionId ORDER BY position ASC, rowId ASC")
     suspend fun messagesForSession(sessionId: String): List<ConversationMessageEntity>
 
