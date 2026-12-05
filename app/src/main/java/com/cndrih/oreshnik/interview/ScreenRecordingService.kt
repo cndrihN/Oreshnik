@@ -62,7 +62,7 @@ class ScreenRecordingService : Service() {
         }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         @Suppress("DEPRECATION")
-        val resultData = if (Build.VERSION.SDK_INT >= 33) {
+        val resultData: Intent? = if (Build.VERSION.SDK_INT >= 33) {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
         } else {
             intent?.getParcelableExtra(EXTRA_RESULT_DATA)
