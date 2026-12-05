@@ -43,9 +43,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val kotlinHome = File(runtimeRoot, "kotlin/kotlinc")
     private val home = File(app.filesDir, "runtime-home").apply { mkdirs() }
     private val active = AtomicReference<Process?>(null)
-    private val activeCancellation = AtomicReference<AtomicBoolean?>(null)
-    private val activeEmbeddedThread = AtomicReference<Thread?>(null)
-    private val embeddedRuntimeMutex = Mutex()
     @Volatile private var sdkRootCache: File? = null
     @Volatile private var sdkRootCacheExpiresAt = 0L
     private val sdkRootCacheLock = Any()
@@ -64,8 +61,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     )
 
     fun cancel() {
-        activeCancellation.get()?.set(true)
-        activeEmbeddedThread.get()?.interrupt()
+        ACTIVE_EMBEDDED_CANCELLATION.get()?.set(true)
+        ACTIVE_EMBEDDED_THREAD.get()?.interrupt()
         active.get()?.let { process ->
             process.destroy()
             if (process.isAlive) process.destroyForcibly()
@@ -792,11 +789,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private suspend fun runEmbeddedGit(project: File, args: List<String>): ToolResult =
-        embeddedRuntimeMutex.withLock {
+        EMBEDDED_RUNTIME_MUTEX.withLock {
             val token = AtomicBoolean(false)
             val thread = Thread.currentThread()
-            activeCancellation.set(token)
-            activeEmbeddedThread.set(thread)
+            ACTIVE_EMBEDDED_CANCELLATION.set(token)
+            ACTIVE_EMBEDDED_THREAD.set(thread)
             try {
                 workspaceAccess.markLocalChangesPending()
                 val result = EmbeddedGitRunner(project, token).execute(args)
@@ -807,8 +804,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     result
                 }
             } finally {
-                activeCancellation.compareAndSet(token, null)
-                activeEmbeddedThread.compareAndSet(thread, null)
+                ACTIVE_EMBEDDED_CANCELLATION.compareAndSet(token, null)
+                ACTIVE_EMBEDDED_THREAD.compareAndSet(thread, null)
                 Thread.interrupted()
             }
         }
@@ -1061,7 +1058,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         val host = option("--host").orEmpty()
         val tool = option("--tool").orEmpty().lowercase()
-        require(isValidSshTargetHost(host)) {
+        require(WorkspaceSecurityTargetPolicy.isValidSshTargetHost(host)) {
             "remote-tool requires --host user@host; optional --identity .ssh/id_ed25519 selects a private key stored inside the selected project."
         }
         val allowedTools = setOf("frida", "frida-ps", "frida-trace", "frida-discover", "frida-ls-devices", "pwndbg", "wpscan", "nikto")
@@ -1549,20 +1546,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        internal fun isValidSshTargetHost(value: String): Boolean {
-            val separator = value.indexOf('@')
-            if (separator >= 0 && value.indexOf('@', separator + 1) >= 0) return false
-            val username = if (separator >= 0) value.substring(0, separator) else null
-            val host = if (separator >= 0) value.substring(separator + 1) else value
-            if (username != null && !username.matches(Regex("[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"))) return false
-            if (host.isBlank() || host.startsWith("-") || host.length > 253) return false
-            val labels = host.split('.')
-            if (labels.any { !it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")) }) return false
-            if (labels.size == 4 && labels.all { it.all(Char::isDigit) }) {
-                return labels.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
-            }
-            return true
-        }
+        private val EMBEDDED_RUNTIME_MUTEX = Mutex()
+        private val ACTIVE_EMBEDDED_CANCELLATION = AtomicReference<AtomicBoolean?>(null)
+        private val ACTIVE_EMBEDDED_THREAD = AtomicReference<Thread?>(null)
 
         private const val SDK_ROOT_CACHE_TTL_MS = 2500L
         private const val RUNTIME_COMMAND_CACHE_TTL_MS = 1500L
