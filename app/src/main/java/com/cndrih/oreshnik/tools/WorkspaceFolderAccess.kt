@@ -369,17 +369,35 @@ class WorkspaceFolderAccess(context: Context) {
             if (!existing.renameTo(backupName)) {
                 throw IOException("The selected storage provider cannot preserve the previous copy of " + finalName)
             }
+            // A SingleDocumentFile can retain its pre-rename URI. Resolve the backup by its
+            // new name rather than reusing the old wrapper for rollback or cleanup.
+            try {
+                listChildrenChecked(parent).firstOrNull { it.name == backupName }
+                    ?: throw IOException("Previous file was moved to " + backupName +
+                        " but the backup entry could not be found; it was not overwritten.")
+            } catch (error: Exception) {
+                throw IOException("Previous file was moved to " + backupName +
+                    " but the storage provider could not verify the backup entry.", error)
+            }
+
             if (!temp.renameTo(finalName)) {
-                if (!existing.renameTo(finalName)) {
+                val backup = listChildrenChecked(parent).firstOrNull { it.name == backupName }
+                if (backup == null || !backup.renameTo(finalName)) {
                     throw IOException("Replacement failed; previous file remains preserved as " + backupName)
                 }
-                throw IOException("The selected storage provider could not publish staged file " + finalName)
+                throw IOException("The selected storage provider could not publish staged file " + finalName +
+                    "; the previous copy was restored.")
             }
             tempPublished = true
-            // New file is committed. If backup cleanup is unavailable, preserve it rather than
-            // risking the newly published file.
-            runCatching { existing.delete() }.onFailure {
-                AppFileLogger.warn("WorkspaceFolderAccess", "Could not remove previous SAF copy for " + finalName, it)
+            // New file is committed. Re-query by name and delete only after the provider confirms
+            // the backup still exists. Cleanup failure leaves a recoverable previous copy.
+            runCatching {
+                val backup = listChildrenChecked(parent).firstOrNull { it.name == backupName }
+                if (backup != null && !backup.delete()) {
+                    throw IOException("Unable to remove SAF backup " + backupName)
+                }
+            }.onFailure {
+                AppFileLogger.warn("WorkspaceFolderAccess", "Could not remove previous SAF backup " + backupName, it)
             }
         } finally {
             if (!tempPublished) runCatching { temp.delete() }
