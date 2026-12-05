@@ -90,6 +90,12 @@
     <color name="send_active">#176BFF</color>
     <color name="assistant_avatar_purple">#6558F5</color>
     <color name="modal_icon_background">#DCE9FF</color>
+    <!-- Interview floating overlay defaults preserve the existing Light Mode appearance. -->
+    <color name="interview_overlay_background">#22252B</color>
+    <color name="interview_overlay_inner_surface">#191C21</color>
+    <color name="interview_overlay_primary_text">#FFFFFF</color>
+    <color name="interview_overlay_secondary_text">#BDC6D3</color>
+    <color name="interview_overlay_body_text">#EEF1F5</color>
     <color name="modal_icon_danger_background">#FDE8E7</color>
     <color name="modal_button_secondary_background">#E5EEFF</color>
     <color name="modal_button_secondary_text">#1558C7</color>
