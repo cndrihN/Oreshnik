@@ -22,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.R
 import com.cndrih.oreshnik.ui.isOreshnikDarkMode
 import com.cndrih.oreshnik.ui.oreshnikModalIconContainer
 import kotlinx.coroutines.CancellationException
