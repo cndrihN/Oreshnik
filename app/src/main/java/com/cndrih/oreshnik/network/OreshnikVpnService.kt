@@ -103,6 +103,16 @@ class OreshnikVpnService : VpnService() {
         require(username.isBlank() == password.isBlank()) {
             "SOCKS5 authentication requires both a username and password."
         }
+        require(!username.any { it == '\\n' || it == '\\r' || it == '\\u0000' } &&
+            !password.any { it == '\\n' || it == '\\r' || it == '\\u0000' }) {
+            "SOCKS5 credentials cannot contain line breaks or null characters."
+        }
+        if (username.isNotBlank()) {
+            require(username.toByteArray(Charsets.UTF_8).size in 1..255 &&
+                password.toByteArray(Charsets.UTF_8).size in 1..255) {
+                "SOCKS5 username and password must each be 1–255 UTF-8 bytes."
+            }
+        }
         if (TProxyService.TProxyIsRunning()) {
             val activeUrl = state.getString(KEY_URL, "").orEmpty()
             if (activeUrl == rawUrl) {
@@ -119,6 +129,8 @@ class OreshnikVpnService : VpnService() {
             }
             cleanupConfigIfStopped()
             state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
+        } else {
+            cleanupConfigIfStopped()
         }
         val uri = URI(rawUrl)
         require(uri.scheme.equals("socks5", ignoreCase = true)) {
