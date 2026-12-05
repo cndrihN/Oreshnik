@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.security.KeyStore
@@ -28,12 +29,28 @@ class McpCredentialVault(context: Context) {
         prefs.edit().putString(serverId, Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
     }
 
-    fun read(serverId: String): String = runCatching {
+    fun read(serverId: String): String {
+        if (!prefs.contains(serverId)) return ""
+        return try {
+            decrypt(serverId)
+        } catch (error: Exception) {
+            AppFileLogger.warn("McpVault", "Stored credential '" + serverId.substringBefore(':') +
+                "' could not be decrypted (" + error.javaClass.simpleName + "); reconnect is required.")
+            ""
+        }
+    }
+
+    fun isUnreadable(serverId: String): Boolean =
+        prefs.contains(serverId) && runCatching { decrypt(serverId) }.isFailure
+
+    fun isTokenSetUnreadable(accountId: String): Boolean = isUnreadable("oauth_account:$accountId")
+
+    private fun decrypt(serverId: String): String {
         val packed = Base64.decode(prefs.getString(serverId, null) ?: return "", Base64.NO_WRAP)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed.copyOfRange(0, 12)))
-        String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8)
-    }.getOrDefault("")
+        return String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8)
+    }
 
     // Commit token rotations before returning: providers may invalidate the previous refresh token immediately.
     private fun saveDurable(serverId: String, value: String) {
