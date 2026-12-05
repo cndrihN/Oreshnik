@@ -289,6 +289,10 @@ class MainActivity : AppCompatActivity() {
     internal val pendingAttachments = mutableListOf<Attachment>()
     internal var draftText = ""
     internal var incognito = false
+
+    private fun currentMessageExtrasSessionId(): String =
+        if (incognito) MessageExtrasStore.INCOGNITO_SESSION_ID
+        else sessionStore.activeId() ?: MessageExtrasStore.UNASSIGNED_SESSION_ID
     internal var pendingCapturePath: String? = null
     internal val requestPickPhoto = 6110
     internal val requestPickFile = 6111
@@ -1754,7 +1758,7 @@ class MainActivity : AppCompatActivity() {
                     currentRows.forEach { session ->
                         runCatching {
                             sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
-                            purgeMessageExtras(session.messages)
+                            purgeMessageExtras(session.id, session.messages)
                         }.onSuccess {
                             deletedCount++
                         }.onFailure { error ->
@@ -1972,7 +1976,7 @@ class MainActivity : AppCompatActivity() {
         val candidates = buildList {
             addAll(pendingAttachments)
             messages.asSequence().filter { it.role == "user" }.forEach { message ->
-                addAll(extrasStore.get("user", message.createdAt).attachments)
+                addAll(extrasStore.get(currentMessageExtrasSessionId(), "user", message.createdAt).attachments)
             }
         }
         val attachmentRoot = runCatching { AttachmentUtils.dir(this).canonicalFile }.getOrNull() ?: return emptyList()
@@ -3744,9 +3748,13 @@ class MainActivity : AppCompatActivity() {
         val userMessage = ChatMessage("user", text.ifBlank { attachmentNames }, taskState.nextChatMessageTimestamp())
         pendingAttachments.clear()
         draftText = ""
+        val taskSessionId = if (isIncognito) null else sessionStore.activeId()
+        val taskExtrasSessionId = taskSessionId
+            ?: if (isIncognito) MessageExtrasStore.INCOGNITO_SESSION_ID else MessageExtrasStore.UNASSIGNED_SESSION_ID
         messages.add(userMessage)
         if (attachments.isNotEmpty()) {
-            extrasStore.put("user", userMessage.createdAt, MessageExtras(attachments = attachments), persist = !isIncognito)
+            extrasStore.put(taskExtrasSessionId, "user", userMessage.createdAt,
+                MessageExtras(attachments = attachments), persist = !isIncognito)
         }
         val placeholder = ChatMessage("assistant", "", taskState.nextChatMessageTimestamp())
         messages.add(placeholder)
@@ -3755,7 +3763,6 @@ class MainActivity : AppCompatActivity() {
         val taskConversationSnapshot = messages.toList()
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
-        val taskSessionId = if (isIncognito) null else sessionStore.activeId()
         val appTaskState = application as OreshnikApplication
         appTaskState.activeAgentSessionId = taskSessionId
         appTaskState.activeAgentIncognito = isIncognito
@@ -3814,7 +3821,7 @@ class MainActivity : AppCompatActivity() {
             }
             fun saveSteps() {
                 val seconds = ((System.currentTimeMillis() - liveStartedAt) / 1000).toInt()
-                extrasStore.update("assistant", placeholder.createdAt, !isIncognito) { it.copy(steps = liveSteps.toList(), seconds = seconds) }
+                extrasStore.update(taskExtrasSessionId, "assistant", placeholder.createdAt, !isIncognito) { it.copy(steps = liveSteps.toList(), seconds = seconds) }
             }
             val reportToolProgress: (com.cndrih.oreshnik.tools.ToolProgressUpdate) -> Unit = { update ->
                 appTaskState.updateAgentProgress(
@@ -3843,7 +3850,7 @@ class MainActivity : AppCompatActivity() {
                 var taskVerificationPassed = false
                 val savedContextRecord = taskConversationSnapshot.asReversed()
                     .asSequence().filter { it.role == "assistant" }
-                    .map { extrasStore.get("assistant", it.createdAt) }
+                    .map { extrasStore.get(taskExtrasSessionId, "assistant", it.createdAt) }
                     .firstOrNull { it.contextSummary.isNotBlank() }
                 var currentContextSummary = savedContextRecord?.contextSummary.orEmpty()
                 var currentContextSummaryThroughTimestamp = savedContextRecord?.contextSummaryThroughTimestamp ?: 0L
@@ -3912,7 +3919,7 @@ class MainActivity : AppCompatActivity() {
                 // Keep recent attachment context, but do not re-discover remote media models on
                 // every text-only turn just because an older message contained an image or audio file.
                 val mediaIndexes = history.indices.filter {
-                    history[it].role == "user" && extrasStore.get("user", history[it].createdAt).attachments.isNotEmpty()
+                    history[it].role == "user" && extrasStore.get(taskExtrasSessionId, "user", history[it].createdAt).attachments.isNotEmpty()
                 }.takeLast(3).toSet()
                 val mediaModel = if (activeAgent.model.isNotBlank()) activeAgent.model else prefs.model
                 val currentAttachmentKinds = attachments.map { it.kind }.toSet()
@@ -3964,7 +3971,7 @@ class MainActivity : AppCompatActivity() {
                     var previous: JSONObject? = null
                     var previousHistoryIndex = -1
                     history.forEachIndexed { i, item ->
-                        val content = modelContent(item, i in mediaIndexes, visionOk, audioOk)
+                        val content = modelContent(item, i in mediaIndexes, visionOk, audioOk, taskExtrasSessionId)
                         val last = previous
                         if (last != null && item.role == "user" && last.optString("role") == "user" &&
                             content is String && last.opt("content") is String) {
@@ -4814,7 +4821,10 @@ class MainActivity : AppCompatActivity() {
         val timestamp = state.activeAgentPlaceholderTimestamp ?: return
         if (!::extrasStore.isInitialized) return
         runCatching {
-            extrasStore.update("assistant", timestamp, persist = !state.activeAgentIncognito) {
+            val ownerSessionId = state.activeAgentSessionId
+                ?: if (state.activeAgentIncognito) MessageExtrasStore.INCOGNITO_SESSION_ID
+                else MessageExtrasStore.UNASSIGNED_SESSION_ID
+            extrasStore.update(ownerSessionId, "assistant", timestamp, persist = !state.activeAgentIncognito) {
                 it.copy(steps = liveSteps.takeLast(120))
             }
         }.onFailure { AppFileLogger.error("ChatTimeline", "Could not persist the live Summary timeline", it) }
@@ -5443,15 +5453,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Build the OpenAI-compatible `content` for a history message, adding vision parts for attachments. */
-    internal fun modelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any =
+    internal fun modelContent(
+        item: ChatMessage,
+        includeMedia: Boolean,
+        vision: Boolean,
+        audioOk: Boolean,
+        extrasSessionId: String = currentMessageExtrasSessionId()
+    ): Any =
         AppFileLogger.trace("ChatAttachment", "modelContent",
             "role=${item.role} includeMedia=$includeMedia vision=$vision audio=$audioOk") {
-            buildModelContent(item, includeMedia, vision, audioOk)
+            buildModelContent(item, includeMedia, vision, audioOk, extrasSessionId)
         }
 
-    private fun buildModelContent(item: ChatMessage, includeMedia: Boolean, vision: Boolean, audioOk: Boolean): Any {
+    private fun buildModelContent(
+        item: ChatMessage,
+        includeMedia: Boolean,
+        vision: Boolean,
+        audioOk: Boolean,
+        extrasSessionId: String
+    ): Any {
         if (item.role != "user") return item.content
-        val attachments = extrasStore.get("user", item.createdAt).attachments
+        val attachments = extrasStore.get(extrasSessionId, "user", item.createdAt).attachments
         if (attachments.isEmpty()) return item.content
         AppFileLogger.functionEvent("ChatAttachment", "prepareModelAttachments", "START",
             "attachmentCount=${attachments.size} includeMedia=$includeMedia vision=$vision audio=$audioOk totalBytes=${attachments.sumOf { File(it.path).length() }}")
@@ -6390,7 +6412,7 @@ class MainActivity : AppCompatActivity() {
         if (lastAssistant < 0) return
         val userIndex = (lastAssistant downTo 0).firstOrNull { messages[it].role == "user" } ?: return
         val userMessage = messages[userIndex]
-        val extras = extrasStore.get("user", userMessage.createdAt)
+        val extras = extrasStore.get(currentMessageExtrasSessionId(), "user", userMessage.createdAt)
         val namesOnly = extras.attachments.isNotEmpty() && userMessage.content == extras.attachments.joinToString { it.name }
         val text = if (namesOnly) "" else userMessage.content
         while (messages.size > userIndex) messages.removeAt(messages.lastIndex)
@@ -6827,10 +6849,11 @@ class MainActivity : AppCompatActivity() {
                 toast("Voice mode is unavailable while an agent task is running")
                 return@withMicPermission
             }
+            val voiceSessionId = if (incognito) null else sessionStore.activeId()
             val controller = VoiceModeController(
                 this,
                 askModel = { askVoiceModel(it) },
-                onTurn = { user, reply -> addVoiceTurn(user, reply) },
+                onTurn = { user, reply -> addVoiceTurn(user, reply, voiceSessionId) },
                 onClosed = { voiceMode = null; chat() },
                 canContinue = { activeTaskJob?.isActive != true && !isFinishing && !isDestroyed }
             )
@@ -6852,7 +6875,7 @@ class MainActivity : AppCompatActivity() {
         return api.completeWithTools(request, JSONArray(), agent.model, agent.reasoningEffort).optString("content").trim()
     }
 
-    internal fun addVoiceTurn(userText: String, reply: String) {
+    internal fun addVoiceTurn(userText: String, reply: String, targetSessionId: String?) {
         val normalizedText = userText.trim()
         if (normalizedText.isBlank()) return
         val state = application as OreshnikApplication
@@ -6866,8 +6889,8 @@ class MainActivity : AppCompatActivity() {
             "SAVED_TO_TIMELINE",
             "userChars=${normalizedText.length} replyChars=${reply.length} incognito=$incognito"
         )
-        if (!incognito) lifecycleScope.launch {
-            sessionStore.saveActiveInRoom(messages.toList(), agentProfileStore.active().id)
+        if (!targetSessionId.isNullOrBlank()) lifecycleScope.launch {
+            sessionStore.saveActiveInRoom(targetSessionId, messages.toList(), agentProfileStore.active().id)
         }
     }
 
@@ -7695,9 +7718,9 @@ class MainActivity : AppCompatActivity() {
      * Deleting a conversation also removes its per-message extras and its attachment files (photos, videos, documents,
      * video thumbnails). A file is kept if another saved message, or an unsent composer attachment, still uses it.
      */
-    internal suspend fun purgeMessageExtras(deleted: List<ChatMessage>) = withContext(Dispatchers.IO) {
+    internal suspend fun purgeMessageExtras(sessionId: String, deleted: List<ChatMessage>) = withContext(Dispatchers.IO) {
         val all = extrasStore.allPersisted()
-        val doomedKeys = deleted.map { "${it.role}_${it.createdAt}" }.toSet()
+        val doomedKeys = deleted.map { extrasStore.storageKey(sessionId, it.role, it.createdAt) }.toSet()
         val doomedFiles = linkedSetOf<String>()
         doomedKeys.forEach { key -> all[key]?.let { doomedFiles.addAll(extrasStore.filesIn(it)) } }
         val stillUsed = all.filterKeys { it !in doomedKeys }.values.flatMap { extrasStore.filesIn(it) }.toSet() +
@@ -7709,7 +7732,7 @@ class MainActivity : AppCompatActivity() {
                 if (file.parentFile?.canonicalPath == attachmentDir) file.delete()
             }
         }
-        deleted.forEach { extrasStore.remove(it.role, it.createdAt) }
+        deleted.forEach { extrasStore.remove(sessionId, it.role, it.createdAt) }
     }
 
     internal fun startNewSession(projectId: String? = null) {
@@ -12810,7 +12833,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun bubble(m: ChatMessage, isLast: Boolean = false) {
         val isUser = m.role == "user"
-        val extras = extrasStore.get(m.role, m.createdAt)
+        val extras = extrasStore.get(currentMessageExtrasSessionId(), m.role, m.createdAt)
         val running = activeTaskJob?.isActive == true
         val live = !isUser && isLast && m.content.isBlank() && running
         val wrap = LinearLayout(this).apply {
@@ -12943,7 +12966,7 @@ class MainActivity : AppCompatActivity() {
             }
             fun setFeedback(value: Int) {
                 feedback = if (feedback == value) 0 else value
-                extrasStore.update("assistant", m.createdAt, !incognito) { it.copy(feedback = feedback) }
+                extrasStore.update(currentMessageExtrasSessionId(), "assistant", m.createdAt, !incognito) { it.copy(feedback = feedback) }
                 paintFeedback()
                 if (feedback != 0) toast("Thanks for the feedback")
             }
