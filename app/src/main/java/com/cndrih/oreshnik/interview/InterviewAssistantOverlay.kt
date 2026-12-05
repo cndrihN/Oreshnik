@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.interview
 
 import android.app.Activity
 import android.content.ClipData
+import android.content.res.ColorStateList
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Color
@@ -21,6 +22,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.ui.isOreshnikDarkMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -69,14 +71,16 @@ class InterviewAssistantOverlay(
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !Settings.canDrawOverlays(activity)) {
             throw IllegalStateException("Allow Oreshnik to display over other apps before opening the floating assistant.")
         }
+        val darkMode = isOreshnikDarkMode(activity)
         val card = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             background = GradientDrawable().apply {
-                setColor(Color.rgb(34, 37, 43))
-                cornerRadius = dp(22).toFloat()
+                setColor(ContextCompat.getColor(activity, R.color.interview_overlay_background))
+                cornerRadius = dp(if (darkMode) 28 else 22).toFloat()
             }
-            elevation = dp(12).toFloat()
+            elevation = dp(if (darkMode) 4 else 12).toFloat()
             setPadding(dp(14), dp(8), dp(14), dp(12))
+            clipToOutline = true
         }
         root = card
 
@@ -87,7 +91,7 @@ class InterviewAssistantOverlay(
         val title = TextView(activity).apply {
             text = "AI Interview Assistant"
             textSize = 15f
-            setTextColor(Color.WHITE)
+            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_primary_text))
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             setPadding(dp(4), dp(10), dp(4), dp(10))
         }
@@ -96,8 +100,14 @@ class InterviewAssistantOverlay(
             text = "×"
             textSize = 26f
             gravity = Gravity.CENTER
-            setTextColor(Color.WHITE)
+            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_primary_text))
             setPadding(dp(10), 0, dp(10), 0)
+            if (darkMode) {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(ContextCompat.getColor(activity, R.color.modal_icon_background))
+                }
+            }
             setOnClickListener { close() }
         }
         header.addView(close, LinearLayout.LayoutParams(dp(40), dp(42)))
@@ -112,8 +122,16 @@ class InterviewAssistantOverlay(
             id = View.generateViewId()
             text = "Audio"
             textSize = 13f
-            setTextColor(Color.WHITE)
-            buttonTintList = ContextCompat.getColorStateList(activity, android.R.color.holo_blue_light)
+            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_primary_text))
+            buttonTintList = if (darkMode) {
+                ColorStateList(
+                    arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
+                    intArrayOf(
+                        ContextCompat.getColor(activity, R.color.accent_blue),
+                        ContextCompat.getColor(activity, R.color.interview_overlay_secondary_text)
+                    )
+                )
+            } else ContextCompat.getColorStateList(activity, android.R.color.holo_blue_light)
         }
         val visualRadio = RadioButton(activity).apply {
             id = View.generateViewId()
@@ -138,7 +156,7 @@ class InterviewAssistantOverlay(
         statusText = TextView(activity).apply {
             text = "Ready · choose Audio or Visual, then Start"
             textSize = 12f
-            setTextColor(Color.rgb(189, 198, 211))
+            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_secondary_text))
             setPadding(dp(4), dp(5), dp(4), dp(8))
         }
         card.addView(statusText)
@@ -146,14 +164,15 @@ class InterviewAssistantOverlay(
         val scroll = ScrollView(activity).apply {
             isFillViewport = false
             background = GradientDrawable().apply {
-                setColor(Color.rgb(25, 28, 33))
-                cornerRadius = dp(14).toFloat()
+                setColor(ContextCompat.getColor(activity, R.color.interview_overlay_inner_surface))
+                cornerRadius = dp(if (darkMode) 18 else 14).toFloat()
             }
+            clipToOutline = true
         }
         resultText = TextView(activity).apply {
             text = "Live transcript and suggestions will appear here."
             textSize = 13f
-            setTextColor(Color.rgb(238, 241, 245))
+            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_body_text))
             setPadding(dp(12), dp(12), dp(12), dp(12))
             setLineSpacing(dp(3).toFloat(), 1f)
         }
@@ -166,11 +185,23 @@ class InterviewAssistantOverlay(
         }
         startButton = Button(activity).apply {
             text = "Start"
+            if (darkMode) {
+                isAllCaps = false
+                minHeight = dp(48)
+            }
             setOnClickListener { if (capturing) stopCapture() else startCapture() }
         }
-        controls.addView(startButton, LinearLayout.LayoutParams(0, dp(44), 1f))
+        controls.addView(startButton, LinearLayout.LayoutParams(0, dp(if (darkMode) 48 else 44), 1f))
         val copy = Button(activity).apply {
             text = "Copy"
+            if (darkMode) {
+                isAllCaps = false
+                minHeight = dp(48)
+                backgroundTintList = ColorStateList.valueOf(
+                    ContextCompat.getColor(activity, R.color.modal_button_secondary_background)
+                )
+                setTextColor(ContextCompat.getColor(activity, R.color.modal_button_secondary_text))
+            }
             setOnClickListener {
                 val text = history.joinToString("\n\n")
                 if (text.isNotBlank()) {
@@ -180,12 +211,20 @@ class InterviewAssistantOverlay(
                 }
             }
         }
-        controls.addView(copy, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(6) })
+        controls.addView(copy, LinearLayout.LayoutParams(0, dp(if (darkMode) 48 else 44), 1f).apply { marginStart = dp(6) })
         val stop = Button(activity).apply {
             text = "End"
+            if (darkMode) {
+                isAllCaps = false
+                minHeight = dp(48)
+                backgroundTintList = ColorStateList.valueOf(
+                    ContextCompat.getColor(activity, R.color.modal_icon_danger_background)
+                )
+                setTextColor(ContextCompat.getColor(activity, R.color.danger_red))
+            }
             setOnClickListener { close() }
         }
-        controls.addView(stop, LinearLayout.LayoutParams(0, dp(44), 1f).apply { marginStart = dp(6) })
+        controls.addView(stop, LinearLayout.LayoutParams(0, dp(if (darkMode) 48 else 44), 1f).apply { marginStart = dp(6) })
         card.addView(controls)
 
         val params = WindowManager.LayoutParams(
