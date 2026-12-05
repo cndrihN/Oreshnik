@@ -143,6 +143,16 @@ class SkillStore(context: Context) {
         persist(list().map { if (it.id == id) it.copy(enabled = enabled, updatedAt = System.currentTimeMillis()) else it })
     }
 
+    /** Apply the Skills & memory screen's global enable/disable control atomically. */
+    fun setAllEnabled(enabled: Boolean) {
+        persist(list().map { skill ->
+            if (skill.enabled == enabled) skill else skill.copy(
+                enabled = enabled,
+                updatedAt = System.currentTimeMillis()
+            )
+        })
+    }
+
     /** Skills visible to the current task's management tool. */
     fun taskScoped(taskId: String, allowedIds: Set<String>): List<AgentSkill> {
         require(taskId.isNotBlank()) { "Skill management is unavailable outside a persisted task." }
