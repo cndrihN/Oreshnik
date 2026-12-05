@@ -8672,7 +8672,8 @@ class MainActivity : AppCompatActivity() {
                 val id = existing?.id ?: UUID.randomUUID().toString()
                 val endpointChanged = existing != null &&
                     !existing.endpoint.trim().trimEnd('/').equals(endpoint.trim().trimEnd('/'), ignoreCase = true)
-                if (endpointChanged && (mcpAccountStore.hasUnreadableData() || mcpAccountStore.list(id).isNotEmpty())) {
+                val existingAccounts = if (endpointChanged) mcpAccountStore.list(id) else emptyList()
+                if (endpointChanged && (mcpAccountStore.hasUnreadableData() || existingAccounts.isNotEmpty())) {
                     toast("This connector has saved accounts and credentials. Remove those accounts first, or create a separate connector for the new endpoint.")
                     return@setOnClickListener
                 }
@@ -10315,10 +10316,12 @@ class MainActivity : AppCompatActivity() {
     private fun isMcpInsufficientScope(error: Throwable): Boolean =
         generateSequence(error) { it.cause }.take(8).any { cause ->
             val message = cause.message.orEmpty()
-            val http403 = (cause as? io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError)?.code == 403 ||
-                message.contains("403")
-            http403 && (message.contains("insufficient_scope", true) ||
-                message.contains("insufficient scope", true))
+            // StreamableHttpError exposes the HTTP status and response body, but not response
+            // headers. A 403 therefore means the account's authorization is insufficient or
+            // the server has denied its granted permissions; either way, never retry as a 401.
+            (cause as? io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError)?.code == 403 ||
+                (message.contains("403") && (message.contains("insufficient_scope", true) ||
+                    message.contains("insufficient scope", true)))
         }
 
     private suspend fun refreshMcpTokens(
