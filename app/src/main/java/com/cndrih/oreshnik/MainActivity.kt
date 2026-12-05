@@ -9123,6 +9123,9 @@ class MainActivity : AppCompatActivity() {
     private fun connectorHost(profile: McpServerProfile): String =
         runCatching { java.net.URI(profile.endpoint).host?.lowercase().orEmpty() }.getOrDefault("")
 
+    private fun isKaggleConnector(profile: McpServerProfile): Boolean =
+        profile.id == "default-kaggle" || connectorHost(profile) == "www.kaggle.com"
+
     /** Provider-specific auth is selected from the endpoint as well as legacy built-in IDs. */
     private fun isGitHubMcpConnector(profile: McpServerProfile): Boolean =
         profile.id == "default-github" || connectorHost(profile) == "api.githubcopilot.com"
@@ -9363,6 +9366,7 @@ class MainActivity : AppCompatActivity() {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
             setSelection(when {
                 isGoogleWorkspaceConnector(profile) -> 0
+                isKaggleConnector(profile) -> 1
                 isGitHubMcpConnector(profile) -> 4
                 profile.id == "builtin-flowbyte-agentshell" -> 7
                 isFigmaConnector(profile) -> 4
@@ -9409,7 +9413,7 @@ class MainActivity : AppCompatActivity() {
         )
         val defaultOAuthScopes = when {
             isFigmaConnector(profile) -> "mcp:connect"
-            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose"
+            googleWorkspaceConnectorKind(profile) == "gmail" -> "openid email profile https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.compose https://www.googleapis.com/auth/gmail.modify"
             googleWorkspaceConnectorKind(profile) == "drive" -> "openid email profile https://www.googleapis.com/auth/drive.readonly https://www.googleapis.com/auth/drive.file"
             else -> ""
         }
@@ -9466,6 +9470,8 @@ class MainActivity : AppCompatActivity() {
             clientSecretContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
             scopesContainer.visibility = if (mode == 0 || mode in 4..6) View.VISIBLE else View.GONE
             authHelp.text = when {
+                isKaggleConnector(profile) && mode == 1 ->
+                    "Create a Kaggle personal token in Kaggle Settings → Generate New Token → Copy. Kaggle documents these personal tokens with the KGAT prefix. Paste the token here; Oreshnik will store it encrypted and send it as a Bearer token only to https://www.kaggle.com/mcp. Kaggle also documents OAuth 2.0 for compatible clients."
                 isGoogleWorkspaceConnector(profile) && mode == 0 ->
                     "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
                 isGitHubMcpConnector(profile) && mode == 4 ->
@@ -9495,6 +9501,7 @@ class MainActivity : AppCompatActivity() {
                 else -> "Oreshnik discovers the provider's OAuth metadata, then opens its official authorization page. PKCE S256 protects the sign-in flow."
             }
             saveButton.text = when {
+                isKaggleConnector(profile) && mode == 1 -> "Connect to Kaggle"
                 mode == 1 -> "Connect with token"
                 mode == 2 -> "Connect with header"
                 mode == 3 -> "Connect without sign-in"
