@@ -40,17 +40,33 @@ class MessageExtrasStore(context: Context) {
     private val prefs = context.getSharedPreferences("message_extras_v1", Context.MODE_PRIVATE)
     private val memory = mutableMapOf<String, MessageExtras>()
 
-    private fun key(role: String, createdAt: Long) = "${role}_$createdAt"
+    /** Include the owning conversation in every new key to prevent cross-chat collisions. */
+    fun storageKey(sessionId: String, role: String, createdAt: Long): String =
+        "session_${sessionId}_${role}_${createdAt}"
 
-    fun get(role: String, createdAt: Long): MessageExtras {
-        val k = key(role, createdAt)
+    private fun legacyKey(role: String, createdAt: Long): String = "${role}_${createdAt}"
+
+    @Synchronized
+    fun get(sessionId: String, role: String, createdAt: Long): MessageExtras {
+        val k = storageKey(sessionId, role, createdAt)
         memory[k]?.let { return it }
-        val raw = prefs.getString(k, null) ?: return MessageExtras()
-        return runCatching { parse(JSONObject(raw)) }.getOrDefault(MessageExtras())
+        var raw = prefs.getString(k, null)
+        if (raw == null && sessionId != INCOGNITO_SESSION_ID) {
+            // One-time best-effort migration of the old unscoped record. It is consumed once so
+            // the same legacy key cannot be applied to messages in two different conversations.
+            val legacy = legacyKey(role, createdAt)
+            raw = prefs.getString(legacy, null)
+            if (raw != null) {
+                val committed = prefs.edit().putString(k, raw).remove(legacy).commit()
+                if (!committed) raw = null
+            }
+        }
+        return raw?.let { runCatching { parse(JSONObject(it)) }.getOrNull() } ?: MessageExtras()
     }
 
-    fun put(role: String, createdAt: Long, extras: MessageExtras, persist: Boolean) {
-        val k = key(role, createdAt)
+    @Synchronized
+    fun put(sessionId: String, role: String, createdAt: Long, extras: MessageExtras, persist: Boolean) {
+        val k = storageKey(sessionId, role, createdAt)
         if (persist) {
             memory.remove(k)
             prefs.edit().putString(k, toJson(extras).toString()).apply()
@@ -59,20 +75,30 @@ class MessageExtrasStore(context: Context) {
         }
     }
 
-    fun update(role: String, createdAt: Long, persist: Boolean, transform: (MessageExtras) -> MessageExtras) {
-        put(role, createdAt, transform(get(role, createdAt)), persist)
+    @Synchronized
+    fun update(
+        sessionId: String,
+        role: String,
+        createdAt: Long,
+        persist: Boolean,
+        transform: (MessageExtras) -> MessageExtras
+    ) {
+        put(sessionId, role, createdAt, transform(get(sessionId, role, createdAt)), persist)
     }
 
+    @Synchronized
     fun clearMemory() = memory.clear()
 
     /** Forget one message's extras (steps, feedback, attachment records). Attachment files are not touched here. */
-    fun remove(role: String, createdAt: Long) {
-        val k = key(role, createdAt)
+    @Synchronized
+    fun remove(sessionId: String, role: String, createdAt: Long) {
+        val k = storageKey(sessionId, role, createdAt)
         memory.remove(k)
         prefs.edit().remove(k).apply()
     }
 
-    /** Raw JSON of every persisted record, keyed "role_createdAt". Used to find attachment files still in use. */
+    /** Raw JSON records keyed by the session-qualified storage key. */
+    @Synchronized
     fun allPersisted(): Map<String, String> =
         prefs.all.entries.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
 
@@ -142,5 +168,10 @@ class MessageExtrasStore(context: Context) {
             steps, o.optInt("feedback", 0), atts, o.optInt("seconds", 0), rich,
             o.optString("contextSummary").take(6_000), o.optLong("contextSummaryThroughTimestamp", 0L)
         )
+    }
+
+    companion object {
+        const val INCOGNITO_SESSION_ID = "__incognito__"
+        const val UNASSIGNED_SESSION_ID = "__unassigned__"
     }
 }
