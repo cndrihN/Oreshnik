@@ -10323,6 +10323,8 @@ class MainActivity : AppCompatActivity() {
             val latest = mcpCredentialVault.readTokenSet(accountId)
                 ?: throw IllegalStateException("Saved OAuth credentials are unavailable. Sign in again.")
             if (failedAccessToken != null && latest.accessToken != failedAccessToken) return latest
+            val expiresSoon = latest.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
+            if (failedAccessToken == null && !expiresSoon) return latest
             val refresh = refreshMcpTokens(latest, resource)
             mcpCredentialVault.saveTokenSet(accountId, refresh)
             mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
