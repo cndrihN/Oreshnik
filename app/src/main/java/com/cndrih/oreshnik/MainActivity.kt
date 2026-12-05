@@ -10019,7 +10019,7 @@ class MainActivity : AppCompatActivity() {
     internal fun showMcpToolAccessPicker(profile: McpServerProfile, accountId: String, toolName: String?) {
         val toolsForAccount = mcpDiscoveredTools[accountId].orEmpty()
         val selectedTool = toolName?.let { name -> toolsForAccount.firstOrNull { it.name == name } }
-        val current = if (toolName == null) mcpToolPolicyStore.summary(accountId, toolsForAccount)
+        val current = if (toolName == null) mcpToolPolicyStore.summaryTools(accountId, toolsForAccount)
             else selectedTool?.let { mcpToolPolicyStore.access(accountId, it) }
                 ?: mcpToolPolicyStore.access(accountId, toolName)
         val account = mcpAccountStore.list(profile.id).firstOrNull { it.id == accountId }
