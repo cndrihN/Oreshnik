@@ -59,10 +59,20 @@ internal object WebSearchHtmlParser {
             """(?is)<li\b[^>]*class=["'][^"']*\bb_algo\b[^"']*["'][^>]*>.*?</li\s*>"""
         ).findAll(html).map { it.value }.toList()
         val primary = blocks.flatMap { block ->
-            anchors(block).mapNotNull { anchor ->
-                val heading = headingRegex.find(anchor.innerHtml)?.groupValues?.getOrNull(1)
-                    ?: return@mapNotNull null
-                buildHit(anchor, clean(heading), "bing", block)
+            // Bing places the result anchor inside the heading (h2 > a), unlike Google which
+            // commonly places the heading inside the anchor. Parse the whole heading first.
+            val headingHtml = headingRegex.find(block)?.groupValues?.getOrNull(1)
+            val headingAnchors = headingHtml?.let(::anchors).orEmpty()
+            if (headingAnchors.isNotEmpty()) {
+                headingAnchors.mapNotNull { anchor ->
+                    buildHit(anchor, clean(headingHtml.orEmpty()), "bing", block)
+                }
+            } else {
+                anchors(block).mapNotNull { anchor ->
+                    val heading = headingRegex.find(anchor.innerHtml)?.groupValues?.getOrNull(1)
+                        ?: return@mapNotNull null
+                    buildHit(anchor, clean(heading), "bing", block)
+                }
             }
         }
         return (primary + parseConservativeAnchors(anchors(html), "bing"))
@@ -137,6 +147,14 @@ internal object WebSearchHtmlParser {
                 attribute(imageTag, "data-iurl"),
                 imageUrl
             )
+            // Keep Google's thumbnail and full-resolution image distinct. data-iurl/imgurl
+            // are commonly the original asset, while src/data-src are the preview candidate.
+            val previewImage = firstHttpUrl(
+                attribute(imageTag, "data-src"),
+                attribute(imageTag, "data-lazy-src"),
+                attribute(imageTag, "src"),
+                originalImage
+            )
             val alt = clean(attribute(imageTag, "alt"))
             val title = alt.ifBlank { clean(anchor.innerHtml) }.ifBlank { hostOf(pageUrl) }
             ParsedWebImageHit(
@@ -144,7 +162,7 @@ internal object WebSearchHtmlParser {
                 description = alt,
                 pageUrl = pageUrl,
                 imageUrl = originalImage,
-                previewUrl = imageUrl
+                previewUrl = previewImage
             )
         }
         return found.distinctBy { it.imageUrl }.take(20)
@@ -231,7 +249,10 @@ internal object WebSearchHtmlParser {
             contextHtml.substring(from, until)
         } else contextHtml
         val snippets = snippetRegex.findAll(localContext).map { clean(it.groupValues[1]) }
-            .firstOrNull { it.isNotBlank() }.orEmpty()
+            .firstOrNull { it.isNotBlank() }
+            ?: Regex("""(?is)<p\\b[^>]*>(.*?)</p>""").findAll(localContext)
+                .map { clean(it.groupValues[1]) }.firstOrNull { it.isNotBlank() }
+                .orEmpty()
         return ParsedWebSearchHit(title.take(300), url, snippets.take(900))
     }
 
