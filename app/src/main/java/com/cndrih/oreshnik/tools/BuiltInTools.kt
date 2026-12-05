@@ -408,19 +408,20 @@ class DeviceUseTool(
         }
 
         if (backend != "root" && service != null) {
-            return runCatching {
+            val result = runCatching {
                 val output = service.executeAction(request.arguments)
                 val failed = output.startsWith("Unsupported") || output.startsWith("No active") ||
                     output.startsWith("No visible") || output.startsWith("No launchable") ||
                     output.contains("requires app_name") || output.contains("rejected") || output.contains("unavailable")
                 ToolResult(!failed, output, if (failed) "ACCESSIBILITY_ACTION_FAILED" else null)
             }.getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
+            return addPostActionScreenshot(result, backend, service)
         }
         if (!root.enabled) {
             return ToolResult(false, "Enable Oreshnik in Android Settings > Accessibility, or enable Device Root (SU) in Oreshnik Settings. No device action was performed.", "DEVICE_USE_UNAVAILABLE")
         }
 
-        return runCatching {
+        val rootResult = runCatching {
             when (action) {
                 "launch_app" -> {
                     val requested = request.arguments["app_name"]?.trim().orEmpty()
@@ -472,6 +473,41 @@ class DeviceUseTool(
                 else -> ToolResult(false, "Root backend supports screenshot, read_tree, find_node, tap, swipe, scroll, Back and text entry. Use Accessibility for selector-based click and long-click.", "ROOT_ACTION_UNSUPPORTED")
             }
         }.getOrElse { ToolResult(false, it.message ?: "Root Device Use failed.", "ROOT_DEVICE_USE_FAILED") }
+        return addPostActionScreenshot(rootResult, backend, service)
+    }
+
+    /**
+     * When the user explicitly enables screen observation, automatically attach an ephemeral
+     * screenshot after Device Use actions so the model can verify the resulting visible state.
+     * The screenshot is never retained in conversation history or written to shared storage.
+     */
+    private suspend fun addPostActionScreenshot(
+        result: ToolResult,
+        backend: String,
+        service: com.cndrih.oreshnik.device.DeviceUseAccessibilityService?
+    ): ToolResult {
+        if (!result.success || result.imageDataUrl != null) return result
+        val enabled = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+            .getBoolean("ai_screen_observation_enabled", false)
+        if (!enabled) return result
+        val image = if (backend != "root" && service != null && Build.VERSION.SDK_INT >= 30) {
+            runCatching { service.captureScreenshotDataUrl(1400) }.getOrNull()
+        } else if (root.enabled && backend != "accessibility") {
+            runCatching { captureRootScreenshot() }.getOrNull()
+        } else null
+        return if (image.isNullOrBlank()) {
+            AppFileLogger.info("DeviceUse", "Post-action screenshot skipped: unavailable or blocked by Android.")
+            result
+        } else {
+            AppFileLogger.functionEvent(
+                "DeviceUse", "postActionScreenshot", "ATTACHED",
+                "backend=$backend actionOutputChars=${result.output.length}"
+            )
+            result.copy(
+                output = result.output + "\nVisible-screen snapshot attached for verification.",
+                imageDataUrl = image
+            )
+        }
     }
 
     private fun safeUserFile(rawPath: String, allowDirectory: Boolean): java.io.File {
