@@ -4123,7 +4123,7 @@ class MainActivity : AppCompatActivity() {
 
                         currentContextSummary = summary
                         currentContextSummaryThroughTimestamp = throughTimestamp
-                        extrasStore.update("assistant", placeholder.createdAt, !isIncognito) {
+                        extrasStore.update(taskExtrasSessionId, "assistant", placeholder.createdAt, !isIncognito) {
                             it.copy(
                                 contextSummary = summary,
                                 contextSummaryThroughTimestamp = throughTimestamp
@@ -4333,7 +4333,7 @@ class MainActivity : AppCompatActivity() {
                             }
                             val webOutput = webResult.output
                             if (webResult.richResults.isNotEmpty()) {
-                                extrasStore.update("assistant", placeholder.createdAt, !isIncognito) { current ->
+                                extrasStore.update(taskExtrasSessionId, "assistant", placeholder.createdAt, !isIncognito) { current ->
                                     current.copy(richResults = (current.richResults + webResult.richResults)
                                         .distinctBy { it.kind + "|" + it.url + "|" + it.sourceUrl + "|" + it.packageName }
                                         .take(24))
@@ -4503,7 +4503,7 @@ class MainActivity : AppCompatActivity() {
                             } else "Call denied by the user."
                         } else if (binding == null) "Tool unavailable: this tool is no longer connected." else resultText
                         if (completedRichResults.isNotEmpty()) {
-                            extrasStore.update("assistant", placeholder.createdAt, !isIncognito) { current ->
+                            extrasStore.update(taskExtrasSessionId, "assistant", placeholder.createdAt, !isIncognito) { current ->
                                 current.copy(richResults = (current.richResults + completedRichResults)
                                     .distinctBy { it.kind + "|" + it.url + "|" + it.sourceUrl + "|" + it.packageName + "|" + it.localPath }
                                     .take(24))
@@ -7698,7 +7698,7 @@ class MainActivity : AppCompatActivity() {
                             confirm("Permanently delete '" + session.title + "'?", "Delete") {
                                 lifecycleScope.launch {
                                     val replacement = sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
-                                    purgeMessageExtras(session.messages)
+                                    purgeMessageExtras(session.id, session.messages)
                                     if (isActive) {
                                         messages.clear()
                                         messages.addAll(replacement?.messages.orEmpty())
