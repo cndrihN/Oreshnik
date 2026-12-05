@@ -13142,7 +13142,18 @@ class MainActivity : AppCompatActivity() {
         setPadding(dp(10), dp(10), dp(10), dp(10))
         val tv = android.util.TypedValue()
         theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, tv, true)
-        setBackgroundResource(tv.resourceId)
+        val darkMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+            android.content.res.Configuration.UI_MODE_NIGHT_YES
+        if (darkMode) {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(getColor(R.color.modal_icon_background))
+            }
+            foreground = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, tv.resourceId)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
+        } else {
+            setBackgroundResource(tv.resourceId)
+        }
         setOnClickListener { onClick(it) }
         layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
     }
@@ -13579,7 +13590,11 @@ class MainActivity : AppCompatActivity() {
             cardElevation = 0f
             maxCardElevation = 0f
             strokeWidth = 0
-            setCardBackgroundColor(getColor(R.color.button_surface))
+            val darkMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                android.content.res.Configuration.UI_MODE_NIGHT_YES
+            setCardBackgroundColor(getColor(
+                if (darkMode) R.color.modal_card_background else R.color.button_surface
+            ))
             setContentPadding(dp(16), dp(10), dp(16), dp(10))
             addView(column)
         }
