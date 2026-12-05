@@ -1,6 +1,7 @@
 """Embedded Python command adapter for Oreshnik's serialized Chaquopy runtime."""
 
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -41,6 +42,12 @@ def _invalidate_project_modules(project_root):
             except TypeError:
                 pass
         if any(_is_inside(path, project_root) for path in module_paths):
+            cached_bytecode = getattr(module, "__cached__", None)
+            if cached_bytecode and _is_inside(cached_bytecode, project_root):
+                try:
+                    os.remove(cached_bytecode)
+                except OSError:
+                    pass
             sys.modules.pop(name, None)
 
     for cached_path in list(sys.path_importer_cache):
