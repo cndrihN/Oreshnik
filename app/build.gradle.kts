@@ -84,7 +84,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp-sse:5.1.0")
     // Official MCP Kotlin SDK; versions match Oreshnik Kotlin 2.2.21 / coroutines 1.10.2.
     implementation("io.modelcontextprotocol:kotlin-sdk-client:0.10.0")
-    implementation("io.ktor:ktor-client-cio:3.2.3")
     implementation("io.ktor:ktor-client-okhttp:3.2.3")
     implementation("org.apache.commons:commons-compress:1.28.0")
     // Pure-Java Git engine exposed through Project Tools as the git command.
