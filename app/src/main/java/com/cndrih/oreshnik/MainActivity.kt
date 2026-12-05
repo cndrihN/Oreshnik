@@ -142,6 +142,7 @@ import android.os.Build
 
 private const val MCP_OAUTH_REDIRECT_URI = "com.cndrih.oreshnik://oauth/callback"
 private const val ACTION_OPEN_CHAT = "com.cndrih.oreshnik.OPEN_CHAT"
+private const val ACTION_REQUEST_SCREEN_RECORDING = "com.cndrih.oreshnik.ACTION_REQUEST_SCREEN_RECORDING"
 private const val EXTRA_OPEN_SESSION = "open_session"
 
 class MainActivity : AppCompatActivity() {
@@ -849,6 +850,11 @@ class MainActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (intent.action == ACTION_REQUEST_SCREEN_RECORDING) {
+            if (::prefs.isInitialized && prefs.aiScreenRecordingEnabled) requestScreenRecordingConsent()
+            else toast("Enable Allow screen recording in Oreshnik Settings first.")
+            return
+        }
         val isOAuthReturn = intent.action ==
             com.cndrih.oreshnik.mcp.McpOAuthCallbackActivity.ACTION_MCP_OAUTH_CALLBACK
         if (isOAuthReturn && ::mcpAccountStore.isInitialized) {
