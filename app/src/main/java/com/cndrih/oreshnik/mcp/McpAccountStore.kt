@@ -54,6 +54,8 @@ class McpAccountStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcp_accounts_v1", Context.MODE_PRIVATE)
     @Volatile private var unreadableRowsDetected = false
 
+    fun hasUnreadableData(): Boolean = unreadableRowsDetected
+
     @Synchronized fun list(connectorId: String? = null): List<McpAccount> {
         val raw = prefs.getString(KEY_ACCOUNTS, "[]") ?: "[]"
         val array = try { JSONArray(raw) } catch (error: Exception) {
