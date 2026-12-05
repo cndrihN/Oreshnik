@@ -33,13 +33,13 @@ class EmbeddedPythonRuntimeTest {
             mkdirs()
         }
         try {
-            java.io.File(project, "helper_module.py").writeText("VALUE = 11\\n")
+            java.io.File(project, "helper_module.py").writeText("VALUE = 11")
             val first = Python.getInstance().getModule("oreshnik_python_runner")
                 .callAttr("run_command", "python", project.absolutePath,
                     JSONArray(listOf("-c", "import helper_module; print(helper_module.VALUE)")).toString(), 30).toString()
             assertTrue(JSONObject(first).getString("output").contains("11"))
 
-            java.io.File(project, "helper_module.py").writeText("VALUE = 22\\n")
+            java.io.File(project, "helper_module.py").writeText("VALUE = 222")
             val second = Python.getInstance().getModule("oreshnik_python_runner")
                 .callAttr("run_command", "python", project.absolutePath,
                     JSONArray(listOf("-c", "import helper_module; print(helper_module.VALUE)")).toString(), 30).toString()
@@ -57,7 +57,7 @@ class EmbeddedPythonRuntimeTest {
             "    while True: pass",
             "except Exception:",
             "    print('swallowed')"
-        ).joinToString("\\n")
+        ).joinToString(System.lineSeparator())
         val response = Python.getInstance().getModule("oreshnik_python_runner")
             .callAttr("run_command", "python", context.filesDir.absolutePath,
                 JSONArray(listOf("-c", code)).toString(), 1).toString()
