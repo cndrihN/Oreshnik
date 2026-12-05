@@ -80,6 +80,8 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.9.4")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.10.2")
     implementation("com.squareup.okhttp3:okhttp:5.1.0")
+    // Keep okhttp-sse aligned with OkHttp 5 to avoid mixed-generation internals during R8.
+    implementation("com.squareup.okhttp3:okhttp-sse:5.1.0")
     // Official MCP Kotlin SDK; versions match Oreshnik Kotlin 2.2.21 / coroutines 1.10.2.
     implementation("io.modelcontextprotocol:kotlin-sdk-client:0.10.0")
     implementation("io.ktor:ktor-client-cio:3.2.3")
