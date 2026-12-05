@@ -9631,7 +9631,8 @@ class MainActivity : AppCompatActivity() {
                     if (isFigmaConnector(profile) && registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
                         toast("Enter the Figma OAuth client secret from your Figma developer app.")
                         return@setOnClickListener
-                    }                    if (isGitHubMcpConnector(profile) &&
+                    }
+                    if (isGitHubMcpConnector(profile) &&
                         registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
                         toast("Enter the client secret from your GitHub OAuth App.")
                         return@setOnClickListener
