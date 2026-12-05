@@ -40,7 +40,8 @@ class InterviewAssistantOverlay(
     private val audioAllowed: () -> Boolean,
     private val visualAllowed: () -> Boolean,
     private val analyzeAudio: suspend (ByteArray) -> String,
-    private val analyzeScreen: suspend () -> String
+    private val analyzeScreen: suspend () -> String,
+    private val onClosed: () -> Unit = {}
 ) {
     private enum class Mode { AUDIO, VISUAL }
 
@@ -336,6 +337,7 @@ class InterviewAssistantOverlay(
         root = null
         layoutParams = null
         scope.coroutineContext[Job]?.cancel()
+        onClosed()
         AppFileLogger.functionEvent("InterviewAssistant", "close", "CLOSED")
     }
 
