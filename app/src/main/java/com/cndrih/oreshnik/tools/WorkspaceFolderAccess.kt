@@ -2,15 +2,20 @@ package com.cndrih.oreshnik.tools
 
 import android.content.Context
 import android.net.Uri
+import android.provider.DocumentsContract
 import androidx.documentfile.provider.DocumentFile
 import com.cndrih.oreshnik.AppFileLogger
 import java.io.File
 import java.io.IOException
+import java.security.MessageDigest
+import java.util.UUID
 
 /**
- * Grants persistent access to a user-selected SAF tree. Tools execute against a private
- * filesystem mirror because Android content:// documents are not POSIX files. Synchronization
- * copies project files in both directions while leaving the original .git directory untouched.
+ * SAF-backed project folder with a private filesystem mirror.
+ *
+ * SAF listings are queried explicitly so a failed provider query can never be interpreted as an
+ * empty directory. Pulls are staged before replacing the mirror. A failed push leaves a durable
+ * pending-change marker which prevents a later pull from discarding local edits.
  */
 class WorkspaceFolderAccess(context: Context) {
     private val app = context.applicationContext
@@ -18,158 +23,465 @@ class WorkspaceFolderAccess(context: Context) {
     val root: File = File(app.getExternalFilesDir("workspace") ?: File(app.filesDir, "workspace"), "projects")
         .apply { mkdirs() }
 
-    val selectedUri: Uri?
-        get() = preferences.getString(KEY_URI, null)?.let(Uri::parse)
-
-    val selectedName: String?
-        get() = preferences.getString(KEY_NAME, null)
-
+    val selectedUri: Uri? get() = preferences.getString(KEY_URI, null)?.let(Uri::parse)
+    val selectedName: String? get() = preferences.getString(KEY_NAME, null)
     val isExternalSelected: Boolean get() = selectedUri != null
+    val hasPendingLocalChanges: Boolean get() = preferences.getBoolean(KEY_PENDING_LOCAL_CHANGES, false)
 
-    fun select(uri: Uri) {
-        val tree = DocumentFile.fromTreeUri(app, uri) ?: error("Unable to open the selected folder")
-        require(tree.isDirectory && tree.canRead() && tree.canWrite()) {
-            "The selected folder must allow reading and writing"
-        }
-        val previous = selectedUri
-        if (previous != null && previous != uri) syncToSelected()
-        if (previous == null) {
-            val backup = File(root.parentFile, "projects-sandbox-backup")
-            if (root.exists() && !backup.exists()) root.renameTo(backup)
-        } else if (previous != uri) {
-            root.listFiles()?.forEach { child ->
-                if (child.isDirectory) child.deleteRecursively() else child.delete()
+    fun select(uri: Uri) = synchronized(PROCESS_LOCK) {
+        logged("Select linked project folder") {
+            val tree = DocumentFile.fromTreeUri(app, uri)
+                ?: throw IOException("Unable to open the selected folder")
+            require(tree.isDirectory && tree.canRead() && tree.canWrite()) {
+                "The selected folder must allow reading and writing"
+            }
+            if (selectedUri == uri) {
+                syncFromSelectedLocked()
+                preferences.edit().putString(KEY_NAME, tree.name ?: "Project folder").apply()
+                return@logged
+            }
+
+            // Fully read the new SAF tree before changing the current selection or mirror.
+            val staging = newSibling("projects-stage-")
+            try {
+                copySelectedTreeToMirror(tree, staging)
+                if (selectedUri != null) {
+                    // Flush the old selection first; a failed flush must keep the old URI/mirror.
+                    syncToSelectedLocked()
+                } else {
+                    backupPrivateSandbox()
+                }
+                publishSnapshot(staging) {
+                    check(preferences.edit()
+                        .putString(KEY_URI, uri.toString())
+                        .putString(KEY_NAME, tree.name ?: "Project folder")
+                        .remove(KEY_PENDING_LOCAL_CHANGES)
+                        .commit()) { "Unable to save the selected project folder" }
+                }
+                AppFileLogger.info("WorkspaceFolderAccess", "Linked external project folder: " + (tree.name ?: "Project folder"))
+            } finally {
+                if (staging.exists()) staging.deleteRecursively()
             }
         }
-        root.mkdirs()
-        preferences.edit().putString(KEY_URI, uri.toString()).putString(KEY_NAME, tree.name ?: "Project folder").apply()
-        AppFileLogger.info("WorkspaceFolderAccess", "Linked external project folder: ${tree.name ?: "Project folder"}")
-        logged("Initial folder synchronization") { syncFromSelected() }
     }
 
-    fun clearSelection() {
-        AppFileLogger.info("WorkspaceFolderAccess", "Cleared linked project folder")
-        preferences.edit().remove(KEY_URI).remove(KEY_NAME).apply()
+    fun clearSelection() = synchronized(PROCESS_LOCK) {
+        logged("Clear linked project folder") {
+            syncToSelectedLocked()
+            check(preferences.edit()
+                .remove(KEY_URI)
+                .remove(KEY_NAME)
+                .remove(KEY_PENDING_LOCAL_CHANGES)
+                .commit()) { "Unable to clear the selected project folder" }
+            AppFileLogger.info("WorkspaceFolderAccess", "Cleared linked project folder")
+        }
     }
 
-    @Synchronized
-    fun restoreSandbox() = logged("Restore private sandbox") {
-        syncToSelected()
-        root.deleteRecursively()
-        val backup = File(root.parentFile, "projects-sandbox-backup")
-        if (!backup.renameTo(root)) root.mkdirs()
-        clearSelection()
+    fun restoreSandbox() = synchronized(PROCESS_LOCK) {
+        logged("Restore private sandbox") {
+            syncToSelectedLocked()
+            val backupName = preferences.getString(KEY_SANDBOX_BACKUP_NAME, null) ?: LEGACY_SANDBOX_BACKUP
+            val backup = File(root.parentFile, backupName)
+            val linkedMirror = newSibling("projects-linked-mirror-")
+            val hadMirror = root.exists()
+            if (hadMirror && !root.renameTo(linkedMirror)) {
+                throw IOException("Unable to preserve the linked-folder mirror before restoring the sandbox")
+            }
+            try {
+                if (backup.exists()) {
+                    if (!backup.renameTo(root)) throw IOException("Unable to restore the private workspace sandbox")
+                } else {
+                    if (!root.mkdirs() && !root.isDirectory) throw IOException("Unable to create a private workspace sandbox")
+                }
+                check(preferences.edit()
+                    .remove(KEY_URI)
+                    .remove(KEY_NAME)
+                    .remove(KEY_SANDBOX_BACKUP_NAME)
+                    .remove(KEY_PENDING_LOCAL_CHANGES)
+                    .commit()) { "Unable to clear linked-folder settings after restoring the sandbox" }
+            } catch (error: Exception) {
+                if (root.exists()) root.deleteRecursively()
+                if (backup.exists().not() && root.exists()) root.renameTo(backup)
+                if (hadMirror && linkedMirror.exists()) linkedMirror.renameTo(root)
+                throw error
+            }
+            if (linkedMirror.exists()) linkedMirror.deleteRecursively()
+        }
     }
 
-    @Synchronized
-    fun syncFromSelected() = logged("Synchronize linked folder into workspace") {
-        val uri = selectedUri ?: return@logged
-        val tree = DocumentFile.fromTreeUri(app, uri) ?: throw IOException("Selected project folder is no longer available")
-        require(tree.canRead()) { "Read access to the selected project folder was revoked" }
-        root.mkdirs()
-        copyTreeToMirror(tree, root)
+    /**
+     * Serialize a local workspace mutation and its SAF push. The pending marker is committed
+     * before the local change, and remains set if either the mutation or remote sync fails.
+     */
+    fun <T> mutateLocalAndSync(block: () -> T): T = synchronized(PROCESS_LOCK) {
+        if (selectedUri != null) {
+            check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
+                "Unable to record the pending workspace change safely"
+            }
+        }
+        val result = block()
+        syncToSelectedLocked()
+        result
     }
 
-    @Synchronized
-    fun deleteSelectedPath(relativePath: String) {
+    fun syncFromSelected() = synchronized(PROCESS_LOCK) {
+        logged("Synchronize linked folder into workspace") { syncFromSelectedLocked() }
+    }
+
+    private fun syncFromSelectedLocked() {
         val uri = selectedUri ?: return
-        require(relativePath.isNotBlank() && !relativePath.startsWith("/") && !relativePath.contains('\\')) { "Use a relative project path" }
-        val segments = relativePath.split('/').filter { it.isNotBlank() }
-        require(segments.isNotEmpty() && segments.none { it == "." || it == ".." }) { "Invalid project path" }
-        var current = DocumentFile.fromTreeUri(app, uri) ?: throw IOException("Selected project folder is unavailable")
-        segments.forEachIndexed { index, segment ->
-            current = current.findFile(segment) ?: return
-            if (index < segments.lastIndex) require(current.isDirectory) { "Invalid project path" }
+        if (hasPendingLocalChanges) {
+            throw IOException(
+                "Local workspace changes have not been pushed to the selected folder. " +
+                    "Retry synchronization to the selected folder before pulling again."
+            )
         }
-        require(current.delete()) { "Unable to delete $relativePath in the selected folder" }
+        val tree = DocumentFile.fromTreeUri(app, uri)
+            ?: throw IOException("Selected project folder is no longer available")
+        require(tree.isDirectory && tree.canRead()) { "Read access to the selected project folder was revoked" }
+        val staging = newSibling("projects-stage-")
+        try {
+            copySelectedTreeToMirror(tree, staging)
+            publishSnapshot(staging)
+        } finally {
+            if (staging.exists()) staging.deleteRecursively()
+        }
     }
 
-    @Synchronized
-    fun syncToSelected() = logged("Synchronize workspace into linked folder") {
-        val uri = selectedUri ?: return@logged
-        val tree = DocumentFile.fromTreeUri(app, uri) ?: throw IOException("Selected project folder is no longer available")
-        require(tree.canWrite()) { "Write access to the selected project folder was revoked" }
-        copyMirrorToTree(root, tree)
+    fun selectedPathContainsGitMetadata(relativePath: String): Boolean = synchronized(PROCESS_LOCK) {
+        val uri = selectedUri ?: return@synchronized false
+        val segments = validateRelativePath(relativePath)
+        var current = DocumentFile.fromTreeUri(app, uri)
+            ?: throw IOException("Selected project folder is unavailable")
+        for (segment in segments) {
+            current = listChildrenChecked(current).firstOrNull { it.name == segment }
+                ?: return@synchronized false
+        }
+        current.name == ".git" || (current.isDirectory && directoryContainsGit(current))
     }
 
-    private fun copyTreeToMirror(source: DocumentFile, destination: File) {
-        val children = source.listFiles()
-        val sourceNames = children.mapNotNull { it.name }.toSet()
-        destination.listFiles()?.filter { it.name != ".git" && it.name !in sourceNames }?.forEach { stale ->
-            if (stale.isDirectory) stale.deleteRecursively() else stale.delete()
+    /** Retained for explicit callers; normal workspace deletion removes locally then pushes once. */
+    fun deleteSelectedPath(relativePath: String) = synchronized(PROCESS_LOCK) {
+        val uri = selectedUri ?: return@synchronized
+        val segments = validateRelativePath(relativePath)
+        var current = DocumentFile.fromTreeUri(app, uri)
+            ?: throw IOException("Selected project folder is unavailable")
+        for (segment in segments) {
+            current = listChildrenChecked(current).firstOrNull { it.name == segment }
+                ?: return@synchronized
         }
-        children.forEach { child ->
-            val name = child.name ?: return@forEach
-            if (name == ".git") return@forEach
+        require(current.name != ".git" && !(current.isDirectory && directoryContainsGit(current))) {
+            "Refusing to delete a directory containing Git metadata"
+        }
+        require(current.delete()) { "Unable to delete " + relativePath + " in the selected folder" }
+    }
+
+    fun syncToSelected() = synchronized(PROCESS_LOCK) {
+        logged("Synchronize workspace into linked folder") { syncToSelectedLocked() }
+    }
+
+    private fun syncToSelectedLocked() {
+        val uri = selectedUri ?: return
+        check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
+            "Unable to record the pending workspace synchronization"
+        }
+        val tree = DocumentFile.fromTreeUri(app, uri)
+            ?: throw IOException("Selected project folder is no longer available")
+        require(tree.isDirectory && tree.canWrite()) { "Write access to the selected project folder was revoked" }
+
+        // Preflight every directory listing before performing any remote writes or deletions.
+        val snapshot = LinkedHashMap<String, List<DocumentFile>>()
+        snapshotSelectedTree(tree, "", snapshot)
+        copyMirrorToTree(root, tree, "", snapshot)
+        check(preferences.edit().remove(KEY_PENDING_LOCAL_CHANGES).commit()) {
+            "Workspace files were synchronized, but the pending-change marker could not be cleared"
+        }
+    }
+
+    private fun copySelectedTreeToMirror(source: DocumentFile, destination: File) {
+        require(source.isDirectory && source.canRead()) { "The selected folder cannot be read" }
+        require(destination.mkdirs() || destination.isDirectory) { "Unable to create a temporary workspace snapshot" }
+        val children = listChildrenChecked(source)
+        val seenNames = HashSet<String>()
+        for (child in children) {
+            val name = child.name ?: throw IOException("The selected folder contains an unnamed document")
+            validateDocumentName(name)
+            if (!seenNames.add(name)) throw IOException("The selected folder contains duplicate document names")
+            if (name == ".git" || isInternalSyncArtifact(name)) continue
             val target = File(destination, name)
+            when {
+                child.isDirectory -> copySelectedTreeToMirror(child, target)
+                child.isFile -> {
+                    val input = app.contentResolver.openInputStream(child.uri)
+                        ?: throw IOException("Unable to read selected file: " + name)
+                    val temp = File(target.parentFile, target.name + ".oreshnik-" + UUID.randomUUID() + ".tmp")
+                    try {
+                        temp.parentFile?.let { require(it.mkdirs() || it.isDirectory) }
+                        input.use { sourceStream -> temp.outputStream().use { sourceStream.copyTo(it) } }
+                        if (!temp.renameTo(target)) throw IOException("Unable to stage selected file: " + name)
+                    } finally {
+                        if (temp.exists()) temp.delete()
+                    }
+                }
+                else -> throw IOException("Unsupported document type in selected folder: " + name)
+            }
+        }
+    }
+
+    private fun publishSnapshot(staging: File, commitAfterPublish: () -> Unit = {}) {
+        val rollback = newSibling("projects-previous-")
+        val hadRoot = root.exists()
+        if (hadRoot && !root.renameTo(rollback)) {
+            throw IOException("Unable to preserve the current workspace before synchronization")
+        }
+        try {
+            if (!staging.renameTo(root)) throw IOException("Unable to publish the synchronized workspace snapshot")
+            commitAfterPublish()
+        } catch (error: Exception) {
+            if (root.exists()) root.deleteRecursively()
+            if (hadRoot && !rollback.renameTo(root)) {
+                throw IOException("Synchronization failed and the previous mirror remains at " + rollback.absolutePath, error)
+            }
+            throw error
+        }
+        if (rollback.exists()) rollback.deleteRecursively()
+    }
+
+    private fun backupPrivateSandbox() {
+        if (!root.exists()) return
+        // Never reuse a fixed backup name: preserve this sandbox even when an older backup exists.
+        val backup = newSibling("projects-sandbox-backup-")
+        if (!root.renameTo(backup)) throw IOException("Unable to preserve the private sandbox before linking the selected folder")
+        if (!preferences.edit().putString(KEY_SANDBOX_BACKUP_NAME, backup.name).commit()) {
+            if (!backup.renameTo(root)) {
+                throw IOException("Sandbox backup is preserved at " + backup.absolutePath + " but its location could not be saved")
+            }
+            throw IOException("Unable to record the private sandbox backup location")
+        }
+    }
+
+    private fun snapshotSelectedTree(
+        directory: DocumentFile,
+        relativePath: String,
+        snapshot: MutableMap<String, List<DocumentFile>>
+    ) {
+        val children = listChildrenChecked(directory)
+        val names = HashSet<String>()
+        children.forEach { child ->
+            val name = child.name ?: throw IOException("The selected folder contains an unnamed document")
+            validateDocumentName(name)
+            if (!names.add(name)) throw IOException("The selected folder contains duplicate document names")
+        }
+        snapshot[relativePath] = children
+        children.filter { it.isDirectory && it.name != ".git" && !isInternalSyncArtifact(it.name.orEmpty()) }
+            .forEach { child -> snapshotSelectedTree(child, joinPath(relativePath, child.name!!), snapshot) }
+    }
+
+    private fun copyMirrorToTree(
+        source: File,
+        destination: DocumentFile,
+        relativePath: String,
+        snapshot: Map<String, List<DocumentFile>>
+    ) {
+        val localChildren = source.listFiles()
+            ?: throw IOException("Unable to read local workspace directory: " + relativePath)
+        val remoteChildren = snapshot[relativePath].orEmpty()
+        val remoteByName = remoteChildren.associateBy { it.name ?: "" }
+        val localNames = localChildren.map { it.name }.toSet()
+
+        remoteChildren.filter { child ->
+            child.name != ".git" && !isInternalSyncArtifact(child.name.orEmpty()) && child.name !in localNames
+        }.forEach { stale ->
+            val name = stale.name ?: throw IOException("The selected folder contains an unnamed document")
+            if (stale.isDirectory && directoryContainsGit(stale, snapshot, joinPath(relativePath, name))) {
+                return@forEach
+            }
+            require(stale.delete()) { "Unable to remove deleted workspace item: " + name }
+        }
+
+        localChildren.forEach { child ->
+            val name = child.name
+            if (name == ".git" || isInternalSyncArtifact(name)) return@forEach
+            validateDocumentName(name)
+            val remotePath = joinPath(relativePath, name)
+            val existing = remoteByName[name]
             if (child.isDirectory) {
-                if (target.exists() && !target.isDirectory) target.delete()
-                if (!target.exists()) target.mkdirs()
-                if (target.isDirectory) copyTreeToMirror(child, target)
+                if (existing != null && !existing.isDirectory) {
+                    require(existing.delete()) { "Unable to replace file with folder: " + name }
+                }
+                val directory = if (existing?.isDirectory == true) existing else {
+                    destination.createDirectory(name) ?: throw IOException("Unable to create folder " + name)
+                }
+                copyMirrorToTree(child, directory, remotePath, snapshot)
             } else if (child.isFile) {
-                if (target.isDirectory) target.deleteRecursively()
-                val sameMetadata = target.isFile && target.length() == child.length() && child.lastModified() > 0L && target.lastModified() == child.lastModified()
-                if (!sameMetadata) {
-                    val input = app.contentResolver.openInputStream(child.uri) ?: return@forEach
-                    target.parentFile?.mkdirs()
-                    input.use { stream -> target.outputStream().use { stream.copyTo(it) } }
-                    if (child.lastModified() > 0L) target.setLastModified(child.lastModified())
+                if (existing?.isDirectory == true) {
+                    require(!directoryContainsGit(existing, snapshot, remotePath)) {
+                        "Refusing to replace a directory containing Git metadata: " + name
+                    }
+                    require(existing.delete()) { "Unable to replace folder with file: " + name }
+                }
+                val file = existing?.takeIf { it.isFile }
+                if (file == null || !sameContent(child, file)) {
+                    writeSafFileAtomically(destination, file, child, mimeType(child.extension))
                 }
             }
         }
     }
 
-    private fun copyMirrorToTree(source: File, destination: DocumentFile) {
-        val children = source.listFiles().orEmpty()
-        val sourceNames = children.map { it.name }.toSet()
-        destination.listFiles().filter { it.name != ".git" && it.name !in sourceNames }.forEach { stale ->
-            require(stale.delete()) { "Unable to remove deleted workspace item: ${stale.name}" }
+    private fun writeSafFileAtomically(parent: DocumentFile, existing: DocumentFile?, source: File, mimeType: String) {
+        val finalName = source.name
+        val tempName = ".oreshnik-tmp-" + UUID.randomUUID()
+        val backupName = ".oreshnik-backup-" + UUID.randomUUID()
+        val temp = parent.createFile(mimeType, tempName)
+            ?: throw IOException("Unable to stage file " + finalName + " in the selected folder")
+        var tempPublished = false
+        try {
+            val output = app.contentResolver.openOutputStream(temp.uri, "wt")
+                ?: throw IOException("Unable to write staged file " + finalName)
+            source.inputStream().use { input -> output.use { input.copyTo(it) } }
+            if (!sameContent(source, temp)) throw IOException("Verification failed while staging file " + finalName)
+
+            if (existing == null) {
+                if (!temp.renameTo(finalName)) {
+                    throw IOException("The selected storage provider cannot atomically publish " + finalName)
+                }
+                tempPublished = true
+                return
+            }
+            if (!existing.renameTo(backupName)) {
+                throw IOException("The selected storage provider cannot preserve the previous copy of " + finalName)
+            }
+            if (!temp.renameTo(finalName)) {
+                if (!existing.renameTo(finalName)) {
+                    throw IOException("Replacement failed; previous file remains preserved as " + backupName)
+                }
+                throw IOException("The selected storage provider could not publish staged file " + finalName)
+            }
+            tempPublished = true
+            // New file is committed. If backup cleanup is unavailable, preserve it rather than
+            // risking the newly published file.
+            runCatching { existing.delete() }.onFailure {
+                AppFileLogger.warn("WorkspaceFolderAccess", "Could not remove previous SAF copy for " + finalName, it)
+            }
+        } finally {
+            if (!tempPublished) runCatching { temp.delete() }
         }
-        children.forEach { child ->
-            if (child.name == ".git") return@forEach
-            if (child.isDirectory) {
-                val existing = destination.findFile(child.name)
-                if (existing != null && !existing.isDirectory) require(existing.delete()) { "Unable to replace file with folder: ${child.name}" }
-                val directory = destination.findFile(child.name)
-                    ?.takeIf { it.isDirectory } ?: destination.createDirectory(child.name)
-                    ?: throw IOException("Unable to create folder ${child.name}")
-                copyMirrorToTree(child, directory)
-            } else if (child.isFile) {
-                val mime = when (child.extension.lowercase()) {
-                    "kt" -> "text/x-kotlin"
-                    "java" -> "text/x-java"
-                    "json" -> "application/json"
-                    "xml" -> "application/xml"
-                    "png" -> "image/png"
-                    "jpg", "jpeg" -> "image/jpeg"
-                    "apk" -> "application/vnd.android.package-archive"
-                    else -> "application/octet-stream"
-                }
-                val existing = destination.findFile(child.name)
-                if (existing != null && !existing.isFile) require(existing.delete()) { "Unable to replace folder with file: ${child.name}" }
-                val target = destination.findFile(child.name)
-                    ?.takeIf { it.isFile } ?: destination.createFile(mime, child.name)
-                    ?: throw IOException("Unable to create file ${child.name}")
-                val sameMetadata = target.length() == child.length() && child.lastModified() > 0L && target.lastModified() == child.lastModified()
-                if (!sameMetadata) {
-                    val input = child.inputStream()
-                    val output = app.contentResolver.openOutputStream(target.uri, "wt")
-                        ?: throw IOException("Unable to write ${child.name}")
-                    input.use { sourceStream -> output.use { sourceStream.copyTo(it) } }
-                }
+    }
+
+    private fun sameContent(local: File, remote: DocumentFile): Boolean {
+        if (!local.isFile || !remote.isFile) return false
+        val remoteInput = app.contentResolver.openInputStream(remote.uri)
+            ?: throw IOException("Unable to verify selected file: " + (remote.name ?: "unknown"))
+        val localDigest = digest(local.inputStream())
+        val remoteDigest = remoteInput.use { digest(it) }
+        return MessageDigest.isEqual(localDigest, remoteDigest)
+    }
+
+    private fun digest(input: java.io.InputStream): ByteArray {
+        val digest = MessageDigest.getInstance("SHA-256")
+        input.use {
+            val buffer = ByteArray(32 * 1024)
+            while (true) {
+                val count = it.read(buffer)
+                if (count < 0) break
+                if (count > 0) digest.update(buffer, 0, count)
             }
         }
+        return digest.digest()
+    }
+
+    private fun listChildrenChecked(directory: DocumentFile): List<DocumentFile> {
+        if (!directory.isDirectory || !directory.canRead()) {
+            throw IOException("Unable to read a directory in the selected project folder")
+        }
+        val documentId = try {
+            DocumentsContract.getDocumentId(directory.uri)
+        } catch (error: Exception) {
+            throw IOException("Unable to identify a directory in the selected project folder", error)
+        }
+        val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(directory.uri, documentId)
+        val projection = arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+        val cursor = app.contentResolver.query(childrenUri, projection, null, null, null)
+            ?: throw IOException("The storage provider did not return a directory listing; no files were changed")
+        return cursor.use { result ->
+            val column = result.getColumnIndex(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+            if (column < 0) throw IOException("The storage provider returned an invalid directory listing")
+            val children = ArrayList<DocumentFile>()
+            while (result.moveToNext()) {
+                val childId = result.getString(column)
+                    ?: throw IOException("The storage provider returned an invalid document entry")
+                val childUri = DocumentsContract.buildDocumentUriUsingTree(directory.uri, childId)
+                val child = DocumentFile.fromSingleUri(app, childUri)
+                    ?: throw IOException("Unable to open a document in the selected project folder")
+                if (child.name == null) throw IOException("The selected folder contains an unnamed document")
+                children += child
+            }
+            children
+        }
+    }
+
+    private fun directoryContainsGit(directory: DocumentFile): Boolean =
+        listChildrenChecked(directory).any { child ->
+            child.name == ".git" || (child.isDirectory && directoryContainsGit(child))
+        }
+
+    private fun directoryContainsGit(
+        directory: DocumentFile,
+        snapshot: Map<String, List<DocumentFile>>,
+        relativePath: String
+    ): Boolean {
+        val children = snapshot[relativePath] ?: listChildrenChecked(directory)
+        return children.any { child ->
+            child.name == ".git" ||
+                (child.isDirectory && directoryContainsGit(child, snapshot, joinPath(relativePath, child.name.orEmpty())))
+        }
+    }
+
+    private fun validateRelativePath(path: String): List<String> {
+        require(path.isNotBlank() && !path.startsWith("/") && !path.contains('\\')) { "Use a relative project path" }
+        val segments = path.split('/').filter { it.isNotBlank() }
+        require(segments.isNotEmpty() && segments.none { it == "." || it == ".." }) { "Invalid project path" }
+        segments.forEach(::validateDocumentName)
+        return segments
+    }
+
+    private fun validateDocumentName(name: String) {
+        require(name.isNotBlank() && name != "." && name != ".." &&
+            !name.contains('/') && !name.contains('\\')) { "Invalid document name in selected project folder" }
+    }
+
+    private fun isInternalSyncArtifact(name: String): Boolean =
+        name.startsWith(".oreshnik-tmp-") || name.startsWith(".oreshnik-backup-")
+
+    private fun joinPath(parent: String, child: String): String =
+        if (parent.isBlank()) child else parent + "/" + child
+
+    private fun newSibling(prefix: String): File = File(root.parentFile, prefix + UUID.randomUUID())
+
+    private fun mimeType(extension: String): String = when (extension.lowercase()) {
+        "kt" -> "text/x-kotlin"
+        "java" -> "text/x-java"
+        "json" -> "application/json"
+        "xml" -> "application/xml"
+        "png" -> "image/png"
+        "jpg", "jpeg" -> "image/jpeg"
+        "apk" -> "application/vnd.android.package-archive"
+        else -> "application/octet-stream"
     }
 
     private inline fun <T> logged(operation: String, block: () -> T): T = try {
         block()
     } catch (error: Exception) {
-        AppFileLogger.error("WorkspaceFolderAccess", "$operation failed", error)
+        AppFileLogger.error("WorkspaceFolderAccess", operation + " failed", error)
         throw error
     }
 
     companion object {
+        private val PROCESS_LOCK = Any()
         private const val KEY_URI = "tree_uri"
         private const val KEY_NAME = "tree_name"
+        private const val KEY_PENDING_LOCAL_CHANGES = "pending_local_changes"
+        private const val KEY_SANDBOX_BACKUP_NAME = "sandbox_backup_name"
+        private const val LEGACY_SANDBOX_BACKUP = "projects-sandbox-backup"
     }
 }

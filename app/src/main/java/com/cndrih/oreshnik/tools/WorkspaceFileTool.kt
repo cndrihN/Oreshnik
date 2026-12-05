@@ -1,13 +1,16 @@
 package com.cndrih.oreshnik.tools
 
 import com.cndrih.oreshnik.AppFileLogger
-import com.cndrih.oreshnik.data.RichResult
-
 import android.content.Context
 import java.io.File
+import java.util.UUID
 
 /** Project files are confined to Oreshnik's app-private workspace directory. */
-class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChangeSetStore = WorkspaceChangeSetStore(context), private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)) : AgentTool {
+class WorkspaceFileTool(
+    context: Context,
+    private val changeSet: WorkspaceChangeSetStore = WorkspaceChangeSetStore(context),
+    private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)
+) : AgentTool {
     private val root = workspaceAccess.root
     override val descriptor = ToolDescriptor(
         id = "workspace_files",
@@ -17,7 +20,8 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
     )
 
     override suspend fun execute(request: ToolRequest): ToolResult = try {
-        workspaceAccess.syncFromSelected()
+        // A pull is an explicit workspace operation, not a precondition for every read/write.
+        // Never replace local files automatically after a previous failed push-back.
         val action = request.arguments["action"].orEmpty().lowercase()
         val path = request.arguments["path"].orEmpty()
         val target = if (path.isBlank() && action in setOf("list", "changes", "apply_changes", "discard_changes")) root else resolve(path)
@@ -27,7 +31,8 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
                 require(directory.exists() && directory.isDirectory) { "Directory does not exist" }
                 val entries = directory.listFiles()?.sortedBy { it.name.lowercase() }.orEmpty()
                 ToolResult(true, if (entries.isEmpty()) "(empty directory)" else entries.joinToString("\n") {
-                    (if (it.isDirectory) "[DIR] " else "[FILE] ") + it.name + if (it.isFile) " (" + it.length() + " bytes)" else ""
+                    (if (it.isDirectory) "[DIR] " else "[FILE] ") + it.name +
+                        if (it.isFile) " (" + it.length() + " bytes)" else ""
                 }.take(20_000))
             }
             "read" -> {
@@ -37,11 +42,10 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
             }
             "write" -> {
                 val content = request.arguments["content"] ?: throw IllegalArgumentException("content is required")
-                require(content.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) { "Content exceeds 1 MB write limit" }
-                target.parentFile?.mkdirs()
-                target.writeText(content, Charsets.UTF_8)
-                workspaceAccess.syncToSelected()
-                ToolResult(true, "Wrote " + content.toByteArray(Charsets.UTF_8).size + " bytes to " + relative(target))
+                val bytes = content.toByteArray(Charsets.UTF_8)
+                require(bytes.size <= MAX_BYTES) { "Content exceeds 1 MB write limit" }
+                workspaceAccess.mutateLocalAndSync { writeLocalAtomically(target, content) }
+                ToolResult(true, "Wrote " + bytes.size + " bytes to " + relative(target))
             }
             "stage_write" -> {
                 val content = request.arguments["content"] ?: throw IllegalArgumentException("content is required")
@@ -51,26 +55,39 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
             "changes" -> {
                 val changes = changeSet.list()
                 ToolResult(true, if (changes.isEmpty()) "No staged changes" else changes.joinToString("\n") {
-                    it.action.uppercase() + " " + it.path + " (" + it.bytes + " bytes)" + if (it.isNew) " · new file" else ""
+                    it.action.uppercase() + " " + it.path + " (" + it.bytes + " bytes)" +
+                        if (it.isNew) " · new file" else ""
                 })
             }
-            "apply_changes" -> ToolResult(false, "Applying a staged change set requires explicit confirmation in Project workspace > Review changes. The agent cannot bypass that user approval.", "user_confirmation_required")
+            "apply_changes" -> ToolResult(false,
+                "Applying a staged change set requires explicit confirmation in Project workspace > Review changes. The agent cannot bypass that user approval.",
+                "user_confirmation_required")
             "discard_changes" -> ToolResult(true, changeSet.discard(path.takeIf { it.isNotBlank() }))
             "mkdir" -> {
-                require(target.mkdirs() || target.isDirectory) { "Unable to create directory" }
-                workspaceAccess.syncToSelected()
+                workspaceAccess.mutateLocalAndSync {
+                    require(target.mkdirs() || target.isDirectory) { "Unable to create directory" }
+                }
                 ToolResult(true, "Created directory " + relative(target))
             }
             "delete" -> {
                 require(target != root) { "Workspace root cannot be deleted" }
                 require(target.exists()) { "Path does not exist" }
-                if (target.isDirectory) require(target.listFiles().isNullOrEmpty()) { "Directory is not empty; delete its contents first" }
-                workspaceAccess.deleteSelectedPath(path)
-                require(target.delete()) { "Unable to delete path" }
-                workspaceAccess.syncToSelected()
+                workspaceAccess.mutateLocalAndSync {
+                    if (target.isDirectory) {
+                        require(!workspaceAccess.selectedPathContainsGitMetadata(path)) {
+                            "Cannot delete this directory because it contains Git metadata"
+                        }
+                        require(target.listFiles()?.isEmpty() == true) {
+                            "Directory is not empty; delete its contents first"
+                        }
+                    }
+                    require(target.delete()) { "Unable to delete path" }
+                }
                 ToolResult(true, "Deleted " + relative(target))
             }
-            else -> ToolResult(false, "Unsupported action. Use list, read, write, mkdir, delete, stage_write, stage_delete, changes or discard_changes.", "invalid_action")
+            else -> ToolResult(false,
+                "Unsupported action. Use list, read, write, mkdir, delete, stage_write, stage_delete, changes or discard_changes.",
+                "invalid_action")
         }
     } catch (error: IllegalArgumentException) {
         AppFileLogger.warn("WorkspaceFiles", "Rejected workspace file request: " + (error.message ?: "invalid arguments"))
@@ -78,6 +95,28 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
     } catch (error: Exception) {
         AppFileLogger.error("WorkspaceFiles", "Workspace file operation failed", error)
         ToolResult(false, error.message ?: "Workspace operation failed", "workspace_error")
+    }
+
+    private fun writeLocalAtomically(target: File, content: String) {
+        target.parentFile?.let { require(it.mkdirs() || it.isDirectory) { "Unable to create parent directory" } }
+        val temp = File(target.parentFile, target.name + ".oreshnik-tmp-" + UUID.randomUUID())
+        val backup = File(target.parentFile, target.name + ".oreshnik-backup-" + UUID.randomUUID())
+        try {
+            temp.writeText(content, Charsets.UTF_8)
+            if (!target.exists()) {
+                require(temp.renameTo(target)) { "Unable to publish file" }
+                return
+            }
+            require(target.isFile) { "The target path is not a regular file" }
+            require(target.renameTo(backup)) { "Unable to preserve the previous file" }
+            if (!temp.renameTo(target)) {
+                backup.renameTo(target)
+                throw IllegalStateException("Unable to publish the updated file; the previous copy was restored")
+            }
+            backup.delete()
+        } finally {
+            if (temp.exists()) temp.delete()
+        }
     }
 
     private fun resolve(path: String): File {
@@ -89,7 +128,8 @@ class WorkspaceFileTool(context: Context, private val changeSet: WorkspaceChange
         return file
     }
 
-    private fun relative(file: File): String = file.canonicalPath.removePrefix(root.canonicalPath).trimStart(File.separatorChar)
+    private fun relative(file: File): String =
+        file.canonicalPath.removePrefix(root.canonicalPath).trimStart(File.separatorChar)
 
     companion object { private const val MAX_BYTES = 1_048_576 }
 }
