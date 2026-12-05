@@ -10607,7 +10607,7 @@ class MainActivity : AppCompatActivity() {
             )
         )
         interviewSettings.note(
-            "All capture options are off by default and require a deliberate user action. Audio mode uses the microphone only; Android does not expose private cellular/WhatsApp call audio to ordinary apps, so use speakerphone or an external speaker to make the other participant audible. Visual mode analyzes only the screen currently visible to you; it does not scrape hidden chats or background notifications. Screen recording asks Android for fresh consent every time and shows an ongoing notification."
+            "All capture options are off by default and require a deliberate user action. Audio mode uses the microphone only; Android does not expose private cellular/WhatsApp call audio to ordinary apps, so use speakerphone or an external speaker to make the other participant audible. Only use live audio analysis with the knowledge and consent of everyone participating, and follow applicable local laws. Visual mode analyzes only the screen currently visible to you; it does not scrape hidden chats or background notifications. Screen recording asks Android for fresh consent every time, records no microphone audio and shows an ongoing notification."
         )
         val interviewMasterSwitch = SwitchMaterial(this).apply {
             isChecked = prefs.aiInterviewAssistantEnabled
