@@ -9648,7 +9648,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     saveButton.isEnabled = false
                     lifecycleScope.launch {
-                        val client = McpOAuthClient()
+                        val client = McpOAuthClient(context = applicationContext)
                         val started = runCatching {
                             withContext(Dispatchers.IO) {
                                 client.begin(profile, registration, clientId, clientSecret, scopes, MCP_OAUTH_REDIRECT_URI)
@@ -9911,14 +9911,14 @@ class MainActivity : AppCompatActivity() {
                     else McpConnectorManifest.Registration.BYO_CLIENT
                     val started = runCatching {
                         withContext(Dispatchers.IO) {
-                            McpOAuthClient().begin(
+                            McpOAuthClient(context = applicationContext).begin(
                                 profile, registration, existing.clientId, existing.clientSecret,
                                 scopes, MCP_OAUTH_REDIRECT_URI
                             )
                         }
                     }
                     started.onSuccess { pending ->
-                        mcpCredentialVault.savePendingOAuth(account.id, McpOAuthClient().serializePending(pending))
+                        mcpCredentialVault.savePendingOAuth(account.id, McpOAuthClient(context = applicationContext).serializePending(pending))
                         runCatching { launchOAuthBrowser(pending.authorizationUrl) }.onFailure {
                             mcpCredentialVault.clearPendingOAuth(account.id)
                             toast("No browser is available to complete sign-in.")
@@ -9943,7 +9943,7 @@ class MainActivity : AppCompatActivity() {
         val pendingAccount = mcpAccountStore.list().firstNotNullOfOrNull { account ->
             val raw = mcpCredentialVault.readPendingOAuth(account.id)
             if (raw.isBlank()) null else {
-                val pending = runCatching { McpOAuthClient().deserializePending(raw) }.getOrNull()
+                val pending = runCatching { McpOAuthClient(context = applicationContext).deserializePending(raw) }.getOrNull()
                 if (pending?.state == state) account to pending else null
             }
         }
@@ -9960,7 +9960,7 @@ class MainActivity : AppCompatActivity() {
         val hadExistingOAuthTokens = mcpCredentialVault.readTokenSet(account.id) != null
         lifecycleScope.launch {
             val result = runCatching {
-                withContext(Dispatchers.IO) { McpOAuthClient().complete(pending, callbackUri) }
+                withContext(Dispatchers.IO) { McpOAuthClient(context = applicationContext).complete(pending, callbackUri) }
             }
             result.onSuccess { oauth ->
                 AppFileLogger.functionEvent("McpOAuth", "callback", "TOKEN_EXCHANGE_SUCCESS",
@@ -10118,7 +10118,7 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 if (tokenSet != null) {
                     withContext(Dispatchers.IO) {
-                        runCatching { McpOAuthClient().revoke(tokenSet, profile.endpoint) }
+                        runCatching { McpOAuthClient(context = applicationContext).revoke(tokenSet, profile.endpoint) }
                     }.onFailure { AppFileLogger.warn("McpOAuth", "Remote revocation unavailable for a removed account.") }
                 }
                 runCatching { (application as OreshnikApplication).mcpSdkConnectionManager.disconnect(account.id) }
@@ -10146,7 +10146,7 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 tokenSets.forEach { (account, tokens) ->
                     withContext(Dispatchers.IO) {
-                        runCatching { McpOAuthClient().revoke(tokens, profile.endpoint) }
+                        runCatching { McpOAuthClient(context = applicationContext).revoke(tokens, profile.endpoint) }
                     }.onFailure { AppFileLogger.warn("McpOAuth", "Remote revocation unavailable for a removed account.") }
                 }
                 accounts.forEach { account ->
@@ -10331,7 +10331,7 @@ class MainActivity : AppCompatActivity() {
         if (current.authorizationServer == "https://github.com") {
             McpGitHubDeviceAuthClient().refresh(current)
         } else {
-            McpOAuthClient().refresh(current, resource)
+            McpOAuthClient(context = applicationContext).refresh(current, resource)
         }
     }
 
