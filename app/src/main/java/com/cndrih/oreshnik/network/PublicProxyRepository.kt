@@ -339,11 +339,13 @@ object OreshnikProxySelector : ProxySelector() {
             val port = parsed.port.takeIf { it in 1..65535 } ?: error("Selected proxy port is invalid")
             require(scheme in setOf("http", "https", "socks5")) { "Selected proxy scheme is unsupported" }
             val type = if (scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
+            val customUrl = prefs.getString("custom_url", "").orEmpty()
+            val usesCustomCredentials = customUrl.isNotBlank() && raw == customUrl
             val vault = ApiKeyVault(context)
-            val username = vault.read("proxy_username")
-            val password = vault.read("proxy_password")
+            val username = if (usesCustomCredentials) vault.read("proxy_username") else ""
+            val password = if (usesCustomCredentials) vault.read("proxy_password") else ""
             if (type == Proxy.Type.SOCKS && (username.isNotBlank() || password.isNotBlank())) {
-                AppFileLogger.warn("Proxy", "Authenticated SOCKS5 is unsupported for app-only routing; direct fallback is blocked")
+                AppFileLogger.warn("Proxy", "Authenticated custom SOCKS5 is unsupported for app-only routing; direct fallback is blocked")
                 listOf(failClosedProxy())
             } else listOf(Proxy(type, InetSocketAddress(host, port)))
         } catch (error: Exception) {
