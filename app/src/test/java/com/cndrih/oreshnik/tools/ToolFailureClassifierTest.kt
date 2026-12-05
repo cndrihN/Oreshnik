@@ -27,5 +27,20 @@ class ToolFailureClassifierTest {
         assertFalse(isInfrastructureToolFailure(""))
         assertFalse(isInfrastructureToolFailure("not_found"))
         assertFalse(isInfrastructureToolFailure("duplicate_profile"))
+        assertFalse(isInfrastructureToolFailure("profile_operation_failed"))
+    }
+
+    @Test
+    fun doesNotRebuildRegistryForMcpProfileOperations() {
+        assertFalse(shouldAttemptRegistryRecovery("mcp_profile_manager", "tool_internal_error"))
+        assertFalse(shouldAttemptRegistryRecovery("mcp_profile_manager", "execution_failed"))
+        assertFalse(shouldAttemptRegistryRecovery("mcp_profile_manager", "registry_inconsistent"))
+    }
+
+    @Test
+    fun keepsRecoveryForOtherInfrastructureFailures() {
+        assertTrue(shouldAttemptRegistryRecovery("workspace_command", "runtime_unavailable"))
+        assertTrue(shouldAttemptRegistryRecovery("device_use", "execution_failed"))
+        assertFalse(shouldAttemptRegistryRecovery("workspace_files", "invalid_arguments"))
     }
 }
