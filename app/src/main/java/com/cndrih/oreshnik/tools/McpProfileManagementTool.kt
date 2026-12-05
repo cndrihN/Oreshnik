@@ -5,6 +5,7 @@ import com.cndrih.oreshnik.mcp.McpAccountStore
 import com.cndrih.oreshnik.mcp.McpProfileStore
 import com.cndrih.oreshnik.mcp.McpServerProfile
 import java.util.UUID
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -48,7 +49,7 @@ class McpProfileManagementTool(
 
     override suspend fun execute(request: ToolRequest): ToolResult {
         val args = request.arguments
-        return runCatching {
+        return try {
             when (args["action"]?.lowercase()) {
                 "list" -> {
                     val json = JSONArray()
@@ -106,11 +107,19 @@ class McpProfileManagementTool(
                 }
                 else -> ToolResult(false, "Unsupported action. Use list, get, create, update or delete.", "invalid_action")
             }
-        }.getOrElse { error ->
-            // Separate normal user/model validation from unexpected storage/runtime failures.
-            // Only the latter should enter the registry's infrastructure recovery path.
-            val errorCode = if (error is IllegalArgumentException) "invalid_arguments" else "tool_internal_error"
-            ToolResult(false, error.message ?: "MCP profile operation failed.", errorCode)
+        } catch (cancelled: CancellationException) {
+            // Never turn coroutine cancellation into a normal tool failure.
+            throw cancelled
+        } catch (error: IllegalArgumentException) {
+            ToolResult(false, error.message ?: "Invalid MCP profile arguments.", "invalid_arguments")
+        } catch (error: Exception) {
+            // Profile CRUD failures belong to the profile store, not the tool registry.
+            // Re-registering this stateless wrapper cannot repair persistent storage failures.
+            ToolResult(
+                false,
+                "Local MCP profile storage failed (${error.javaClass.simpleName}). The registry was not rebuilt and the action was not automatically retried.",
+                "profile_operation_failed"
+            )
         }
     }
 
