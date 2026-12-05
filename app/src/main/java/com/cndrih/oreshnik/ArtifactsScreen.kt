@@ -277,7 +277,9 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
                 imageTintList = android.content.res.ColorStateList.valueOf(iconTint)
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setPadding(dp(5), dp(5), dp(5), dp(5))
-                background = roundedBg(getColor(R.color.modal_icon_background), 9)
+                val darkMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
+                    android.content.res.Configuration.UI_MODE_NIGHT_YES
+                background = roundedBg(getColor(R.color.modal_icon_background), if (darkMode) 15 else 9)
             }, LinearLayout.LayoutParams(dp(30), dp(30)))
             line.addView(TextView(this).apply {
                 text = label; textSize = 16f; setTextColor(labelTint); setPadding(dp(12), 0, 0, 0)
