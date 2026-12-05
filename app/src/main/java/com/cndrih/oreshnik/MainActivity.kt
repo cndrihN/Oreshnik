@@ -7996,7 +7996,8 @@ class MainActivity : AppCompatActivity() {
             scaleType = ImageView.ScaleType.CENTER_INSIDE
             setPadding(dp(7), dp(7), dp(7), dp(7))
             background = roundedBg(
-                getColor(if (destructive) R.color.modal_icon_danger_background else R.color.modal_icon_background), 12
+                getColor(if (destructive) R.color.modal_icon_danger_background else R.color.modal_icon_background),
+                modalIconRadiusDp()
             )
         }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
         val textColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -10395,6 +10396,11 @@ class MainActivity : AppCompatActivity() {
     internal fun roundedBg(color: Int, radiusDp: Int) = android.graphics.drawable.GradientDrawable().apply {
         setColor(color); cornerRadius = dp(radiusDp).toFloat()
     }
+
+    /** Uses night-qualified geometry so modal icon badges stay circular only in Dark Mode. */
+    internal fun modalIconRadiusDp(): Int =
+        (resources.getDimension(R.dimen.modal_icon_corner_radius) / resources.displayMetrics.density).toInt()
+
 
     internal fun ripple(view: View) {
         val tv = android.util.TypedValue()
