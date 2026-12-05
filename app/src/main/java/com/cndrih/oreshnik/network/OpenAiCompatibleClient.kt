@@ -18,6 +18,20 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+internal fun resolveOpenAiCompatibleEndpoint(baseUrl: String, path: String): String {
+    val base = baseUrl.trim().trimEnd('/')
+    require(base.startsWith("https://") || base.startsWith("http://")) {
+        "Base URL must start with http:// or https://"
+    }
+    val uri = runCatching { java.net.URI(base) }.getOrElse {
+        throw IllegalArgumentException("Base URL is invalid.", it)
+    }
+    val hasVersionSegment = uri.path.orEmpty().split('/').any { segment ->
+        Regex("""^v\\d+[a-zA-Z0-9.-]*$""", RegexOption.IGNORE_CASE).matches(segment)
+    }
+    val prefix = if (hasVersionSegment) base else "$base/v1"
+    return "$prefix/${path.trimStart('/')}"
+}
 /** A provider explicitly rejected a model or feature; callers can distinguish this from network errors. */
 class ProviderHttpException(
     val statusCode: Int,
@@ -29,12 +43,18 @@ class OpenAiCompatibleClient(
     private val apiKey: () -> String,
     private val baseUrlOverride: String? = null
 ) {
-    private val http = OkHttpClient.Builder().proxySelector(OreshnikProxySelector).proxyAuthenticator(OreshnikProxyAuthenticator).connectTimeout(25, TimeUnit.SECONDS).callTimeout(5, TimeUnit.MINUTES).readTimeout(0, TimeUnit.MILLISECONDS).build()
-    private fun endpoint(path: String): String {
-        val base = (baseUrlOverride ?: prefs.baseUrl).trim().trimEnd('/')
-        require(base.startsWith("https://") || base.startsWith("http://")) { "Base URL must start with http:// or https://" }
-        return if (base.endsWith("/v1")) "$base/$path" else "$base/v1/$path"
-    }
+    // callTimeout includes the entire body read and can truncate long SSE responses.
+    // Disable that wall-clock deadline; readTimeout bounds only an idle gap between stream reads.
+    private val http = OkHttpClient.Builder()
+        .proxySelector(OreshnikProxySelector)
+        .proxyAuthenticator(OreshnikProxyAuthenticator)
+        .connectTimeout(25, TimeUnit.SECONDS)
+        .callTimeout(0, TimeUnit.MILLISECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .build()
+
+    private fun endpoint(path: String): String =
+        resolveOpenAiCompatibleEndpoint(baseUrlOverride ?: prefs.baseUrl, path)
     private fun request(url: String) = Request.Builder().url(url).apply {
         apiKey().takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
     }
@@ -92,8 +112,9 @@ class OpenAiCompatibleClient(
                 failures += "$candidate: ${error.message ?: "request failed"}"
             }
         }
-        AppFileLogger.error("Provider", "All configured model requests failed: " + failures.joinToString(" | "))
-        error("All configured models failed. " + failures.joinToString(" | "))
+        val safeFailures = AppFileLogger.redactForDiagnostics(failures.joinToString(" | "), 900)
+        AppFileLogger.error("Provider", "All configured model requests failed: " + safeFailures)
+        error("All configured models failed. " + safeFailures)
     }
 
     /**
@@ -537,8 +558,23 @@ class OpenAiCompatibleClient(
                 continue
             }
             AppFileLogger.functionEvent("ProviderFallback", "openStreamCandidate", "CONNECTED", "model=$candidate")
-            // Once tokens have started flowing we cannot switch models; errors from here on are surfaced as-is.
-            return normalizeLegacyFunctionCall(readStream(opened, onToken, onReasoning))
+            // A 200 SSE response can still contain an in-stream error. Retry another model only
+            // before any visible content/reasoning is emitted, otherwise switching duplicates output.
+            var candidateEmitted = false
+            try {
+                return normalizeLegacyFunctionCall(readStream(
+                    opened,
+                    onToken = { chunk -> candidateEmitted = true; onToken(chunk) },
+                    onReasoning = { chunk -> candidateEmitted = true; onReasoning(chunk) }
+                ))
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (failure: Exception) {
+                if (candidateEmitted) throw failure
+                val safeDetail = AppFileLogger.redactForDiagnostics(failure.message ?: "stream failed", 300)
+                AppFileLogger.warn("ProviderFallback", "Stream failed before output model=$candidate type=${failure.javaClass.simpleName}: $safeDetail", failure)
+                failures += "$candidate: $safeDetail"
+            }
         }
         if (failures.any { it.contains("stream", ignoreCase = true) }) {
             val message = completeWithTools(messages, tools, modelOverride, reasoningOverride)
@@ -546,7 +582,9 @@ class OpenAiCompatibleClient(
             if (text.isNotEmpty()) onToken(text)
             return message
         }
-        error("All configured models failed. " + failures.joinToString(" | "))
+        val safeFailures = AppFileLogger.redactForDiagnostics(failures.joinToString(" | "), 900)
+        AppFileLogger.error("ProviderFallback", "All configured streaming models failed: " + safeFailures)
+        error("All configured streaming models failed. " + safeFailures)
     }
 
     private suspend fun readStream(opened: OpenedCall, onToken: (String) -> Unit, onReasoning: (String) -> Unit): JSONObject =
@@ -554,16 +592,16 @@ class OpenAiCompatibleClient(
             val content = StringBuilder()
             val reasoning = StringBuilder()
             val calls = java.util.TreeMap<Int, PartialCall>()
+            val toolIndexesById = mutableMapOf<String, Int>()
+            val activeToolIndexByProviderIndex = mutableMapOf<Int, Int>()
             val pendingText = StringBuilder()
             val pendingReasoning = StringBuilder()
-            var lastFlush = 0L
-            fun flush(force: Boolean) {
-                val now = System.currentTimeMillis()
-                if (!force && now - lastFlush < 60) return
-                lastFlush = now
+            fun flush() {
                 if (pendingText.isNotEmpty()) { onToken(pendingText.toString()); pendingText.setLength(0) }
                 if (pendingReasoning.isNotEmpty()) { onReasoning(pendingReasoning.toString()); pendingReasoning.setLength(0) }
             }
+            var receivedDone = false
+            var finishReason: String? = null
             opened.response.use { r ->
                 if (r.header("Content-Type").orEmpty().contains("json", ignoreCase = true)) {
                     // The gateway ignored stream=true and returned an ordinary completion.
@@ -581,7 +619,10 @@ class OpenAiCompatibleClient(
                     if (!line.startsWith("data:")) continue
                     val data = line.removePrefix("data:").trim()
                     if (data.isEmpty()) continue
-                    if (data == "[DONE]") break
+                    if (data == "[DONE]") {
+                        receivedDone = true
+                        break
+                    }
                     val json = runCatching { JSONObject(data) }.getOrNull() ?: continue
                     json.optJSONObject("error")?.let { err ->
                         val message = err.optString("message").ifBlank { err.toString() }
@@ -592,7 +633,9 @@ class OpenAiCompatibleClient(
                         ).filterNotNull().joinToString(", ")
                         error("Provider stream error" + (if (metadata.isBlank()) "" else " [$metadata]") + ": " + message.take(300))
                     }
-                    val delta = json.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta") ?: continue
+                    val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
+                    (choice.opt("finish_reason") as? String)?.takeIf { it.isNotBlank() }?.let { finishReason = it }
+                    val delta = choice.optJSONObject("delta") ?: JSONObject()
                     val piece = delta.text("content")
                     if (piece.isNotEmpty()) { content.append(piece); pendingText.append(piece) }
                     val thought = delta.text("reasoning_content").ifEmpty { delta.text("reasoning") }
@@ -609,10 +652,26 @@ class OpenAiCompatibleClient(
                         for (i in 0 until toolDeltas.length()) {
                             val tc = toolDeltas.optJSONObject(i) ?: continue
                             val id = tc.text("id")
-                            val index = when {
-                                tc.has("index") && !tc.isNull("index") -> tc.optInt("index")
-                                id.isNotEmpty() -> if (calls.isEmpty()) 0 else calls.lastKey() + 1
-                                else -> if (calls.isEmpty()) 0 else calls.lastKey()
+                            val providerIndex = if (tc.has("index") && !tc.isNull("index")) {
+                                tc.optInt("index")
+                            } else {
+                                activeToolIndexByProviderIndex.keys.maxOrNull()?.plus(1) ?: 0
+                            }
+                            val index = if (id.isNotEmpty()) {
+                                toolIndexesById[id] ?: run {
+                                    val previousIndex = activeToolIndexByProviderIndex[providerIndex]
+                                    val previous = previousIndex?.let { calls[it] }
+                                    val allocated = if (previous == null || previous.id.isBlank() || previous.id == id) {
+                                        previousIndex ?: providerIndex
+                                    } else {
+                                        (calls.lastKeyOrNull() ?: -1) + 1
+                                    }
+                                    toolIndexesById[id] = allocated
+                                    activeToolIndexByProviderIndex[providerIndex] = allocated
+                                    allocated
+                                }
+                            } else {
+                                activeToolIndexByProviderIndex[providerIndex] ?: providerIndex
                             }
                             val partial = calls.getOrPut(index) { PartialCall() }
                             if (id.isNotEmpty()) partial.id = id
@@ -623,11 +682,20 @@ class OpenAiCompatibleClient(
                             }
                         }
                     }
-                    flush(false)
+                    // Flush every SSE event so a final delta is visible even if the provider pauses
+                    // before sending the next line.
+                    flush()
                 }
             }
-            flush(true)
+            flush()
+            if (finishReason.equals("length", ignoreCase = true)) {
+                throw IOException("Provider truncated the response because the model reached its output-token limit (finish_reason=length).")
+            }
+            if (!receivedDone && finishReason.isNullOrBlank()) {
+                throw IOException("Provider stream ended before a finish_reason or [DONE] marker was received; the response may be truncated.")
+            }
             val message = JSONObject().put("role", "assistant").put("content", content.toString())
+            finishReason?.let { message.put("finish_reason", it) }
             if (calls.isNotEmpty()) {
                 val array = JSONArray()
                 calls.values.forEachIndexed { position, c ->
