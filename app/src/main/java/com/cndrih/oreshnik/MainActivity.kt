@@ -9359,14 +9359,11 @@ class MainActivity : AppCompatActivity() {
             "OAuth · client ID metadata URL",
             "Username + password (HTTP Basic)"
         )
-        val githubDeviceFlow = isGitHubMcpConnector(profile) &&
-            profile.endpoint.startsWith("https://api.githubcopilot.com/")
-        if (githubDeviceFlow) authOptions += "GitHub Device Flow"
         val authMode = Spinner(this).apply {
             adapter = ArrayAdapter(this@MainActivity, android.R.layout.simple_spinner_dropdown_item, authOptions)
             setSelection(when {
                 isGoogleWorkspaceConnector(profile) -> 0
-                githubDeviceFlow -> 8
+                isGitHubMcpConnector(profile) -> 4
                 profile.id == "builtin-flowbyte-agentshell" -> 7
                 isFigmaConnector(profile) -> 4
                 isDropboxConnector(profile) -> 0
@@ -9396,10 +9393,18 @@ class MainActivity : AppCompatActivity() {
             secret = true
         )
         val clientIdField = form.input(
-            if (isFigmaConnector(profile)) "Figma OAuth client ID" else "OAuth client ID / metadata URL", ""
+            when {
+                isGitHubMcpConnector(profile) -> "GitHub OAuth App client ID"
+                isFigmaConnector(profile) -> "Figma OAuth client ID"
+                else -> "OAuth client ID / metadata URL"
+            }, ""
         )
         val clientSecretField = form.input(
-            if (isFigmaConnector(profile)) "Figma OAuth client secret" else "OAuth client secret (optional)",
+            when {
+                isGitHubMcpConnector(profile) -> "GitHub OAuth App client secret"
+                isFigmaConnector(profile) -> "Figma OAuth client secret"
+                else -> "OAuth client secret (optional)"
+            },
             "", secret = true
         )
         val defaultOAuthScopes = when {
