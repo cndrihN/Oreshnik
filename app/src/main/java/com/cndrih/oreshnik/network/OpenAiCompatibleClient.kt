@@ -276,7 +276,7 @@ class OpenAiCompatibleClient(
 
     private fun structuredProviderError(error: Exception): StructuredProviderError? {
         val httpError = error as? ProviderHttpException ?: return null
-        if (httpError.statusCode !in 400..499) return null
+        if (httpError.statusCode !in setOf(400, 422)) return null
         val root = runCatching { JSONObject(httpError.responseExcerpt) }.getOrNull() ?: return null
         val body = root.optJSONObject("error") ?: root
         return StructuredProviderError(
@@ -696,7 +696,9 @@ class OpenAiCompatibleClient(
                             err.optString("code").takeIf { it.isNotBlank() }?.let { "code=$it" },
                             err.optString("param").takeIf { it.isNotBlank() }?.let { "param=$it" }
                         ).filterNotNull().joinToString(", ")
-                        error("Provider stream error" + (if (metadata.isBlank()) "" else " [$metadata]") + ": " + message.take(300))
+                        val status = err.optInt("status", err.optInt("status_code", 400))
+                            .takeIf { it in 400..599 } ?: 400
+                        throw ProviderHttpException(status, JSONObject().put("error", err).toString().take(500))
                     }
                     val choice = json.optJSONArray("choices")?.optJSONObject(0) ?: continue
                     (choice.opt("finish_reason") as? String)?.takeIf { it.isNotBlank() }?.let { finishReason = it }
