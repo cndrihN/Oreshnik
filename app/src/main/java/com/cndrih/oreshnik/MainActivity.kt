@@ -1630,7 +1630,6 @@ class MainActivity : AppCompatActivity() {
         addDrawerItem("Chat", R.drawable.ic_chat, R.id.nav_chat)
         addDrawerItem("Agents", R.drawable.ic_smart_toy, R.id.nav_agents)
         addDrawerItem("Sessions", R.drawable.ic_history, R.id.nav_sessions)
-        addDrawerItem("Tools & runtime", R.drawable.ic_code, R.id.nav_tools)
         addDrawerItem("Skills & memory", R.drawable.ic_auto_awesome, R.id.nav_skills)
         addDrawerItem("Settings", R.drawable.ic_settings, R.id.nav_settings)
         // The app opens in Chat; subsequent navigation updates the highlight through markDrawer().
@@ -1649,37 +1648,196 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(8), dp(8), 0, dp(8))
         })
         val recentChats = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var selectingRecentChats = false
+        val selectedRecentChatIds = linkedSetOf<String>()
+        var latestRecentSessions: List<ConversationSession> = emptyList()
+        val recentSelectionBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+            visibility = View.GONE
+        }
+        val recentSelectionSummary = TextView(this).apply {
+            textSize = 12f
+            setTextColor(getColor(R.color.text_secondary))
+        }
+        val recentDeleteSelected = TextView(this).apply {
+            text = "Delete"
+            textSize = 13f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setTextColor(getColor(R.color.accent_blue))
+            setPadding(dp(12), dp(8), dp(8), dp(8))
+            isClickable = true
+            isFocusable = true
+        }
+        val recentCancelSelection = TextView(this).apply {
+            text = "Cancel"
+            textSize = 13f
+            setTextColor(getColor(R.color.text_secondary))
+            setPadding(dp(10), dp(8), dp(4), dp(8))
+            isClickable = true
+            isFocusable = true
+        }
+        recentSelectionBar.addView(recentSelectionSummary, LinearLayout.LayoutParams(0, -2, 1f))
+        recentSelectionBar.addView(recentDeleteSelected)
+        recentSelectionBar.addView(recentCancelSelection)
+        drawerItems.addView(recentSelectionBar, LinearLayout.LayoutParams(-1, -2))
         drawerItems.addView(recentChats)
-        fun refreshRecents() = lifecycleScope.launch {
-            val recent = withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
-            if (!isFinishing) {
-                recentChats.removeAllViews()
-                recent.take(10).forEach { session ->
-                    val item = LinearLayout(this@MainActivity).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = android.view.Gravity.CENTER_VERTICAL
-                        setPadding(dp(8), 0, dp(8), 0)
-                        isClickable = true
-                        isFocusable = true
-                        setOnClickListener {
-                            openSession(session.id)
-                            appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+
+        fun updateRecentSelectionControls() {
+            recentSelectionBar.visibility = if (selectingRecentChats) View.VISIBLE else View.GONE
+            recentSelectionSummary.text = "${selectedRecentChatIds.size} selected"
+            recentDeleteSelected.isEnabled = selectedRecentChatIds.isNotEmpty()
+            recentDeleteSelected.alpha = if (selectedRecentChatIds.isNotEmpty()) 1f else .45f
+        }
+
+        lateinit var refreshRecents: () -> Unit
+        fun deleteRecentSessions(ids: Set<String>, snapshot: List<ConversationSession>) {
+            val matches = snapshot.filter { it.id in ids }
+            if (matches.isEmpty()) return
+            val message = if (matches.size == 1) {
+                "Permanently delete '${matches.single().title}' and its saved attachments?"
+            } else {
+                "Permanently delete ${matches.size} selected chats and their saved attachments?"
+            }
+            confirm(message, "Delete") {
+                lifecycleScope.launch {
+                    val activeBeforeDelete = sessionStore.activeId()
+                    val currentRows = withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
+                        .filter { it.id in ids }
+                    var deletedCount = 0
+                    currentRows.forEach { session ->
+                        runCatching {
+                            sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
+                            purgeMessageExtras(session.messages)
+                        }.onSuccess {
+                            deletedCount++
+                        }.onFailure { error ->
+                            AppFileLogger.error("RecentChats", "Could not delete a recent conversation", error)
                         }
                     }
-                    item.addView(androidx.appcompat.widget.AppCompatImageView(this@MainActivity).apply {
-                        setImageResource(R.drawable.ic_chat)
-                        imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
-                    }, LinearLayout.LayoutParams(dp(20), dp(20)))
-                    item.addView(TextView(this@MainActivity).apply {
-                        text = session.title
-                        textSize = 15f
-                        includeFontPadding = false
-                        maxLines = 1
-                        ellipsize = android.text.TextUtils.TruncateAt.END
-                        setTextColor(getColor(R.color.text_primary))
-                        setPadding(dp(18), 0, 0, 0)
-                    }, LinearLayout.LayoutParams(0, -2, 1f))
-                    recentChats.addView(item, LinearLayout.LayoutParams(-1, dp(44)))
+                    selectedRecentChatIds.clear()
+                    selectingRecentChats = false
+                    if (activeBeforeDelete in ids) {
+                        val active = sessionStore.activeFromRoom()
+                        if (active != null) {
+                            incognito = false
+                            extrasStore.clearMemory()
+                            pendingAttachments.clear()
+                            draftText = ""
+                            messages.clear()
+                            messages.addAll(active.messages)
+                            if (agentProfileStore.get(active.agentId) != null) agentProfileStore.setActive(active.agentId)
+                            chatProjectId = projectStore.projectOf(active.id)
+                            chat()
+                        }
+                    }
+                    updateRecentSelectionControls()
+                    refreshRecents()
+                    toast(if (deletedCount == 1) "Deleted 1 chat" else "Deleted $deletedCount chats")
+                }
+            }
+        }
+
+        recentDeleteSelected.setOnClickListener {
+            deleteRecentSessions(selectedRecentChatIds.toSet(), latestRecentSessions)
+        }
+        recentCancelSelection.setOnClickListener {
+            selectedRecentChatIds.clear()
+            selectingRecentChats = false
+            updateRecentSelectionControls()
+            refreshRecents()
+        }
+
+        refreshRecents = {
+            lifecycleScope.launch {
+                val recent = withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
+                if (!isFinishing) {
+                    latestRecentSessions = recent
+                    selectedRecentChatIds.retainAll(recent.map { it.id }.toSet())
+                    if (selectedRecentChatIds.isEmpty()) selectingRecentChats = false
+                    updateRecentSelectionControls()
+                    recentChats.removeAllViews()
+                    recent.take(10).forEach { session ->
+                        val item = LinearLayout(this@MainActivity).apply {
+                            orientation = LinearLayout.HORIZONTAL
+                            gravity = android.view.Gravity.CENTER_VERTICAL
+                            setPadding(dp(8), 0, dp(8), 0)
+                            isClickable = true
+                            isFocusable = true
+                        }
+                        val check = CheckBox(this@MainActivity).apply {
+                            visibility = if (selectingRecentChats) View.VISIBLE else View.GONE
+                            isChecked = session.id in selectedRecentChatIds
+                            buttonTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.accent_blue))
+                            setOnCheckedChangeListener { _, checked ->
+                                if (selectingRecentChats) {
+                                    if (checked) selectedRecentChatIds.add(session.id)
+                                    else selectedRecentChatIds.remove(session.id)
+                                    if (selectedRecentChatIds.isEmpty()) selectingRecentChats = false
+                                    updateRecentSelectionControls()
+                                    refreshRecents()
+                                }
+                            }
+                        }
+                        item.addView(check, LinearLayout.LayoutParams(dp(30), dp(44)))
+                        item.addView(androidx.appcompat.widget.AppCompatImageView(this@MainActivity).apply {
+                            setImageResource(R.drawable.ic_chat)
+                            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
+                        }, LinearLayout.LayoutParams(dp(20), dp(20)))
+                        item.addView(TextView(this@MainActivity).apply {
+                            text = session.title
+                            textSize = 15f
+                            includeFontPadding = false
+                            maxLines = 1
+                            ellipsize = android.text.TextUtils.TruncateAt.END
+                            setTextColor(getColor(R.color.text_primary))
+                            setPadding(dp(18), 0, 0, 0)
+                        }, LinearLayout.LayoutParams(0, -2, 1f))
+                        item.setOnClickListener {
+                            if (selectingRecentChats) {
+                                if (!selectedRecentChatIds.add(session.id)) selectedRecentChatIds.remove(session.id)
+                                if (selectedRecentChatIds.isEmpty()) selectingRecentChats = false
+                                updateRecentSelectionControls()
+                                refreshRecents()
+                            } else {
+                                openSession(session.id)
+                                appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+                            }
+                        }
+                        item.setOnLongClickListener {
+                            selectingRecentChats = true
+                            selectedRecentChatIds.add(session.id)
+                            updateRecentSelectionControls()
+                            refreshRecents()
+                            true
+                        }
+                        var swipeStartX = 0f
+                        var swipeStartY = 0f
+                        item.setOnTouchListener { view, event ->
+                            when (event.actionMasked) {
+                                android.view.MotionEvent.ACTION_DOWN -> {
+                                    swipeStartX = event.rawX
+                                    swipeStartY = event.rawY
+                                    false
+                                }
+                                android.view.MotionEvent.ACTION_UP -> {
+                                    val dx = event.rawX - swipeStartX
+                                    val dy = event.rawY - swipeStartY
+                                    if (!selectingRecentChats && dx >= dp(76) && dx > kotlin.math.abs(dy) * 1.4f) {
+                                        view.animate().translationX(0f).setDuration(120).start()
+                                        deleteRecentSessions(setOf(session.id), recent)
+                                        true
+                                    } else {
+                                        view.animate().translationX(0f).setDuration(120).start()
+                                        false
+                                    }
+                                }
+                                else -> false
+                            }
+                        }
+                        recentChats.addView(item, LinearLayout.LayoutParams(-1, dp(44)))
+                    }
                 }
             }
         }
@@ -2067,6 +2225,14 @@ class MainActivity : AppCompatActivity() {
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.composer_surface), 232))
                 cornerRadius = dp(26).toFloat()
+                if (incognito) {
+                    setStroke(
+                        dp(1),
+                        androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.text_secondary), 145),
+                        dp(5).toFloat(),
+                        dp(5).toFloat()
+                    )
+                }
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
             elevation = dp(2).toFloat()
@@ -7113,13 +7279,14 @@ class MainActivity : AppCompatActivity() {
     internal fun skills() {
         AppFileLogger.functionEvent("Screen", "skills", "ENTER", "")
         resetBody()
-        heading("Skills", "Saved skills are always on. Search the catalogue and add the ones you want.", back = { agents() })
+        heading("Skills", "Manage reusable skills for your active agent. Enable or disable skills individually or all at once.", back = { agents() })
         val saved = skillStore.list()
+        val enabledSavedCount = saved.count { it.enabled }
         val savedMatches = saved.filter { skillSavedQuery.isBlank() || (it.name + " " + it.description + " " + it.category).contains(skillSavedQuery, ignoreCase = true) }
 
         val mine = panel(
             "My skills",
-            chips = listOf("${saved.size} saved", "All enabled"),
+            chips = listOf("${saved.size} saved", "$enabledSavedCount enabled"),
             actions = listOf(
                 iconButton(R.drawable.ic_plus, "Create custom skill") { editSkill(null) },
                 overflowButton(listOf(
@@ -7151,6 +7318,26 @@ class MainActivity : AppCompatActivity() {
             skillSavedOffset = 0
             skills()
         }
+        val enableAllSavedSkills = SwitchMaterial(this).apply {
+            isChecked = saved.isNotEmpty() && enabledSavedCount == saved.size
+            isEnabled = saved.isNotEmpty()
+            setOnCheckedChangeListener { _, enabled ->
+                runCatching { skillStore.setAllEnabled(enabled) }
+                    .onSuccess {
+                        AppFileLogger.functionEvent("SkillSettings", "setAllEnabled", "UPDATED",
+                            "enabled=$enabled count=${saved.size}")
+                        skills()
+                    }
+                    .onFailure { AppFileLogger.error("SkillSettings", "Bulk skill toggle failed", it); toast("Unable to update skills: ${it.message}") }
+            }
+        }
+        mine.row(
+            "Enable all saved skills",
+            "Make every saved skill available to the active agent. Individual skill controls remain available.",
+            chip = if (saved.isNotEmpty() && enabledSavedCount == saved.size) "On" else "Off",
+            trailing = listOf(enableAllSavedSkills),
+            divided = false
+        )
         savedSearch = mine.input("Search my saved skills", skillSavedQuery, endIcon = R.drawable.ic_search, onEndIcon = { applySaved() })
         savedSearch.imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
         savedSearch.setOnEditorActionListener { _, _, _ -> applySaved(); true }
