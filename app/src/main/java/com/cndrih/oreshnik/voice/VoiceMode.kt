@@ -28,6 +28,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.R
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.ui.isOreshnikDarkMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
@@ -142,7 +143,8 @@ class VoiceModeController(
     }
 
     private fun buildUi() {
-        val bg = activity.getColor(R.color.app_background)
+        val darkMode = isOreshnikDarkMode(activity)
+        val bg = activity.getColor(if (darkMode) R.color.modal_dialog_background else R.color.app_background)
         val primary = activity.getColor(R.color.text_primary)
         val secondary = activity.getColor(R.color.text_secondary)
         dialog.window?.apply {
@@ -155,6 +157,13 @@ class VoiceModeController(
         root.addView(ImageView(activity).apply {
             setImageResource(R.drawable.ic_close)
             setPadding(dp(12), dp(12), dp(12), dp(12))
+            if (darkMode) {
+                imageTintList = android.content.res.ColorStateList.valueOf(activity.getColor(R.color.modal_icon_tint))
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(activity.getColor(R.color.modal_icon_background))
+                }
+            }
             setOnClickListener { close() }
         }, FrameLayout.LayoutParams(dp(52), dp(52), Gravity.TOP or Gravity.START).apply { topMargin = dp(36); marginStart = dp(12) })
 
