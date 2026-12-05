@@ -9882,7 +9882,7 @@ class MainActivity : AppCompatActivity() {
                 val entered = scopeInput.text?.toString().orEmpty()
                     .split(Regex("\\s+")).filter { it.isNotBlank() }
                 val scopes = (existing.scopes + entered).distinct()
-                if (existing.authorizationServer == "https://github.com") {
+                if (existing.authorizationServer == "https://github.com" && !isGitHubMcpConnector(profile)) {
                     val clientId = existing.clientId
                     if (clientId.isNullOrBlank()) {
                         toast("The saved GitHub account is missing its OAuth client ID. Add a new GitHub account.")
