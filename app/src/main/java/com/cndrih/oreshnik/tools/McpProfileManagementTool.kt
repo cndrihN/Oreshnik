@@ -97,7 +97,8 @@ class McpProfileManagementTool(
                     // Changing the endpoint while those accounts exist could forward credentials
                     // to an unrelated host. Require a separate profile instead.
                     val endpointChanged = !normalizeEndpoint(current.endpoint).equals(endpoint, ignoreCase = true)
-                    if (endpointChanged && (accounts.hasUnreadableData() || accounts.list(current.id).isNotEmpty())) {
+                    val linkedAccounts = if (endpointChanged) accounts.list(current.id) else emptyList()
+                    if (endpointChanged && (accounts.hasUnreadableData() || linkedAccounts.isNotEmpty())) {
                         return ToolResult(
                             false,
                             "This profile has saved accounts, so its endpoint cannot be changed. The saved credentials belong to the current server. Create a separate profile for the new endpoint.",
