@@ -25,7 +25,9 @@ data class McpOAuthMetadata(
     val revocationEndpoint: String? = null,
     val clientIdMetadataDocumentSupported: Boolean = false,
     /** Resource URI advertised by protected-resource metadata; may be a parent URI of the MCP path. */
-    val protectedResourceUri: String? = null
+    val protectedResourceUri: String? = null,
+    /** Scopes explicitly requested by the resource server's WWW-Authenticate challenge, if any. */
+    val requiredScopes: List<String> = emptyList()
 )
 
 data class McpOAuthAuthorization(
@@ -96,7 +98,7 @@ internal fun mcpOAuthIdentityLabel(json: JSONObject): String? {
 class McpOAuthClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
-        .followRedirects(true).followSslRedirects(false)
+        .followRedirects(false).followSslRedirects(false)
         .build()
 ) {
     fun begin(
@@ -114,8 +116,11 @@ class McpOAuthClient(
         require(metadata.codeChallengeMethods.contains("S256")) {
             "The authorization server does not advertise PKCE S256; refusing an insecure OAuth flow."
         }
-        // Never request every scope advertised by a provider by default; least privilege wins.
-        val selectedScopes = requestedScopes.filter { it.isNotBlank() }.distinct()
+        // Explicit user selection wins. Otherwise use resource-challenge scopes, then the
+        // authorization server's supported scopes as a provider-compatible fallback.
+        val selectedScopes = requestedScopes.filter { it.isNotBlank() }.distinct().ifEmpty {
+            metadata.requiredScopes.ifEmpty { metadata.scopesSupported }
+        }
         val clientId = when (registration) {
             McpConnectorManifest.Registration.AUTO -> when (selectAutomaticMcpOAuthRegistration(metadata)) {
                 McpConnectorManifest.Registration.CIMD -> ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL
@@ -272,6 +277,7 @@ class McpOAuthClient(
         val origin = parsed.scheme + "://" + parsed.rawAuthority
         val path = parsed.rawPath.orEmpty().trim('/')
         var metadataUrl: String? = null
+        var challengeScopes: List<String> = emptyList()
         // Probe the protected MCP endpoint with initialize so an HTTP 401 can
         // advertise the RFC 9728 resource_metadata URL even when GET is unsupported.
         val probePayload = JSONObject()
@@ -365,7 +371,8 @@ class McpOAuthClient(
             userInfoEndpoint = auth.optString("userinfo_endpoint").takeIf { isHttpsUrl(it) },
             revocationEndpoint = auth.optString("revocation_endpoint").takeIf { isHttpsUrl(it) },
             clientIdMetadataDocumentSupported = auth.optBoolean("client_id_metadata_document_supported", false),
-            protectedResourceUri = protectedResource
+            protectedResourceUri = protectedResource,
+            requiredScopes = challengeScopes
         )
     }
 
@@ -391,7 +398,8 @@ class McpOAuthClient(
                 .put("userInfoEndpoint", m.userInfoEndpoint ?: JSONObject.NULL)
                 .put("revocationEndpoint", m.revocationEndpoint ?: JSONObject.NULL)
                 .put("clientIdMetadataDocumentSupported", m.clientIdMetadataDocumentSupported)
-                .put("protectedResourceUri", m.protectedResourceUri ?: JSONObject.NULL))
+                .put("protectedResourceUri", m.protectedResourceUri ?: JSONObject.NULL)
+                .put("requiredScopes", JSONArray(m.requiredScopes)))
             .toString()
     }
 
@@ -416,7 +424,8 @@ class McpOAuthClient(
                 userInfoEndpoint = m.optString("userInfoEndpoint").takeIf { isHttpsUrl(it) },
                 revocationEndpoint = m.optString("revocationEndpoint").takeIf { isHttpsUrl(it) },
                 clientIdMetadataDocumentSupported = m.optBoolean("clientIdMetadataDocumentSupported", false),
-                protectedResourceUri = m.optString("protectedResourceUri").takeIf { it.isNotBlank() && it != "null" }
+                protectedResourceUri = m.optString("protectedResourceUri").takeIf { it.isNotBlank() && it != "null" },
+                requiredScopes = strings(m.optJSONArray("requiredScopes"))
             ),
             clientId = o.getString("clientId"),
             clientSecret = o.optString("clientSecret").takeIf { it.isNotBlank() && it != "null" },
@@ -432,6 +441,8 @@ class McpOAuthClient(
     ): String {
         val endpoint = metadata.registrationEndpoint
             ?: error("This authorization server does not support dynamic client registration. Supply a pre-registered OAuth client ID.")
+        val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri
+        dynamicClientIds[cacheKey]?.let { return it }
         val document = JSONObject()
             .put("client_name", "Oreshnik Android")
             .put("application_type", "native")
@@ -447,11 +458,11 @@ class McpOAuthClient(
         http.newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IllegalStateException("OAuth client registration failed (HTTP " + response.code + ").")
             val registered = JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth registration response"))
-            return registered.optString("client_id").takeIf { it.isNotBlank() }
+            val clientId = registered.optString("client_id").takeIf { it.isNotBlank() }
                 ?: error("OAuth registration response did not contain a client_id.")
+            return dynamicClientIds.putIfAbsent(cacheKey, clientId) ?: clientId
         }
     }
-
     private fun fetchIdentity(url: String, accessToken: String): String? {
         val request = Request.Builder().url(url)
             .header("Accept", "application/json")
