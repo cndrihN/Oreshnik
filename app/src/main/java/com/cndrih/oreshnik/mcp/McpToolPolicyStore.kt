@@ -20,27 +20,66 @@ class McpToolPolicyStore(context: Context) {
         normalize(prefs.getString(defaultKey(serverId), NEEDS_APPROVAL))
 
     fun access(serverId: String, toolName: String): String {
-        // Never infer safety from a remote tool's name. Newly discovered and unknown tools
-        // always require approval unless the user explicitly configured an account policy.
         val explicit = prefs.getString(toolKey(serverId, toolName), null)
         if (explicit != null) return normalize(explicit)
         return normalize(prefs.getString(defaultKey(serverId), NEEDS_APPROVAL))
+    }
+
+    /**
+     * An Always-Allow decision is valid only for the exact advertised definition the user approved.
+     * If the server changes a name, description or schema, the effective policy falls back to ASK.
+     */
+    fun access(serverId: String, tool: McpRemoteTool): String {
+        val policy = access(serverId, tool.name)
+        if (policy != ALWAYS_ALLOW) return policy
+        val approvedFingerprint = prefs.getString(fingerprintKey(serverId, tool.name), null)
+        return if (approvedFingerprint == fingerprint(tool)) ALWAYS_ALLOW else NEEDS_APPROVAL
+    }
+
+    fun fingerprint(tool: McpRemoteTool): String {
+        val definition = tool.name + "\u0000" + tool.description + "\u0000" + tool.inputSchema.toString()
+        return java.security.MessageDigest.getInstance("SHA-256")
+            .digest(definition.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
     }
 
     fun setDefaultAccess(serverId: String, access: String) {
         prefs.edit().putString(defaultKey(serverId), normalize(access)).apply()
     }
 
-    fun setToolAccess(serverId: String, toolName: String, access: String) {
+    fun setToolAccess(serverId: String, toolName: String, access: String, definitionFingerprint: String? = null) {
         require(toolName.isNotBlank()) { "Tool name cannot be blank" }
-        prefs.edit().putString(toolKey(serverId, toolName), normalize(access)).apply()
+        val editor = prefs.edit().putString(toolKey(serverId, toolName), normalize(access))
+        if (normalize(access) == ALWAYS_ALLOW && !definitionFingerprint.isNullOrBlank()) {
+            editor.putString(fingerprintKey(serverId, toolName), definitionFingerprint)
+        } else {
+            editor.remove(fingerprintKey(serverId, toolName))
+        }
+        editor.apply()
     }
 
+    fun setToolAccess(serverId: String, tool: McpRemoteTool, access: String) =
+        setToolAccess(serverId, tool.name, access, fingerprint(tool))
+
     /** Update the default for present and future tools, clearing any previous per-tool overrides. */
-    fun setAll(serverId: String, access: String) {
+    fun setAll(serverId: String, access: String, currentTools: List<McpRemoteTool> = emptyList()) {
         val prefix = toolPrefix(serverId)
-        val editor = prefs.edit().putString(defaultKey(serverId), normalize(access))
-        prefs.all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
+        val fingerprintPrefix = fingerprintPrefix(serverId)
+        val normalized = normalize(access)
+        // A blanket Always-Allow must not apply to future or modified remote tool definitions.
+        // Pin it to the definitions visible when the user made this choice.
+        val editor = prefs.edit().putString(
+            defaultKey(serverId),
+            if (normalized == ALWAYS_ALLOW) NEEDS_APPROVAL else normalized
+        )
+        prefs.all.keys.filter { it.startsWith(prefix) || it.startsWith(fingerprintPrefix) }
+            .forEach { editor.remove(it) }
+        if (normalized == ALWAYS_ALLOW) {
+            currentTools.forEach { tool ->
+                editor.putString(toolKey(serverId, tool.name), ALWAYS_ALLOW)
+                editor.putString(fingerprintKey(serverId, tool.name), fingerprint(tool))
+            }
+        }
         editor.apply()
     }
 
@@ -53,10 +92,14 @@ class McpToolPolicyStore(context: Context) {
         prefs.getString(defaultKey(fromServerId), null)?.let { editor.putString(defaultKey(toAccountId), normalize(it)) }
         val oldPrefix = toolPrefix(fromServerId)
         val newPrefix = toolPrefix(toAccountId)
+        val oldFingerprintPrefix = fingerprintPrefix(fromServerId)
+        val newFingerprintPrefix = fingerprintPrefix(toAccountId)
         prefs.all.forEach { (key, value) ->
             if (key.startsWith(oldPrefix) && value is String) {
                 val encodedTool = key.removePrefix(oldPrefix)
                 editor.putString(newPrefix + encodedTool, normalize(value))
+            } else if (key.startsWith(oldFingerprintPrefix) && value is String) {
+                editor.putString(newFingerprintPrefix + key.removePrefix(oldFingerprintPrefix), value)
             }
         }
         editor.putBoolean(marker, true).apply()
@@ -65,7 +108,8 @@ class McpToolPolicyStore(context: Context) {
     fun clearServer(serverId: String) {
         val prefix = toolPrefix(serverId)
         val editor = prefs.edit().remove(defaultKey(serverId))
-        prefs.all.keys.filter { it.startsWith(prefix) }.forEach { editor.remove(it) }
+        prefs.all.keys.filter { it.startsWith(prefix) || it.startsWith(fingerprintPrefix(serverId)) }
+            .forEach { editor.remove(it) }
         editor.apply()
     }
 
@@ -96,6 +140,8 @@ class McpToolPolicyStore(context: Context) {
     private fun defaultKey(serverId: String) = "default_${serverToken(serverId)}"
     private fun toolPrefix(serverId: String) = "tool_${serverToken(serverId)}_"
     private fun toolKey(serverId: String, toolName: String) = toolPrefix(serverId) + toolToken(toolName)
+    private fun fingerprintPrefix(serverId: String) = "fingerprint_${serverToken(serverId)}_"
+    private fun fingerprintKey(serverId: String, toolName: String) = fingerprintPrefix(serverId) + toolToken(toolName)
 
     companion object {
         const val ALWAYS_ALLOW = "always"
