@@ -320,6 +320,9 @@ jobs:
           EOF
           printf 'Additional tools are listed in network/available-tools.txt; omitted entries are documented in network/skipped-tools.txt.\n' >> "app/src/main/assets/runtimes/$ABI/manifest.txt"
           ls -lh "$DEST"
+      - name: Build LGPL FFmpeg 9.1 for Android ARM64 and x86_64
+        run: bash .github/scripts/build-ffmpeg-android.sh
+
       - name: Bundle JADX and Apktool archives for first-run extraction
         run: |
           set -euo pipefail

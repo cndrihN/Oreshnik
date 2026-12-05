@@ -8,6 +8,10 @@
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
     <!-- Voice mode (speech recognition). Camera / video capture use the system camera app and need no permission. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- User-approved foreground microphone, screen projection and floating assistant sessions. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SYSTEM_EXEMPTED"/>
@@ -28,6 +32,14 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync"/>
+        <service android:name=".interview.InterviewAudioCaptureService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="microphone"/>
+        <service android:name=".interview.ScreenRecordingService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="mediaProjection"/>
         <service android:name=".network.OreshnikVpnService"
             android:permission="android.permission.BIND_VPN_SERVICE"
             android:exported="true"

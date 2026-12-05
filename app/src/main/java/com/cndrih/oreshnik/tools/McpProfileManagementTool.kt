@@ -9,6 +9,29 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
+ * Derive a readable profile label from a trusted endpoint when the model omits the optional name.
+ * This lets an approved create request with a valid HTTPS endpoint complete without inventing
+ * provider metadata or leaving a broken profile draft.
+ */
+internal fun suggestedMcpProfileName(endpoint: String): String {
+    val host = runCatching { java.net.URI(endpoint).host.orEmpty().lowercase() }
+        .getOrDefault("")
+        .removePrefix("www.")
+    if (host.isBlank()) return "MCP connector"
+    val labels = host.split('.').filter { it.isNotBlank() }
+    val compoundSuffix = listOf("co.uk", "com.au", "co.nz", "co.jp", "com.pg", "co.in")
+        .firstOrNull { host.endsWith(".$it") }
+    val suffixLabels = if (compoundSuffix == null) 1 else 2
+    val serviceLabels = setOf("mcp", "api", "connect", "server", "oauth", "www")
+    val candidates = labels.dropLast(suffixLabels).filterNot { it in serviceLabels }
+    val selected = candidates.lastOrNull() ?: labels.firstOrNull().orEmpty()
+    val readable = selected.split('-', '_')
+        .filter { it.isNotBlank() }
+        .joinToString(" ") { part -> part.replaceFirstChar { it.uppercase() } }
+    return readable.take(100).ifBlank { "MCP connector" }
+}
+
+/**
  * Agent CRUD boundary for MCP catalog entries. It manages profile metadata only:
  * no accounts, credentials, connection, enablement, approval policy, or remote calls.
  */
@@ -19,7 +42,7 @@ class McpProfileManagementTool(
     override val descriptor = ToolDescriptor(
         id = "mcp_profile_manager",
         name = "MCP/plugin profile manager",
-        description = "Create, read, update or delete saved MCP server profile metadata. Cannot create accounts, write credentials, connect or enable a server, alter approval policy, or invoke remote MCP functions.",
+        description = "Manage saved MCP profile metadata only. Actions: list; get requires profile_id or name; create requires a trusted HTTPS endpoint and accepts name (when name is omitted Oreshnik derives a readable label from the endpoint hostname); update requires profile_id or name; delete requires profile_id or name. Create leaves the profile disabled and unconnected. Cannot create accounts, write credentials, connect or enable a server, alter approval policy, or invoke remote MCP functions.",
         permissionLabel = "Manage MCP/plugin profile metadata"
     )
 
@@ -37,10 +60,11 @@ class McpProfileManagementTool(
                     ToolResult(true, toJson(profile).toString())
                 }
                 "create" -> {
-                    val name = args["name"]?.trim().orEmpty()
                     val endpoint = normalizeEndpoint(args["endpoint"].orEmpty())
-                    require(name.isNotBlank() && name.length <= 100) { "A connector name of 1–100 characters is required." }
                     require(isSafeEndpoint(endpoint)) { "Use a valid HTTPS MCP endpoint. Plain HTTP and credential-bearing URLs are not accepted." }
+                    val suppliedName = args["name"]?.trim().orEmpty()
+                    val name = suppliedName.ifBlank { suggestedMcpProfileName(endpoint) }
+                    require(name.isNotBlank() && name.length <= 100) { "Connector names must be 1–100 characters." }
                     val duplicate = profiles.list().firstOrNull {
                         normalizeEndpoint(it.endpoint).equals(endpoint, ignoreCase = true)
                     }
@@ -57,7 +81,10 @@ class McpProfileManagementTool(
                         protocolVersion = "2025-03-26"
                     )
                     profiles.save(profile)
-                    ToolResult(true, "Created a disabled MCP profile. Add credentials if required and connect it manually from the MCP section.\n" + toJson(profile))
+                    ToolResult(true,
+                        "Created a disabled MCP profile" +
+                            (if (suppliedName.isBlank()) " named from its endpoint hostname. " else ". ") +
+                            "Add credentials if required and connect it manually from the MCP section.\n" + toJson(profile))
                 }
                 "update" -> {
                     val current = find(args) ?: return ToolResult(false, "MCP profile not found.", "not_found")
@@ -80,7 +107,10 @@ class McpProfileManagementTool(
                 else -> ToolResult(false, "Unsupported action. Use list, get, create, update or delete.", "invalid_action")
             }
         }.getOrElse { error ->
-            ToolResult(false, error.message ?: "MCP profile operation failed.", "validation_failed")
+            // Separate normal user/model validation from unexpected storage/runtime failures.
+            // Only the latter should enter the registry's infrastructure recovery path.
+            val errorCode = if (error is IllegalArgumentException) "invalid_arguments" else "tool_internal_error"
+            ToolResult(false, error.message ?: "MCP profile operation failed.", errorCode)
         }
     }
 

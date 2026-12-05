@@ -256,7 +256,7 @@ class DeviceUseTool(
     override val descriptor = ToolDescriptor(
         "device_use",
         "Android Device Use",
-        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Device file listing/reading is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders; Android/data and Android/obb are protected and must not be probed. For other files ask the user to attach them through Android's system file picker and use the current chat attachment. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
+        "List launchable installed apps with their real app icons (list_apps), or launch an app by visible name or package (launch_app). For app launching, return Home and visibly navigate/tap the launcher icon with the arrow pointer when the launcher exposes it; otherwise use the direct Android launch intent as a fallback and report that. Gestures and selector clicks show a visible arrow pointer. After launch, inspect the foreground tree (read_tree) before acting. Use semantic selectors to click, long-press, scroll and enter text, or use screen-pixel gestures and screenshots when needed. Device screenshots require the Live screen observation & AI screenshots setting. User-approved screen recording is available through start_screen_recording, screen_recording_status and stop_screen_recording; start_screen_recording opens Oreshnik and requests Android's explicit MediaProjection approval before recording begins. Recording is disabled unless the corresponding Settings switch is on. Device file listing/reading is limited to shared Download, Documents, DCIM, Pictures, Movies and Music folders; Android/data and Android/obb are protected and must not be probed. For other files ask the user to attach them through Android's system file picker and use the current chat attachment. Verify each state change; request user approval before final publishing, sending, purchasing or other irreversible actions. Accessibility is preferred; enabled SU is the fallback when Accessibility is unavailable.",
         "Use explicitly enabled Accessibility or Android SU permissions to inspect and control this device"
     )
 
@@ -300,6 +300,59 @@ class DeviceUseTool(
                 ToolResult(false, error.message ?: "Unable to list installed applications.", "APP_LIST_FAILED")
             }
         }
+        if (action == "screen_recording_status") {
+            val recording = com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording
+            val last = com.cndrih.oreshnik.interview.ScreenRecordingService.lastRecording(app)
+            return ToolResult(
+                true,
+                if (recording) "Screen recording is active. Use stop_screen_recording to finish and save the MP4."
+                else "Screen recording is not active." +
+                    (last?.let { " Last saved recording: ${it.name} · ${it.length() / (1024 * 1024)} MB" } ?: "")
+            )
+        }
+        if (action == "stop_screen_recording") {
+            if (!com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
+                return ToolResult(true, "No screen recording is active.")
+            }
+            com.cndrih.oreshnik.interview.ScreenRecordingService.stop(app)
+            AppFileLogger.functionEvent("ScreenRecording", "toolStop", "REQUESTED")
+            return ToolResult(true, "Screen recording stop requested. Android is finalizing the MP4 in Oreshnik's app-specific Movies folder.")
+        }
+        if (action == "start_screen_recording") {
+            val enabled = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+                .getBoolean("ai_screen_recording_enabled", false)
+            if (!enabled) {
+                return ToolResult(
+                    false,
+                    "Screen recording is disabled. Enable Allow screen recording in Oreshnik Settings first.",
+                    "SCREEN_RECORDING_DISABLED"
+                )
+            }
+            if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
+                return ToolResult(true, "Screen recording is already active.")
+            }
+            return runCatching {
+                val intent = Intent(app, com.cndrih.oreshnik.MainActivity::class.java).apply {
+                    this.action = "com.cndrih.oreshnik.ACTION_REQUEST_SCREEN_RECORDING"
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                app.startActivity(intent)
+                AppFileLogger.functionEvent("ScreenRecording", "toolStart", "CONSENT_REQUESTED")
+                ToolResult(
+                    true,
+                    "Oreshnik opened the Android screen-capture approval prompt. Recording begins only after the user accepts that system dialog."
+                )
+            }.getOrElse { error ->
+                AppFileLogger.warn("ScreenRecording", "AI tool could not open the Android consent flow (${error.javaClass.simpleName}).")
+                ToolResult(
+                    false,
+                    "Unable to open the screen recording consent flow. Open Oreshnik Settings and start screen recording manually: " +
+                        (error.message ?: error.javaClass.simpleName),
+                    "SCREEN_RECORDING_CONSENT_UNAVAILABLE"
+                )
+            }
+        }
+
         if (backend == "accessibility" && service == null) {
             return ToolResult(false, "Enable Oreshnik under Android Settings > Accessibility first. The requested Accessibility-only action was not routed through root.", "ACCESSIBILITY_DISABLED")
         }
@@ -332,6 +385,15 @@ class DeviceUseTool(
         }
 
         if (action == "screenshot") {
+            val screenObservationEnabled = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+                .getBoolean("ai_screen_observation_enabled", false)
+            if (!screenObservationEnabled) {
+                return ToolResult(
+                    false,
+                    "AI screenshots are disabled. Enable Live screen observation & AI screenshots in Oreshnik Settings first.",
+                    "SCREEN_OBSERVATION_DISABLED"
+                )
+            }
             val accessibilityImage = if (backend != "root" && service != null && android.os.Build.VERSION.SDK_INT >= 30) {
                 runCatching { service.captureScreenshotDataUrl() }.getOrNull()
             } else null
@@ -346,19 +408,20 @@ class DeviceUseTool(
         }
 
         if (backend != "root" && service != null) {
-            return runCatching {
+            val result = runCatching {
                 val output = service.executeAction(request.arguments)
                 val failed = output.startsWith("Unsupported") || output.startsWith("No active") ||
                     output.startsWith("No visible") || output.startsWith("No launchable") ||
                     output.contains("requires app_name") || output.contains("rejected") || output.contains("unavailable")
                 ToolResult(!failed, output, if (failed) "ACCESSIBILITY_ACTION_FAILED" else null)
             }.getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
+            return addPostActionScreenshot(result, backend, service)
         }
         if (!root.enabled) {
             return ToolResult(false, "Enable Oreshnik in Android Settings > Accessibility, or enable Device Root (SU) in Oreshnik Settings. No device action was performed.", "DEVICE_USE_UNAVAILABLE")
         }
 
-        return runCatching {
+        val rootResult = runCatching {
             when (action) {
                 "launch_app" -> {
                     val requested = request.arguments["app_name"]?.trim().orEmpty()
@@ -410,6 +473,41 @@ class DeviceUseTool(
                 else -> ToolResult(false, "Root backend supports screenshot, read_tree, find_node, tap, swipe, scroll, Back and text entry. Use Accessibility for selector-based click and long-click.", "ROOT_ACTION_UNSUPPORTED")
             }
         }.getOrElse { ToolResult(false, it.message ?: "Root Device Use failed.", "ROOT_DEVICE_USE_FAILED") }
+        return addPostActionScreenshot(rootResult, backend, service)
+    }
+
+    /**
+     * When the user explicitly enables screen observation, automatically attach an ephemeral
+     * screenshot after Device Use actions so the model can verify the resulting visible state.
+     * The screenshot is never retained in conversation history or written to shared storage.
+     */
+    private suspend fun addPostActionScreenshot(
+        result: ToolResult,
+        backend: String,
+        service: com.cndrih.oreshnik.device.DeviceUseAccessibilityService?
+    ): ToolResult {
+        if (!result.success || result.imageDataUrl != null) return result
+        val enabled = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+            .getBoolean("ai_screen_observation_enabled", false)
+        if (!enabled) return result
+        val image = if (backend != "root" && service != null && Build.VERSION.SDK_INT >= 30) {
+            runCatching { service.captureScreenshotDataUrl(1400) }.getOrNull()
+        } else if (root.enabled && backend != "accessibility") {
+            runCatching { captureRootScreenshot() }.getOrNull()
+        } else null
+        return if (image.isNullOrBlank()) {
+            AppFileLogger.info("DeviceUse", "Post-action screenshot skipped: unavailable or blocked by Android.")
+            result
+        } else {
+            AppFileLogger.functionEvent(
+                "DeviceUse", "postActionScreenshot", "ATTACHED",
+                "backend=$backend actionOutputChars=${result.output.length}"
+            )
+            result.copy(
+                output = result.output + "\nVisible-screen snapshot attached for verification.",
+                imageDataUrl = image
+            )
+        }
     }
 
     private fun safeUserFile(rawPath: String, allowDirectory: Boolean): java.io.File {
@@ -498,7 +596,7 @@ class BrowserUseTool : AgentTool {
     override val descriptor = ToolDescriptor(
         "browser_use",
         "Browser Use (in chat)",
-        "Operate the embedded website browser: navigate pages and article links, inspect DOM/forms and JavaScript/network errors, scroll nested page containers, capture viewport screenshots, download page contents or linked files to Android Downloads, and check download status. For file inputs, tap the visible upload control; the native chooser offers files attached to the active conversation or Browse device storage via Android's system picker. Only user-selected content URIs are shared with the website; never scan arbitrary storage or claim an upload until the site confirms it. Fill safe public form fields, focus inputs for manual typing, and use user-confirmed one-time sign-in autofill and form submission. Never read passwords, OTPs, tokens, cookies or payment fields.",
+        "Operate the embedded website browser: for action=search, provide non-empty query text (preferred) or search_query/q/text/value/exact_phrase; use engine=google, bing or duckduckgo. Navigate pages and article links, inspect DOM/forms and JavaScript/network errors, scroll nested page containers, capture viewport screenshots, download page contents or linked files to Android Downloads, and check download status. For file inputs, tap the visible upload control; the native chooser offers files attached to the active conversation or Browse device storage via Android's system picker. Only user-selected content URIs are shared with the website; never scan arbitrary storage or claim an upload until the site confirms it. Fill safe public form fields, focus inputs for manual typing, and use user-confirmed one-time sign-in autofill and form submission. Never read passwords, OTPs, tokens, cookies or payment fields.",
         "Browse and inspect websites in the embedded chat browser"
     )
     override suspend fun execute(request: ToolRequest) = ToolResult(false, "Browser actions are handled by the in-chat browser panel.")

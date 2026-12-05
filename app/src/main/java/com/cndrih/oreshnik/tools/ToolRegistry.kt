@@ -138,15 +138,10 @@ class ToolRegistry(
         return try {
             val result = tool.execute(request)
             val code = result.errorCode.orEmpty().lowercase()
-            val infrastructureFailure = !result.success && (
-                code in setOf(
-                    "execution_failed", "tool_not_found", "tool_internal_error", "runtime_unavailable",
-                    "runtime_missing", "registry_inconsistent", "tool_exception"
-                ) || code.contains("internal_error") || code.endsWith("_exception") ||
-                code.endsWith("_failed") || code.endsWith("_failure") ||
-                code.endsWith("_unavailable") || code.endsWith("_missing") ||
-                code.endsWith("_inconsistent")
-            )
+            // Validation, permission and domain-level failures must be returned to the model/user.
+            // Broad suffix matching (for example *_failed) misclassified validation_failed as an
+            // infrastructure fault and rebuilt the registry for every invalid create request.
+            val infrastructureFailure = !result.success && isInfrastructureToolFailure(code)
             if (!infrastructureFailure) {
                 finish(result, if (result.success) "completed" else "tool_reported_failure")
             } else {
