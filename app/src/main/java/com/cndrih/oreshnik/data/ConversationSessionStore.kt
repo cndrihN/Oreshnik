@@ -179,6 +179,9 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         mutationMutex.withLock {
             val existing = listFromRoom()
             if (existing.isNotEmpty()) {
+                // Idempotent migration: Room payload arrays are removed only after all their
+                // messages have been confirmed in the normalized conversation_messages table.
+                roomMirror?.compactSessionPayloadsAndWait()
                 if (activeId() !in existing.map { it.id }) prefs.edit().putString(KEY_ACTIVE, existing.first().id).apply()
                 return@withLock
             }
