@@ -77,7 +77,7 @@ class OreshnikVpnService : VpnService() {
                         } catch (error: Exception) {
                             runCatching { TProxyService.TProxyStopService() }
                             closeDetachedTunFd()
-                            val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
+                            val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)
                             cleanupConfigIfStopped()
                             state.edit().putBoolean(KEY_ACTIVE, stillRunning).apply()
                             AppFileLogger.error("VpnService", "Unable to start SOCKS5 tunnel", error)
