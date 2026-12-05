@@ -7086,6 +7086,14 @@ class MainActivity : AppCompatActivity() {
         var omittedRemoteTools = 0
         mcpStore.list().filter { it.enabled }.forEach { profile ->
             val knownAccounts = mcpAccountStore.list(profile.id)
+            // Synchronize chat tool definitions with the process-scoped SDK connection. The SDK
+            // may have received notifications/tools/list_changed since this Activity cache was set.
+            val sdkManager = (application as OreshnikApplication).mcpSdkConnectionManager
+            knownAccounts.forEach { account ->
+                if (mcpDiscoveredTools.containsKey(account.id) && sdkManager.protocolVersion(account.id) != null) {
+                    mcpDiscoveredTools[account.id] = sdkManager.connectedTools(account.id)
+                }
+            }
             val chatSelection = mcpConversationAccountStore.selected(sessionStore.activeId(), profile.id)
             val connectedAccounts = knownAccounts.filter { account ->
                 mcpDiscoveredTools.containsKey(account.id) && (chatSelection == null || chatSelection == account.id)
