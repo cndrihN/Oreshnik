@@ -10363,6 +10363,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
+        val credentialKeys = listOf(
+            "account_bearer:${account.id}",
+            "account_header:${account.id}",
+            "account_basic_password:${account.id}"
+        ) + if (account.id == "legacy-${profile.id}") listOf(profile.id) else emptyList()
+        val unreadableCredential = mcpCredentialVault.isTokenSetUnreadable(account.id) ||
+            credentialKeys.any { mcpCredentialVault.isUnreadable(it) }
+        if (unreadableCredential) {
+            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
+            throw IllegalStateException("A saved credential could not be decrypted or validated by Android Keystore. Reconnect this account to authenticate again.")
+        }
         if (account.authMode == "none" || account.authMode == "header" || account.authMode == "basic") return ""
         if (account.authMode == "google_workspace") {
             val bearer = mcpCredentialVault.readAccountBearer(account.id)
@@ -10383,10 +10394,6 @@ class MainActivity : AppCompatActivity() {
                 }
             } else stored
             return tokens.accessToken
-        }
-        if (mcpCredentialVault.isTokenSetUnreadable(account.id)) {
-            mcpAccountStore.updateStatus(account.id, McpAccount.Status.NEEDS_REAUTH)
-            throw IllegalStateException("Saved OAuth credentials could not be decrypted by Android Keystore. Reconnect this account to sign in again.")
         }
         val accountBearer = mcpCredentialVault.readAccountBearer(account.id)
         if (accountBearer.isNotBlank()) return accountBearer
