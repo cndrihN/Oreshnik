@@ -13151,11 +13151,21 @@ class MainActivity : AppCompatActivity() {
         val darkMode = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) ==
             android.content.res.Configuration.UI_MODE_NIGHT_YES
         if (darkMode) {
-            background = android.graphics.drawable.GradientDrawable().apply {
+            val iconSurface = android.graphics.drawable.GradientDrawable().apply {
                 shape = android.graphics.drawable.GradientDrawable.OVAL
                 setColor(getColor(R.color.modal_icon_background))
             }
-            foreground = androidx.appcompat.content.res.AppCompatResources.getDrawable(this@MainActivity, tv.resourceId)
+            val iconMask = android.graphics.drawable.GradientDrawable().apply {
+                shape = android.graphics.drawable.GradientDrawable.OVAL
+                setColor(android.graphics.Color.WHITE)
+            }
+            background = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(
+                    androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.modal_icon_tint), 36)
+                ),
+                iconSurface,
+                iconMask
+            )
             imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.modal_icon_tint))
         } else {
             setBackgroundResource(tv.resourceId)
