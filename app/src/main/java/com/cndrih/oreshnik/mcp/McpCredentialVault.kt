@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.cndrih.oreshnik.data.AndroidKeyStoreLock
 import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
@@ -145,7 +146,7 @@ class McpCredentialVault(context: Context) {
 
     fun delete(serverId: String) { prefs.edit().remove(serverId).apply() }
 
-    private fun key(): SecretKey = synchronized(KEY_LOCK) {
+    private fun key(): SecretKey = synchronized(AndroidKeyStoreLock.monitor) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return@synchronized it }
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
@@ -156,7 +157,4 @@ class McpCredentialVault(context: Context) {
         }
     }
 
-    private companion object {
-        private val KEY_LOCK = Any()
-    }
 }

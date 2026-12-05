@@ -115,6 +115,14 @@ class WorkspaceFolderAccess(context: Context) {
      */
     fun <T> mutateLocalAndSync(block: () -> T): T = synchronized(PROCESS_LOCK) {
         if (selectedUri != null) {
+            if (hasPendingLocalChanges) {
+                throw IOException(
+                    "A previous workspace change is still waiting to be pushed. " +
+                        "Push pending changes from Tools before making another change."
+                )
+            }
+            // Mutations get a fresh remote snapshot; read/list operations do not trigger SAF pulls.
+            syncFromSelectedLocked()
             check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
                 "Unable to record the pending workspace change safely"
             }

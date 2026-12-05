@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import com.cndrih.oreshnik.data.AndroidKeyStoreLock
 import java.security.KeyStore
 import java.security.MessageDigest
 import javax.crypto.Cipher
@@ -69,9 +70,9 @@ class ApiKeyVault(context: Context) {
     private fun digestId(profileId: String): String =
         MessageDigest.getInstance("SHA-256")
             .digest(profileId.toByteArray(Charsets.UTF_8))
-            .take(8).joinToString("") { "%02x".format(it) }
+            .take(12).joinToString("") { "%02x".format(it) }
 
-    private fun key(): SecretKey = synchronized(KEY_LOCK) {
+    private fun key(): SecretKey = synchronized(AndroidKeyStoreLock.monitor) {
         val ks = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
         (ks.getKey(alias, null) as? SecretKey)?.let { return@synchronized it }
         KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
@@ -85,6 +86,5 @@ class ApiKeyVault(context: Context) {
 
     companion object {
         private const val GCM_IV_BYTES = 12
-        private val KEY_LOCK = Any()
     }
 }

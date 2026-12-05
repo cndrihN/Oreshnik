@@ -244,7 +244,6 @@ class MainActivity : AppCompatActivity() {
     internal val requestDictation = 6109
     internal val messages = mutableListOf<ChatMessage>()
     internal val mcpSessions = mutableMapOf<String, String?>()
-    private val mcpTokenRefreshLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     internal val mcpDiscoveredTools = mutableMapOf<String, List<McpRemoteTool>>()
     internal data class McpToolBinding(
         val profile: McpServerProfile,
@@ -10409,24 +10408,23 @@ class MainActivity : AppCompatActivity() {
         accountId: String,
         resource: String,
         failedAccessToken: String? = null
-    ): com.cndrih.oreshnik.mcp.McpOAuthTokenSet {
-        val mutex = mcpTokenRefreshLocks.computeIfAbsent(accountId) { kotlinx.coroutines.sync.Mutex() }
-        mutex.lock()
-        try {
+    ): com.cndrih.oreshnik.mcp.McpOAuthTokenSet =
+        com.cndrih.oreshnik.mcp.McpTokenRefreshGate.withAccountLock(accountId) {
             val latest = mcpCredentialVault.readTokenSet(accountId)
                 ?: throw IllegalStateException("Saved OAuth credentials are unavailable. Sign in again.")
-            if (failedAccessToken != null && latest.accessToken != failedAccessToken) return latest
+            // A concurrent request may already have rotated and persisted the refresh token.
+            if (failedAccessToken != null && latest.accessToken != failedAccessToken) {
+                return@withAccountLock latest
+            }
             val expiresSoon = latest.expiresAtEpochMs?.let { it <= System.currentTimeMillis() + 60_000L } ?: false
-            if (failedAccessToken == null && !expiresSoon) return latest
+            if (failedAccessToken == null && !expiresSoon) return@withAccountLock latest
             val refresh = refreshMcpTokens(latest, resource)
+            // Persist the rotated refresh token before releasing the shared per-account gate.
             mcpCredentialVault.saveTokenSet(accountId, refresh)
             mcpAccountStore.updateStatus(accountId, McpAccount.Status.CONNECTED,
                 scopes = refresh.scopes, expiresAtEpochMs = refresh.expiresAtEpochMs)
-            return refresh
-        } finally {
-            mutex.unlock()
+            refresh
         }
-    }
 
     private suspend fun mcpAccountAccessToken(profile: McpServerProfile, account: McpAccount): String {
         val credentialKeys = listOf(
