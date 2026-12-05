@@ -12,6 +12,7 @@ class McpPreconfiguredCatalogTest {
         val ids = McpPreconfiguredCatalog.definitions.map { it.profile.id }.toSet()
         assertEquals(
             setOf(
+                "default-kaggle",
                 "default-github",
                 "builtin-vercel",
                 "builtin-flowbite-mcp",
@@ -26,6 +27,19 @@ class McpPreconfiguredCatalogTest {
     }
 
     @Test
+    fun kaggleConnectorUsesHostedMcpAndPersonalTokenInstructions() {
+        val definition = McpPreconfiguredCatalog.get("default-kaggle")
+        assertNotNull(definition)
+        assertEquals("https://www.kaggle.com/mcp", definition!!.profile.endpoint)
+        assertEquals("Data & analytics", definition.category)
+        assertTrue(definition.docsUrl == "https://www.kaggle.com/docs/mcp")
+        assertTrue(definition.setupNote.contains("KGAT"))
+        assertTrue(definition.setupNote.contains("Generate New Token"))
+        assertTrue(definition.authenticationNote!!.contains("notebook"))
+        assertFalse(definition.profile.enabled)
+        assertTrue(definition.profile.requiresApproval)
+    }
+    @Test
     fun githubRemoteConnectorUsesHostedOAuthDocumentation() {
         val definition = McpPreconfiguredCatalog.get("default-github")
         assertNotNull(definition)
@@ -36,6 +50,24 @@ class McpPreconfiguredCatalogTest {
         assertTrue(definition.authenticationNote!!.contains("local stdio server"))
         assertFalse(definition.profile.enabled)
         assertTrue(definition.profile.requiresApproval)
+    }
+    @Test
+    fun googleWorkspaceEntriesMatchCurrentMcpScopesAndSetup() {
+        val drive = McpPreconfiguredCatalog.get("default-gdrive")!!
+        assertEquals("https://drivemcp.googleapis.com/mcp/v1", drive.profile.endpoint)
+        assertTrue(drive.setupNote.contains("drivemcp.googleapis.com"))
+        assertTrue(drive.setupNote.contains("Android OAuth client"))
+        assertTrue(drive.setupNote.contains("AI-powered agent"))
+        assertTrue(drive.authenticationNote!!.contains("drive.readonly"))
+        assertTrue(drive.authenticationNote!!.contains("drive.file"))
+
+        val gmail = McpPreconfiguredCatalog.get("default-gmail")!!
+        assertEquals("https://gmailmcp.googleapis.com/mcp/v1", gmail.profile.endpoint)
+        assertTrue(gmail.setupNote.contains("gmailmcp.googleapis.com/mcp/v1self"))
+        assertTrue(gmail.authenticationNote!!.contains("gmail.readonly"))
+        assertTrue(gmail.authenticationNote!!.contains("gmail.compose"))
+        assertTrue(gmail.authenticationNote!!.contains("gmail.modify"))
+        assertTrue(gmail.authenticationNote!!.contains("gmail.settings.basic"))
     }
     @Test
     fun allSeedProfilesAreDisabledAndRequireToolApproval() {
@@ -50,6 +82,7 @@ class McpPreconfiguredCatalogTest {
     @Test
     fun hostedProvidersHaveOfficialHttpsEndpoints() {
         val expected = mapOf(
+            "default-kaggle" to "https://www.kaggle.com/mcp",
             "default-github" to "https://api.githubcopilot.com/mcp/",
             "builtin-vercel" to "https://mcp.vercel.com",
             "default-figma" to "https://mcp.figma.com/mcp",
