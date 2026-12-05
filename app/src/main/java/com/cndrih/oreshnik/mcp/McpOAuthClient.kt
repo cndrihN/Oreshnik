@@ -569,6 +569,7 @@ class McpOAuthClient(
         return Base64.encodeToString(bytes, Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP)
     }
     private companion object {
+        private val dynamicClientIds = java.util.concurrent.ConcurrentHashMap<String, String>()
         const val MAX_AUTH_RESPONSE_BYTES = 64 * 1024
     }
 
