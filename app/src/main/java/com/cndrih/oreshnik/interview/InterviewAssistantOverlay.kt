@@ -23,6 +23,7 @@ import android.widget.TextView
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.ui.isOreshnikDarkMode
+import com.cndrih.oreshnik.ui.oreshnikModalIconContainer
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,19 +97,19 @@ class InterviewAssistantOverlay(
             setPadding(dp(4), dp(10), dp(4), dp(10))
         }
         header.addView(title, LinearLayout.LayoutParams(0, -2, 1f))
-        val close = TextView(activity).apply {
-            text = "×"
-            textSize = 26f
-            gravity = Gravity.CENTER
-            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_primary_text))
-            setPadding(dp(10), 0, dp(10), 0)
-            if (darkMode) {
-                background = GradientDrawable().apply {
-                    shape = GradientDrawable.OVAL
-                    setColor(ContextCompat.getColor(activity, R.color.modal_icon_background))
-                }
+        val close: View = if (darkMode) {
+            oreshnikModalIconContainer(activity, R.drawable.ic_close, sizeDp = 40, description = "Close").apply {
+                setOnClickListener { close() }
             }
-            setOnClickListener { close() }
+        } else {
+            TextView(activity).apply {
+                text = "×"
+                textSize = 26f
+                gravity = Gravity.CENTER
+                setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_primary_text))
+                setPadding(dp(10), 0, dp(10), 0)
+                setOnClickListener { close() }
+            }
         }
         header.addView(close, LinearLayout.LayoutParams(dp(40), dp(42)))
         header.setOnTouchListener { _, event -> handleDrag(event) }
