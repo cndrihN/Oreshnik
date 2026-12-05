@@ -20,14 +20,17 @@ object ModelCapabilities {
         "audio", "gpt-4o-realtime", "gemini", "omni", "voxtral", "phi-4-multimodal", "qwen2-audio", "qwen-audio", "ultravox"
     )
     private val textOnlyOverrides = listOf("o1-mini", "o1-preview", "o3-mini", "gpt-4o-mini-transcribe", "embedding", "whisper", "tts")
-    private val nonGenerativeModelHints = listOf(
-        "embed", "embedding", "retriever", "rerank", "cross-encoder", "classifier", "gliner", "pii", "ner"
+    // These are whole model-id tokens, not substrings. For example, "reasoner" contains
+    // the letters "ner" but is still a generative chat model.
+    private val nonGenerativeModelTokens = setOf(
+        "embed", "embedding", "retriever", "rerank", "cross", "encoder",
+        "classifier", "gliner", "pii", "ner"
     )
 
     /** Embedding/retrieval/ranking endpoints cannot generate a chat response, even in forced media mode. */
     fun isGenerativeChatModel(model: String): Boolean {
-        val id = model.lowercase().trim()
-        return id.isNotBlank() && nonGenerativeModelHints.none { id.contains(it) }
+        val tokens = model.lowercase().split(Regex("[^a-z0-9]+")).filter { it.isNotBlank() }
+        return tokens.isNotEmpty() && tokens.none { it in nonGenerativeModelTokens }
     }
 
     fun detectVision(model: String): Boolean {
