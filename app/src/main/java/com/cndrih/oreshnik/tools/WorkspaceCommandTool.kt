@@ -43,6 +43,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val kotlinHome = File(runtimeRoot, "kotlin/kotlinc")
     private val home = File(app.filesDir, "runtime-home").apply { mkdirs() }
     private val active = AtomicReference<Process?>(null)
+    private val activeCancellation = AtomicReference<AtomicBoolean?>(null)
+    private val activeEmbeddedThread = AtomicReference<Thread?>(null)
     @Volatile private var sdkRootCache: File? = null
     @Volatile private var sdkRootCacheExpiresAt = 0L
     private val sdkRootCacheLock = Any()
@@ -61,8 +63,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     )
 
     fun cancel() {
-        ACTIVE_EMBEDDED_CANCELLATION.get()?.set(true)
-        ACTIVE_EMBEDDED_THREAD.get()?.interrupt()
+        activeCancellation.get()?.set(true)
+        activeEmbeddedThread.get()?.interrupt()
         active.get()?.let { process ->
             process.destroy()
             if (process.isAlive) process.destroyForcibly()
@@ -792,8 +794,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         EMBEDDED_RUNTIME_MUTEX.withLock {
             val token = AtomicBoolean(false)
             val thread = Thread.currentThread()
-            ACTIVE_EMBEDDED_CANCELLATION.set(token)
-            ACTIVE_EMBEDDED_THREAD.set(thread)
+            activeCancellation.set(token)
+            activeEmbeddedThread.set(thread)
             try {
                 workspaceAccess.markLocalChangesPending()
                 val result = EmbeddedGitRunner(project, token).execute(args)
@@ -804,8 +806,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     result
                 }
             } finally {
-                ACTIVE_EMBEDDED_CANCELLATION.compareAndSet(token, null)
-                ACTIVE_EMBEDDED_THREAD.compareAndSet(thread, null)
+                activeCancellation.compareAndSet(token, null)
+                activeEmbeddedThread.compareAndSet(thread, null)
                 Thread.interrupted()
             }
         }
@@ -1552,8 +1554,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     companion object {
         private val EMBEDDED_RUNTIME_MUTEX = Mutex()
-        private val ACTIVE_EMBEDDED_CANCELLATION = AtomicReference<AtomicBoolean?>(null)
-        private val ACTIVE_EMBEDDED_THREAD = AtomicReference<Thread?>(null)
 
         private const val SDK_ROOT_CACHE_TTL_MS = 2500L
         private const val RUNTIME_COMMAND_CACHE_TTL_MS = 1500L
