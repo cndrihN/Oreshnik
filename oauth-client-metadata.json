@@ -1,5 +1,5 @@
 {
-  "client_id": "https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json",
+  "client_id": "https://cndrihn.github.io/Oreshnik/oauth-client-metadata.json",
   "client_name": "Oreshnik",
   "client_uri": "https://github.com/cndrihN/Oreshnik",
   "redirect_uris": [
