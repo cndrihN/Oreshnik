@@ -298,6 +298,10 @@ class McpOAuthClient(
                 val header = response.headers.values("WWW-Authenticate").joinToString(",")
                 val match = Regex("resource_metadata\\s*=\\s*\"?([^\", ]+)", RegexOption.IGNORE_CASE).find(header)
                 metadataUrl = match?.groupValues?.getOrNull(1)
+                val quotedScope = Regex("scope\\s*=\\s*\"([^\"]+)\"", RegexOption.IGNORE_CASE).find(header)
+                val plainScope = Regex("scope\\s*=\\s*([^,\\s]+)", RegexOption.IGNORE_CASE).find(header)
+                challengeScopes = (quotedScope?.groupValues?.getOrNull(1) ?: plainScope?.groupValues?.getOrNull(1))
+                    .orEmpty().split(' ', ',').filter { it.isNotBlank() }.distinct()
             }
         }
         val candidates = buildList {
