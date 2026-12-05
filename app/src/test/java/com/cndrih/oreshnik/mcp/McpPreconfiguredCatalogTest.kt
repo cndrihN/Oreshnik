@@ -12,6 +12,7 @@ class McpPreconfiguredCatalogTest {
         val ids = McpPreconfiguredCatalog.definitions.map { it.profile.id }.toSet()
         assertEquals(
             setOf(
+                "default-github",
                 "builtin-vercel",
                 "builtin-flowbite-mcp",
                 "default-figma",
@@ -25,6 +26,18 @@ class McpPreconfiguredCatalogTest {
     }
 
     @Test
+    fun githubRemoteConnectorUsesHostedOAuthDocumentation() {
+        val definition = McpPreconfiguredCatalog.get("default-github")
+        assertNotNull(definition)
+        assertEquals("https://api.githubcopilot.com/mcp/", definition!!.profile.endpoint)
+        assertTrue(definition.docsUrl.contains("github-mcp-server"))
+        assertTrue(definition.setupNote.contains("client ID"))
+        assertTrue(definition.setupNote.contains("client secret"))
+        assertTrue(definition.authenticationNote!!.contains("local stdio server"))
+        assertFalse(definition.profile.enabled)
+        assertTrue(definition.profile.requiresApproval)
+    }
+    @Test
     fun allSeedProfilesAreDisabledAndRequireToolApproval() {
         McpPreconfiguredCatalog.profiles().forEach { profile ->
             assertFalse(profile.enabled)
@@ -37,6 +50,7 @@ class McpPreconfiguredCatalogTest {
     @Test
     fun hostedProvidersHaveOfficialHttpsEndpoints() {
         val expected = mapOf(
+            "default-github" to "https://api.githubcopilot.com/mcp/",
             "builtin-vercel" to "https://mcp.vercel.com",
             "default-figma" to "https://mcp.figma.com/mcp",
             "default-gdrive" to "https://drivemcp.googleapis.com/mcp/v1",
