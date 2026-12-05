@@ -53,6 +53,14 @@ class InterviewAudioCaptureService : Service() {
             return START_NOT_STICKY
         }
         if (running.get()) return START_NOT_STICKY
+        val settings = getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+        if (!settings.getBoolean("ai_interview_assistant_enabled", false) ||
+            !settings.getBoolean("ai_interview_audio_enabled", false)
+        ) {
+            AppFileLogger.warn("InterviewAudio", "Microphone capture rejected: interview and audio Settings switches must both be enabled.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             AppFileLogger.warn("InterviewAudio", "Microphone service rejected start: RECORD_AUDIO permission is not granted.")
             stopSelf()
@@ -163,6 +171,7 @@ class InterviewAudioCaptureService : Service() {
         captureThread?.interrupt()
         captureThread = null
         onAudioChunk = null
+        onCaptureError = null
         AppFileLogger.functionEvent("InterviewAudio", "captureStop", "STOPPED")
     }
 
