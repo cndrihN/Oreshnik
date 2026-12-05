@@ -81,7 +81,7 @@ class InterviewAssistantOverlay(
             }
             elevation = dp(if (darkMode) 4 else 12).toFloat()
             setPadding(dp(14), dp(8), dp(14), dp(12))
-            clipToOutline = true
+            if (darkMode) clipToOutline = true
         }
         root = card
 
@@ -168,7 +168,7 @@ class InterviewAssistantOverlay(
                 setColor(ContextCompat.getColor(activity, R.color.interview_overlay_inner_surface))
                 cornerRadius = dp(if (darkMode) 18 else 14).toFloat()
             }
-            clipToOutline = true
+            if (darkMode) clipToOutline = true
         }
         resultText = TextView(activity).apply {
             text = "Live transcript and suggestions will appear here."
