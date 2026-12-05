@@ -22,6 +22,7 @@ internal fun normalizeConversationHistory(messages: List<ChatMessage>): List<Cha
             !message.isTransientNotice &&
             message.content.isNotBlank() &&
             previous?.role == "assistant" &&
+            previous.createdAt == message.createdAt &&
             !previous.isTransientNotice &&
             previous.content == message.content
         if (!duplicateAssistant) normalized += message
