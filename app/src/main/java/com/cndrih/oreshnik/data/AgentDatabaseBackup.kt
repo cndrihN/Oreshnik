@@ -28,7 +28,7 @@ class AgentDatabaseBackup(
         private const val MAX_SESSIONS = 10_000
         private const val MAX_TASKS = 10_000
         private const val MAX_MESSAGES = 200_000
-        private const val MAX_MESSAGE_CHARS = 200_000
+        private const val MAX_MESSAGE_CHARS = 1_048_576
         private val SUPPORTED_MESSAGE_ROLES = setOf("user", "assistant", "system", "tool")
         private const val EXTRAS_BUDGET_CHARS = 8_000_000L
     }
