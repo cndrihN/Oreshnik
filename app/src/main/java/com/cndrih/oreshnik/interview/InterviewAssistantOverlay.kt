@@ -352,6 +352,17 @@ class InterviewAssistantOverlay(
         AppFileLogger.functionEvent("InterviewAssistant", "stopCapture", "STOPPED", "mode=$mode")
     }
 
+    /** Re-check the current mode after an individual Settings permission is switched off. */
+    fun permissionsChanged() {
+        if (mode == Mode.AUDIO && !audioAllowed()) {
+            stopCapture()
+            setStatus("Audio mode is disabled in Settings. Switch to Visual or re-enable Audio.")
+        } else if (mode == Mode.VISUAL && !visualAllowed()) {
+            stopCapture()
+            setStatus("Visual mode is disabled in Settings. Switch to Audio or re-enable Visual.")
+        }
+    }
+
     private fun setStatus(value: String) {
         statusText?.text = value
     }
