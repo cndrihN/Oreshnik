@@ -35,6 +35,20 @@ class McpCredentialVault(context: Context) {
         String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8)
     }.getOrDefault("")
 
+    // Commit token rotations before returning: providers may invalidate the previous refresh token immediately.
+    private fun saveDurable(serverId: String, value: String) {
+        val editor = prefs.edit()
+        if (value.isBlank()) {
+            editor.remove(serverId)
+        } else {
+            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, key())
+            val packed = cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+            editor.putString(serverId, Base64.encodeToString(packed, Base64.NO_WRAP))
+        }
+        check(editor.commit()) { "Could not durably persist the MCP credential." }
+    }
+
     /** Store OAuth access/refresh tokens as one authenticated encrypted payload per account. */
     fun saveTokenSet(accountId: String, tokens: McpOAuthTokenSet) {
         val payload = JSONObject()
@@ -47,7 +61,7 @@ class McpCredentialVault(context: Context) {
             .put("tokenEndpoint", tokens.tokenEndpoint ?: JSONObject.NULL)
             .put("authorizationServer", tokens.authorizationServer ?: JSONObject.NULL)
             .put("resource", tokens.resource ?: JSONObject.NULL)
-        save("oauth_account:$accountId", payload.toString())
+        saveDurable("oauth_account:$accountId", payload.toString())
     }
 
     fun readTokenSet(accountId: String): McpOAuthTokenSet? = runCatching {
@@ -89,7 +103,7 @@ class McpCredentialVault(context: Context) {
 
     fun deleteAccountBasicPassword(accountId: String) = delete("account_basic_password:$accountId")
 
-    fun savePendingOAuth(accountId: String, value: String) = save("oauth_pending:$accountId", value)
+    fun savePendingOAuth(accountId: String, value: String) = saveDurable("oauth_pending:$accountId", value)
 
     fun readPendingOAuth(accountId: String): String = read("oauth_pending:$accountId")
 
