@@ -296,6 +296,7 @@ class MainActivity : AppCompatActivity() {
     internal var voiceMode: VoiceModeController? = null
     private var interviewAssistantOverlay: com.cndrih.oreshnik.interview.InterviewAssistantOverlay? = null
     private var interviewContext = ""
+    private var interviewContextProvider = ""
     private var interviewAudioCandidatesProvider = ""
     private var interviewAudioCandidatesCache: List<MediaModelCandidate> = emptyList()
     private var interviewVisionCandidatesProvider = ""
@@ -6233,6 +6234,7 @@ class MainActivity : AppCompatActivity() {
         }
         interviewAssistantOverlay?.close()
         interviewContext = ""
+        interviewContextProvider = providerProfileStore.activeId()
         interviewAudioCandidatesCache = emptyList()
         interviewVisionCandidatesCache = emptyList()
         interviewAudioCandidatesProvider = ""
@@ -6308,6 +6310,15 @@ class MainActivity : AppCompatActivity() {
 
     private suspend fun interviewMediaCandidates(capability: String): List<MediaModelCandidate> {
         val activeProviderId = providerProfileStore.activeId()
+        if (interviewContextProvider != activeProviderId) {
+            interviewContext = ""
+            interviewContextProvider = activeProviderId
+            interviewAudioCandidatesCache = emptyList()
+            interviewVisionCandidatesCache = emptyList()
+            interviewAudioCandidatesProvider = ""
+            interviewVisionCandidatesProvider = ""
+            AppFileLogger.info("InterviewAssistant", "Cleared live context after active provider changed.")
+        }
         val preferred = prefs.model.ifBlank { agentProfileStore.active().model }
         return when (capability) {
             "audio" -> {
