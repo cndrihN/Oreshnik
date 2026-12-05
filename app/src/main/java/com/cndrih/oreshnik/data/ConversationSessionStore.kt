@@ -185,11 +185,12 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 if (activeId() !in existing.map { it.id }) prefs.edit().putString(KEY_ACTIVE, existing.first().id).apply()
                 return@withLock
             }
+            val initialId = UUID.randomUUID().toString()
             val initial = ConversationSession(
-                id = UUID.randomUUID().toString(),
+                id = initialId,
                 title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
                 agentId = defaultAgentId,
-                messages = normalizeLegacyTimestamps(id, legacyMessages).takeLast(MAX_MESSAGES)
+                messages = normalizeLegacyTimestamps(initialId, legacyMessages).takeLast(MAX_MESSAGES)
             )
             persistRoom(listOf(initial), changedSession = initial)
             prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
