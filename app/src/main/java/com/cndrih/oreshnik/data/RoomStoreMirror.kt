@@ -124,6 +124,28 @@ class RoomStoreMirror(private val database: AgentDatabase) {
     } 
 
     /** Replace only one session and its child message rows; unrelated conversations are untouched. */
+    /**
+     * Remove legacy message arrays from Room session payloads only when normalized rows already
+     * contain every message. If any session is incomplete or malformed, preserve all payloads.
+     */
+    suspend fun compactSessionPayloadsAndWait(): Boolean {
+        awaitWrites()
+        return database.withTransaction {
+            val dao = database.dataDao()
+            val sessions = dao.sessions()
+            val normalizedCounts = dao.allMessages().groupingBy { it.sessionId }.eachCount()
+            val complete = runCatching {
+                sessions.all { session ->
+                    val storedCount = JSONObject(session.payloadJson).optJSONArray("messages")?.length() ?: 0
+                    (normalizedCounts[session.id] ?: 0) >= storedCount
+                }
+            }.getOrDefault(false)
+            if (!complete) return@withTransaction false
+            if (sessions.isNotEmpty()) dao.putSessions(metadataOnly(sessions))
+            true
+        }
+    }
+
     suspend fun upsertSessionAndWait(item: ConversationSessionEntity) {
         awaitWrites()
         database.withTransaction {
