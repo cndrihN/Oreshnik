@@ -4,6 +4,7 @@ import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -11,16 +12,16 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.withContext
 
 class RootAccessManager(context: Context) {
-    private val prefs = context.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+    private val prefs = context.applicationContext.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
     var enabled: Boolean
         get() = prefs.getBoolean("root_access_enabled", false)
         set(value) { prefs.edit().putBoolean("root_access_enabled", value).apply() }
 
-    fun checkRoot(): String {
-        if (!enabled) return "Root access is disabled in Oreshnik settings."
-        return runCatching { execute("id", 45000) }.getOrElse {
+    suspend fun checkRoot(): String = withContext(Dispatchers.IO) {
+        if (!enabled) return@withContext "Root access is disabled in Oreshnik settings."
+        runCatching { execute("id", 8000) }.getOrElse {
             AppFileLogger.error("RootAccess", "Root availability check failed.", it)
-            "Root check failed: ${it.message}"
+            "Root check failed: " + (it.message ?: "unknown error")
         }
     }
 
@@ -28,78 +29,62 @@ class RootAccessManager(context: Context) {
         command: String,
         timeoutMs: Long = 30000,
         sensitiveOutput: Boolean = false
-    ): String =
-        withContext(Dispatchers.IO) {
-            try {
-                require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
-                require(command.isNotBlank()) { "Command is empty." }
-                require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
-                val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-                // A one-shot su -c command is non-interactive. Close stdin so commands that
-                // read from standard input receive EOF instead of hanging until the timeout.
-                runCatching { process.outputStream.close() }
-                val stopping = AtomicBoolean(false)
-                val job = currentCoroutineContext()[Job]
-                val cancellation = job?.invokeOnCompletion { cause ->
-                    if (cause is CancellationException) {
-                        stopping.set(true)
-                        process.destroyForcibly()
-                    }
-                }
-                val output = StringBuilder()
-                val reader = Thread {
-                    runCatching {
-                        process.inputStream.bufferedReader().useLines { lines ->
-                            lines.forEach { line ->
-                                synchronized(output) {
-                                    if (output.length < 32000) output.append(line).append('\n')
-                                }
-                            }
-                        }
-                    }.onFailure {
-                        // Destroying su on timeout/cancel closes its pipe on this reader thread.
-                        // That IOException is expected and should not be reported as a second failure.
-                        if (!stopping.get()) AppFileLogger.warn("RootAccess", "Could not read root command output.", it)
-                    }
-                }.apply { isDaemon = true; start() }
-                try {
-                    if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                        stopping.set(true)
-                        process.destroyForcibly()
-                        reader.join(1000)
-                        error("Root command timed out after ${timeoutMs}ms.")
-                    }
-                    reader.join(1500)
-                    val result = synchronized(output) { output.toString().trim() }
-                    if (process.exitValue() != 0) {
-                        error("su exited with code ${process.exitValue()}: ${result.take(3000)}")
-                    }
-                    result.ifBlank { "Command completed successfully (no output)." }
-                } finally {
-                    cancellation?.dispose()
-                    if (process.isAlive) {
-                        stopping.set(true)
-                        process.destroyForcibly()
-                    }
-                    reader.join(500)
-                }
-            } catch (cancelled: CancellationException) {
-                AppFileLogger.warn("RootAccess", "Root command was cancelled.")
-                throw cancelled
-            } catch (error: Exception) {
-                if (sensitiveOutput) {
-                    AppFileLogger.warn("RootAccess", "Sensitive root command failed (${error.javaClass.simpleName}); command output was not written to diagnostics.")
-                } else {
-                    AppFileLogger.error("RootAccess", "Cancellable root command failed.", error)
-                }
-                throw error
+    ): String = withContext(Dispatchers.IO) {
+        require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
+        require(command.isNotBlank()) { "Command is empty." }
+        require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+
+        val process = startRootShell()
+        val stopping = AtomicBoolean(false)
+        val shellPid = AtomicReference<Int?>(null)
+        val output = StringBuilder()
+        val reader = startOutputReader(process, output, shellPid, stopping, "root command")
+        val job = currentCoroutineContext()[Job]
+        val cancellation = job?.invokeOnCompletion { cause ->
+            if (cause is CancellationException) {
+                stopping.set(true)
+                terminateProcessTree(process, shellPid.get())
             }
         }
+        try {
+            writeRootScript(process, command)
+            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                stopping.set(true)
+                terminateProcessTree(process, shellPid.get())
+                reader.join(1000)
+                throw IllegalStateException("Root command timed out after " + timeoutMs + "ms.")
+            }
+            reader.join(1500)
+            val result = synchronized(output) { output.toString().trim() }
+            if (process.exitValue() != 0) {
+                throw IllegalStateException("su exited with code " + process.exitValue() + ": " + result.take(3000))
+            }
+            result.ifBlank { "Command completed successfully (no output)." }
+        } catch (cancelled: CancellationException) {
+            stopping.set(true)
+            terminateProcessTree(process, shellPid.get())
+            AppFileLogger.warn("RootAccess", "Root command was cancelled.")
+            throw cancelled
+        } catch (error: Exception) {
+            if (sensitiveOutput) {
+                AppFileLogger.warn("RootAccess", "Sensitive root command failed (" + error.javaClass.simpleName + "); command output was not written to diagnostics.")
+            } else {
+                AppFileLogger.error("RootAccess", "Cancellable root command failed.", error)
+            }
+            throw error
+        } finally {
+            cancellation?.dispose()
+            if (process.isAlive) {
+                stopping.set(true)
+                terminateProcessTree(process, shellPid.get())
+            }
+            reader.join(500)
+        }
+    }
 
     /**
-     * Run a multi-line root script through the root shell's stdin instead of embedding the
-     * entire script in the `su -c` command string. This avoids su implementations that
-     * mis-parse long/multi-line command arguments and preserves the script's exit status.
+     * Run a multi-line script via stdin. The wrapper reports its root-shell PID so cancellation
+     * can terminate descendants as well as the su process that owns the pipe.
      */
     suspend fun executeScriptCancellable(
         script: String,
@@ -109,57 +94,51 @@ class RootAccessManager(context: Context) {
         require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
         require(script.isNotBlank()) { "Root script is empty." }
         require(script.length <= 32000) { "Root script is too long (32,000 character safety limit)." }
-        val process = ProcessBuilder("su", "-c", "/system/bin/sh")
-            .redirectErrorStream(true)
-            .start()
+
+        val process = startRootShell()
+        val stopping = AtomicBoolean(false)
+        val shellPid = AtomicReference<Int?>(null)
+        val output = StringBuilder()
+        val reader = startOutputReader(process, output, shellPid, stopping, "root script")
         val job = currentCoroutineContext()[Job]
         val cancellation = job?.invokeOnCompletion { cause ->
-            if (cause is CancellationException) process.destroyForcibly()
+            if (cause is CancellationException) {
+                stopping.set(true)
+                terminateProcessTree(process, shellPid.get())
+            }
         }
-        val output = StringBuilder()
-        val reader = Thread {
-            runCatching {
-                process.inputStream.bufferedReader().useLines { lines ->
-                    lines.forEach { line ->
-                        synchronized(output) {
-                            if (output.length < 32000) output.append(line).append(System.lineSeparator())
-                        }
-                    }
-                }
-            }.onFailure {
-                AppFileLogger.warn("RootAccess", "Could not read root script output.", it)
-            }
-        }.apply { isDaemon = true; start() }
         try {
-            process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
-                writer.write(script)
-                writer.newLine()
-                writer.flush()
-            }
+            writeRootScript(process, script)
             if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly()
+                stopping.set(true)
+                terminateProcessTree(process, shellPid.get())
                 reader.join(1000)
-                error("Root script timed out after ${timeoutMs}ms.")
+                throw IllegalStateException("Root script timed out after " + timeoutMs + "ms.")
             }
             reader.join(1500)
             val result = synchronized(output) { output.toString().trim() }
             if (process.exitValue() != 0) {
-                error("Root script exited with code ${process.exitValue()}: ${result.take(3000)}")
+                throw IllegalStateException("Root script exited with code " + process.exitValue() + ": " + result.take(3000))
             }
             result.ifBlank { "Command completed successfully (no output)." }
         } catch (cancelled: CancellationException) {
+            stopping.set(true)
+            terminateProcessTree(process, shellPid.get())
             AppFileLogger.warn("RootAccess", "Root script was cancelled.")
             throw cancelled
         } catch (error: Exception) {
             if (sensitiveOutput) {
-                AppFileLogger.warn("RootAccess", "Sensitive root script failed (${error.javaClass.simpleName}); output was not written to diagnostics.")
+                AppFileLogger.warn("RootAccess", "Sensitive root script failed (" + error.javaClass.simpleName + "); output was not written to diagnostics.")
             } else {
                 AppFileLogger.error("RootAccess", "Cancellable root script failed.", error)
             }
             throw error
         } finally {
             cancellation?.dispose()
-            if (process.isAlive) process.destroyForcibly()
+            if (process.isAlive) {
+                stopping.set(true)
+                terminateProcessTree(process, shellPid.get())
+            }
             reader.join(500)
         }
     }
@@ -169,37 +148,113 @@ class RootAccessManager(context: Context) {
             require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
             require(command.isNotBlank()) { "Command is empty." }
             require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
-            val process = ProcessBuilder("su", "-c", command).redirectErrorStream(true).start()
-            // Match executeCancellable: standalone commands must not inherit an open stdin pipe.
-            runCatching { process.outputStream.close() }
+
+            val process = startRootShell()
+            val stopping = AtomicBoolean(false)
+            val shellPid = AtomicReference<Int?>(null)
             val output = StringBuilder()
-            val reader = Thread {
-                runCatching {
-                    process.inputStream.bufferedReader().useLines { lines ->
-                        lines.take(300).forEach { line ->
-                            synchronized(output) {
-                                if (output.length < 32000) output.append(line).append('\n')
-                            }
-                        }
-                    }
-                }.onFailure {
-                    AppFileLogger.warn("RootAccess", "Could not read blocking root command output.", it)
+            val reader = startOutputReader(process, output, shellPid, stopping, "blocking root command")
+            try {
+                writeRootScript(process, command)
+                if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
+                    stopping.set(true)
+                    terminateProcessTree(process, shellPid.get())
+                    reader.join(1000)
+                    throw IllegalStateException("Root command timed out after " + timeoutMs + "ms.")
                 }
-            }.apply { isDaemon = true; start() }
-            if (!process.waitFor(timeoutMs, TimeUnit.MILLISECONDS)) {
-                process.destroyForcibly()
-                reader.join(1000)
-                error("Root command timed out after ${timeoutMs}ms.")
+                reader.join(1500)
+                val result = synchronized(output) { output.toString().trim() }
+                if (process.exitValue() != 0) {
+                    throw IllegalStateException("su exited with code " + process.exitValue() + ": " + result.take(3000))
+                }
+                return result.ifBlank { "Command completed successfully (no output)." }
+            } finally {
+                if (process.isAlive) {
+                    stopping.set(true)
+                    terminateProcessTree(process, shellPid.get())
+                }
+                reader.join(500)
             }
-            reader.join(1500)
-            val result = synchronized(output) { output.toString().trim() }
-            if (process.exitValue() != 0) {
-                error("su exited with code ${process.exitValue()}: ${result.take(3000)}")
-            }
-            return result.ifBlank { "Command completed successfully (no output)." }
         } catch (error: Exception) {
             AppFileLogger.error("RootAccess", "Blocking root command failed.", error)
             throw error
         }
+    }
+
+    private fun startRootShell(): Process =
+        ProcessBuilder("su", "-c", "/system/bin/sh").redirectErrorStream(true).start()
+
+    private fun writeRootScript(process: Process, script: String) {
+        process.outputStream.bufferedWriter(Charsets.UTF_8).use { writer ->
+            writer.write("echo " + ROOT_PID_PREFIX + "\$\$")
+            writer.newLine()
+            writer.write(script)
+            writer.newLine()
+            writer.write("exit \$?")
+            writer.newLine()
+        }
+    }
+
+    private fun startOutputReader(
+        process: Process,
+        output: StringBuilder,
+        shellPid: AtomicReference<Int?>,
+        stopping: AtomicBoolean,
+        label: String
+    ): Thread = Thread {
+        runCatching {
+            process.inputStream.bufferedReader().useLines { lines ->
+                // Keep draining even after the capture limit is reached so a noisy command
+                // cannot block on a full pipe.
+                lines.forEach { line ->
+                    if (line.startsWith(ROOT_PID_PREFIX)) {
+                        line.removePrefix(ROOT_PID_PREFIX).toIntOrNull()?.takeIf { it > 1 }?.let(shellPid::set)
+                    } else {
+                        synchronized(output) {
+                            if (output.length < 32000) output.append(line).append('\n')
+                        }
+                    }
+                }
+            }
+        }.onFailure {
+            if (!stopping.get()) AppFileLogger.warn("RootAccess", "Could not read " + label + " output.", it)
+        }
+    }.apply { isDaemon = true; name = "oreshnik-root-output"; start() }
+
+    /**
+     * su can own a root shell that launches commands as descendants. Use a separate bounded
+     * root request to terminate that tree (children first), then forcibly close the su pipe.
+     */
+    private fun terminateProcessTree(process: Process, shellPid: Int?) {
+        if (shellPid != null && shellPid > 1) {
+            val killTreeScript = listOf(
+                "kill_tree() {",
+                "  parent=\"\$1\"",
+                "  for child in \$(/system/bin/ps -A -o PID,PPID 2>/dev/null | /system/bin/awk -v p=\"\$parent\" 'NR > 1 && \$2 == p { print \$1 }'); do",
+                "    kill_tree \"\$child\"",
+                "  done",
+                "  /system/bin/kill -TERM \"\$parent\" 2>/dev/null || true",
+                "}",
+                "kill_tree " + shellPid,
+                "/system/bin/sleep 0.2",
+                "/system/bin/kill -KILL " + shellPid + " 2>/dev/null || true"
+            ).joinToString("\n")
+            runCatching {
+                val killer = ProcessBuilder("su", "-c", killTreeScript).redirectErrorStream(true).start()
+                runCatching { killer.outputStream.close() }
+                if (!killer.waitFor(1200, TimeUnit.MILLISECONDS)) killer.destroyForcibly()
+            }.onFailure {
+                AppFileLogger.warn("RootAccess", "Could not terminate the root command child tree.", it)
+            }
+        }
+        runCatching { process.destroy() }
+        runCatching {
+            if (!process.waitFor(300, TimeUnit.MILLISECONDS)) process.destroyForcibly()
+            process.waitFor(300, TimeUnit.MILLISECONDS)
+        }
+    }
+
+    private companion object {
+        const val ROOT_PID_PREFIX = "__ORESHNIK_ROOT_PID__="
     }
 }
