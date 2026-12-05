@@ -229,13 +229,13 @@ class AgentDatabaseBackup(
             providerProfiles?.forEach { incoming ->
                 val current = currentProviders[incoming.id]
                 if (current != null && normalizeEndpoint(current.baseUrl) != normalizeEndpoint(incoming.baseUrl)) {
-                    endpointChanges += "Provider profile ID " + incoming.id + " changes its endpoint"
+                    endpointChanges += "Provider '" + incoming.name + "': " + current.baseUrl + " → " + incoming.baseUrl
                 }
             }
             mcpProfiles?.forEach { incoming ->
                 val current = currentMcpProfiles[incoming.id]
                 if (current != null && normalizeEndpoint(current.endpoint) != normalizeEndpoint(incoming.endpoint)) {
-                    endpointChanges += "MCP profile ID " + incoming.id + " changes its endpoint"
+                    endpointChanges += "MCP server '" + incoming.name + "': " + current.endpoint + " → " + incoming.endpoint
                 }
             }
         }
@@ -287,8 +287,22 @@ class AgentDatabaseBackup(
             providerProfiles?.size ?: 0, mcpProfiles?.size ?: 0)
     }
 
-    private fun normalizeEndpoint(value: String): String =
-        value.trim().trimEnd('/').lowercase()
+    private fun normalizeEndpoint(value: String): String = runCatching {
+        val uri = java.net.URI(value.trim())
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        val host = uri.host?.lowercase()
+        if (scheme.isBlank() || host.isNullOrBlank()) return@runCatching value.trim().trimEnd('/')
+        buildString {
+            append(scheme).append("://")
+            uri.rawUserInfo?.let { append(it).append('@') }
+            if (host.contains(':') && !host.startsWith("[")) append('[').append(host).append(']')
+            else append(host)
+            if (uri.port >= 0) append(':').append(uri.port)
+            append(uri.rawPath.orEmpty().trimEnd('/'))
+            uri.rawQuery?.let { append('?').append(it) }
+            uri.rawFragment?.let { append('#').append(it) }
+        }
+    }.getOrDefault(value.trim().trimEnd('/'))
 
     private fun sha256(value: String): String =
         MessageDigest.getInstance("SHA-256")
