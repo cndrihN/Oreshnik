@@ -7607,7 +7607,7 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    internal fun chooseTools() {
+    internal fun chooseTools(returnToSettings: Boolean = false) {
         val known = toolRegistry.list()
         val checked = BooleanArray(known.size) { permissionStore.isGranted(known[it].id) }
         oreshnikAlertDialogBuilder(this).setTitle("Tools that are on")
@@ -7617,7 +7617,7 @@ class MainActivity : AppCompatActivity() {
                 known.forEachIndexed { index, descriptor ->
                     if (checked[index]) permissionStore.grant(descriptor.id) else permissionStore.revoke(descriptor.id)
                 }
-                tools()
+                if (returnToSettings) settings() else tools()
             }.show()
     }
 
@@ -10520,12 +10520,68 @@ class MainActivity : AppCompatActivity() {
         nameField.doAfterTextChanged { prefs.displayName = it?.toString().orEmpty() }
 
         val appSettings = panel("App")
-        appSettings.row("Capabilities", "Manage local tools and device capabilities.", onClick = { tools() })
         appSettings.row(
             "Connectors",
             "Connect Google Drive, Gmail, GitHub and trusted custom MCP servers.",
             chip = "${mcpStore.list().size}",
             onClick = { connectors() }
+        )
+
+        val registeredTools = toolRegistry.list()
+        val revokedTools = permissionStore.revokedToolIds()
+        val enabledTools = registeredTools.count { it.id !in revokedTools }
+        val deviceUseReadyForSettings = DeviceUseAccessibilityService.current != null
+        val toolsRuntimeSettings = panel(
+            "Tools & runtime",
+            chips = listOf("$enabledTools of ${registeredTools.size} tools on",
+                if (deviceUseReadyForSettings) "Device Use ready" else "Device Use setup")
+        )
+        toolsRuntimeSettings.row(
+            "Tool permissions",
+            "Choose which built-in and connected tools the AI models may call. Sensitive actions still request confirmation.",
+            chip = "$enabledTools enabled",
+            onClick = { chooseTools(returnToSettings = true) }
+        )
+        toolsRuntimeSettings.row(
+            "Turn all tools on",
+            "Restore the default tool permissions for the registered tool set.",
+            chip = if (enabledTools == registeredTools.size) "All on" else "Enable",
+            onClick = {
+                permissionStore.grantAll()
+                AppFileLogger.functionEvent("ToolSettings", "grantAll", "UPDATED", "count=${registeredTools.size}")
+                settings()
+            }
+        )
+        toolsRuntimeSettings.row(
+            "Device Use accessibility",
+            if (deviceUseReadyForSettings) "Connected. The agent can inspect and interact with the foreground app within Android's accessibility limits."
+            else "Enable Oreshnik in Android Accessibility settings to use foreground app inspection and device actions.",
+            chip = if (deviceUseReadyForSettings) "Connected" else "Setup",
+            onClick = { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        )
+        toolsRuntimeSettings.row(
+            "Browser Use",
+            "Live browsing and page inspection in the in-chat browser. Enable or disable it in Tool permissions.",
+            chip = if (registeredTools.any { it.id == "browser_use" && it.id !in revokedTools }) "On" else "Off",
+            onClick = { chooseTools(returnToSettings = true) }
+        )
+        toolsRuntimeSettings.row(
+            "Project workspace",
+            workspaceFolderAccess.selectedName?.let { "Connected to $it. Workspace actions use this selected folder." }
+                ?: "The private sandbox is active. Connect a project folder to work directly in it.",
+            chip = if (workspaceFolderAccess.isExternalSelected) "Folder connected" else "Sandbox",
+            onClick = { projects() }
+        )
+        toolsRuntimeSettings.row(
+            "Runtimes",
+            workspaceCommandTool.runtimeStatus(),
+            chip = "Details",
+            onClick = {
+                oreshnikAlertDialogBuilder(this).setTitle("Runtimes")
+                    .setMessage(workspaceCommandTool.runtimeDetails() +
+                        "\n\nNode.js/npm (ARM64), PHP 8.4 and Composer 2.11.3 are packaged into the APK and installed automatically on first launch. SSH/SFTP, FTP and SMB adapters are still pending integration.")
+                    .setPositiveButton("OK", null).show()
+            }
         )
 
         val chatAttachmentSettings = panel("Chat attachments")
