@@ -44,20 +44,32 @@ class McpProfileStore(context: Context) {
      * A user-deleted profile is not recreated after the versioned seed has completed.
      */
     @Synchronized fun seedDefaults() {
-        if (prefs.getBoolean(KEY_PRECONFIGURED_CATALOG_V2_SEEDED, false)) return
-        val current = list()
-        val knownIds = current.map { it.id }.toHashSet()
-        val additions = McpPreconfiguredCatalog.profiles().filterNot { it.id in knownIds }
-        val shouldSeedLegacyFlowbyte = !prefs.getBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, false)
-        val flowbyte = flowbyteDefaultMcpProfile().takeIf { profile ->
-            shouldSeedLegacyFlowbyte && profile.id !in knownIds
+        if (!prefs.getBoolean(KEY_PRECONFIGURED_CATALOG_V2_SEEDED, false)) {
+            val current = list()
+            val knownIds = current.map { it.id }.toHashSet()
+            val additions = McpPreconfiguredCatalog.profiles().filterNot { it.id in knownIds }
+            val shouldSeedLegacyFlowbyte = !prefs.getBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, false)
+            val flowbyte = flowbyteDefaultMcpProfile().takeIf { profile ->
+                shouldSeedLegacyFlowbyte && profile.id !in knownIds
+            }
+            persist(current + listOfNotNull(flowbyte) + additions)
+            prefs.edit()
+                .putBoolean(KEY_SEEDED, true)
+                .putBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, true)
+                .putBoolean(KEY_PRECONFIGURED_CATALOG_V2_SEEDED, true)
+                .apply()
         }
-        persist(current + listOfNotNull(flowbyte) + additions)
-        prefs.edit()
-            .putBoolean(KEY_SEEDED, true)
-            .putBoolean(KEY_FLOWBYTE_DEFAULT_SEEDED, true)
-            .putBoolean(KEY_PRECONFIGURED_CATALOG_V2_SEEDED, true)
-            .apply()
+
+        // Add GitHub to existing installations without re-seeding the full catalog,
+        // which could restore other connectors a user intentionally deleted.
+        if (!prefs.getBoolean(KEY_GITHUB_REMOTE_SEEDED, false)) {
+            val current = list()
+            val github = McpPreconfiguredCatalog.get("default-github")?.profile
+            if (github != null && current.none { it.id == github.id }) {
+                persist(current + github)
+            }
+            prefs.edit().putBoolean(KEY_GITHUB_REMOTE_SEEDED, true).apply()
+        }
     }
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
@@ -97,5 +109,6 @@ class McpProfileStore(context: Context) {
         private const val KEY_SEEDED = "defaults_seeded_v1"
         private const val KEY_FLOWBYTE_DEFAULT_SEEDED = "flowbyte_default_seeded_v1"
         private const val KEY_PRECONFIGURED_CATALOG_V2_SEEDED = "preconfigured_mcp_catalog_v2_seeded"
+        private const val KEY_GITHUB_REMOTE_SEEDED = "github_remote_catalog_seeded_v1"
     }
 }
