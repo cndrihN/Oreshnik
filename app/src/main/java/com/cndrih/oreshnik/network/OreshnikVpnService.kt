@@ -19,7 +19,6 @@ import hev.htproxy.TProxyService
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
-import java.util.UUID
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -145,7 +144,7 @@ class OreshnikVpnService : VpnService() {
 
         val pfd = builder.establish() ?: error("Android did not create the VPN interface. Grant the system VPN request and retry.")
         detachedTunFd = pfd.detachFd()
-        startForegroundCompat()
+        withContext(Dispatchers.Main) { startForegroundCompat() }
         val configDir = File(cacheDir, "vpn").apply {
             require(mkdirs() || isDirectory) { "Unable to create private VPN configuration storage." }
         }
