@@ -53,6 +53,7 @@ class InterviewAssistantOverlay(
     private var capturing = false
     private var visualJob: Job? = null
     private var closed = false
+    val isClosed: Boolean get() = closed
     private var resultText: TextView? = null
     private var statusText: TextView? = null
     private var startButton: Button? = null
@@ -217,7 +218,7 @@ class InterviewAssistantOverlay(
                 params.y = (params.y + dy).coerceAtLeast(0)
                 dragX = event.rawX
                 dragY = event.rawY
-                runCatching { windowManager.updateViewLayout(root, params) }
+                root?.let { view -> runCatching { windowManager.updateViewLayout(view, params) } }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
