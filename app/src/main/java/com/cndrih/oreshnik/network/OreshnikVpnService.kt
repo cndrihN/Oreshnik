@@ -19,6 +19,15 @@ import hev.htproxy.TProxyService
 import java.io.File
 import java.net.InetAddress
 import java.net.URI
+import java.util.UUID
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 /**
  * Device-wide SOCKS5 VPN adapter. The app's own package is excluded from the TUN interface
@@ -26,6 +35,9 @@ import java.net.URI
  */
 class OreshnikVpnService : VpnService() {
     private val state by lazy { getSharedPreferences(PREFS, Context.MODE_PRIVATE) }
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tunnelMutex = Mutex()
+    @Volatile private var activeConfigFile: File? = null
     private var detachedTunFd = -1
 
     override fun onCreate() {
@@ -36,28 +48,44 @@ class OreshnikVpnService : VpnService() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                stopTunnel()
+                serviceScope.launch {
+                    tunnelMutex.withLock {
+                        stopTunnelInternal()
+                        withContext(Dispatchers.Main) {
+                            stopForeground(STOP_FOREGROUND_REMOVE)
+                            stopSelf(startId)
+                        }
+                    }
+                }
                 return START_NOT_STICKY
             }
             ACTION_START -> {
-                // Promote immediately: DNS resolution and TUN creation may take longer than Android's
-                // foreground-service start deadline on slower mobile networks.
+                // Promote immediately on the main thread; DNS and native setup run on IO.
                 startForegroundCompat(connecting = true)
-                runCatching {
-                    val url = intent.getStringExtra(EXTRA_URL).orEmpty()
-                    val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
-                    val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
-                    startTunnel(url, username, password)
-                }.onFailure { error ->
-                    state.edit().putBoolean(KEY_ACTIVE, false).apply()
-                    AppFileLogger.error("VpnService", "Unable to start SOCKS5 tunnel", error)
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                val url = intent.getStringExtra(EXTRA_URL).orEmpty()
+                val username = intent.getStringExtra(EXTRA_USERNAME).orEmpty()
+                val password = intent.getStringExtra(EXTRA_PASSWORD).orEmpty()
+                serviceScope.launch {
+                    tunnelMutex.withLock {
+                        try {
+                            startTunnel(url, username, password)
+                        } catch (error: Exception) {
+                            runCatching { TProxyService.TProxyStopService() }
+                            closeDetachedTunFd()
+                            cleanupConfigIfStopped()
+                            state.edit().putBoolean(KEY_ACTIVE, false).apply()
+                            AppFileLogger.error("VpnService", "Unable to start SOCKS5 tunnel", error)
+                            withContext(Dispatchers.Main) {
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf(startId)
+                            }
+                        }
+                    }
                 }
                 return START_NOT_STICKY
             }
             else -> {
-                stopSelf()
+                stopSelf(startId)
                 return START_NOT_STICKY
             }
         }
@@ -73,10 +101,25 @@ class OreshnikVpnService : VpnService() {
     }
 
     private fun startTunnel(rawUrl: String, username: String, password: String) {
+        require(username.isBlank() == password.isBlank()) {
+            "SOCKS5 authentication requires both a username and password."
+        }
         if (TProxyService.TProxyIsRunning()) {
-            state.edit().putBoolean(KEY_ACTIVE, true).apply()
-            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
-            return
+            val activeUrl = state.getString(KEY_URL, "").orEmpty()
+            if (activeUrl == rawUrl) {
+                state.edit().putBoolean(KEY_ACTIVE, true).apply()
+                withContext(Dispatchers.Main) {
+                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+                }
+                return
+            }
+            // Replace the running tunnel when the user selects a different proxy.
+            val stopped = TProxyService.TProxyStopService()
+            if (!stopped && TProxyService.TProxyIsRunning()) {
+                throw IllegalStateException("The existing SOCKS5 tunnel could not be stopped; the new proxy was not applied.")
+            }
+            cleanupConfigIfStopped()
+            state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
         }
         val uri = URI(rawUrl)
         require(uri.scheme.equals("socks5", ignoreCase = true)) {
@@ -103,9 +146,19 @@ class OreshnikVpnService : VpnService() {
         val pfd = builder.establish() ?: error("Android did not create the VPN interface. Grant the system VPN request and retry.")
         detachedTunFd = pfd.detachFd()
         startForegroundCompat()
-        val config = File(filesDir, "vpn/hev-socks5.yml").apply {
-            parentFile?.mkdirs()
-            writeText(buildString {
+        val configDir = File(cacheDir, "vpn").apply {
+            require(mkdirs() || isDirectory) { "Unable to create private VPN configuration storage." }
+        }
+        // SOCKS credentials are placed only in the app-private cache; the file is retained
+        // for the native tunnel's lifetime and removed after it stops.
+        val config = File.createTempFile("hev-socks5-", ".yml", configDir)
+        activeConfigFile = config
+        config.setReadable(false, false)
+        config.setWritable(false, false)
+        config.setReadable(true, true)
+        config.setWritable(true, true)
+        try {
+            config.writeText(buildString {
                 appendLine("tunnel:")
                 appendLine("  name: tun0")
                 appendLine("  mtu: $TUN_MTU")
@@ -120,34 +173,61 @@ class OreshnikVpnService : VpnService() {
                 appendLine("misc:")
                 appendLine("  log-level: warn")
             })
+        } catch (error: Exception) {
+            config.delete()
+            activeConfigFile = null
+            throw error
         }
 
         val fd = detachedTunFd
         val started = TProxyService.TProxyStartService(config.absolutePath, fd)
         if (!started) {
-            runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
-            detachedTunFd = -1
+            closeDetachedTunFd()
+            cleanupConfigIfStopped()
             error("Hev SOCKS5 tunnel refused to start. Check the upstream host, port and credentials.")
         }
         // Hev owns the detached descriptor after a successful start. Do not close it again from onDestroy.
         detachedTunFd = -1
         state.edit().putBoolean(KEY_ACTIVE, true).putString(KEY_URL, rawUrl).apply()
         AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN started for $host:$port")
-        val manager = getSystemService(NotificationManager::class.java)
-        manager.notify(NOTIFICATION_ID, buildNotification())
+        withContext(Dispatchers.Main) {
+            getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+        }
     }
 
-    private fun stopTunnel() {
-        runCatching { TProxyService.TProxyStopService() }
-            .onFailure { AppFileLogger.error("VpnService", "Native tunnel stop failed.", it) }
+    private fun closeDetachedTunFd() {
         if (detachedTunFd >= 0) {
             runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
             detachedTunFd = -1
         }
-        state.edit().putBoolean(KEY_ACTIVE, false).apply()
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf()
+    }
+
+    private fun cleanupConfigIfStopped() {
+        if (runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)) return
+        activeConfigFile?.let { runCatching { it.delete() } }
+        activeConfigFile = null
+        runCatching { File(filesDir, "vpn/hev-socks5.yml").delete() }
+    }
+
+    private fun stopTunnelInternal() {
+        runCatching { TProxyService.TProxyStopService() }
+            .onFailure { AppFileLogger.error("VpnService", "Native tunnel stop failed.", it) }
+        closeDetachedTunFd()
+        cleanupConfigIfStopped()
+        state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
         AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN stopped")
+    }
+
+    private fun stopTunnel() {
+        serviceScope.launch {
+            tunnelMutex.withLock {
+                stopTunnelInternal()
+                withContext(Dispatchers.Main) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                    stopSelf()
+                }
+            }
+        }
     }
 
     override fun onRevoke() {
@@ -156,13 +236,12 @@ class OreshnikVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        serviceScope.cancel()
         runCatching { TProxyService.TProxyStopService() }
             .onFailure { AppFileLogger.error("VpnService", "Native tunnel cleanup failed during service destruction.", it) }
-        state.edit().putBoolean(KEY_ACTIVE, false).apply()
-        if (detachedTunFd >= 0) {
-            runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
-            detachedTunFd = -1
-        }
+        closeDetachedTunFd()
+        cleanupConfigIfStopped()
+        state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
         super.onDestroy()
     }
 
