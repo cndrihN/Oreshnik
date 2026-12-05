@@ -107,4 +107,7 @@
     <color name="md3_surface_bright">#FFFFFF</color>
     <color name="md3_surface_tint">#176BFF</color>
     <color name="md3_scrim">#000000</color>
+    <color name="chat_stop_button_background">#E9ECF1</color>
+    <color name="chat_stop_button_icon">#E66F68</color>
+    <color name="chat_stop_button_border">#DDE1E8</color>
 </resources>
