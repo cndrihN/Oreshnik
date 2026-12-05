@@ -20,6 +20,8 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.json.JSONObject
+import java.security.MessageDigest
+import com.cndrih.oreshnik.mcp.McpProfileStore
 
 @RunWith(AndroidJUnit4::class)
 class AgentDatabaseBackupTest {
@@ -61,8 +63,14 @@ class AgentDatabaseBackupTest {
         )
         database.dataDao().putSessions(listOf(session))
         database.dataDao().putMessages(
-            listOf(ConversationMessageEntity(sessionId = "session-1", position = 0,
-                role = "user", content = "Persist this", createdAt = 30L))
+            listOf(
+                ConversationMessageEntity(sessionId = "session-1", position = 0,
+                    role = "user", content = "Persist this", createdAt = 30L),
+                ConversationMessageEntity(sessionId = "session-1", position = 1,
+                    role = "system", content = "System context", createdAt = 31L),
+                ConversationMessageEntity(sessionId = "session-1", position = 2,
+                    role = "tool", content = "Tool result", createdAt = 32L)
+            )
         )
         val taskPayload = JSONObject()
             .put("id", "task-1").put("prompt", "Test task")
@@ -80,9 +88,12 @@ class AgentDatabaseBackupTest {
         val report = backup.restoreJson(exported)
 
         assertEquals(1, report.conversations)
-        assertEquals(1, report.messages)
+        assertEquals(3, report.messages)
         assertEquals(1, report.taskRuns)
-        assertEquals("Persist this", database.dataDao().messagesForSession("session-1").single().content)
+        val restoredMessages = database.dataDao().messagesForSession("session-1")
+        assertEquals("Persist this", restoredMessages[0].content)
+        assertEquals("system", restoredMessages[1].role)
+        assertEquals("tool", restoredMessages[2].role)
         assertEquals("task-1", database.dataDao().taskRuns(10).single().id)
     }
 
@@ -113,6 +124,81 @@ class AgentDatabaseBackupTest {
             assertTrue(expected.message.orEmpty().contains("integrity"))
         }
         assertEquals("kept-session", database.dataDao().sessions().single().id)
+    }
+
+    @Test
+    fun restoreDisablesMcpProfilesAndRequiresApprovalRegardlessOfBackupFlags() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val data = JSONObject()
+            .put("sessions", org.json.JSONArray())
+            .put("tasks", org.json.JSONArray())
+            .put("messages", org.json.JSONArray())
+            .put("providerProfiles", org.json.JSONArray())
+            .put("activeProviderId", "")
+            .put("mcpProfiles", org.json.JSONArray().put(
+                JSONObject()
+                    .put("id", "untrusted-server")
+                    .put("name", "Untrusted server")
+                    .put("endpoint", "https://example.com/mcp")
+                    .put("transport", "streamable_http")
+                    .put("enabled", true)
+                    .put("requiresApproval", false)
+                    .put("protocolVersion", "2025-03-26")
+            ))
+        val backupWithContext = AgentDatabaseBackup(database, mirror, context, null)
+
+        backupWithContext.restoreJson(signedBackup(data))
+
+        val restored = McpProfileStore(context).list().single()
+        assertEquals("untrusted-server", restored.id)
+        assertEquals(false, restored.enabled)
+        assertEquals(true, restored.requiresApproval)
+    }
+
+    @Test
+    fun changedExistingProviderEndpointRequiresConfirmationBeforeRestore() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val profiles = ProviderProfileStore(context)
+        profiles.save(ProviderProfile("same-id", "Existing provider", "https://old.example/v1", "model-a"))
+        val existingSession = ConversationSessionEntity(
+            "kept-session", "Keep this conversation", "assistant", 1L, 1L,
+            JSONObject().put("id", "kept-session").put("messages", org.json.JSONArray()).toString()
+        )
+        database.dataDao().putSessions(listOf(existingSession))
+        val data = JSONObject()
+            .put("sessions", org.json.JSONArray())
+            .put("tasks", org.json.JSONArray())
+            .put("messages", org.json.JSONArray())
+            .put("providerProfiles", org.json.JSONArray().put(
+                JSONObject().put("id", "same-id").put("name", "Existing provider")
+                    .put("baseUrl", "https://new.example/v1").put("model", "model-b")
+            ))
+            .put("activeProviderId", "same-id")
+            .put("mcpProfiles", org.json.JSONArray())
+        val backupWithContext = AgentDatabaseBackup(database, mirror, context, null)
+
+        try {
+            backupWithContext.restoreJson(signedBackup(data))
+            fail("A changed destination for an existing credential-bearing profile must require confirmation")
+        } catch (expected: BackupProfileEndpointChangesRequireConfirmation) {
+            assertTrue(expected.changes.any { it.contains("Provider profile ID same-id") })
+        }
+
+        assertEquals("https://old.example/v1", profiles.list().single().baseUrl)
+        assertEquals("kept-session", database.dataDao().sessions().single().id)
+    }
+
+    private fun signedBackup(data: JSONObject): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(data.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        return JSONObject()
+            .put("format", AgentDatabaseBackup.FORMAT)
+            .put("version", AgentDatabaseBackup.VERSION)
+            .put("createdAt", 1L)
+            .put("sha256", digest)
+            .put("data", data)
+            .toString()
     }
 
     @Test
