@@ -4,6 +4,7 @@ import android.app.Dialog
 import android.os.Build
 import android.view.Window
 import android.view.WindowManager
+import android.view.View
 import android.content.Context
 import android.content.res.Configuration
 import android.view.Gravity
@@ -83,8 +84,8 @@ private fun applyDarkModalSystemBars(context: Context, window: Window?, surfaceC
     val flags = window.decorView.systemUiVisibility
     @Suppress("DEPRECATION")
     window.decorView.systemUiVisibility = flags and
-        ViewGroup.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and
-        ViewGroup.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv() and
+        View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
 }
 
 private class OreshnikMaterialAlertDialogBuilder(
