@@ -310,9 +310,6 @@ class InterviewAssistantOverlay(
                 analyzeChunk("audio") { analyzeAudio(next) }
             }
             audioConsumerJob = null
-            if (capturing && mode == Mode.AUDIO && pendingAudio.isNotEmpty()) {
-                enqueueAudioChunk(pendingAudio.removeFirst())
-            }
         }
     }
 
