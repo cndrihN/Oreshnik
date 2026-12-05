@@ -10293,7 +10293,9 @@ class MainActivity : AppCompatActivity() {
     private fun isMcpInsufficientScope(error: Throwable): Boolean =
         generateSequence(error) { it.cause }.take(8).any { cause ->
             val message = cause.message.orEmpty()
-            message.contains("403") && (message.contains("insufficient_scope", true) ||
+            val http403 = (cause as? io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError)?.code == 403 ||
+                message.contains("403")
+            http403 && (message.contains("insufficient_scope", true) ||
                 message.contains("insufficient scope", true))
         }
 
