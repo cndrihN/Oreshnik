@@ -27,7 +27,7 @@ internal fun resolveOpenAiCompatibleEndpoint(baseUrl: String, path: String): Str
         throw IllegalArgumentException("Base URL is invalid.", it)
     }
     val hasVersionSegment = uri.path.orEmpty().split('/').any { segment ->
-        Regex("""^v\\d+[a-zA-Z0-9.-]*$""", RegexOption.IGNORE_CASE).matches(segment)
+        Regex("""^v\d+[a-zA-Z0-9.-]*$""", RegexOption.IGNORE_CASE).matches(segment)
     }
     val prefix = if (hasVersionSegment) base else "$base/v1"
     return "$prefix/${path.trimStart('/')}"
