@@ -1,6 +1,10 @@
 package com.cndrih.oreshnik.data
 
 import android.content.Context
+import android.util.Log
+import androidx.room.withTransaction
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -25,48 +29,83 @@ internal fun normalizeConversationHistory(messages: List<ChatMessage>): List<Cha
     return normalized
 }
 
+/** Merge append-only snapshots by stable message identity so concurrent task/UI saves do not erase turns. */
+internal fun mergeConversationMessages(
+    current: List<ChatMessage>,
+    incoming: List<ChatMessage>
+): List<ChatMessage> {
+    val merged = LinkedHashMap<Pair<Long, String>, ChatMessage>()
+    current.forEach { merged[it.createdAt to it.role] = it }
+    // The newer in-flight snapshot wins for the same message (for example, a streaming placeholder).
+    incoming.forEach { merged[it.createdAt to it.role] = it }
+    return merged.values.sortedBy { it.createdAt }
+}
+
 /** Device-local conversation history with one independently persisted message list per session. */
 class ConversationSessionStore(context: Context, private val roomMirror: RoomStoreMirror? = null) {
     private val prefs = context.getSharedPreferences("conversation_sessions_v1", Context.MODE_PRIVATE)
+    private val mutationMutex = Mutex()
+    private val malformedPreferenceEntries = mutableListOf<Any>()
+    @Volatile private var unreadablePreferenceRoot: String? = null
 
-    fun list(): List<ConversationSession> = runCatching {
-        val array = JSONArray(prefs.getString(KEY_SESSIONS, "[]"))
-        (0 until array.length()).map { index ->
-            val item = array.getJSONObject(index)
-            val messagesJson = item.optJSONArray("messages") ?: JSONArray()
-            val messages = (0 until messagesJson.length()).mapNotNull { messageIndex ->
-                val message = messagesJson.optJSONObject(messageIndex) ?: return@mapNotNull null
-                ChatMessage(
-                    role = message.optString("role"),
-                    content = message.optString("content"),
-                    createdAt = message.optLong("createdAt", System.currentTimeMillis())
-                )
+    @Synchronized
+    fun list(): List<ConversationSession> {
+        val raw = prefs.getString(KEY_SESSIONS, "[]") ?: "[]"
+        val array = try {
+            JSONArray(raw)
+        } catch (error: Exception) {
+            unreadablePreferenceRoot = raw
+            if (!prefs.contains(KEY_SESSIONS_CORRUPT_BACKUP)) {
+                prefs.edit().putString(KEY_SESSIONS_CORRUPT_BACKUP, raw).commit()
             }
-            ConversationSession(
-                id = item.getString("id"),
-                title = item.optString("title", "New conversation"),
-                agentId = item.optString("agentId"),
-                messages = normalizeConversationHistory(messages),
-                createdAt = item.optLong("createdAt", System.currentTimeMillis()),
-                updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
-            )
-        }.sortedByDescending { it.updatedAt }
-    }.getOrDefault(emptyList())
+            Log.e("ConversationStore", "Session preferences are unreadable; preserving the original payload and refusing writes.", error)
+            malformedPreferenceEntries.clear()
+            return emptyList()
+        }
+
+        unreadablePreferenceRoot = null
+        malformedPreferenceEntries.clear()
+        val sessions = ArrayList<ConversationSession>(array.length())
+        for (index in 0 until array.length()) {
+            val item = array.opt(index)
+            val objectRow = item as? JSONObject
+            if (objectRow == null) {
+                malformedPreferenceEntries += item ?: JSONObject.NULL
+                continue
+            }
+            val parsed = runCatching { parseSession(objectRow) }.getOrNull()
+            if (parsed == null) {
+                // Keep malformed rows byte-for-byte as JSON values when a later valid row is saved.
+                malformedPreferenceEntries += JSONObject(objectRow.toString())
+            } else {
+                sessions += parsed
+            }
+        }
+        return sessions.sortedByDescending { it.updatedAt }
+    }
 
     suspend fun listFromRoom(): List<ConversationSession> {
         val mirror = roomMirror ?: return list()
         val rows = mirror.loadSessions()
         if (rows.isEmpty()) return if (mirror.isLegacyImportComplete()) emptyList() else list()
         val messagesBySession = mirror.loadMessagesForSessions(rows.map { it.id }).groupBy { it.sessionId }
-        return rows.mapNotNull { row ->
-            runCatching {
-                parseSession(
-                    JSONObject(row.payloadJson),
-                    messagesBySession[row.id].orEmpty()
-                        .distinctBy { it.position }
-                        .map { ChatMessage(it.role, it.content, it.createdAt) }
+        return rows.map { row ->
+            val normalized = messagesBySession[row.id].orEmpty()
+                .distinctBy { it.position }
+                .map { ChatMessage(it.role, it.content, it.createdAt) }
+            runCatching { parseSession(JSONObject(row.payloadJson), normalized) }.getOrElse { error ->
+                // A damaged compatibility payload must not cause a healthy Room session row and
+                // its normalized messages to disappear from the next snapshot replacement.
+                Log.e("ConversationStore", "Recovering session ${row.id} from Room columns and normalized messages.", error)
+                ConversationSession(
+                    id = row.id,
+                    title = row.title,
+                    agentId = row.agentId,
+                    messages = normalizeConversationHistory(normalized).takeLast(MAX_MESSAGES),
+                    createdAt = row.createdAt,
+                    updatedAt = row.updatedAt
                 )
-            }.getOrNull()
+            }
         }.sortedByDescending { it.updatedAt }
     }
 
@@ -77,44 +116,63 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val normalized = mirror.loadMessages(id)
             .distinctBy { it.position }
             .map { ChatMessage(it.role, it.content, it.createdAt) }
-        return runCatching { parseSession(JSONObject(row.payloadJson), normalized) }.getOrNull()
+        return runCatching { parseSession(JSONObject(row.payloadJson), normalized) }.getOrElse { error ->
+            Log.e("ConversationStore", "Recovering session ${row.id} from Room columns and normalized messages.", error)
+            ConversationSession(
+                id = row.id,
+                title = row.title,
+                agentId = row.agentId,
+                messages = normalizeConversationHistory(normalized).takeLast(MAX_MESSAGES),
+                createdAt = row.createdAt,
+                updatedAt = row.updatedAt
+            )
+        }
     }
 
     private fun parseSession(item: JSONObject, normalizedMessages: List<ChatMessage>? = null): ConversationSession {
+        val id = item.optString("id").takeIf { it.isNotBlank() }
+            ?: error("Conversation row has no id")
         val messagesJson = item.optJSONArray("messages") ?: JSONArray()
         val parsedMessages = normalizedMessages?.takeIf { it.isNotEmpty() } ?: (0 until messagesJson.length()).mapNotNull { messageIndex ->
             val message = messagesJson.optJSONObject(messageIndex) ?: return@mapNotNull null
             ChatMessage(
                 role = message.optString("role"),
                 content = message.optString("content"),
-                createdAt = message.optLong("createdAt", System.currentTimeMillis())
+                createdAt = message.optLong("createdAt", legacyMessageTimestamp(id, messageIndex))
             )
         }
         return ConversationSession(
-            id = item.getString("id"),
+            id = id,
             title = item.optString("title", "New conversation"),
             agentId = item.optString("agentId"),
             messages = normalizeConversationHistory(parsedMessages),
-            createdAt = item.optLong("createdAt", System.currentTimeMillis()),
-            updatedAt = item.optLong("updatedAt", System.currentTimeMillis())
+            createdAt = item.optLong("createdAt", legacySessionTimestamp(id)),
+            updatedAt = item.optLong("updatedAt", legacySessionTimestamp(id))
         )
     }
 
-    suspend fun ensureInitializedInRoom(defaultAgentId: String, legacyMessages: List<ChatMessage>) {
-        val existing = listFromRoom()
-        if (existing.isNotEmpty()) {
-            if (activeId() !in existing.map { it.id }) prefs.edit().putString(KEY_ACTIVE, existing.first().id).apply()
-            return
+    private fun legacyMessageTimestamp(sessionId: String, messageIndex: Int): Long =
+        LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * MAX_MESSAGES) + messageIndex
+
+    private fun legacySessionTimestamp(sessionId: String): Long =
+        LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * MAX_MESSAGES)
+
+    suspend fun ensureInitializedInRoom(defaultAgentId: String, legacyMessages: List<ChatMessage>) =
+        mutationMutex.withLock {
+            val existing = listFromRoom()
+            if (existing.isNotEmpty()) {
+                if (activeId() !in existing.map { it.id }) prefs.edit().putString(KEY_ACTIVE, existing.first().id).apply()
+                return@withLock
+            }
+            val initial = ConversationSession(
+                id = UUID.randomUUID().toString(),
+                title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
+                agentId = defaultAgentId,
+                messages = legacyMessages.takeLast(MAX_MESSAGES)
+            )
+            persistRoom(listOf(initial), changedSession = initial)
+            prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
         }
-        val initial = ConversationSession(
-            id = UUID.randomUUID().toString(),
-            title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
-            agentId = defaultAgentId,
-            messages = legacyMessages.takeLast(MAX_MESSAGES)
-        )
-        persistRoom(listOf(initial))
-        prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
-    }
 
     suspend fun activeFromRoom(): ConversationSession? {
         val items = listFromRoom()
@@ -122,11 +180,11 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         return items.firstOrNull { it.id == id } ?: items.firstOrNull()
     }
 
-    suspend fun createInRoom(agentId: String): ConversationSession {
+    suspend fun createInRoom(agentId: String): ConversationSession = mutationMutex.withLock {
         val created = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
-        persistRoom(listFromRoom() + created)
+        persistRoom(listFromRoom() + created, changedSession = created)
         prefs.edit().putString(KEY_ACTIVE, created.id).apply()
-        return created
+        created
     }
 
     suspend fun activateFromRoom(id: String): ConversationSession {
@@ -136,71 +194,93 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     }
 
     /** Save a task's captured conversation without changing whichever session is currently open. */
-    suspend fun saveInRoom(id: String, messages: List<ChatMessage>, agentId: String): Boolean {
-        val items = listFromRoom()
-        val current = items.firstOrNull { it.id == id } ?: return false
-        val firstUserMessage = messages.firstOrNull { it.role == "user" }?.content
-        val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank())
-            firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48) else current.title
-        val updated = current.copy(
-            title = title,
-            agentId = agentId,
-            messages = normalizeConversationHistory(messages).takeLast(MAX_MESSAGES),
-            updatedAt = System.currentTimeMillis()
-        )
-        persistRoom(items.map { if (it.id == id) updated else it })
-        return true
-    }
+    suspend fun saveInRoom(id: String, messages: List<ChatMessage>, agentId: String): Boolean =
+        mutationMutex.withLock {
+            val items = listFromRoom()
+            val current = items.firstOrNull { it.id == id } ?: return@withLock false
+            val mergedMessages = normalizeConversationHistory(
+                mergeConversationMessages(current.messages, messages)
+            ).takeLast(MAX_MESSAGES)
+            val firstUserMessage = mergedMessages.firstOrNull { it.role == "user" }?.content
+            val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank())
+                firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48) else current.title
+            val updated = current.copy(
+                title = title,
+                agentId = agentId,
+                messages = mergedMessages,
+                updatedAt = System.currentTimeMillis()
+            )
+            val next = items.map { if (it.id == id) updated else it }
+            persistRoom(next, changedSession = updated)
+            true
+        }
 
-    suspend fun saveActiveInRoom(messages: List<ChatMessage>, agentId: String) {
-        val items = listFromRoom()
-        val currentId = activeId()
-        val current = items.firstOrNull { it.id == currentId } ?: items.firstOrNull()
-            ?: ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
-        val firstUserMessage = messages.firstOrNull { it.role == "user" }?.content
-        val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank())
-            firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48) else current.title
-        val updated = current.copy(title = title, agentId = agentId, messages = messages.takeLast(MAX_MESSAGES), updatedAt = System.currentTimeMillis())
-        persistRoom(items.filterNot { it.id == current.id } + updated)
-        prefs.edit().putString(KEY_ACTIVE, updated.id).apply()
-    }
+    /** Explicit target ID: a stale/missing active ID must never redirect a save into another chat. */
+    suspend fun saveActiveInRoom(id: String, messages: List<ChatMessage>, agentId: String): Boolean =
+        saveInRoom(id, messages, agentId)
 
-    suspend fun renameInRoom(id: String, title: String) {
+    suspend fun renameInRoom(id: String, title: String) = mutationMutex.withLock {
         val clean = title.trim().take(80)
         require(clean.isNotBlank()) { "Conversation title cannot be empty" }
         val items = listFromRoom()
-        require(items.any { it.id == id }) { "Conversation not found" }
-        persistRoom(items.map { if (it.id == id) it.copy(title = clean, updatedAt = System.currentTimeMillis()) else it })
+        val current = items.firstOrNull { it.id == id } ?: error("Conversation not found")
+        val updated = current.copy(title = clean, updatedAt = System.currentTimeMillis())
+        persistRoom(items.map { if (it.id == id) updated else it }, changedSession = updated)
     }
 
-    suspend fun clearActiveInRoom() {
-        val current = activeFromRoom() ?: return
-        persistRoom(listFromRoom().map {
-            if (it.id == current.id) it.copy(messages = emptyList(), title = "New conversation", updatedAt = System.currentTimeMillis()) else it
-        })
+    suspend fun clearActiveInRoom() = mutationMutex.withLock {
+        val id = activeId() ?: return@withLock
+        val items = listFromRoom()
+        val current = items.firstOrNull { it.id == id } ?: return@withLock
+        val cleared = current.copy(messages = emptyList(), title = "New conversation", updatedAt = System.currentTimeMillis())
+        persistRoom(items.map { if (it.id == id) cleared else it }, changedSession = cleared)
     }
 
-    suspend fun deleteInRoom(id: String, fallbackAgentId: String): ConversationSession? {
+    suspend fun deleteInRoom(id: String, fallbackAgentId: String): ConversationSession? = mutationMutex.withLock {
         val remaining = listFromRoom().filterNot { it.id == id }
-        val next = if (remaining.isEmpty()) listOf(ConversationSession(UUID.randomUUID().toString(), "New conversation", fallbackAgentId)) else remaining
+        val next = if (remaining.isEmpty()) listOf(
+            ConversationSession(UUID.randomUUID().toString(), "New conversation", fallbackAgentId)
+        ) else remaining
         persistRoom(next)
-        val active = if (activeId() == id || activeId() !in next.map { it.id }) next.first() else next.first { it.id == activeId() }
+        val activeId = activeId()
+        val active = if (activeId == id || activeId !in next.map { it.id }) next.first()
+            else next.first { it.id == activeId }
         prefs.edit().putString(KEY_ACTIVE, active.id).apply()
-        return active
+        active
     }
 
-    suspend fun importSessionInRoom(title: String, agentId: String, messages: List<ChatMessage>): ConversationSession {
-        require(messages.size <= MAX_MESSAGES)
-        require(messages.all { it.role in setOf("user", "assistant") && it.content.length <= 200_000 })
-        val imported = ConversationSession(UUID.randomUUID().toString(), title.trim().take(80).ifBlank { "Imported conversation" }, agentId, messages)
-        persistRoom(listFromRoom() + imported)
-        prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
-        return imported
-    }
+    suspend fun importSessionInRoom(title: String, agentId: String, messages: List<ChatMessage>): ConversationSession =
+        mutationMutex.withLock {
+            require(messages.size <= MAX_MESSAGES)
+            require(messages.all { it.role in setOf("user", "assistant") && it.content.length <= 200_000 })
+            val imported = ConversationSession(
+                UUID.randomUUID().toString(),
+                title.trim().take(80).ifBlank { "Imported conversation" },
+                agentId,
+                messages
+            )
+            persistRoom(listFromRoom() + imported, changedSession = imported)
+            prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
+            imported
+        }
 
-    private suspend fun persistRoom(sessions: List<ConversationSession>) {
+    private suspend fun persistRoom(
+        sessions: List<ConversationSession>,
+        changedSession: ConversationSession? = null
+    ) {
+        // Capture unreadable individual SharedPreferences rows before replacing the cache. The raw
+        // JSON values are appended unchanged by persist(), while a malformed root is backed up and
+        // blocks overwrites entirely.
+        list()
+        check(unreadablePreferenceRoot == null) {
+            "Conversation preferences are unreadable. A backup was preserved and the original data was not overwritten."
+        }
         val mirror = roomMirror ?: run { persist(sessions); return }
-        mirror.replaceSessionsAndWait(sessions.map(::toEntity))
+        if (changedSession != null) {
+            mirror.upsertSessionAndWait(toEntity(changedSession))
+        } else {
+            mirror.replaceSessionsAndWait(sessions.map(::toEntity))
+        }
         persist(sessions, mirror = false)
     }
 
@@ -209,10 +289,13 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         session.messages.takeLast(MAX_MESSAGES).forEach { message ->
             messages.put(JSONObject().put("role", message.role).put("content", message.content).put("createdAt", message.createdAt))
         }
+        // RoomStoreMirror extracts this array into conversation_messages and removes it from the
+        // compatibility payload before inserting conversation_sessions.
         val payload = JSONObject().put("id", session.id).put("title", session.title).put("agentId", session.agentId)
             .put("messages", messages).put("createdAt", session.createdAt).put("updatedAt", session.updatedAt)
         return ConversationSessionEntity(session.id, session.title, session.agentId, session.createdAt, session.updatedAt, payload.toString())
     }
+
     fun activeId(): String? = prefs.getString(KEY_ACTIVE, null)
 
     fun active(): ConversationSession? {
@@ -257,7 +340,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val updated = current.copy(
             title = title,
             agentId = agentId,
-            messages = normalizeConversationHistory(messages).takeLast(MAX_MESSAGES),
+            messages = normalizeConversationHistory(mergeConversationMessages(current.messages, messages)).takeLast(MAX_MESSAGES),
             updatedAt = System.currentTimeMillis()
         )
         persist(list().filterNot { it.id == current.id } + updated)
@@ -296,31 +379,19 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         return imported
     }
 
+    @Synchronized
     private fun persist(sessions: List<ConversationSession>, mirror: Boolean = true) {
+        check(unreadablePreferenceRoot == null) {
+            "Conversation preferences are unreadable. A backup was preserved and the original data was not overwritten."
+        }
         val array = JSONArray()
         val roomRows = mutableListOf<ConversationSessionEntity>()
         sessions.forEach { session ->
-            val messages = JSONArray()
-            session.messages.takeLast(MAX_MESSAGES).forEach { message ->
-                messages.put(JSONObject().put("role", message.role).put("content", message.content).put("createdAt", message.createdAt))
-            }
-            val payload = JSONObject()
-                .put("id", session.id)
-                .put("title", session.title)
-                .put("agentId", session.agentId)
-                .put("messages", messages)
-                .put("createdAt", session.createdAt)
-                .put("updatedAt", session.updatedAt)
-            array.put(payload)
-            roomRows += ConversationSessionEntity(
-                id = session.id,
-                title = session.title,
-                agentId = session.agentId,
-                createdAt = session.createdAt,
-                updatedAt = session.updatedAt,
-                payloadJson = payload.toString()
-            )
+            val payload = toEntity(session).payloadJson
+            array.put(JSONObject(payload))
+            roomRows += toEntity(session)
         }
+        malformedPreferenceEntries.forEach { array.put(it) }
         prefs.edit().putString(KEY_SESSIONS, array.toString()).apply()
         if (mirror) roomMirror?.replaceSessions(roomRows)
     }
@@ -328,6 +399,8 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     companion object {
         private const val KEY_SESSIONS = "sessions_json"
         private const val KEY_ACTIVE = "active_session_id"
+        private const val KEY_SESSIONS_CORRUPT_BACKUP = "sessions_json_corrupt_backup"
+        private const val LEGACY_TIMESTAMP_BASE = Long.MIN_VALUE / 2
         /** Messages kept per conversation (was 100). Only a character-bounded window is sent to the model. */
         const val MAX_MESSAGES = 500
     }
