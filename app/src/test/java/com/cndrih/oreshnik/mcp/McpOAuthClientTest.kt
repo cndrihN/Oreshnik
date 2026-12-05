@@ -38,7 +38,7 @@ class McpOAuthClientTest {
             selectAutomaticMcpOAuthRegistration(metadata)
         )
         assertEquals(
-            "https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json",
+            "https://cndrihn.github.io/Oreshnik/oauth-client-metadata.json",
             ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL
         )
     }

@@ -7792,7 +7792,7 @@ class MainActivity : AppCompatActivity() {
     internal fun tools() {
         AppFileLogger.functionEvent("Screen", "tools", "ENTER", "")
         resetBody()
-        heading("Tools", "Every tool is on by default. Sensitive actions still ask before they run.")
+        heading("Tools", "Only enabled tools can run. Sensitive actions still ask before they run.")
         val registered = toolRegistry.list()
         val enabledCount = registered.count { permissionStore.isGranted(it.id) }
         val deviceReady = DeviceUseAccessibilityService.current != null
@@ -7803,17 +7803,31 @@ class MainActivity : AppCompatActivity() {
                 add("Choose which tools are on" to { chooseTools() })
                 add("Turn all tools on" to { permissionStore.grantAll(registered.map { it.id }); tools() })
                 add("Set up Device Use" to { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
-                if (workspaceFolderAccess.isExternalSelected) {
+                if (workspaceFolderAccess.isExternalSelected && workspaceFolderAccess.hasPendingLocalChanges) {
                     add("Push workspace changes to linked folder" to {
                         lifecycleScope.launch {
                             runCatching {
                                 withContext(Dispatchers.IO) { workspaceFolderAccess.syncToSelected() }
                             }.onSuccess {
-                                toast("Workspace synchronized to ${workspaceFolderAccess.selectedName}")
+                                toast("Workspace changes pushed to ${workspaceFolderAccess.selectedName}")
                                 tools()
                             }.onFailure {
                                 AppFileLogger.error("WorkspaceSync", "User-requested workspace push failed.", it)
                                 toast("Workspace sync failed: ${it.message}")
+                            }
+                        }
+                    })
+                } else if (workspaceFolderAccess.isExternalSelected) {
+                    add("Pull latest files from linked folder" to {
+                        lifecycleScope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { workspaceFolderAccess.syncFromSelected() }
+                            }.onSuccess {
+                                toast("Latest files pulled from ${workspaceFolderAccess.selectedName}")
+                                tools()
+                            }.onFailure {
+                                AppFileLogger.error("WorkspaceSync", "User-requested workspace pull failed.", it)
+                                toast("Workspace pull failed: ${it.message}")
                             }
                         }
                     })

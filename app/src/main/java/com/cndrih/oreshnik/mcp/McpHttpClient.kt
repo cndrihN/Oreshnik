@@ -143,16 +143,21 @@ internal object McpToolArgumentValidator {
                 if (min >= 0) require(value.length >= min) { "$path is shorter than $min characters" }
                 if (max >= 0) require(value.length <= max) { "$path is longer than $max characters" }
                 schema.optString("pattern").takeIf { it.isNotBlank() }?.let { pattern ->
-                    // This is only a defensive local validator. The remote server remains the
-                    // authority for its JSON Schema, so unsupported/invalid regex syntax must not
-                    // make an otherwise valid MCP tool impossible to call.
+                    // Never execute a pattern with known catastrophic-backtracking features.
+                    // Unsupported constructs remain the remote server's responsibility, but a
+                    // detected nested quantifier/back-reference is rejected rather than skipped.
+                    val nestedQuantifier = Regex("""\([^)]*[+*{][^)]*\)[+*{]""")
+                    val hasBackReference = Regex("""\\[1-9]""").containsMatchIn(pattern)
+                    require(!nestedQuantifier.containsMatchIn(pattern) && !hasBackReference) {
+                        "$path uses a potentially unsafe regular expression."
+                    }
                     if (value.length <= MAX_PATTERN_INPUT_LENGTH &&
                         pattern.length <= MAX_PATTERN_LENGTH &&
                         !pattern.contains("(?") && !pattern.contains("|") &&
-                        !Regex("""\\[1-9]""").containsMatchIn(pattern) &&
                         !pattern.contains("(") && !pattern.contains(")")) {
-                        val matches = runCatching { Regex(pattern).containsMatchIn(value) }.getOrNull()
-                        if (matches != null) require(matches) { "$path does not match the required format" }
+                        val matches = runCatching { Regex(pattern).containsMatchIn(value) }
+                            .getOrElse { throw IllegalArgumentException("$path has an invalid required-format pattern.", it) }
+                        require(matches) { "$path does not match the required format" }
                     }
                 }
             }

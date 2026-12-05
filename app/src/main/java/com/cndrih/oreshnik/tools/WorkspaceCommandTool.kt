@@ -1066,8 +1066,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         val scriptPath = org.json.JSONObject.quote(script.absolutePath)
         val packagesPath = org.json.JSONObject.quote(packages.absolutePath)
         val argsJson = org.json.JSONObject.quote(JSONArray(args).toString())
+        val scriptDirectory = script.parentFile ?: base
         val code = "import json,runpy,sys; sys.path.insert(0,$packagesPath); sys.path.insert(0," +
-            org.json.JSONObject.quote(base.absolutePath) + "); sys.path.insert(0," + org.json.JSONObject.quote(script.parentFile.absolutePath) + "); sys.argv=[" + scriptPath +
+            org.json.JSONObject.quote(base.absolutePath) + "); sys.path.insert(0," + org.json.JSONObject.quote(scriptDirectory.absolutePath) + "); sys.argv=[" + scriptPath +
             "]+json.loads(" + argsJson + "); runpy.run_path(" + scriptPath + ",run_name='__main__')"
         return runEmbeddedPython("python", project, listOf("-c", code), timeout)
     }

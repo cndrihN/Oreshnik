@@ -13,7 +13,7 @@ data class ToolRegistryAudit(
     val healthy: Boolean get() = missingRequiredIds.isEmpty() && invalidDescriptors.isEmpty()
 }
 
-/** Tools run unless the user switched them off; sensitive tools still confirm each call in the UI. */
+/** Only allow-listed tools execute; sensitive actions still require the normal in-app confirmation. */
 class ToolRegistry(
     private val permissions: ToolPermissionStore,
     /** App-owned recovery callback. It must not replay unsafe or mutating requests. */
@@ -124,6 +124,12 @@ class ToolRegistry(
         }
 
         if (tool == null) {
+            if (!permissions.isGranted(toolId)) {
+                return finish(
+                    ToolResult(false, "Permission required: enable '" + toolId + "' in Tools settings before using it.", "permission_required"),
+                    "permission_denied"
+                )
+            }
             val recovered = recover(IllegalStateException("Tool is not registered: $toolId"))
             return if (recovered != null) {
                 finish(recovered, if (recovered.success) "recovered_missing_registration" else "repair_incomplete")

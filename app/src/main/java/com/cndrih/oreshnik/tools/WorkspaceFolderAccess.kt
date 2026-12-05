@@ -299,7 +299,8 @@ class WorkspaceFolderAccess(context: Context) {
         val localNames = localChildren.map { it.name }.toSet()
 
         remoteChildren.filter { child ->
-            child.name != ".git" && !isInternalSyncArtifact(child.name.orEmpty()) && child.name !in localNames
+            val name = child.name ?: throw IOException("The selected folder contains an unnamed document")
+            name != ".git" && !isInternalSyncArtifact(name) && name !in localNames
         }.forEach { stale ->
             val name = stale.name ?: throw IOException("The selected folder contains an unnamed document")
             if (stale.isDirectory && directoryContainsGit(stale, snapshot, joinPath(relativePath, name))) {

@@ -110,10 +110,16 @@ class WorkspaceFileTool(
             require(target.isFile) { "The target path is not a regular file" }
             require(target.renameTo(backup)) { "Unable to preserve the previous file" }
             if (!temp.renameTo(target)) {
-                backup.renameTo(target)
+                if (!backup.renameTo(target)) {
+                    throw IllegalStateException(
+                        "Unable to publish the updated file; the previous copy is preserved at " + backup.absolutePath
+                    )
+                }
                 throw IllegalStateException("Unable to publish the updated file; the previous copy was restored")
             }
-            backup.delete()
+            if (backup.exists() && !backup.delete()) {
+                AppFileLogger.warn("WorkspaceFiles", "Could not remove previous local backup: " + backup.absolutePath)
+            }
         } finally {
             if (temp.exists()) temp.delete()
         }
