@@ -180,4 +180,8 @@ class McpCredentialVault(context: Context) {
         }
     }
 
+    private companion object {
+        const val GCM_IV_BYTES = 12
+    }
+
 }
