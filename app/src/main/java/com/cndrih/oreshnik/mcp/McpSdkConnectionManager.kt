@@ -87,53 +87,51 @@ class McpSdkConnectionManager {
         toolName: String,
         arguments: JSONObject,
         suppliedSchema: JSONObject
-    ): JSONObject = withAccountLock(accountId) {
+    ): JSONObject {
         require(toolName.isNotBlank()) { "MCP tool name cannot be blank." }
-        val active = ensureConnectionLocked(accountId, profile, requestHeaders)
-        val activeTool = active.tools.firstOrNull { it.name == toolName }
-            ?: throw IllegalStateException("MCP server no longer advertises '$toolName'. Reconnect the account and retry.")
-        McpToolArgumentValidator.validateArguments(
-            arguments,
-            if (activeTool.inputSchema.length() > 0) activeTool.inputSchema else suppliedSchema
-        )
-
+        // Serialize only connection creation/replacement. The tool call itself holds no account lock.
+        val active = withAccountLock(accountId) { ensureConnectionLocked(accountId, profile, requestHeaders) }
+        validateAgainstAdvertisedTool(active, toolName, arguments, suppliedSchema)
+        val hadSession = active.transport.sessionId != null
         val callStartedAt = android.os.SystemClock.elapsedRealtime()
         val argumentKeys = arguments.keys().asSequence().toList().sorted().joinToString(",").take(400)
         AppFileLogger.functionEvent("McpTool", toolName, "START", "account=${accountId.take(8)} argumentKeys=[$argumentKeys]")
         try {
-            val result = invokeTool(active.client, toolName, arguments)
+            val result = kotlinx.coroutines.withTimeout(MAX_TOOL_CALL_DURATION_MS) {
+                invokeTool(active.client, toolName, arguments)
+            }
             AppFileLogger.functionEvent("McpTool", toolName, "SUCCESS",
                 "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)} resultChars=${result.toString().length}")
-            result
+            return result
         } catch (error: Throwable) {
             if (error is kotlinx.coroutines.CancellationException) {
                 AppFileLogger.functionEvent("McpTool", toolName, "CANCELLED",
                     "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
                 throw error
             }
-            if (error !is StreamableHttpError || !isExplicitExpiredSession(error)) {
+            if (error !is StreamableHttpError || !isExpiredSession(error, hadSession)) {
                 AppFileLogger.error("McpTool", "MCP tool call failed account=${accountId.take(8)} tool=$toolName", error)
                 throw error
             }
-            AppFileLogger.warn("McpSdk", "Explicitly expired MCP session; reconnecting account=" + accountId.take(8))
-            val renewed = connectLocked(accountId, profile, requestHeaders)
-            val renewedTool = renewed.tools.firstOrNull { it.name == toolName }
-                ?: throw IllegalStateException("MCP session renewed, but the server no longer advertises '$toolName'.")
-            McpToolArgumentValidator.validateArguments(arguments, renewedTool.inputSchema)
-            try {
-                val result = invokeTool(connections.getValue(accountId).client, toolName, arguments)
-                AppFileLogger.functionEvent("McpTool", toolName, "SUCCESS_AFTER_RECONNECT",
-                    "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
-                result
-            } catch (retryError: Throwable) {
-                if (retryError !is kotlinx.coroutines.CancellationException) {
-                    AppFileLogger.error("McpTool", "MCP tool retry after session reconnect failed account=${accountId.take(8)} tool=$toolName", retryError)
-                }
-                throw retryError
+            AppFileLogger.warn("McpSdk", "MCP session expired (HTTP ${error.code}); reconnecting account=" + accountId.take(8))
+            // A 404 for a request carrying Mcp-Session-Id means the session is gone; response wording is not standardized.
+            // The server rejected the request before tool execution, so retrying on a new session is safe.
+            val renewed = withAccountLock(accountId) {
+                val current = connections[accountId]
+                if (current == null || current.transport === active.transport) {
+                    connectLocked(accountId, profile, requestHeaders)
+                    connections.getValue(accountId)
+                } else current
             }
+            validateAgainstAdvertisedTool(renewed, toolName, arguments, suppliedSchema)
+            val result = kotlinx.coroutines.withTimeout(MAX_TOOL_CALL_DURATION_MS) {
+                invokeTool(renewed.client, toolName, arguments)
+            }
+            AppFileLogger.functionEvent("McpTool", toolName, "SUCCESS_AFTER_RECONNECT",
+                "account=${accountId.take(8)} durationMs=${(android.os.SystemClock.elapsedRealtime() - callStartedAt).coerceAtLeast(0L)}")
+            return result
         }
     }
-
     fun sessionId(accountId: String): String? = connections[accountId]?.transport?.sessionId
 
     fun protocolVersion(accountId: String): String? = connections[accountId]?.protocolVersion
@@ -163,6 +161,19 @@ class McpSdkConnectionManager {
         return connections[accountId] ?: error("MCP connection was not retained after connect.")
     }
 
+    private fun validateAgainstAdvertisedTool(
+        active: ActiveConnection,
+        toolName: String,
+        arguments: JSONObject,
+        suppliedSchema: JSONObject
+    ) {
+        val activeTool = active.tools.firstOrNull { it.name == toolName }
+            ?: throw IllegalStateException("MCP server no longer advertises '$toolName'. Reconnect the account and retry.")
+        McpToolArgumentValidator.validateArguments(
+            arguments,
+            if (activeTool.inputSchema.length() > 0) activeTool.inputSchema else suppliedSchema
+        )
+    }
     private suspend fun connectLocked(
         accountId: String,
         profile: McpServerProfile,
@@ -188,8 +199,10 @@ class McpSdkConnectionManager {
             install(SSE)
             install(HttpTimeout) {
                 connectTimeoutMillis = 15_000
-                requestTimeoutMillis = 60_000
-                socketTimeoutMillis = 60_000
+                // SSE streams and long-running tool calls have no transport-level deadline.
+                // A separate coroutine timeout bounds each tools/call operation.
+                requestTimeoutMillis = null
+                socketTimeoutMillis = null
             }
             followRedirects = false
             expectSuccess = false
@@ -220,7 +233,24 @@ class McpSdkConnectionManager {
             // server-selected protocol version before it sends notifications/initialized.
             client.connect(NegotiatedProtocolTransport(transport))
             val negotiatedVersion = transport.protocolVersion ?: LATEST_PROTOCOL_VERSION
-            val discovered = discoverAllTools(client)
+            val toolsCapability = client.serverCapabilities?.tools
+            // A server may support resources/prompts without exposing tools. Do not request tools/list unless advertised.
+            val discovered = if (toolsCapability != null) discoverAllTools(client) else emptyList()
+            if (toolsCapability?.listChanged == true) {
+                client.fallbackNotificationHandler = { notification ->
+                    if (notification.method == "notifications/tools/list_changed") {
+                        runCatching {
+                            val refreshed = discoverAllTools(client)
+                            val current = connections[accountId]
+                            if (current?.client === client) {
+                                connections[accountId] = current.copy(tools = refreshed)
+                                AppFileLogger.info("McpSdk", "Refreshed tools/list after list_changed account=" + accountId.take(8) +
+                                    " toolCount=" + refreshed.size)
+                            }
+                        }.onFailure { AppFileLogger.warn("McpSdk", "Could not refresh changed MCP tool list account=" + accountId.take(8), it) }
+                    }
+                }
+            }
             val sessionId = transport.sessionId
             require(sessionId == null || (sessionId.length in 1..MAX_SESSION_ID_CHARS &&
                 sessionId.none { it.code < 0x20 || it.code == 0x7f })) {
@@ -272,7 +302,10 @@ class McpSdkConnectionManager {
                 require(name.isNotEmpty() && name.length <= 128) {
                     "MCP server advertised a tool name outside the 1-128 character limit."
                 }
-                require(!discovered.containsKey(name)) { "MCP server advertised duplicate tool name '$name'." }
+                if (discovered.containsKey(name)) {
+                    AppFileLogger.warn("McpSdk", "Ignoring duplicate MCP tool name from server: " + name.take(100))
+                    continue
+                }
                 check(discovered.size < MAX_DISCOVERED_TOOLS) {
                     "MCP server exceeded the $MAX_DISCOVERED_TOOLS-tool discovery safety limit."
                 }
@@ -308,13 +341,18 @@ class McpSdkConnectionManager {
     private suspend fun invokeTool(client: Client, toolName: String, arguments: JSONObject): JSONObject {
         val jsonArguments = McpJson.parseToJsonElement(arguments.toString()).jsonObject
         val result = client.callTool(
-            CallToolRequest(CallToolRequestParams(name = toolName, arguments = jsonArguments))
+            CallToolRequest(CallToolRequestParams(name = toolName, arguments = jsonArguments)),
+            io.modelcontextprotocol.kotlin.sdk.shared.RequestOptions(timeout = kotlin.time.Duration.INFINITE)
         )
         val encoded = McpJson.encodeToString(CallToolResult.serializer(), result)
         require(encoded.toByteArray(Charsets.UTF_8).size <= MAX_RESULT_BYTES) {
             "MCP tool result exceeds the 512 KB response safety limit."
         }
-        return JSONObject(encoded)
+        val payload = JSONObject(encoded)
+        if (payload.optBoolean("isError", false)) {
+            throw IllegalStateException("Remote MCP tool reported isError=true: " + payload.toString().take(4_000))
+        }
+        return payload
     }
 
     private fun validateHeaders(headers: Map<String, String>) {
@@ -337,13 +375,8 @@ class McpSdkConnectionManager {
             .joinToString("") { "%02x".format(it) }
     }
 
-    private fun isExplicitExpiredSession(error: StreamableHttpError): Boolean {
-        if (error.code != 404 && error.code != 410) return false
-        val detail = error.message.orEmpty()
-        return detail.contains("session not found", ignoreCase = true) ||
-            detail.contains("session expired", ignoreCase = true) ||
-            detail.contains("invalid session", ignoreCase = true)
-    }
+    private fun isExpiredSession(error: StreamableHttpError, hadSession: Boolean): Boolean =
+        hadSession && (error.code == 404 || error.code == 410)
 
     private suspend fun closeConnection(connection: ActiveConnection, terminate: Boolean) {
         if (terminate) {
@@ -366,6 +399,7 @@ class McpSdkConnectionManager {
     }
 
     private companion object {
+        const val MAX_TOOL_CALL_DURATION_MS = 15 * 60 * 1_000L
         const val MAX_SESSION_ID_CHARS = 2_048
         const val MAX_TOOL_PAGES = 32
         const val MAX_DISCOVERED_TOOLS = 256
