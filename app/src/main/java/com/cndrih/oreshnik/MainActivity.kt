@@ -1165,8 +1165,8 @@ class MainActivity : AppCompatActivity() {
                                     val dialog = oreshnikAlertDialogBuilder(this@MainActivity)
                                         .setTitle("Confirm profile endpoint changes")
                                         .setMessage(
-                                            "The backup changes existing provider or MCP destinations. Saved API keys and MCP tokens remain attached to their profile IDs and may be sent to these new hosts. Continue only if you trust every destination:\\n\\n" +
-                                                confirmation.changes.joinToString("\\n")
+                                            "The backup changes existing provider or MCP destinations. Saved API keys and MCP tokens remain attached to their profile IDs and may be sent to these new hosts. Continue only if you trust every destination:\n\n" +
+                                                confirmation.changes.joinToString("\n")
                                         )
                                         .setNegativeButton("Cancel") { _, _ -> if (continuation.isActive) continuation.resume(false) }
                                         .setPositiveButton("Trust these endpoints") { _, _ -> if (continuation.isActive) continuation.resume(true) }
