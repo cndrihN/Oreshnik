@@ -133,11 +133,14 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val id = item.optString("id").takeIf { it.isNotBlank() }
             ?: error("Conversation row has no id")
         val messagesJson = item.optJSONArray("messages") ?: JSONArray()
-        val parsedMessages = normalizedMessages?.takeIf { it.isNotEmpty() } ?: (0 until messagesJson.length()).mapNotNull { messageIndex ->
-            val message = messagesJson.optJSONObject(messageIndex) ?: return@mapNotNull null
+        val parsedMessages = normalizedMessages?.takeIf { it.isNotEmpty() } ?: (0 until messagesJson.length()).map { messageIndex ->
+            // Treat an unreadable child as an unreadable session row. The raw session JSON is
+            // preserved by list() instead of silently dropping the message on the next save.
+            val message = messagesJson.optJSONObject(messageIndex)
+                ?: error("Conversation $id contains an unreadable message at position $messageIndex")
             ChatMessage(
-                role = message.optString("role"),
-                content = message.optString("content"),
+                role = message.getString("role"),
+                content = message.getString("content"),
                 createdAt = message.optLong("createdAt", legacyMessageTimestamp(id, messageIndex))
             )
         }
