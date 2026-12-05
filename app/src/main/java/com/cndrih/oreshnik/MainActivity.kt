@@ -7719,6 +7719,8 @@ class MainActivity : AppCompatActivity() {
      * video thumbnails). A file is kept if another saved message, or an unsent composer attachment, still uses it.
      */
     internal suspend fun purgeMessageExtras(sessionId: String, deleted: List<ChatMessage>) = withContext(Dispatchers.IO) {
+        // Move any unscoped legacy extras into this conversation before calculating shared-file usage.
+        deleted.forEach { extrasStore.get(sessionId, it.role, it.createdAt) }
         val all = extrasStore.allPersisted()
         val doomedKeys = deleted.map { extrasStore.storageKey(sessionId, it.role, it.createdAt) }.toSet()
         val doomedFiles = linkedSetOf<String>()
