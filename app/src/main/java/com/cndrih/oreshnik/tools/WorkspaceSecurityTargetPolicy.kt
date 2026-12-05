@@ -36,6 +36,21 @@ internal object WorkspaceSecurityTargetPolicy {
         "--priv-esc", "--cleanup", "--dbms-cred", "--password"
     )
 
+    fun isValidSshTargetHost(value: String): Boolean {
+        val separator = value.indexOf('@')
+        if (separator >= 0 && value.indexOf('@', separator + 1) >= 0) return false
+        val username = if (separator >= 0) value.substring(0, separator) else null
+        val host = if (separator >= 0) value.substring(separator + 1) else value
+        if (username != null && !username.matches(Regex("[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"))) return false
+        if (host.isBlank() || host.startsWith("-") || host.length > 253) return false
+        val labels = host.split('.')
+        if (labels.any { !it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")) }) return false
+        if (labels.size == 4 && labels.all { it.all(Char::isDigit) }) {
+            return labels.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
+        }
+        return true
+    }
+
     fun authorizedScopes(raw: String): List<String> = raw
         .split(Regex("[,\\s;]+"))
         .mapNotNull(::normalizeScope)
@@ -90,7 +105,7 @@ internal object WorkspaceSecurityTargetPolicy {
         }
 
         require(targetValues.size == 1) {
-            "Provide exactly one target using this scanner's URL/domain flag. Bare words and file names are not targets."
+            "Provide exactly one target using this scanner's documented target argument. Bare words and file names are not targets."
         }
         val host = hostFromTarget(targetValues.single())
             ?: throw IllegalArgumentException("The scanner target must be one valid HTTP(S) URL, domain or IPv4 address.")
