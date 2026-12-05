@@ -28,6 +28,7 @@ import kotlinx.serialization.json.jsonObject
 import org.json.JSONObject
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Transparent transport decorator that records the exact protocol version selected by the server.
@@ -208,6 +209,11 @@ class McpSdkConnectionManager {
             expectSuccess = false
             engine {
                 config {
+                    // No OkHttp read/call deadline: SSE may remain open and some tools are long-running.
+                    // Individual tools/call requests are bounded by the coroutine timeout above.
+                    connectTimeout(15, TimeUnit.SECONDS)
+                    readTimeout(0, TimeUnit.MILLISECONDS)
+                    callTimeout(0, TimeUnit.MILLISECONDS)
                     // Never forward connector credentials to a redirect target.
                     followRedirects(false)
                     followSslRedirects(false)
