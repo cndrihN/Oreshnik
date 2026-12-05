@@ -24,6 +24,13 @@ class ConversationSessionStoreTest {
     }
 
     @Test
+    fun identicalAssistantRepliesAtDifferentTimesAreNotCollapsed() {
+        val first = ChatMessage("assistant", "Done", 50L)
+        val second = ChatMessage("assistant", "Done", 51L)
+        assertEquals(listOf(first, second), normalizeConversationHistory(listOf(first, second)))
+    }
+
+    @Test
     fun sameMillisecondMessagesWithSameRoleRemainDistinct() {
         val first = ChatMessage("assistant", "first", 50L)
         val second = ChatMessage("assistant", "second", 50L)
