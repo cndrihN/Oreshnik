@@ -7794,15 +7794,14 @@ class MainActivity : AppCompatActivity() {
         resetBody()
         heading("Tools", "Every tool is on by default. Sensitive actions still ask before they run.")
         val registered = toolRegistry.list()
-        val revoked = permissionStore.revokedToolIds()
-        val enabledCount = registered.count { it.id !in revoked }
+        val enabledCount = registered.count { permissionStore.isGranted(it.id) }
         val deviceReady = DeviceUseAccessibilityService.current != null
         val column = panel(
             "Tools & connections",
             chips = listOf("$enabledCount of ${registered.size} tools on", if (deviceReady) "Device Use ready" else "Device Use needs Accessibility"),
             actions = listOf(overflowButton(listOf(
                 "Choose which tools are on" to { chooseTools() },
-                "Turn all tools on" to { permissionStore.grantAll(); tools() },
+                "Turn all tools on" to { permissionStore.grantAll(registered.map { it.id }); tools() },
                 "Set up Device Use" to { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
             )))
         )
@@ -10606,31 +10605,20 @@ class MainActivity : AppCompatActivity() {
 
     private fun initializeToolRegistry() {
         toolRegistry = ToolRegistry(permissionStore) { failedToolId, request, originalError ->
-            val recoveryStartedAt = android.os.SystemClock.elapsedRealtime()
+            val repairStartedAt = android.os.SystemClock.elapsedRealtime()
             AppFileLogger.functionEvent(
                 "ToolRepair", "automaticRecovery", "START",
-                "tool=$failedToolId errorType=${originalError.javaClass.simpleName}"
+                "tool=" + failedToolId + " errorType=" + originalError.javaClass.simpleName
             )
             if (!prefs.autoRepairToolsEnabled) {
-                AppFileLogger.info("ToolRepair", "Auto repair disabled; tool=$failedToolId was not retried")
-                AppFileLogger.functionEvent(
-                    "ToolRepair", "automaticRecovery", "SKIPPED",
-                    "reason=setting_disabled tool=$failedToolId durationMs=" +
-                        (android.os.SystemClock.elapsedRealtime() - recoveryStartedAt)
-                )
+                AppFileLogger.info("ToolRepair", "Auto repair disabled; tool=" + failedToolId + " was not replayed")
                 return@ToolRegistry null
             }
-            AppFileLogger.warn(
-                "ToolRepair",
-                "Automatic local recovery started tool=$failedToolId type=${originalError.javaClass.simpleName}"
-            )
 
-            // Restore bundled executables before rebuilding tools that depend on them.
+            // Restore bundled executables before rebuilding workspace tools that use them.
             if (failedToolId in setOf("workspace_command", "workspace_build")) {
-                val runtimeStartedAt = android.os.SystemClock.elapsedRealtime()
-                AppFileLogger.functionEvent("ToolRepair", "runtimeRecovery", "START", "tool=$failedToolId")
-                try {
-                    val runtimeResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    withContext(Dispatchers.IO) {
                         WorkspaceRuntimeInstaller(applicationContext).installBundled { name, done, total, eta ->
                             request.onProgress?.invoke(
                                 com.cndrih.oreshnik.tools.ToolProgressUpdate(
@@ -10644,107 +10632,36 @@ class MainActivity : AppCompatActivity() {
                             )
                         }
                     }
-                    AppFileLogger.functionEvent(
-                        "ToolRepair", "runtimeRecovery", "SUCCESS",
-                        "tool=$failedToolId resultChars=${runtimeResult.length} durationMs=" +
-                            (android.os.SystemClock.elapsedRealtime() - runtimeStartedAt)
-                    )
-                } catch (cancelled: CancellationException) {
-                    AppFileLogger.functionEvent(
-                        "ToolRepair", "runtimeRecovery", "CANCELLED",
-                        "tool=$failedToolId durationMs=" + (android.os.SystemClock.elapsedRealtime() - runtimeStartedAt)
-                    )
-                    throw cancelled
-                } catch (repairError: Exception) {
-                    AppFileLogger.warn(
-                        "ToolRepair",
-                        "Bundled runtime recovery reported a failure for tool=$failedToolId type=${repairError.javaClass.simpleName}"
-                    )
-                    AppFileLogger.functionEvent(
-                        "ToolRepair", "runtimeRecovery", "FAILED",
-                        "tool=$failedToolId errorType=${repairError.javaClass.simpleName} durationMs=" +
-                            (android.os.SystemClock.elapsedRealtime() - runtimeStartedAt)
-                    )
+                }.onFailure {
+                    AppFileLogger.warn("ToolRepair", "Bundled runtime repair failed for " + failedToolId, it)
                 }
             }
 
-            // Tool objects are Activity/application scoped. Replace the registry on the UI thread,
-            // then independently inspect the new registration before deciding whether to retry.
-            val registryStartedAt = android.os.SystemClock.elapsedRealtime()
-            AppFileLogger.functionEvent("ToolRepair", "registryRebuild", "START", "tool=$failedToolId")
+            // Rebuild only. The failed request is never replayed here: tool approval belongs
+            // to the normal in-app UI boundary, not the registry-recovery path.
             val replacement = withContext(Dispatchers.Main.immediate) {
                 initializeToolRegistry()
                 toolRegistry.find(failedToolId)
             }
+            val elapsed = android.os.SystemClock.elapsedRealtime() - repairStartedAt
             AppFileLogger.functionEvent(
-                "ToolRepair", "registryRebuild", if (replacement == null) "MISSING" else "SUCCESS",
-                "tool=$failedToolId registeredCount=${toolRegistry.list().size} durationMs=" +
-                    (android.os.SystemClock.elapsedRealtime() - registryStartedAt)
+                "ToolRepair", "registryRebuild", if (replacement == null) "MISSING" else "REBUILT",
+                "tool=" + failedToolId + " durationMs=" + elapsed
             )
             if (replacement == null) {
-                AppFileLogger.warn("ToolRepair", "Registry rebuild did not restore tool=$failedToolId")
-                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
+                com.cndrih.oreshnik.tools.ToolResult(
                     false,
-                    "Oreshnik rebuilt its local tool registry, but '$failedToolId' is still unavailable. Open Settings > AI maintenance > AI Repair for a full diagnostic report.",
+                    "Oreshnik rebuilt its local tool registry, but '" + failedToolId +
+                        "' is still unavailable. Open Settings > AI maintenance > AI Repair for diagnostics.",
                     "tool_repair_missing"
                 )
-            }
-            if (!permissionStore.isGranted(failedToolId)) {
-                AppFileLogger.functionEvent(
-                    "ToolRepair", "automaticRecovery", "BLOCKED_PERMISSION",
-                    "tool=$failedToolId durationMs=" + (android.os.SystemClock.elapsedRealtime() - recoveryStartedAt)
-                )
-                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
+            } else {
+                com.cndrih.oreshnik.tools.ToolResult(
                     false,
-                    "The tool was re-registered, but its permission is disabled. Re-enable it in Settings before retrying.",
-                    "permission_required"
-                )
-            }
-            if (!isSafeAutomaticToolRetry(failedToolId, request)) {
-                AppFileLogger.info(
-                    "ToolRepair",
-                    "Rebuilt tool=$failedToolId but did not replay non-read-only action=${request.arguments["action"].orEmpty().take(40)}"
-                )
-                AppFileLogger.functionEvent(
-                    "ToolRepair", "automaticRecovery", "SKIPPED_UNSAFE_RETRY",
-                    "tool=$failedToolId durationMs=" + (android.os.SystemClock.elapsedRealtime() - recoveryStartedAt)
-                )
-                return@ToolRegistry com.cndrih.oreshnik.tools.ToolResult(
-                    false,
-                    "Oreshnik rebuilt and re-registered '$failedToolId'. The failed request was not replayed because it may change data or cause an external side effect. Do not repeat it automatically; inspect the current state or ask the user before any retry.",
+                    "Oreshnik repaired and re-registered '" + failedToolId +
+                        "'. The failed request was not replayed. Retry it only after the normal in-app approval prompt is shown.",
                     "tool_repaired_not_retried"
                 )
-            }
-            val retryStartedAt = android.os.SystemClock.elapsedRealtime()
-            AppFileLogger.functionEvent("ToolRepair", "readOnlyRetry", "START", "tool=$failedToolId")
-            try {
-                val retry = replacement.execute(request)
-                AppFileLogger.info(
-                    "ToolRepair",
-                    "Read-only retry finished tool=$failedToolId success=${retry.success} errorCode=${retry.errorCode ?: "-"}"
-                )
-                AppFileLogger.functionEvent(
-                    "ToolRepair", "readOnlyRetry", if (retry.success) "SUCCESS" else "FAILED",
-                    "tool=$failedToolId errorCode=${retry.errorCode ?: "-"} durationMs=" +
-                        (android.os.SystemClock.elapsedRealtime() - retryStartedAt)
-                )
-                retry.copy(
-                    output = "Automatic repair: rebuilt the local tool registry and performed one read-only retry.\n\n${retry.output}"
-                )
-            } catch (cancelled: CancellationException) {
-                AppFileLogger.functionEvent(
-                    "ToolRepair", "readOnlyRetry", "CANCELLED",
-                    "tool=$failedToolId durationMs=" + (android.os.SystemClock.elapsedRealtime() - retryStartedAt)
-                )
-                throw cancelled
-            } catch (retryError: Exception) {
-                AppFileLogger.warn("ToolRepair", "Read-only retry failed for tool=$failedToolId type=${retryError.javaClass.simpleName}")
-                AppFileLogger.functionEvent(
-                    "ToolRepair", "readOnlyRetry", "FAILED",
-                    "tool=$failedToolId errorType=${retryError.javaClass.simpleName} durationMs=" +
-                        (android.os.SystemClock.elapsedRealtime() - retryStartedAt)
-                )
-                com.cndrih.oreshnik.tools.ToolResult(false, retryError.message ?: "The read-only retry failed after registry repair.", "tool_retry_failed")
             }
         }.apply {
             register(DeviceInfoTool(this@MainActivity))
@@ -10764,26 +10681,7 @@ class MainActivity : AppCompatActivity() {
             register(workspaceCommandTool)
             register(com.cndrih.oreshnik.tools.McpProfileManagementTool(mcpStore, mcpAccountStore))
             register(com.cndrih.oreshnik.tools.SkillManagementTool(skillStore, agentProfileStore))
-        }
-    }
-
-    /**
-     * Auto-retry only bounded read-only calls. Mutating commands, uploads/downloads, builds,
-     * launches, root commands and remote MCP actions must never be replayed automatically.
-     */
-    private fun isSafeAutomaticToolRetry(toolId: String, request: ToolRequest): Boolean {
-        val action = request.arguments["action"].orEmpty().lowercase()
-        return when (toolId) {
-            "device_info", "local_time", "location_context", "calendar_read", "android_layout_preview" -> true
-            "chat_attachment_files" -> action in setOf("list", "info", "read")
-            "workspace_files" -> action in setOf("list", "read", "changes")
-            "workspace_command" -> action in setOf("capabilities", "preview_status")
-            "traffic_capture" -> action in setOf("status", "capabilities", "storage", "apps", "read", "events", "log")
-            "browser_use" -> action in setOf("search", "inspect", "screenshot", "extract_page", "download_status")
-            "mcp_profile_manager" -> action in setOf("list", "get")
-            "skill_manager" -> action in setOf("list", "get")
-            "device_use" -> action in setOf("list_apps", "read_tree", "find_node", "screenshot", "read_file", "list_files")
-            else -> false
+            permissionStore.migrateRegisteredTools(list().map { it.id })
         }
     }
 
@@ -10808,8 +10706,7 @@ class MainActivity : AppCompatActivity() {
         )
 
         val registeredTools = toolRegistry.list()
-        val revokedTools = permissionStore.revokedToolIds()
-        val enabledTools = registeredTools.count { it.id !in revokedTools }
+        val enabledTools = registeredTools.count { permissionStore.isGranted(it.id) }
         val deviceUseReadyForSettings = DeviceUseAccessibilityService.current != null
         val toolsRuntimeSettings = panel(
             "Tools & runtime",
@@ -10827,7 +10724,7 @@ class MainActivity : AppCompatActivity() {
             "Restore the default tool permissions for the registered tool set.",
             chip = if (enabledTools == registeredTools.size) "All on" else "Enable",
             onClick = {
-                permissionStore.grantAll()
+                permissionStore.grantAll(registeredTools.map { it.id })
                 AppFileLogger.functionEvent("ToolSettings", "grantAll", "UPDATED", "count=${registeredTools.size}")
                 settings()
             }
@@ -10842,7 +10739,7 @@ class MainActivity : AppCompatActivity() {
         toolsRuntimeSettings.row(
             "Browser Use",
             "Live browsing and page inspection in the in-chat browser. Enable or disable it in Tool permissions.",
-            chip = if (registeredTools.any { it.id == "browser_use" && it.id !in revokedTools }) "On" else "Off",
+            chip = if (registeredTools.any { it.id == "browser_use" && permissionStore.isGranted(it.id) }) "On" else "Off",
             onClick = { chooseTools(returnToSettings = true) }
         )
         toolsRuntimeSettings.row(
