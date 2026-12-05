@@ -93,6 +93,17 @@ class McpProfileManagementTool(
                     val endpoint = args["endpoint"]?.trim()?.takeIf { it.isNotBlank() }?.let(::normalizeEndpoint) ?: current.endpoint
                     require(name.length <= 100) { "Connector names must be 100 characters or fewer." }
                     require(isSafeEndpoint(endpoint)) { "Use a valid HTTPS MCP endpoint. Plain HTTP and credential-bearing URLs are not accepted." }
+                    // Saved accounts contain credentials issued for the current resource origin.
+                    // Changing the endpoint while those accounts exist could forward credentials
+                    // to an unrelated host. Require a separate profile instead.
+                    val endpointChanged = !normalizeEndpoint(current.endpoint).equals(endpoint, ignoreCase = true)
+                    if (endpointChanged && accounts.list(current.id).isNotEmpty()) {
+                        return ToolResult(
+                            false,
+                            "This profile has saved accounts, so its endpoint cannot be changed. The saved credentials belong to the current server. Create a separate profile for the new endpoint.",
+                            "accounts_present"
+                        )
+                    }
                     val updated = current.copy(name = name, endpoint = endpoint, transport = "streamable_http", requiresApproval = true)
                     profiles.save(updated)
                     ToolResult(true, "Updated MCP profile metadata. Its enabled state and credentials were not changed.\n" + toJson(updated))
