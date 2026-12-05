@@ -225,7 +225,7 @@ class OreshnikVpnService : VpnService() {
     }
 
     private fun cleanupConfigIfStopped() {
-        if (runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)) return
+        if (runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)) return
         activeConfigFile?.let { runCatching { it.delete() } }
         activeConfigFile = null
         // Also clear orphaned cache configs if Android recreated the service process while stopped.
