@@ -54,7 +54,12 @@ class ScreenRecordingService : Service() {
         }
         if (isRecording) return START_NOT_STICKY
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
-        val resultData = intent?.parcelableIntent(EXTRA_RESULT_DATA)
+        @Suppress("DEPRECATION")
+        val resultData = if (Build.VERSION.SDK_INT >= 33) {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            intent?.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
         if (resultCode != android.app.Activity.RESULT_OK || resultData == null) {
             AppFileLogger.warn("ScreenRecording", "MediaProjection start rejected: system consent result is missing.")
             stopSelf()
@@ -225,11 +230,6 @@ class ScreenRecordingService : Service() {
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
-
-    private inline fun <reified T> Intent.parcelableIntent(key: String): T? {
-        return if (Build.VERSION.SDK_INT >= 33) getParcelableExtra(key, T::class.java)
-        else @Suppress("DEPRECATION") (getParcelableExtra<T>(key))
-    }
 
     companion object {
         private const val CHANNEL_ID = "oreshnik_screen_recording"
