@@ -29,10 +29,17 @@ class LocalWebPreviewServerTest {
 
         try {
             val port = server.start()
+            val previewUrl = server.url
             assertTrue(server.isRunning)
-            assertTrue(server.url.startsWith("http://127.0.0.1:"))
+            assertTrue(previewUrl.startsWith("http://127.0.0.1:"))
 
-            val page = URL(server.url).openConnection() as HttpURLConnection
+            val bareRoot = URL(server.url").openConnection() as HttpURLConnection
+            bareRoot.connectTimeout = 3000
+            bareRoot.readTimeout = 3000
+            assertEquals(404, bareRoot.responseCode)
+            bareRoot.disconnect()
+
+            val page = URL(previewUrl).openConnection() as HttpURLConnection
             page.connectTimeout = 3000
             page.readTimeout = 3000
             assertEquals(200, page.responseCode)
@@ -40,46 +47,46 @@ class LocalWebPreviewServerTest {
             assertTrue(page.inputStream.bufferedReader().use { it.readText() }.contains("Oreshnik Preview"))
             page.disconnect()
 
-            val asset = URL("http://127.0.0.1:$port/app.css").openConnection() as HttpURLConnection
+            val asset = URL(server.urlapp.css").openConnection() as HttpURLConnection
             asset.connectTimeout = 3000
             asset.readTimeout = 3000
             assertEquals(200, asset.responseCode)
             assertTrue(asset.inputStream.bufferedReader().use { it.readText() }.contains("margin:0"))
             asset.disconnect()
 
-            val missingAsset = URL("http://127.0.0.1:$port/missing.js").openConnection() as HttpURLConnection
+            val missingAsset = URL(server.urlmissing.js").openConnection() as HttpURLConnection
             missingAsset.connectTimeout = 3000
             missingAsset.readTimeout = 3000
             assertEquals(404, missingAsset.responseCode)
             missingAsset.disconnect()
 
-            val spaRoute = URL("http://127.0.0.1:$port/settings/account").openConnection() as HttpURLConnection
+            val spaRoute = URL(server.urlsettings/account").openConnection() as HttpURLConnection
             spaRoute.connectTimeout = 3000
             spaRoute.readTimeout = 3000
             assertEquals(200, spaRoute.responseCode)
             assertTrue(spaRoute.inputStream.bufferedReader().use { it.readText() }.contains("Oreshnik Preview"))
             spaRoute.disconnect()
 
-            val secret = URL("http://127.0.0.1:$port/.env").openConnection() as HttpURLConnection
+            val secret = URL(server.url.env").openConnection() as HttpURLConnection
             secret.connectTimeout = 3000
             secret.readTimeout = 3000
             assertEquals(404, secret.responseCode)
             secret.disconnect()
 
-            val plusPath = URL("http://127.0.0.1:$port/app%2Bmodern.js").openConnection() as HttpURLConnection
+            val plusPath = URL(server.urlapp%2Bmodern.js").openConnection() as HttpURLConnection
             plusPath.connectTimeout = 3000
             plusPath.readTimeout = 3000
             assertEquals(200, plusPath.responseCode)
             assertTrue(plusPath.inputStream.bufferedReader().use { it.readText() }.contains("previewReady"))
             plusPath.disconnect()
 
-            val hiddenAlias = URL("http://127.0.0.1:$port/hidden-alias/config.json").openConnection() as HttpURLConnection
+            val hiddenAlias = URL(server.urlhidden-alias/config.json").openConnection() as HttpURLConnection
             hiddenAlias.connectTimeout = 3000
             hiddenAlias.readTimeout = 3000
             assertEquals(404, hiddenAlias.responseCode)
             hiddenAlias.disconnect()
 
-            val traversal = URL("http://127.0.0.1:$port/%2e%2e/outside.txt").openConnection() as HttpURLConnection
+            val traversal = URL(server.url%2e%2e/outside.txt").openConnection() as HttpURLConnection
             traversal.connectTimeout = 3000
             traversal.readTimeout = 3000
             // HttpURLConnection may normalize encoded dot segments before transmission.
@@ -105,6 +112,36 @@ class LocalWebPreviewServerTest {
 
         assertFalse(server.isRunning)
         assertEquals(-1, server.port)
+    }
+
+    @Test
+    fun canRestartWithAFreshCapabilityToken() {
+        val root = temporaryFolder.newFolder("restartable-site")
+        root.resolve("index.html").writeText("<title>Restartable</title>")
+        val server = LocalWebPreviewServer(root, 0)
+        try {
+            server.start()
+            val firstUrl = server.url
+            server.close()
+            assertFalse(server.isRunning)
+            server.start()
+            val secondUrl = server.url
+            assertTrue(firstUrl != secondUrl)
+
+            val oldUrl = URL(firstUrl).openConnection() as HttpURLConnection
+            oldUrl.connectTimeout = 3000
+            oldUrl.readTimeout = 3000
+            assertEquals(404, oldUrl.responseCode)
+            oldUrl.disconnect()
+
+            val newUrl = URL(secondUrl).openConnection() as HttpURLConnection
+            newUrl.connectTimeout = 3000
+            newUrl.readTimeout = 3000
+            assertEquals(200, newUrl.responseCode)
+            newUrl.disconnect()
+        } finally {
+            server.close()
+        }
     }
 
     @Test

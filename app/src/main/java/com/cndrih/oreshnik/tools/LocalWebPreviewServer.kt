@@ -10,6 +10,7 @@ import java.net.Socket
 import java.net.URI
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
+import java.util.UUID
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -27,9 +28,8 @@ class LocalWebPreviewServer(
 ) : AutoCloseable {
     private val configuredPort = requestedPort
     private val running = AtomicBoolean(false)
-    private val workers: ExecutorService = Executors.newCachedThreadPool { runnable ->
-        Thread(runnable, "oreshnik-web-preview-worker").apply { isDaemon = true }
-    }
+    @Volatile private var workers: ExecutorService? = null
+    @Volatile private var accessToken: String = ""
     @Volatile private var listener: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
     val port: Int
@@ -37,7 +37,7 @@ class LocalWebPreviewServer(
     val isRunning: Boolean
         get() = running.get() && listener?.isClosed == false
     val url: String
-        get() = "http://127.0.0.1:$port/"
+        get() = "http://127.0.0.1:$port/" + accessToken + "/"
 
     init {
         require(requestedPort in 0..65535) { "Preview port must be between 0 and 65535." }
@@ -50,15 +50,22 @@ class LocalWebPreviewServer(
     @Synchronized
     fun start(): Int {
         check(!isRunning) { "Website preview server is already running." }
+        val token = UUID.randomUUID().toString().replace("-", "") +
+            UUID.randomUUID().toString().replace("-", "")
+        val workerPool = Executors.newCachedThreadPool { runnable ->
+            Thread(runnable, "oreshnik-web-preview-worker").apply { isDaemon = true }
+        }
         val socket = ServerSocket(configuredPort, 24, InetAddress.getByName("127.0.0.1"))
         socket.soTimeout = 0
+        accessToken = token
+        workers = workerPool
         listener = socket
         running.set(true)
         acceptThread = Thread({
             while (running.get()) {
                 try {
                     val client = socket.accept()
-                    workers.execute { handle(client) }
+                    workerPool.execute { handle(client) }
                 } catch (error: Exception) {
                     if (running.get()) {
                         // Brief listener failures are surfaced by the status call; do not spin.
@@ -107,13 +114,19 @@ class LocalWebPreviewServer(
                     respond(output, 400, "Bad Request", "Invalid path encoding.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
                 }
-                val pathSegments = decoded.split('/').filter { it.isNotBlank() }
+                val tokenPrefix = "/" + accessToken
+                if (accessToken.isBlank() || (decoded != tokenPrefix && !decoded.startsWith(tokenPrefix + "/"))) {
+                    respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
+                    return@runCatching
+                }
+                val appPath = decoded.removePrefix(tokenPrefix).ifBlank { "/" }
+                val pathSegments = appPath.split('/').filter { it.isNotBlank() }
                 if (pathSegments.any(::isBlockedSegment)) {
                     respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
                 }
                 val root = documentRoot.canonicalFile
-                val requested = File(root, decoded.removePrefix("/").ifBlank { "." }).canonicalFile
+                val requested = File(root, appPath.removePrefix("/").ifBlank { "." }).canonicalFile
                 if (!isInsideRoot(root, requested)) {
                     respond(output, 403, "Forbidden", "Forbidden.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
@@ -258,7 +271,9 @@ class LocalWebPreviewServer(
         running.set(false)
         runCatching { listener?.close() }
         listener = null
-        workers.shutdownNow()
+        workers?.shutdownNow()
+        workers = null
+        accessToken = ""
         runCatching { acceptThread?.join(1000) }
         acceptThread = null
     }

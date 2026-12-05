@@ -103,6 +103,9 @@ class McpOAuthClient(
         .build(),
     private val context: Context? = null
 ) {
+    // Public metadata endpoints commonly redirect to their canonical well-known URL.
+    // Token exchange and registration POSTs deliberately keep the no-redirect client above.
+    private val metadataHttp = http.newBuilder().followRedirects(true).followSslRedirects(true).build()
     fun begin(
         profile: McpServerProfile,
         registration: McpConnectorManifest.Registration,
@@ -496,7 +499,10 @@ class McpOAuthClient(
 
     private fun getJson(url: String): JSONObject {
         val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
-        http.newCall(request).execute().use { response ->
+        metadataHttp.newCall(request).execute().use { response ->
+            if (!response.request.url.isHttps) {
+                throw IllegalStateException("OAuth metadata redirects must remain on HTTPS.")
+            }
             if (!response.isSuccessful) throw IllegalStateException("Metadata HTTP " + response.code)
             return JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth metadata response"))
         }
