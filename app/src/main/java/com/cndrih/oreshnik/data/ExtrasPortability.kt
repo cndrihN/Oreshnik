@@ -62,11 +62,12 @@ object ExtrasPortability {
             val original = safeName(raw)
             if (original.isBlank() || original.startsWith(".")) return ""
             return importedNames.getOrPut(original) {
-                if (!File(dir, original).exists()) original
-                else {
-                    val dot = original.lastIndexOf('.').takeIf { it > 0 } ?: original.length
-                    original.substring(0, dot) + ".import-" + java.util.UUID.randomUUID() + original.substring(dot)
-                }
+                // Always use a fresh destination name, not just when a collision is already
+                // visible. This avoids overwriting and closes the exists()/rename race.
+                val extension = original.substringAfterLast('.', "")
+                    .takeIf { it.matches(Regex("[A-Za-z0-9]{1,10}")) }
+                    ?.let { ".$it" }.orEmpty()
+                "oreshnik-import-" + java.util.UUID.randomUUID() + extension
             }
         }
 
