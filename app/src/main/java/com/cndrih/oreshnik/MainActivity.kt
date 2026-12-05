@@ -10311,7 +10311,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isMcpUnauthorized(error: Throwable): Boolean =
-        generateSequence(error) { it.cause }.take(8).any { it.message.orEmpty().contains("401") }
+        generateSequence(error) { it.cause }.take(8).any { cause ->
+            (cause as? io.modelcontextprotocol.kotlin.sdk.client.StreamableHttpError)?.code == 401 ||
+                cause.message.orEmpty().contains("401")
+        }
 
     private fun isMcpInsufficientScope(error: Throwable): Boolean =
         generateSequence(error) { it.cause }.take(8).any { cause ->
