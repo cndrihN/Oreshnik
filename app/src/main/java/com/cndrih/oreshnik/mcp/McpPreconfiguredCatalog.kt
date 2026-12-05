@@ -20,6 +20,21 @@ internal object McpPreconfiguredCatalog {
     val definitions: List<McpPreconfiguredDefinition> = listOf(
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
+                id = "default-kaggle",
+                name = "Kaggle",
+                endpoint = "https://www.kaggle.com/mcp",
+                transport = "streamable_http",
+                enabled = false,
+                requiresApproval = true
+            ),
+            description = "Search Kaggle datasets, competitions and models; manage notebooks and interactive sessions; inspect notebook results; and use Kaggle's hosted machine-learning resources.",
+            category = "Data & analytics",
+            docsUrl = "https://www.kaggle.com/docs/mcp",
+            setupNote = "Official remote Streamable HTTP endpoint: https://www.kaggle.com/mcp. Kaggle supports OAuth 2.0 and personal-token authentication. For token sign-in, open Kaggle Settings, choose Generate New Token, copy the token (Kaggle documents the token prefix as KGAT), then select Bearer token in Oreshnik. Notebook hardware configuration uses machine_shape; the legacy enable_tpu field is deprecated.",
+            authenticationNote = "Kaggle's MCP tools cover notebooks, competitions, datasets and models, with benchmarking tools also documented. The KGAT token grants access associated with your Kaggle account; keep it private and let Oreshnik store it encrypted. Start with tool approvals enabled, especially for notebook execution, competition submissions and other actions that change account data."
+        ),
+        McpPreconfiguredDefinition(
+            profile = McpServerProfile(
                 id = "default-github",
                 name = "GitHub",
                 endpoint = "https://api.githubcopilot.com/mcp/",
@@ -90,8 +105,8 @@ internal object McpPreconfiguredCatalog {
             description = "Search, read and manage Google Drive files through Google's Workspace MCP service.",
             category = "Productivity",
             docsUrl = "https://developers.google.com/workspace/drive/api/guides/configure-mcp-server",
-            setupNote = "Hosted endpoint: https://drivemcp.googleapis.com/mcp/v1. Google currently documents this service as a Developer Preview. Enable the Drive API and Drive MCP API, configure the OAuth consent screen, and create an Android OAuth client for Oreshnik's package and signing-certificate SHA-1. Select 'Use this client for an AI-powered agent'.",
-            authenticationNote = "Google uses Android's account chooser and consent flow. The default scopes are drive.readonly and drive.file; review Google's Developer Preview and scope requirements in the official guide before connecting."
+            setupNote = "Official remote Streamable HTTP endpoint: https://drivemcp.googleapis.com/mcp/v1. In a Google Cloud project, enable the Google Drive API (drive.googleapis.com) and Drive MCP API (drivemcp.googleapis.com). Create an Android OAuth client for package com.cndrih.oreshnik and the signing-certificate SHA-1 used by this APK, and select 'Use this client for an AI-powered agent'. Google's personal-use setup supports Android clients as well as desktop and web clients.",
+            authenticationNote = "Oreshnik uses Google's Android account chooser. The default scopes are https://www.googleapis.com/auth/drive.readonly and https://www.googleapis.com/auth/drive.file, matching Google's Drive MCP guide. The OAuth client must be enabled for AI-powered agents; access remains limited by the signed-in user's Drive permissions and the scopes granted."
         ),
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
@@ -105,8 +120,8 @@ internal object McpPreconfiguredCatalog {
             description = "Search Gmail conversations and use supported message, thread, label and draft tools through Google's Workspace MCP service.",
             category = "Communication",
             docsUrl = "https://developers.google.com/workspace/gmail/api/reference/mcp",
-            setupNote = "Hosted endpoint: https://gmailmcp.googleapis.com/mcp/v1. Google currently documents this service as a Developer Preview. Enable the Gmail API and Gmail MCP service, configure OAuth consent, and create an Android OAuth client for Oreshnik's package and signing-certificate SHA-1. Select 'Use this client for an AI-powered agent'.",
-            authenticationNote = "Google uses Android's account chooser and consent flow. Oreshnik requests the documented gmail.readonly and gmail.compose scopes by default. Review the consent screen carefully; Gmail MCP supports search/read operations and draft creation, while sensitive actions still require review."
+            setupNote = "Official remote Streamable HTTP endpoint: https://gmailmcp.googleapis.com/mcp/v1. Google's alternate self-mode toolset is https://gmailmcp.googleapis.com/mcp/v1self. In a Google Cloud project, enable the Gmail API (gmail.googleapis.com) and Gmail MCP API (gmailmcp.googleapis.com). Create an Android OAuth client for package com.cndrih.oreshnik and the signing-certificate SHA-1 used by this APK, then select 'Use this client for an AI-powered agent'. The app uses Google's Android account chooser.",
+            authenticationNote = "Oreshnik requests gmail.readonly, gmail.compose and gmail.modify by default for search/read, draft and message/label management tools. Google documents gmail.settings.basic as additionally required only for create_filter; add https://www.googleapis.com/auth/gmail.settings.basic to the editable scopes field only when you need that tool. Select 'Use this client for an AI-powered agent' in Google Auth Platform. Keep Oreshnik's per-tool approval prompts enabled for send, reply, forward, trash, spam and other sensitive actions."
         ),
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
