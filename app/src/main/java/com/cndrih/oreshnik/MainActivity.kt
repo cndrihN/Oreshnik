@@ -60,6 +60,7 @@ import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ArrayAdapter
+import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.HorizontalScrollView
@@ -1733,7 +1734,7 @@ class MainActivity : AppCompatActivity() {
             recentDeleteSelected.alpha = if (selectedRecentChatIds.isNotEmpty()) 1f else .45f
         }
 
-        lateinit var refreshRecents: () -> Unit
+        var refreshRecents: () -> Unit = {}
         fun deleteRecentSessions(ids: Set<String>, snapshot: List<ConversationSession>) {
             val matches = snapshot.filter { it.id in ids }
             if (matches.isEmpty()) return
@@ -6622,7 +6623,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Targeted public web research runs only when the model requests it and Web search is enabled. */
     private suspend fun refineInterviewAnswer(candidate: MediaModelCandidate, draft: String): String {
-        val researchPattern = Regex("""(?im)^\\s*RESEARCH_QUERY:\\s*(.+)$""")
+        val researchPattern = Regex("""(?im)^\s*RESEARCH_QUERY:\s*(.+)$""")
         val query = researchPattern.find(draft)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         val cleanDraft = draft.replace(researchPattern, "").trim()
         if (query.isBlank() || !prefs.webSearchEnabled) return cleanDraft
@@ -6636,13 +6637,13 @@ class MainActivity : AppCompatActivity() {
             ""
         }
         if (searchResults.isBlank() || searchResults.startsWith("No external web results", true)) {
-            return cleanDraft + "\\n\\nLive research was unavailable; this suggestion uses the model's existing knowledge."
+            return cleanDraft + "\n\nLive research was unavailable; this suggestion uses the model's existing knowledge."
         }
         val researchMessages = JSONArray()
             .put(JSONObject().put("role", "system").put("content",
                 "You are refining a live HR interview answer. Use the attached supporting documents for the candidate's personal facts and the supplied public search results for external facts. Never invent personal details or claim experience not supported by the documents. Keep the response natural, spoken and concise (one to three sentences). Preserve an accurate transcript from the draft, then clearly state the suggested answer."))
             .put(JSONObject().put("role", "user").put("content",
-                "Draft analysis:\\n$cleanDraft\\n\\nPublic web research results for the external question:\\n$searchResults\\n\\nRewrite the suggested answer using relevant, supported facts."))
+                "Draft analysis:\n$cleanDraft\n\nPublic web research results for the external question:\n$searchResults\n\nRewrite the suggested answer using relevant, supported facts."))
         val refined = runCatching {
             withTimeoutOrNull(25_000L) {
                 candidate.client.completeWithTools(
@@ -6651,7 +6652,7 @@ class MainActivity : AppCompatActivity() {
                 ).optString("content").trim()
             }.orEmpty()
         }.getOrDefault("")
-        return refined.ifBlank { cleanDraft + "\\n\\nResearch results were retrieved, but the model could not refine the answer." }
+        return refined.ifBlank { cleanDraft + "\n\nResearch results were retrieved, but the model could not refine the answer." }
     }
 
     private suspend fun analyzeInterviewAudioChunk(pcm: ByteArray): String {
