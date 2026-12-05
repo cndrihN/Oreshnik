@@ -7688,7 +7688,13 @@ class MainActivity : AppCompatActivity() {
                 overflowButton(buildList<Pair<String, () -> Unit>> {
                     add("Import conversation JSON" to { importSession() })
                     if (active != null) {
-                        add("Export current conversation" to { exportSession(active) })
+                        add("Export current conversation" to {
+                            lifecycleScope.launch {
+                                val current = withContext(Dispatchers.IO) { sessionStore.findFromRoom(active.id) }
+                                if (current == null) toast("The active conversation could not be loaded for export.")
+                                else exportSession(current)
+                            }
+                        })
                         add("Rename current conversation" to { renameSession(active) })
                         add("Clear current messages" to {
                             confirm("Clear messages in this conversation?", "Clear") {
