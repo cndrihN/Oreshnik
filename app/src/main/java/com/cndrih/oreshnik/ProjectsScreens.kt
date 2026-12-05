@@ -632,7 +632,7 @@ internal fun MainActivity.showAddContentSheet(id: String) {
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
                 setColorFilter(getColor(R.color.modal_icon_tint))
                 setPadding(dp(7), dp(7), dp(7), dp(7))
-                background = roundedBg(getColor(R.color.modal_icon_background), 12)
+                background = roundedBg(getColor(R.color.modal_icon_background), modalIconRadiusDp())
             }, LinearLayout.LayoutParams(dp(36), dp(36)).apply { marginEnd = dp(14) })
             row.addView(TextView(this).apply {
                 text = label
