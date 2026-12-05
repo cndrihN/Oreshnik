@@ -53,6 +53,13 @@ class ScreenRecordingService : Service() {
             return START_NOT_STICKY
         }
         if (isRecording) return START_NOT_STICKY
+        if (!getSharedPreferences(PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean("ai_screen_recording_enabled", false)
+        ) {
+            AppFileLogger.warn("ScreenRecording", "MediaProjection start rejected: screen-recording Settings switch is off.")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, 0) ?: 0
         @Suppress("DEPRECATION")
         val resultData = if (Build.VERSION.SDK_INT >= 33) {
