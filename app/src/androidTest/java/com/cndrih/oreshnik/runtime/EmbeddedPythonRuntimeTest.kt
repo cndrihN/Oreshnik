@@ -52,9 +52,15 @@ class EmbeddedPythonRuntimeTest {
     @Test fun timeoutCannotBeSwallowedByExceptException() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+        val code = listOf(
+            "try:",
+            "    while True: pass",
+            "except Exception:",
+            "    print('swallowed')"
+        ).joinToString("\\n")
         val response = Python.getInstance().getModule("oreshnik_python_runner")
             .callAttr("run_command", "python", context.filesDir.absolutePath,
-                JSONArray(listOf("-c", "try:\\n while True: pass\\nexcept Exception:\\n print('swallowed')")).toString(), 1).toString()
+                JSONArray(listOf("-c", code)).toString(), 1).toString()
         val result = JSONObject(response)
         assertEquals(124, result.getInt("exit_code"))
         assertTrue(!result.getString("output").contains("swallowed"))
