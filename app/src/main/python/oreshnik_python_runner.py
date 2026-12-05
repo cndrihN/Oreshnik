@@ -1,7 +1,6 @@
 """Embedded Python command adapter for Oreshnik's serialized Chaquopy runtime."""
 
 import importlib
-import importlib.util
 import io
 import json
 import os
