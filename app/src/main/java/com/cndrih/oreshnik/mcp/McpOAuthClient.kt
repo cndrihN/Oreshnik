@@ -55,7 +55,7 @@ data class McpOAuthResult(
  * Authorization servers should fetch it only when they advertise CIMD support.
  */
 internal const val ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL =
-    "https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json"
+    "https://cndrihn.github.io/Oreshnik/oauth-client-metadata.json"
 
 internal fun selectAutomaticMcpOAuthRegistration(
     metadata: McpOAuthMetadata
