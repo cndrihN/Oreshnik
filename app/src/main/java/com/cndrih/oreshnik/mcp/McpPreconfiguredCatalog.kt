@@ -20,6 +20,21 @@ internal object McpPreconfiguredCatalog {
     val definitions: List<McpPreconfiguredDefinition> = listOf(
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
+                id = "default-github",
+                name = "GitHub",
+                endpoint = "https://api.githubcopilot.com/mcp/",
+                transport = "streamable_http",
+                enabled = false,
+                requiresApproval = true
+            ),
+            description = "Work with GitHub repositories, files, issues, pull requests, discussions and supported developer workflows through GitHub's hosted MCP server.",
+            category = "Developer tools",
+            docsUrl = "https://github.com/github/github-mcp-server/blob/main/docs/remote-server.md",
+            setupNote = "Official hosted Streamable HTTP endpoint: https://api.githubcopilot.com/mcp/. For remote OAuth, GitHub requires the MCP host application to be configured with a GitHub OAuth App or GitHub App. Choose 'OAuth · registered client ID' and enter the client ID and secret from your app. Register this callback URI exactly: com.cndrih.oreshnik://oauth/callback. A GitHub personal access token is an alternative, but grants the permissions configured on that token.",
+            authenticationNote = "The GitHub Device Flow documented for the local stdio server is not the authentication flow for this hosted remote endpoint. Oreshnik uses the remote server's OAuth authorization flow with the OAuth credentials you supply. GitHub organization policies and approved-app restrictions can still limit access. Start with minimum required scopes and keep Oreshnik's tool approval prompts enabled."
+        ),
+        McpPreconfiguredDefinition(
+            profile = McpServerProfile(
                 id = "builtin-vercel",
                 name = "Vercel",
                 endpoint = "https://mcp.vercel.com",
@@ -31,7 +46,7 @@ internal object McpPreconfiguredCatalog {
             category = "Developer tools",
             docsUrl = "https://vercel.com/docs/agent-resources/vercel-mcp",
             setupNote = "Hosted Streamable HTTP endpoint: https://mcp.vercel.com. Public tools may be available without sign-in; account-scoped tools require Vercel authorization.",
-            authenticationNote = "Vercel added Client ID Metadata Document (CIMD) support for MCP clients on November 2, 2026. Oreshnik publishes its native OAuth client metadata document at https://raw.githubusercontent.com/cndrihN/Oreshnik/main/oauth-client-metadata.json, and Oreshnik selects CIMD automatically when the authorization-server metadata advertises support. Review the Oreshnik client hostname shown on Vercel's consent page before approving access."
+            authenticationNote = "Vercel added Client ID Metadata Document (CIMD) support for MCP clients on November 2, 2026. Oreshnik publishes its native OAuth client metadata document at https://cndrihn.github.io/Oreshnik/oauth-client-metadata.json, and Oreshnik selects CIMD automatically when the authorization-server metadata advertises support. Review the Oreshnik client hostname shown on Vercel's consent page before approving access."
         ),
         McpPreconfiguredDefinition(
             profile = McpServerProfile(
