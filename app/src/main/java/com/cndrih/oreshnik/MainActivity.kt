@@ -10259,6 +10259,133 @@ class MainActivity : AppCompatActivity() {
         capabilityRow("Audio input", prefs.audioMode, com.cndrih.oreshnik.network.ModelCapabilities.detectAudio(prefs.model)) { prefs.audioMode = it }
         provider.note("Media is sent only to models that accept it; text-only models receive plain text. API keys are encrypted with Android Keystore and isolated per provider profile.")
 
+        val interviewSettings = panel(
+            "AI interview & screen assistance",
+            chips = listOf(
+                if (prefs.aiInterviewAssistantEnabled) "Assistant enabled" else "Assistant disabled",
+                if (prefs.aiScreenRecordingEnabled) "Recording allowed" else "Recording off"
+            )
+        )
+        interviewSettings.note(
+            "All capture options are off by default and require a deliberate user action. Audio mode uses the microphone only; Android does not expose private cellular/WhatsApp call audio to ordinary apps, so use speakerphone or an external speaker to make the other participant audible. Visual mode analyzes only the screen currently visible to you; it does not scrape hidden chats or background notifications. Screen recording asks Android for fresh consent every time and shows an ongoing notification."
+        )
+        val interviewMasterSwitch = SwitchMaterial(this).apply {
+            isChecked = prefs.aiInterviewAssistantEnabled
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.aiInterviewAssistantEnabled = enabled
+                AppFileLogger.info("InterviewAssistant", "Floating interview assistant enabled=$enabled")
+                if (!enabled) {
+                    interviewAssistantOverlay?.close()
+                    interviewAssistantOverlay = null
+                    interviewContext = ""
+                }
+            }
+        }
+        interviewSettings.row(
+            "Floating interview assistant",
+            "Allow the floating AI dialog to be opened above other apps after Android's overlay permission is granted.",
+            chip = if (prefs.aiInterviewAssistantEnabled) "On" else "Off",
+            trailing = listOf(interviewMasterSwitch)
+        )
+        val interviewAudioSwitch = SwitchMaterial(this).apply {
+            isChecked = prefs.aiInterviewAudioEnabled
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.aiInterviewAudioEnabled = enabled
+                AppFileLogger.info("InterviewAssistant", "Live microphone analysis enabled=$enabled")
+                if (!enabled) {
+                    com.cndrih.oreshnik.interview.InterviewAudioCaptureService.stop(this@MainActivity)
+                }
+            }
+        }
+        interviewSettings.row(
+            "Live microphone analysis",
+            "Capture short microphone segments during an explicitly started interview and send them to an audio-capable model from the selected provider. Nothing is recorded to a local audio file.",
+            trailing = listOf(interviewAudioSwitch)
+        )
+        val screenObservationSwitch = SwitchMaterial(this).apply {
+            isChecked = prefs.aiScreenObservationEnabled
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.aiScreenObservationEnabled = enabled
+                AppFileLogger.info("ScreenObservation", "AI screen observation enabled=$enabled")
+                if (!enabled) {
+                    interviewAssistantOverlay?.close()
+                    interviewAssistantOverlay = null
+                }
+            }
+        }
+        interviewSettings.row(
+            "Live screen observation & AI screenshots",
+            "Allow the assistant and Device Use screenshot tool to capture the currently visible screen for the selected vision model. Requires Oreshnik Accessibility to be enabled; secure system surfaces may still block capture.",
+            trailing = listOf(screenObservationSwitch)
+        )
+        val screenRecordingSwitch = SwitchMaterial(this).apply {
+            isChecked = prefs.aiScreenRecordingEnabled
+            setOnCheckedChangeListener { _, enabled ->
+                prefs.aiScreenRecordingEnabled = enabled
+                AppFileLogger.info("ScreenRecording", "AI screen recording enabled=$enabled")
+                if (!enabled) com.cndrih.oreshnik.interview.ScreenRecordingService.stop(this@MainActivity)
+            }
+        }
+        interviewSettings.row(
+            "Allow screen recording",
+            "Permit user-started MP4 screen recording. Android will show a system confirmation before each session; recording has no microphone audio.",
+            trailing = listOf(screenRecordingSwitch)
+        )
+        interviewSettings.row(
+            "Floating-window permission",
+            if (android.provider.Settings.canDrawOverlays(this)) "Granted · the assistant can appear above other apps."
+            else "Required to display the floating assistant above WhatsApp, Phone or other apps.",
+            chip = if (android.provider.Settings.canDrawOverlays(this)) "Granted" else "Open Android Settings",
+            onClick = {
+                val intent = Intent(
+                    android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    android.net.Uri.parse("package:$packageName")
+                )
+                startExternalActivity(intent)
+            }
+        )
+        val accessibilityReady = com.cndrih.oreshnik.device.DeviceUseAccessibilityService.current != null
+        interviewSettings.row(
+            "Visible-screen access",
+            if (accessibilityReady) "Accessibility is connected. Screenshots are limited to the current visible display."
+            else "Enable Oreshnik Device Use in Android Accessibility settings to use Visual mode and AI screenshots.",
+            chip = if (accessibilityReady) "Connected" else "Setup",
+            onClick = { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        )
+        interviewSettings.row(
+            "Open floating interview assistant",
+            "Start a session, then switch between Audio and Visual in the floating dialog. You can pause or end capture at any time.",
+            chip = "Open",
+            onClick = { openInterviewAssistant() }
+        )
+        interviewSettings.row(
+            if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) "Stop screen recording" else "Start screen recording",
+            if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording)
+                "Recording is active. Stop it to save an MP4 in Oreshnik's app-specific Movies folder."
+            else
+                "Request a fresh Android screen-capture approval and record the visible display to MP4. The foreground notification contains a Stop action.",
+            chip = if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) "Stop" else "Record",
+            onClick = {
+                if (!prefs.aiScreenRecordingEnabled) {
+                    toast("Enable Allow screen recording first.")
+                } else if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
+                    com.cndrih.oreshnik.interview.ScreenRecordingService.stop(this)
+                    toast("Stopping screen recording…")
+                    settings()
+                } else {
+                    requestScreenRecordingConsent()
+                }
+            }
+        )
+        com.cndrih.oreshnik.interview.ScreenRecordingService.lastRecording(this)?.let { recording ->
+            interviewSettings.row(
+                "Open last screen recording",
+                "${recording.name} · ${recording.length() / (1024 * 1024)} MB",
+                chip = "Open video",
+                onClick = { openLastScreenRecording() }
+            )
+        }
+
         val aiMaintenance = panel(
             "AI maintenance",
             chips = listOf(activeProvider.name, prefs.model.ifBlank { "No model selected" })
