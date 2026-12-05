@@ -333,7 +333,7 @@ class DeviceUseTool(
             }
             return runCatching {
                 val intent = Intent(app, com.cndrih.oreshnik.MainActivity::class.java).apply {
-                    action = "com.cndrih.oreshnik.ACTION_REQUEST_SCREEN_RECORDING"
+                    this.action = "com.cndrih.oreshnik.ACTION_REQUEST_SCREEN_RECORDING"
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
                 app.startActivity(intent)
