@@ -26,6 +26,9 @@ sealed interface GitHubDevicePoll {
 class McpGitHubDeviceAuthClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(20, TimeUnit.SECONDS)
+        // GitHub token/device endpoints must not redirect a request carrying OAuth secrets.
+        .followRedirects(false)
+        .followSslRedirects(false)
         .build()
 ) {
     fun requestCode(clientId: String, scopes: List<String>): GitHubDeviceCode {
