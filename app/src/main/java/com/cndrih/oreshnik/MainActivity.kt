@@ -6348,11 +6348,11 @@ class MainActivity : AppCompatActivity() {
             runCatching { client.listModels(timeoutSeconds = 8L) }.getOrDefault(emptyList())
         }
         val supported = (configured + discovered).distinct()
-            .filter { ModelCapabilities.isGenerativeChatModel(it) }
+            .filter { com.cndrih.oreshnik.network.ModelCapabilities.isGenerativeChatModel(it) }
             .filter { model ->
                 when (capability) {
-                    "audio" -> ModelCapabilities.supportsAudio(prefs, model)
-                    "vision" -> ModelCapabilities.supportsVision(prefs, model)
+                    "audio" -> com.cndrih.oreshnik.network.ModelCapabilities.supportsAudio(prefs, model)
+                    "vision" -> com.cndrih.oreshnik.network.ModelCapabilities.supportsVision(prefs, model)
                     else -> false
                 }
             }
