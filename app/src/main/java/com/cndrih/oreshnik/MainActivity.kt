@@ -9461,15 +9461,15 @@ class MainActivity : AppCompatActivity() {
             headerValueContainer.visibility = if (mode == 2) View.VISIBLE else View.GONE
             basicUsernameContainer.visibility = if (mode == 7) View.VISIBLE else View.GONE
             basicPasswordContainer.visibility = if (mode == 7) View.VISIBLE else View.GONE
-            val needsOAuthClient = mode == 4 || mode == 6 || (mode == 8 && githubDeviceFlow)
+            val needsOAuthClient = mode == 4 || mode == 6
             clientIdContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
-            clientSecretContainer.visibility = if (needsOAuthClient && !(mode == 8 && githubDeviceFlow)) View.VISIBLE else View.GONE
-            scopesContainer.visibility = if (mode == 0 || mode in 4..6 || (mode == 8 && githubDeviceFlow)) View.VISIBLE else View.GONE
+            clientSecretContainer.visibility = if (needsOAuthClient) View.VISIBLE else View.GONE
+            scopesContainer.visibility = if (mode == 0 || mode in 4..6) View.VISIBLE else View.GONE
             authHelp.text = when {
                 isGoogleWorkspaceConnector(profile) && mode == 0 ->
                     "Google opens its native account chooser and permission screen. In Google Cloud, create an Android OAuth client for package com.cndrih.oreshnik and the SHA-1 fingerprint of the signing certificate used to build this APK. Enable 'Use this client for an AI-powered agent' and the relevant Workspace MCP/API services. No client ID or client secret is entered here; Android identifies the app using its package and signing certificate. Your Google password stays with Google."
-                githubDeviceFlow && (mode == 0 || mode == 8) ->
-                    "Continue to GitHub and approve Oreshnik using GitHub Device Flow. Create a GitHub OAuth App with Device Flow enabled and enter its client ID."
+                isGitHubMcpConnector(profile) && mode == 4 ->
+                    "GitHub hosted remote MCP requires the MCP host to be configured with a GitHub OAuth App or GitHub App. Create a GitHub OAuth App, enter its client ID and client secret, and set its callback URL to exactly " + MCP_OAUTH_REDIRECT_URI + ". Oreshnik uses GitHub remote OAuth here. Device Flow in GitHub MCP documentation applies to its local stdio server, not this hosted endpoint."
                 profile.id == "builtin-flowbyte-agentshell" && mode == 7 ->
                     "Flowbyte AgentShell uses WordPress HTTP Basic authentication. Use your WordPress username and an Application Password created in your WordPress profile (not your normal login password). Alternatively select Custom HTTP header and use the X-AgentShell-Token issued by the site administrator. Credentials are encrypted on this device."
                 mode == 7 ->
@@ -9499,7 +9499,7 @@ class MainActivity : AppCompatActivity() {
                 mode == 2 -> "Connect with header"
                 mode == 3 -> "Connect without sign-in"
                 isGoogleWorkspaceConnector(profile) -> "Continue with Google"
-                githubDeviceFlow && mode == 8 -> "Continue to GitHub"
+                isGitHubMcpConnector(profile) && mode == 4 -> "Continue with GitHub"
                 mode == 7 -> "Connect with HTTP Basic"
                 isDropboxConnector(profile) -> "Continue to Dropbox"
                 isFigmaConnector(profile) -> "Continue to Figma"
@@ -9543,7 +9543,7 @@ class MainActivity : AppCompatActivity() {
             )
             // OAuth accounts are persisted only after metadata discovery/client registration
             // succeeds. This prevents rejected provider sign-ins leaving blank saved rows.
-            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7, 8) ||
+            val saveBeforeAuthentication = mode in setOf(1, 2, 3, 7) ||
                 (mode == 0 && isGoogleWorkspaceConnector(profile))
             if (saveBeforeAuthentication) {
                 val saved = runCatching { mcpAccountStore.save(account) }
