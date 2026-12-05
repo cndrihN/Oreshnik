@@ -17,6 +17,7 @@ import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.FileOutputStream
 import java.io.RandomAccessFile
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -57,7 +58,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -412,10 +413,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 return@withContext result
             }
             if (command == "git") {
-                workspaceAccess.markLocalChangesPending()
-                val result = EmbeddedGitRunner(project).execute(args)
-                workspaceAccess.syncToSelected()
-                return@withContext result
+                return@withContext runEmbeddedGit(project, args)
             }
             val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
             val executable = if (command in JAVA_LAUNCHER_COMMANDS) {
@@ -495,7 +493,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 .directory(project)
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                 .redirectErrorStream(true)
-                .redirectOutput(logFile)
                 .apply {
                     environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
@@ -539,18 +536,43 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Process started · monitoring operation…"))
             val runningProcess = process ?: error("Process failed to start.")
             active.set(runningProcess)
+            val outputLimitExceeded = AtomicBoolean(false)
+            val outputCaptureError = AtomicReference<Throwable?>(null)
+            val outputThread = Thread({
+                try {
+                    runningProcess.inputStream.use { input ->
+                        FileOutputStream(logFile, false).use { fileOutput ->
+                            val buffer = ByteArray(16 * 1024)
+                            var written = 0L
+                            while (true) {
+                                val count = input.read(buffer)
+                                if (count < 0) break
+                                val allowed = (MAX_PROCESS_LOG_BYTES - written).coerceAtLeast(0L)
+                                    .coerceAtMost(count.toLong()).toInt()
+                                if (allowed > 0) {
+                                    fileOutput.write(buffer, 0, allowed)
+                                    written += allowed
+                                }
+                                if (allowed < count) outputLimitExceeded.set(true)
+                                // Continue draining after the cap so the child cannot block on a full pipe.
+                            }
+                            fileOutput.flush()
+                        }
+                    }
+                } catch (error: Throwable) {
+                    outputCaptureError.set(error)
+                }
+            }, "oreshnik-workspace-output").apply {
+                isDaemon = true
+                start()
+            }
             var reported = 0L
-            var outputLimitExceeded = false
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout)
             val logReader = RandomAccessFile(logFile, "r")
             try {
-                while (runningProcess.isAlive && System.nanoTime() < deadline) {
+                while (runningProcess.isAlive && System.nanoTime() < deadline && !outputLimitExceeded.get()) {
                     delay(350)
                     val size = logReader.length()
-                    if (size > MAX_PROCESS_LOG_BYTES) {
-                        outputLimitExceeded = true
-                        break
-                    }
                     if (size > reported) {
                         // File offsets are bytes, not UTF-8 character indices. Read only the new
                         // tail window; never reload the entire growing log on every progress tick.
@@ -580,15 +602,20 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             } finally {
                 logReader.close()
             }
-            val timedOut = runningProcess.isAlive && !outputLimitExceeded
-            if (timedOut || outputLimitExceeded) {
+            val timedOut = runningProcess.isAlive && !outputLimitExceeded.get()
+            if (timedOut || outputLimitExceeded.get()) {
                 runningProcess.destroy()
                 if (!runningProcess.waitFor(2, TimeUnit.SECONDS)) runningProcess.destroyForcibly()
                 runningProcess.waitFor(2, TimeUnit.SECONDS)
             }
+            outputThread.join(2000)
+            if (outputThread.isAlive) {
+                runCatching { runningProcess.inputStream.close() }
+                outputThread.join(1000)
+            }
             val output = readLogTail(logFile, MAX_OUTPUT)
             workspaceAccess.syncToSelected()
-            if (outputLimitExceeded) {
+            if (outputLimitExceeded.get()) {
                 ToolResult(false, command + " exceeded the " + (MAX_PROCESS_LOG_BYTES / (1024 * 1024)) +
                     " MiB output limit and was stopped.\n\n" + output, "command_output_limit")
             } else if (timedOut) {
@@ -599,7 +626,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
-                val code = process.exitValue()
+                val code = runningProcess.exitValue()
                 request.onProgress?.invoke(
                     ToolProgressUpdate(
                         title = progressTitle,
@@ -758,6 +785,28 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         return ToolResult(true, output.joinToString("\n"))
     }
+
+    private suspend fun runEmbeddedGit(project: File, args: List<String>): ToolResult =
+        embeddedRuntimeMutex.withLock {
+            val token = AtomicBoolean(false)
+            val thread = Thread.currentThread()
+            activeCancellation.set(token)
+            activeEmbeddedThread.set(thread)
+            try {
+                workspaceAccess.markLocalChangesPending()
+                val result = EmbeddedGitRunner(project, token).execute(args)
+                if (token.get()) {
+                    ToolResult(false, "Git operation was cancelled.", "git_execution_cancelled")
+                } else {
+                    workspaceAccess.syncToSelected()
+                    result
+                }
+            } finally {
+                activeCancellation.compareAndSet(token, null)
+                activeEmbeddedThread.compareAndSet(thread, null)
+                Thread.interrupted()
+            }
+        }
 
     private suspend fun runEmbeddedPhp(command: String, project: File, args: List<String>): ToolResult =
         embeddedRuntimeMutex.withLock {
