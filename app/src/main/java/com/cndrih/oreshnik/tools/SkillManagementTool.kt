@@ -78,7 +78,7 @@ class SkillManagementTool(
                     if (id in active.skillIds) agents.save(active.copy(skillIds = active.skillIds - id))
                     ToolResult(true, "Deleted task-scoped skill '${skill.name}'.")
                 }
-                else -> ToolResult(false, "Unsupported action. Use list, get, save or delete.", "invalid_action")
+                else -> ToolResult(false, "Unsupported action. Use list, get, save, update or delete.", "invalid_action")
             }
         }.getOrElse { error ->
             ToolResult(false, error.message ?: "Skill operation failed.", "validation_failed")
