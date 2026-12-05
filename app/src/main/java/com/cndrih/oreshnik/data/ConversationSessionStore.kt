@@ -34,11 +34,20 @@ internal fun mergeConversationMessages(
     current: List<ChatMessage>,
     incoming: List<ChatMessage>
 ): List<ChatMessage> {
-    val merged = LinkedHashMap<Pair<Long, String>, ChatMessage>()
-    current.forEach { merged[it.createdAt to it.role] = it }
-    // The newer in-flight snapshot wins for the same message (for example, a streaming placeholder).
-    incoming.forEach { merged[it.createdAt to it.role] = it }
-    return merged.values.sortedBy { it.createdAt }
+    data class Identity(val createdAt: Long, val role: String, val occurrence: Int)
+    fun identify(items: List<ChatMessage>): List<Pair<Identity, ChatMessage>> {
+        val counts = HashMap<Pair<Long, String>, Int>()
+        return items.map { message ->
+            val base = message.createdAt to message.role
+            val occurrence = counts.getOrDefault(base, 0)
+            counts[base] = occurrence + 1
+            Identity(message.createdAt, message.role, occurrence) to message
+        }
+    }
+    val merged = LinkedHashMap<Identity, ChatMessage>()
+    identify(current).forEach { (key, message) -> merged[key] = message }
+    identify(incoming).forEach { (key, message) -> merged[key] = message }
+    return merged.entries.sortedBy { it.key.createdAt }.map { it.value }
 }
 
 /** Device-local conversation history with one independently persisted message list per session. */
@@ -101,7 +110,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                     id = row.id,
                     title = row.title,
                     agentId = row.agentId,
-                    messages = normalizeConversationHistory(normalized).takeLast(MAX_MESSAGES),
+                    messages = normalizeConversationHistory(normalized),
                     createdAt = row.createdAt,
                     updatedAt = row.updatedAt
                 )
@@ -122,7 +131,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 id = row.id,
                 title = row.title,
                 agentId = row.agentId,
-                messages = normalizeConversationHistory(normalized).takeLast(MAX_MESSAGES),
+                messages = normalizeConversationHistory(normalized),
                 createdAt = row.createdAt,
                 updatedAt = row.updatedAt
             )
@@ -186,11 +195,12 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 return@withLock
             }
             val initialId = UUID.randomUUID().toString()
+            require(legacyMessages.size <= MAX_MESSAGES) { "Conversation exceeds the $MAX_MESSAGES-message migration limit" }
             val initial = ConversationSession(
                 id = initialId,
                 title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
                 agentId = defaultAgentId,
-                messages = normalizeLegacyTimestamps(initialId, legacyMessages).takeLast(MAX_MESSAGES)
+                messages = normalizeLegacyTimestamps(initialId, legacyMessages)
             )
             persistRoom(listOf(initial), changedSession = initial)
             prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
@@ -222,7 +232,10 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             val current = items.firstOrNull { it.id == id } ?: return@withLock false
             val mergedMessages = normalizeConversationHistory(
                 mergeConversationMessages(current.messages, messages)
-            ).takeLast(MAX_MESSAGES)
+            )
+            require(mergedMessages.size <= MAX_MESSAGES) {
+                "Conversation reached the $MAX_MESSAGES-message limit. Export or archive older turns before continuing."
+            }
             val firstUserMessage = mergedMessages.firstOrNull { it.role == "user" }?.content
             val title = if (current.title == "New conversation" && !firstUserMessage.isNullOrBlank())
                 firstUserMessage.trim().replace(Regex("\\s+"), " ").take(48) else current.title
@@ -291,25 +304,25 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         sessions: List<ConversationSession>,
         changedSession: ConversationSession? = null
     ) {
-        // Capture unreadable individual SharedPreferences rows before replacing the cache. The raw
-        // JSON values are appended unchanged by persist(), while a malformed root is backed up and
-        // blocks overwrites entirely.
-        list()
-        check(unreadablePreferenceRoot == null) {
-            "Conversation preferences are unreadable. A backup was preserved and the original data was not overwritten."
-        }
         val mirror = roomMirror ?: run { persist(sessions); return }
-        if (changedSession != null) {
-            mirror.upsertSessionAndWait(toEntity(changedSession))
-        } else {
-            mirror.replaceSessionsAndWait(sessions.map(::toEntity))
+        runCatching { list() }
+        if (changedSession != null) mirror.upsertSessionAndWait(toEntity(changedSession))
+        else mirror.replaceSessionsAndWait(sessions.map(::toEntity))
+        persist(sessions, mirror = false, repairCorruptCache = true)
+    }
+
+    suspend fun refreshCompatibilityCacheFromRoom() = mutationMutex.withLock {
+        val sessions = listFromRoom()
+        persist(sessions, mirror = false, repairCorruptCache = true)
+        if (activeId() !in sessions.map { it.id }) {
+            prefs.edit().putString(KEY_ACTIVE, sessions.firstOrNull()?.id).apply()
         }
-        persist(sessions, mirror = false)
     }
 
     private fun toEntity(session: ConversationSession): ConversationSessionEntity {
         val messages = JSONArray()
-        session.messages.takeLast(MAX_MESSAGES).forEach { message ->
+        require(session.messages.size <= MAX_MESSAGES) { "Conversation exceeds the $MAX_MESSAGES-message limit" }
+        session.messages.forEach { message ->
             messages.put(JSONObject().put("role", message.role).put("content", message.content).put("createdAt", message.createdAt))
         }
         // RoomStoreMirror extracts this array into conversation_messages and removes it from the
@@ -336,7 +349,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             id = initialId,
             title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
             agentId = defaultAgentId,
-            messages = normalizeLegacyTimestamps(initialId, legacyMessages).takeLast(MAX_MESSAGES)
+            messages = normalizeLegacyTimestamps(initialId, legacyMessages)
         )
         persist(listOf(initial))
         prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
@@ -364,7 +377,9 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val updated = current.copy(
             title = title,
             agentId = agentId,
-            messages = normalizeConversationHistory(mergeConversationMessages(current.messages, messages)).takeLast(MAX_MESSAGES),
+            messages = normalizeConversationHistory(mergeConversationMessages(current.messages, messages)).also {
+                require(it.size <= MAX_MESSAGES) { "Conversation reached the $MAX_MESSAGES-message limit" }
+            },
             updatedAt = System.currentTimeMillis()
         )
         persist(list().filterNot { it.id == current.id } + updated)
@@ -406,20 +421,35 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     }
 
     @Synchronized
-    private fun persist(sessions: List<ConversationSession>, mirror: Boolean = true) {
-        check(unreadablePreferenceRoot == null) {
-            "Conversation preferences are unreadable. A backup was preserved and the original data was not overwritten."
+    private fun persist(
+        sessions: List<ConversationSession>,
+        mirror: Boolean = true,
+        repairCorruptCache: Boolean = false
+    ) {
+        check(!mirror || roomMirror == null) {
+            "This store is Room-backed. Use the suspend InRoom mutation methods instead of synchronous writes."
+        }
+        if (repairCorruptCache) {
+            unreadablePreferenceRoot = null
+            malformedPreferenceEntries.clear()
+        } else {
+            check(unreadablePreferenceRoot == null) {
+                "Conversation preferences are unreadable. Recover from Room before writing."
+            }
         }
         val array = JSONArray()
         val roomRows = mutableListOf<ConversationSessionEntity>()
         sessions.forEach { session ->
-            val payload = toEntity(session).payloadJson
+            val payload = if (roomMirror == null) toEntity(session).payloadJson else {
+                // Room owns normalized message bodies; SharedPreferences keep only lightweight metadata.
+                JSONObject().put("id", session.id).put("title", session.title).put("agentId", session.agentId)
+                    .put("createdAt", session.createdAt).put("updatedAt", session.updatedAt).toString()
+            }
             array.put(JSONObject(payload))
-            roomRows += toEntity(session)
+            if (mirror) roomRows += toEntity(session)
         }
         malformedPreferenceEntries.forEach { entry ->
             val opaqueId = (entry as? JSONObject)?.optString("id")?.takeIf { it.isNotBlank() }
-            // A Room-recovered session supersedes its unreadable stale SharedPreferences payload.
             if (opaqueId == null || sessions.none { it.id == opaqueId }) array.put(entry)
         }
         prefs.edit().putString(KEY_SESSIONS, array.toString()).apply()
@@ -432,6 +462,6 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         private const val KEY_SESSIONS_CORRUPT_BACKUP = "sessions_json_corrupt_backup"
         private const val LEGACY_TIMESTAMP_BASE = Long.MIN_VALUE / 2
         /** Messages kept per conversation (was 100). Only a character-bounded window is sent to the model. */
-        const val MAX_MESSAGES = 500
+        const val MAX_MESSAGES = 5_000
     }
 }
