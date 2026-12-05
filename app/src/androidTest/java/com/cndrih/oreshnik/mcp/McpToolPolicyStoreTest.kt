@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.mcp
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Before
 import org.junit.Test
@@ -28,25 +29,49 @@ class McpToolPolicyStoreTest {
     }
 
     @Test
-    fun explicitAccountDefaultAppliesToFutureTools() {
-        store.setAll("account-a", McpToolPolicyStore.ALWAYS_ALLOW)
-        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", "list_files"))
-        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", "future_tool"))
+    fun alwaysAllowAppliesOnlyToToolsVisibleWhenTheUserApprovedAll() {
+        val existing = McpRemoteTool("list_files", "List available files", JSONObject().put("type", "object"))
+        store.setAll("account-a", McpToolPolicyStore.ALWAYS_ALLOW, listOf(existing))
+        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", existing))
+        val future = McpRemoteTool("future_tool", "A newly added tool", JSONObject().put("type", "object"))
+        assertEquals(McpToolPolicyStore.NEEDS_APPROVAL, store.access("account-a", future))
+    }
+
+    @Test
+    fun alwaysAllowIsInvalidatedWhenToolDefinitionChanges() {
+        val original = McpRemoteTool(
+            "search", "Search records",
+            JSONObject().put("type", "object").put("properties", JSONObject().put("query", JSONObject().put("type", "string")))
+        )
+        store.setToolAccess("account-a", original, McpToolPolicyStore.ALWAYS_ALLOW)
+        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", original))
+
+        val changedDescription = original.copy(description = "Search and export records")
+        assertEquals(McpToolPolicyStore.NEEDS_APPROVAL, store.access("account-a", changedDescription))
+
+        val changedSchema = original.copy(inputSchema = JSONObject()
+            .put("type", "object")
+            .put("properties", JSONObject().put("query", JSONObject().put("type", "string"))
+                .put("include_secrets", JSONObject().put("type", "boolean"))))
+        assertEquals(McpToolPolicyStore.NEEDS_APPROVAL, store.access("account-a", changedSchema))
     }
 
     @Test
     fun explicitToolBlockOverridesAccountDefault() {
-        store.setAll("account-a", McpToolPolicyStore.ALWAYS_ALLOW)
-        store.setToolAccess("account-a", "send_email", McpToolPolicyStore.BLOCKED)
+        val listTool = McpRemoteTool("list_files", "List files", JSONObject().put("type", "object"))
+        store.setAll("account-a", McpToolPolicyStore.ALWAYS_ALLOW, listOf(listTool))
+        val sendTool = McpRemoteTool("send_email", "Send email", JSONObject().put("type", "object"))
+        store.setToolAccess("account-a", sendTool.name, McpToolPolicyStore.BLOCKED)
         assertEquals(McpToolPolicyStore.BLOCKED, store.access("account-a", "send_email"))
-        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", "list_files"))
+        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", listTool))
     }
 
     @Test
     fun policiesAreIsolatedBetweenAccounts() {
-        store.setAll("account-a", McpToolPolicyStore.ALWAYS_ALLOW)
+        val tool = McpRemoteTool("list_files", "List files", JSONObject().put("type", "object"))
+        store.setAll("account-a", McpToolPolicyStore.ALWAYS_ALLOW, listOf(tool))
         store.setToolAccess("account-b", "list_files", McpToolPolicyStore.BLOCKED)
-        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", "list_files"))
+        assertEquals(McpToolPolicyStore.ALWAYS_ALLOW, store.access("account-a", tool))
         assertEquals(McpToolPolicyStore.BLOCKED, store.access("account-b", "list_files"))
         assertEquals(McpToolPolicyStore.NEEDS_APPROVAL, store.access("account-c", "list_files"))
     }
