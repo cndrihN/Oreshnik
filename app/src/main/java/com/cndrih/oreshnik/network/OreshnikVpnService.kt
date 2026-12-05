@@ -205,6 +205,10 @@ class OreshnikVpnService : VpnService() {
         if (runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)) return
         activeConfigFile?.let { runCatching { it.delete() } }
         activeConfigFile = null
+        // Also clear orphaned cache configs if Android recreated the service process while stopped.
+        runCatching {
+            File(cacheDir, "vpn").listFiles()?.forEach { it.delete() }
+        }
         runCatching { File(filesDir, "vpn/hev-socks5.yml").delete() }
     }
 
