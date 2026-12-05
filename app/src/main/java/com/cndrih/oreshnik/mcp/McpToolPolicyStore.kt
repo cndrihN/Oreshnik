@@ -119,7 +119,7 @@ class McpToolPolicyStore(context: Context) {
         return if (values.size == 1) label(values.single()) else "Custom"
     }
 
-    fun summary(serverId: String, tools: List<McpRemoteTool>): String {
+    fun summaryTools(serverId: String, tools: List<McpRemoteTool>): String {
         if (tools.isEmpty()) return label(defaultAccess(serverId))
         val values = tools.map { access(serverId, it) }.distinct()
         return if (values.size == 1) label(values.single()) else "Custom"
