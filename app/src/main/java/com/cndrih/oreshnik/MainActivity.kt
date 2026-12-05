@@ -839,6 +839,8 @@ class MainActivity : AppCompatActivity() {
         browserPanel?.dispose()
         browserPanel = null
         voiceMode?.close()
+        interviewAssistantOverlay?.close()
+        interviewAssistantOverlay = null
         runCatching { readAloudTts?.shutdown() }
         super.onDestroy()
     }
@@ -10588,6 +10590,8 @@ class MainActivity : AppCompatActivity() {
                 prefs.aiInterviewAudioEnabled = enabled
                 AppFileLogger.info("InterviewAssistant", "Live microphone analysis enabled=$enabled")
                 if (!enabled) {
+                    interviewAssistantOverlay?.close()
+                    interviewAssistantOverlay = null
                     com.cndrih.oreshnik.interview.InterviewAudioCaptureService.stop(this@MainActivity)
                 }
             }
