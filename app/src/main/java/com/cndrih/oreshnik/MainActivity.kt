@@ -7226,7 +7226,15 @@ class MainActivity : AppCompatActivity() {
         account: McpAccount,
         arguments: JSONObject
     ): Boolean {
-        val access = mcpToolPolicyStore.access(account.id, binding.tool)
+        // Re-read the currently advertised definition: tools/list_changed may have arrived
+        // after the chat assembled its tool binding.
+        val liveTool = (application as OreshnikApplication).mcpSdkConnectionManager
+            .connectedTools(account.id).firstOrNull { it.name == liveTool.name }
+            ?: run {
+                AppFileLogger.warn("ToolApproval", "Rejected stale MCP tool binding; server no longer advertises " + binding.tool.name)
+                return false
+            }
+        val access = mcpToolPolicyStore.access(account.id, liveTool)
         if (access == McpToolPolicyStore.BLOCKED || !binding.profile.enabled ||
             !mcpDiscoveredTools.containsKey(account.id) || account.status == McpAccount.Status.NEEDS_REAUTH) {
             AppFileLogger.warn("ToolApproval", "Blocked remote tool call for ${binding.profile.name}/${account.alias}/${binding.tool.name}")
@@ -7238,7 +7246,7 @@ class MainActivity : AppCompatActivity() {
         val riskTarget = (listOf(riskName) + actionValues).joinToString(" ")
         // MCP annotations are hints supplied by the server, not proof of safety. Explicit
         // destructive / non-read-only / open-world annotations always force a fresh review.
-        val annotations = binding.tool.annotations
+        val annotations = liveTool.annotations
         val annotatedSensitive = annotations.optBoolean("destructiveHint", false) ||
             annotations.optBoolean("openWorldHint", false) ||
             (annotations.has("readOnlyHint") && !annotations.optBoolean("readOnlyHint", false))
