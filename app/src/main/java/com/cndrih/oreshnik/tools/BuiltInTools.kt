@@ -332,6 +332,15 @@ class DeviceUseTool(
         }
 
         if (action == "screenshot") {
+            val screenObservationEnabled = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
+                .getBoolean("ai_screen_observation_enabled", false)
+            if (!screenObservationEnabled) {
+                return ToolResult(
+                    false,
+                    "AI screenshots are disabled. Enable Live screen observation & AI screenshots in Oreshnik Settings first.",
+                    "SCREEN_OBSERVATION_DISABLED"
+                )
+            }
             val accessibilityImage = if (backend != "root" && service != null && android.os.Build.VERSION.SDK_INT >= 30) {
                 runCatching { service.captureScreenshotDataUrl() }.getOrNull()
             } else null
