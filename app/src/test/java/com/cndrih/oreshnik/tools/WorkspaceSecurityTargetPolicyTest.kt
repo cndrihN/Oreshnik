@@ -1,0 +1,109 @@
+package com.cndrih.oreshnik.tools
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class WorkspaceSecurityTargetPolicyTest {
+    private val scopes = listOf("example.com", "192.0.2.10")
+
+    @Test
+    fun gobusterIgnoresSubcommandThreadsAndWordlistButValidatesUrl() {
+        assertEquals(
+            "scan.example.com",
+            WorkspaceSecurityTargetPolicy.validate(
+                "gobuster",
+                listOf("dir", "-t", "50", "-w", "words.txt", "-u", "https://scan.example.com/admin"),
+                scopes
+            )
+        )
+    }
+
+    @Test
+    fun equalsFormTargetFlagsAreParsedAndChecked() {
+        assertEquals(
+            "scan.example.com",
+            WorkspaceSecurityTargetPolicy.validate(
+                "ffuf",
+                listOf("-u=https://scan.example.com/FUZZ", "-w", "words.txt"),
+                scopes
+            )
+        )
+    }
+
+    @Test
+    fun nucleiAndHttpxTargetAliasesAreRecognized() {
+        assertEquals("scan.example.com", WorkspaceSecurityTargetPolicy.validate(
+            "nuclei", listOf("-target=https://scan.example.com"), scopes
+        ))
+        assertEquals("192.0.2.10", WorkspaceSecurityTargetPolicy.validate(
+            "httpx", listOf("-u", "192.0.2.10", "-t", "50"), scopes
+        ))
+    }
+
+    @Test
+    fun subfinderUsesDomainFlagAndWafw00fUsesItsDocumentedPositionalUrl() {
+        assertEquals("scan.example.com", WorkspaceSecurityTargetPolicy.validate(
+            "subfinder", listOf("-d=scan.example.com", "-silent"), scopes
+        ))
+        assertEquals("scan.example.com", WorkspaceSecurityTargetPolicy.validate(
+            "wafw00f", listOf("https://scan.example.com"), scopes
+        ))
+    }
+
+    @Test
+    fun bareWordsAndFileNamesDoNotCountAsTargets() {
+        val failure = runCatching {
+            WorkspaceSecurityTargetPolicy.validate(
+                "gobuster", listOf("dir", "-t", "50", "words.txt"), scopes
+            )
+        }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("exactly one target"))
+    }
+
+    @Test
+    fun equalsFormOutOfScopeUrlIsRejected() {
+        val failure = runCatching {
+            WorkspaceSecurityTargetPolicy.validate(
+                "gobuster", listOf("dir", "--url=https://outside.invalid"), scopes
+            )
+        }.exceptionOrNull()
+        assertTrue(failure?.message.orEmpty().contains("outside the user-configured authorized scope"))
+    }
+
+    @Test
+    fun multipleTargetFlagsAndBulkListsAreRejected() {
+        val multiple = runCatching {
+            WorkspaceSecurityTargetPolicy.validate(
+                "ffuf", listOf("-u", "https://scan.example.com", "-u", "https://other.example.com"), scopes
+            )
+        }.exceptionOrNull()
+        assertTrue(multiple?.message.orEmpty().contains("exactly one target"))
+
+        val bulk = runCatching {
+            WorkspaceSecurityTargetPolicy.validate(
+                "subfinder", listOf("-dL", "targets.txt"), scopes
+            )
+        }.exceptionOrNull()
+        assertTrue(bulk?.message.orEmpty().contains("Bulk target lists"))
+    }
+
+    @Test
+    fun sqlmapDangerousAliasesAndEqualsFormsAreRejected() {
+        listOf("-a", "--os-cmd=id", "--sql-query=SELECT%201").forEach { argument ->
+            val failure = runCatching {
+                WorkspaceSecurityTargetPolicy.validate(
+                    "sqlmap", listOf("-u", "https://scan.example.com", argument), scopes
+                )
+            }.exceptionOrNull()
+            assertTrue("$argument should be blocked", failure?.message.orEmpty().contains("Data extraction"))
+        }
+    }
+
+    @Test
+    fun sshHostValidatorRejectsLeadingHyphensAndMalformedLabels() {
+        assertTrue(WorkspaceCommandTool.isValidSshTargetHost("user@scan.example.com"))
+        assertTrue(!WorkspaceCommandTool.isValidSshTargetHost("-oProxyCommand=bad"))
+        assertTrue(!WorkspaceCommandTool.isValidSshTargetHost("user@-host.example.com"))
+    }
+}
