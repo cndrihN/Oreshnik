@@ -1672,7 +1672,7 @@ class MainActivity : AppCompatActivity() {
 
         drawerRows.clear()
         addDrawerItem("Chat", R.drawable.ic_chat, R.id.nav_chat)
-        addDrawerItem("Agents", R.drawable.ic_smart_toy, R.id.nav_agents)
+        addDrawerItem("Agents", R.drawable.ic_agent, R.id.nav_agents)
         addDrawerItem("Sessions", R.drawable.ic_history, R.id.nav_sessions)
         addDrawerItem("Skills & memory", R.drawable.ic_auto_awesome, R.id.nav_skills)
         addDrawerItem("Settings", R.drawable.ic_settings, R.id.nav_settings)
