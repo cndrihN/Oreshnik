@@ -10,17 +10,23 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import com.chaquo.python.Python
 import com.chaquo.python.android.AndroidPlatform
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
-/** Executes project commands without a shell and confines working directories to the app workspace. */
+/** Direct launches are project-confined; shell and embedded-interpreter code is executable user code, not a sandbox. */
 class WorkspaceCommandTool(context: Context, private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context), private val rootAccessManager: com.cndrih.oreshnik.device.RootAccessManager? = null) : AgentTool {
     private val app = context.applicationContext
     private val resourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
@@ -36,19 +42,33 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val kotlinHome = File(runtimeRoot, "kotlin/kotlinc")
     private val home = File(app.filesDir, "runtime-home").apply { mkdirs() }
     private val active = AtomicReference<Process?>(null)
+    private val activeCancellation = AtomicReference<AtomicBoolean?>(null)
+    private val activeEmbeddedThread = AtomicReference<Thread?>(null)
+    private val embeddedRuntimeMutex = Mutex()
+    @Volatile private var sdkRootCache: File? = null
+    @Volatile private var sdkRootCacheExpiresAt = 0L
+    private val sdkRootCacheLock = Any()
+    @Volatile private var runtimeCommandCache: Map<String, File?>? = null
+    @Volatile private var runtimeCommandCacheExpiresAt = 0L
+    private val runtimeCommandCacheLock = Any()
     private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
     @Volatile var onProgress: ((String) -> Unit)? = null
 
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories are omitted from model command choices and remain blocked at execution. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
+        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default but remains restricted to explicitly authorized hosts; one target per run. Project code execution requires explicit permission.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
 
     fun cancel() {
-        active.get()?.let { p -> p.destroy(); if (p.isAlive) p.destroyForcibly() }
+        activeCancellation.get()?.set(true)
+        activeEmbeddedThread.get()?.interrupt()
+        active.get()?.let { process ->
+            process.destroy()
+            if (process.isAlive) process.destroyForcibly()
+        }
     }
 
     /** Commands the agent may safely advertise: built-ins/embedded runtimes plus executables verified on this device. */
@@ -70,16 +90,19 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun isCommandCategoryEnabled(command: String): Boolean =
         categoryForCommand(command)?.let { isCategoryEnabled(it) } ?: true
 
-    fun availableCommands(): List<String> = COMMANDS.filter { command ->
-        isCommandCategoryEnabled(command) && when {
-            command in PROCESS_INSPECTION_COMMANDS -> true
-            command == "remote-tool" -> isCategoryEnabled("network") && resolve("ssh") != null
-            command == "git" -> true
-            command in EMBEDDED_PYTHON_COMMANDS -> true
-            command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
-            command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
-            command == "grep" || command == "file" -> true
-            else -> resolve(command) != null
+    fun availableCommands(): List<String> {
+        val resolved = runtimeCommands()
+        return COMMANDS.filter { command ->
+            isCommandCategoryEnabled(command) && when {
+                command in PROCESS_INSPECTION_COMMANDS -> true
+                command == "remote-tool" -> isCategoryEnabled("network") && resolved["ssh"] != null
+                command == "git" -> true
+                command in EMBEDDED_PYTHON_COMMANDS -> true
+                command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
+                command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
+                command == "grep" || command == "file" -> true
+                else -> resolved[command] != null
+            }
         }
     }
 
@@ -229,8 +252,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " + COMMANDS.joinToString(), "unsupported_command")
             }
             val category = categoryForCommand(command)
-            require(category == null || app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
-                .getBoolean(category, category != "security_audit")) {
+            require(category == null || isCategoryEnabled(category)) {
                 "The " + category + " tool category is disabled. Enable it in Settings > Tool categories."
             }
             val relative = request.arguments["project"].orEmpty().trim()
@@ -468,8 +490,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val progressTitle = processProgressTitle(command, args)
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Starting " + command + "…", newOperation = true))
+            val logFile = log ?: File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log").also { log = it }
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
-                .directory(project).redirectErrorStream(true).redirectOutput(log)
+                .directory(project)
+                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
+                .redirectErrorStream(true)
+                .redirectOutput(logFile)
                 .apply {
                     environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
@@ -511,39 +537,61 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     resourceManager.configureChildProcess(environment(), command, commandArgs)
                 }.start()
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Process started · monitoring operation…"))
-            active.set(process)
+            val runningProcess = process ?: error("Process failed to start.")
+            active.set(runningProcess)
             var reported = 0L
+            var outputLimitExceeded = false
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout)
-            while (process.isAlive && System.nanoTime() < deadline) {
-                delay(350)
-                val size = log.length()
-                if (size > reported) {
-                    val content = log.readText(Charsets.UTF_8)
-                    val start = reported.coerceAtMost(content.length.toLong()).toInt()
-                    val chunk = content.substring(start)
-                    if (chunk.isNotBlank()) {
-                        onProgress?.invoke(chunk.takeLast(3500))
-                        val percent = if (command == "7zz") {
-                            Regex("""(?m)^ *([0-9]{1,3})%""").findAll(chunk).lastOrNull()
-                                ?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it in 0L..100L }
-                        } else null
-                        request.onProgress?.invoke(
-                            ToolProgressUpdate(
-                                title = progressTitle,
-                                detail = processProgressDetail(command, args, chunk),
-                                completedUnits = percent,
-                                totalUnits = percent?.let { 100L }
-                            )
-                        )
+            val logReader = RandomAccessFile(logFile, "r")
+            try {
+                while (runningProcess.isAlive && System.nanoTime() < deadline) {
+                    delay(350)
+                    val size = logReader.length()
+                    if (size > MAX_PROCESS_LOG_BYTES) {
+                        outputLimitExceeded = true
+                        break
                     }
-                    reported = size
+                    if (size > reported) {
+                        // File offsets are bytes, not UTF-8 character indices. Read only the new
+                        // tail window; never reload the entire growing log on every progress tick.
+                        val readFrom = maxOf(reported, size - MAX_PROGRESS_READ_BYTES)
+                        logReader.seek(readFrom)
+                        val bytes = ByteArray((size - readFrom).toInt())
+                        logReader.readFully(bytes)
+                        val chunk = String(bytes, StandardCharsets.UTF_8)
+                        if (chunk.isNotBlank()) {
+                            onProgress?.invoke(chunk.takeLast(3500))
+                            val percent = if (command == "7zz") {
+                                Regex("""(?m)^ *([0-9]{1,3})%""").findAll(chunk).lastOrNull()
+                                    ?.groupValues?.getOrNull(1)?.toLongOrNull()?.takeIf { it in 0L..100L }
+                            } else null
+                            request.onProgress?.invoke(
+                                ToolProgressUpdate(
+                                    title = progressTitle,
+                                    detail = processProgressDetail(command, args, chunk),
+                                    completedUnits = percent,
+                                    totalUnits = percent?.let { 100L }
+                                )
+                            )
+                        }
+                        reported = size
+                    }
                 }
+            } finally {
+                logReader.close()
             }
-            val timedOut = process.isAlive
-            if (timedOut) cancel()
-            val output = if (log.exists()) log.readText(Charsets.UTF_8).takeLast(MAX_OUTPUT) else "(no output)"
+            val timedOut = runningProcess.isAlive && !outputLimitExceeded
+            if (timedOut || outputLimitExceeded) {
+                runningProcess.destroy()
+                if (!runningProcess.waitFor(2, TimeUnit.SECONDS)) runningProcess.destroyForcibly()
+                runningProcess.waitFor(2, TimeUnit.SECONDS)
+            }
+            val output = readLogTail(logFile, MAX_OUTPUT)
             workspaceAccess.syncToSelected()
-            if (timedOut) {
+            if (outputLimitExceeded) {
+                ToolResult(false, command + " exceeded the " + (MAX_PROCESS_LOG_BYTES / (1024 * 1024)) +
+                    " MiB output limit and was stopped.\n\n" + output, "command_output_limit")
+            } else if (timedOut) {
                 AppFileLogger.error("WorkspaceCommand", "$command timed out after $timeout seconds")
                 if (command in NDK_TOOLCHAIN_COMMANDS) {
                     AppFileLogger.functionEvent("NdkToolchain", "execute", "TIMED_OUT",
@@ -578,6 +626,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "command=$commandForDiagnostics elapsedMs=${if (ndkToolchainStartedAt > 0) android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt else 0L}")
             }
             throw cancelled
+        } catch (error: IllegalArgumentException) {
+            AppFileLogger.warn("WorkspaceCommand", "Rejected command arguments or policy check: " + (error.message ?: "invalid arguments"))
+            ToolResult(false, error.message ?: "Invalid command arguments.", "invalid_arguments")
         } catch (error: Exception) {
             if (commandForDiagnostics in NDK_TOOLCHAIN_COMMANDS) {
                 AppFileLogger.functionEvent("NdkToolchain", "execute", "FAILED",
@@ -708,7 +759,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return ToolResult(true, output.joinToString("\n"))
     }
 
-    private fun runEmbeddedPhp(command: String, project: File, args: List<String>): ToolResult {
+    private suspend fun runEmbeddedPhp(command: String, project: File, args: List<String>): ToolResult =
+        embeddedRuntimeMutex.withLock {
+        val token = AtomicBoolean(false)
+        val thread = Thread.currentThread()
+        activeCancellation.set(token)
+        activeEmbeddedThread.set(thread)
+        try {
         if (Build.VERSION.SDK_INT < 28) {
             return ToolResult(false, "Embedded PHP 8.4 requires Android API 28 or newer on this device.", "php_api_unsupported")
         }
@@ -773,27 +830,46 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 if (exitCode == 0) null else "php_execution_failed")
         } catch (error: Throwable) {
             AppFileLogger.error("PHP", "Embedded PHP execution failed", error)
-            ToolResult(false, "Embedded PHP error: " + (error.message ?: error.javaClass.simpleName), "php_runtime_error")
+            if (token.get()) ToolResult(false, "PHP command was cancelled after the native PHP runner returned.", "php_execution_cancelled")
+            else ToolResult(false, "Embedded PHP error: " + (error.message ?: error.javaClass.simpleName), "php_runtime_error")
         } finally {
             temporaryScript?.delete()
+            activeCancellation.compareAndSet(token, null)
+            activeEmbeddedThread.compareAndSet(thread, null)
+            Thread.interrupted()
+        }
         }
     }
 
-    private fun runEmbeddedPython(command: String, project: File, args: List<String>, timeout: Long): ToolResult {
-        return try {
+    private suspend fun runEmbeddedPython(command: String, project: File, args: List<String>, timeout: Long): ToolResult =
+        embeddedRuntimeMutex.withLock {
+        val token = AtomicBoolean(false)
+        val thread = Thread.currentThread()
+        activeCancellation.set(token)
+        activeEmbeddedThread.set(thread)
+        try {
             if (!Python.isStarted()) Python.start(AndroidPlatform(app))
-            val payload = Python.getInstance().getModule("aicn_runner")
-                .callAttr("run_command", command, project.absolutePath, JSONArray(args).toString(), timeout.toInt()).toString()
+            val payload = Python.getInstance().getModule("oreshnik_python_runner")
+                .callAttr("run_command", command, project.absolutePath, JSONArray(args).toString(), timeout.toInt(), token).toString()
             val result = JSONObject(payload)
             val exitCode = result.optInt("exit_code", 1)
             val output = result.optString("output", "(no output)").takeLast(MAX_OUTPUT)
             ToolResult(exitCode == 0, "Command: " + command + " " + args.joinToString(" ") +
                 "\nRuntime: bundled CPython 3.13\nProject: " + project.absolutePath +
                 "\nExit code: " + exitCode + "\n\n" + output,
-                if (exitCode == 0) null else "python_execution_failed")
+                when (exitCode) {
+                    0 -> null
+                    124 -> "python_execution_timeout"
+                    130 -> "python_execution_cancelled"
+                    else -> "python_execution_failed"
+                })
         } catch (error: Exception) {
             AppFileLogger.error("Python", "Embedded Python execution failed", error)
             ToolResult(false, "Embedded Python error: " + (error.message ?: error.javaClass.simpleName), "python_runtime_error")
+        } finally {
+            activeCancellation.compareAndSet(token, null)
+            activeEmbeddedThread.compareAndSet(thread, null)
+            Thread.interrupted()
         }
     }
     private fun runEmbeddedGrep(project: File, args: List<String>): ToolResult {
@@ -828,46 +904,61 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val pattern = positional.first()
             val regex = Regex(if (fixed) Regex.escape(pattern) else pattern,
                 if (ignoreCase) setOf(RegexOption.IGNORE_CASE) else emptySet())
+            val root = project.canonicalFile
             val targets = positional.drop(1).ifEmpty { listOf(".") }
-            val files = mutableListOf<File>()
-            fun collect(file: File) {
-                if (files.size >= 10000) return
-                if (file.isFile) files += file
-                else if (file.isDirectory && recursive) file.listFiles()?.forEach(::collect)
+            val files = linkedMapOf<String, File>()
+            fun collect(candidate: File) {
+                if (files.size >= 10000 || Files.isSymbolicLink(candidate.toPath())) return
+                val file = candidate.canonicalFile
+                if (file.path != root.path && !file.path.startsWith(root.path + File.separator)) return
+                when {
+                    file.isFile -> files.putIfAbsent(file.path, file)
+                    file.isDirectory && recursive -> file.listFiles()?.forEach(::collect)
+                }
             }
             targets.forEach { target ->
-                val file = File(project, target).canonicalFile
-                require(file.path == project.canonicalPath || file.path.startsWith(project.canonicalPath + File.separator)) {
+                val supplied = File(root, target)
+                require(!Files.isSymbolicLink(supplied.toPath())) {
+                    "grep does not follow symbolic links."
+                }
+                val file = supplied.canonicalFile
+                require(file.path == root.path || file.path.startsWith(root.path + File.separator)) {
                     "grep paths must stay inside the selected project"
                 }
-                collect(file)
+                collect(supplied)
             }
+
             val output = StringBuilder()
-            var matches = 0
-            files.forEach { file ->
+            var matchingLines = 0
+            var matchingFiles = 0
+            files.values.forEach { file ->
                 if (file.length() > 2_000_000) return@forEach
                 val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
                 if (content.indexOf('\u0000') >= 0) return@forEach
+                var fileMatched = false
                 content.lineSequence().forEachIndexed { index, line ->
                     val found = regex.containsMatchIn(line)
                     if (found.xor(invert)) {
-                        matches++
-                        if (output.length < MAX_OUTPUT) {
-                            if (listFiles) output.append(file.relativeTo(project).path).append('\n')
-                            else {
-                                if (files.size > 1) output.append(file.relativeTo(project).path).append(':')
-                                if (showLineNumbers) output.append(index + 1).append(':')
-                                output.append(line).append('\n')
-                            }
+                        matchingLines++
+                        fileMatched = true
+                        if (!listFiles && output.length < MAX_OUTPUT) {
+                            if (files.size > 1) output.append(file.relativeTo(root).path).append(':')
+                            if (showLineNumbers) output.append(index + 1).append(':')
+                            output.append(line).append('\n')
                         }
                     }
                 }
-                if (listFiles && matches > 0 && output.isNotEmpty() && !output.endsWith("\n")) output.append('\n')
+                if (listFiles && fileMatched) {
+                    matchingFiles++
+                    if (output.length < MAX_OUTPUT) output.append(file.relativeTo(root).path).append('\n')
+                }
             }
-            ToolResult(matches > 0, "grep: $matches matching line(s)\n" + output.toString().take(MAX_OUTPUT),
-                if (matches > 0) null else "grep_no_matches")
+            val count = if (listFiles) matchingFiles else matchingLines
+            val unit = if (listFiles) "matching file(s)" else "matching line(s)"
+            ToolResult(count > 0, "grep: $count $unit\n" + output.toString().take(MAX_OUTPUT),
+                if (count > 0) null else "grep_no_matches")
         } catch (error: Exception) {
-            AppFileLogger.error("WorkspaceGrep", "Workspace search failed", error)
+            AppFileLogger.warn("WorkspaceGrep", "Workspace search rejected or failed: " + (error.message ?: error.javaClass.simpleName))
             ToolResult(false, "grep: ${error.message}", "grep_error")
         }
     }
@@ -888,67 +979,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return resolve(command)?.let { it.isFile && it.canExecute() } == true
     }
 
-    /** Strict hostname/IP parser. A CLI option such as -version or -h is never a valid host. */
-    private fun isSecurityHostOrIp(value: String): Boolean {
-        val host = value.trim().trimEnd('.').lowercase()
-        if (host.isBlank() || host.length > 253 || host.startsWith("-") || host.endsWith("-")) return false
-        val ipParts = host.split('.')
-        if (ipParts.size == 4 && ipParts.all { part ->
-                part.isNotBlank() && part.all(Char::isDigit) &&
-                    part.length <= 3 && part.toIntOrNull()?.let { it in 0..255 } == true
-            }) return true
-        return host.split('.').all { label ->
-            label.isNotBlank() && label.length <= 63 &&
-                label.first().isLetterOrDigit() && label.last().isLetterOrDigit() &&
-                label.all { it.isLetterOrDigit() || it == '-' }
-        }
-    }
-
-    private fun authorizedSecurityTargets(): List<String> = app
-        .getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
-        .getString("security_scope_hosts", "").orEmpty()
-        .split(Regex("[,\\s;]+"))
-        .map { it.trim().lowercase().removePrefix("https://").removePrefix("http://").substringBefore('/').removePrefix("*.").trim('.') }
-        .filter { isSecurityHostOrIp(it) }
-        .distinct()
+    private fun authorizedSecurityTargets(): List<String> = WorkspaceSecurityTargetPolicy.authorizedScopes(
+        app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
+            .getString("security_scope_hosts", "").orEmpty()
+    )
 
     private fun validateAuthorizedSecurityTarget(command: String, args: List<String>) {
-        val scopes = authorizedSecurityTargets()
-        require(scopes.isNotEmpty()) {
-            "Security tools are blocked: configure authorized domains/IPs in Settings > Authorized target scope."
-        }
-        require(args.none { it.lowercase() in setOf("-l", "--list", "-list", "--input-list", "-input-file", "--targets") }) {
-            "Bulk target lists are disabled. Run one explicitly scoped target at a time."
-        }
-        val candidates = args.mapNotNull { token ->
-            val value = token.trim().trim('"', ',')
-            // Never interpret command-line switches (for example -version, -h, --url) as targets.
-            if (value.startsWith("-")) return@mapNotNull null
-            val host = runCatching {
-                if (value.startsWith("http://", true) || value.startsWith("https://", true)) {
-                    java.net.URI(value).host
-                } else if (isSecurityHostOrIp(value)) {
-                    value
-                } else null
-            }.getOrNull()?.lowercase()
-            host?.takeIf { isSecurityHostOrIp(it) }
-        }.distinct()
-        require(candidates.size == 1) {
-            "Provide exactly one URL/domain/IP target per run. Target lists and ambiguous multi-target commands are blocked."
-        }
-        val host = candidates.single()
-        require(scopes.any { scope -> host == scope || host.endsWith(".$scope") }) {
-            "Target $host is outside the user-configured authorized scope: ${scopes.joinToString()}"
-        }
-        if (command in setOf("sqlmap", "commix", "xsstrike")) {
-            val blocked = setOf("--dump", "--dump-all", "--passwords", "--os-shell", "--os-pwn", "--sql-shell",
-                "--file-read", "--file-write", "--file-dest", "--reg-read", "--reg-add", "--reg-del",
-                "--udf-inject", "--priv-esc", "--cleanup", "--all")
-            require(args.none { it.lowercase() in blocked }) {
-                "Data extraction, command execution, file access and destructive exploitation options are blocked by Oreshnik."
-            }
-        }
-        AppFileLogger.info("SecurityScope", "Scoped tool invocation: $command target=$host")
+        val host = WorkspaceSecurityTargetPolicy.validate(command, args, authorizedSecurityTargets())
+        AppFileLogger.info("SecurityScope", "Scoped direct scanner invocation: $command target=$host")
     }
 
     /** Runs host-only analysis tools through the app's bundled SSH client without a Termux dependency. */
@@ -959,7 +997,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         val host = option("--host").orEmpty()
         val tool = option("--tool").orEmpty().lowercase()
-        require(host.matches(Regex("[A-Za-z0-9._-]+@[A-Za-z0-9.-]+|[A-Za-z0-9.-]+"))) {
+        require(isValidSshTargetHost(host)) {
             "remote-tool requires --host user@host; optional --identity .ssh/id_ed25519 selects a private key stored inside the selected project."
         }
         val allowedTools = setOf("frida", "frida-ps", "frida-trace", "frida-discover", "frida-ls-devices", "pwndbg", "wpscan", "nikto")
@@ -992,7 +1030,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         sshArgs += listOf(host, remoteCommand)
         AppFileLogger.info("RemoteToolBridge", "Starting SSH tool bridge: tool=$tool host=$host")
         return execute(ToolRequest(mapOf(
-            "action" to "run", "project" to project.absolutePath,
+            "action" to "run", "project" to project.relativeTo(workspace.canonicalFile).path.ifBlank { "." },
             "command" to "ssh", "args" to JSONArray(sshArgs).toString(),
             "timeout_seconds" to timeout.toString()
         )))
@@ -1218,6 +1256,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun findAndroidSdkRoot(): File? {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(sdkRootCacheLock) {
+            if (now < sdkRootCacheExpiresAt) return sdkRootCache
+        }
         AndroidSdkManager(app).status()
         val candidates = buildList {
             System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
@@ -1230,14 +1272,30 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             add(File("/opt/android-sdk"))
             add(File("/usr/local/lib/android/sdk"))
         }
-        return candidates.asSequence().mapNotNull { candidate ->
+        val resolved = candidates.asSequence().mapNotNull { candidate ->
             runCatching { candidate.canonicalFile }.getOrNull()
         }.distinctBy { it.path }.firstOrNull { sdk ->
             AndroidSdkManager.isCompleteSdk(sdk)
         }
+        synchronized(sdkRootCacheLock) {
+            sdkRootCache = resolved
+            sdkRootCacheExpiresAt = now + SDK_ROOT_CACHE_TTL_MS
+        }
+        return resolved
     }
 
-    private fun runtimeCommands(): Map<String, File?> = COMMANDS.filterNot { it == "git" }.associateWith { resolve(it) }
+    private fun runtimeCommands(): Map<String, File?> {
+        val now = android.os.SystemClock.elapsedRealtime()
+        synchronized(runtimeCommandCacheLock) {
+            if (now < runtimeCommandCacheExpiresAt) return runtimeCommandCache ?: emptyMap()
+        }
+        val resolved = COMMANDS.filterNot { it == "git" }.associateWith { resolve(it) }
+        synchronized(runtimeCommandCacheLock) {
+            runtimeCommandCache = resolved
+            runtimeCommandCacheExpiresAt = now + RUNTIME_COMMAND_CACHE_TTL_MS
+        }
+        return resolved
+    }
 
 
     /** Find likely decompilation inputs without scanning generated/dependency folders. */
@@ -1308,13 +1366,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val label = step.optString("label").ifBlank { command }
             report.append("STEP ").append(index + 1).append(" [").append(role).append("]: ").append(label)
                 .append(if (result.success) " · completed\n" else " · failed\n")
-                .append(result.output.take(12000)).append("\n\n")
+                .append(result.output.takeLast(12000)).append("\n\n")
             request.onProgress?.invoke(
                 ToolProgressUpdate("Running workspace pipeline", "Completed step " + (index + 1) + " of " + steps.length(),
                     (index + 1).toLong(), steps.length().toLong())
             )
             val outputFile = File(app.cacheDir, "oreshnik-pipeline-" + UUID.randomUUID() + ".txt")
-            outputFile.writeText(result.output.take(48000))
+            outputFile.writeText(result.output.takeLast(48000))
             previousFile = outputFile
             handoffFiles += outputFile
             if (!result.success) AppFileLogger.error("WorkspacePipeline", "Pipeline step ${index + 1} ($label) failed: ${result.errorCode ?: "unknown"}")
@@ -1332,6 +1390,22 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             else -> "Pipeline failed in its final step."
         }
         return ToolResult(pipelineSucceeded, report.toString() + summary, if (pipelineSucceeded) null else "pipeline_not_verified")
+    }
+
+    private fun readLogTail(file: File, maxChars: Int): String {
+        if (!file.isFile) return "(no output)"
+        return runCatching {
+            RandomAccessFile(file, "r").use { reader ->
+                val length = reader.length()
+                val maxBytes = maxChars.toLong() * 4L
+                val start = (length - maxBytes).coerceAtLeast(0L)
+                reader.seek(start)
+                val bytes = ByteArray((length - start).toInt())
+                reader.readFully(bytes)
+                val text = String(bytes, StandardCharsets.UTF_8).takeLast(maxChars)
+                if (start > 0) "[Earlier output truncated; showing the final $maxChars characters.]\\n$text" else text
+            }
+        }.getOrElse { "(unable to read command output: ${it.message})" }
     }
 
     private fun processProgressTitle(command: String, args: List<String>): String {
@@ -1411,6 +1485,26 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
+        internal fun isValidSshTargetHost(value: String): Boolean {
+            val separator = value.indexOf('@')
+            if (separator >= 0 && value.indexOf('@', separator + 1) >= 0) return false
+            val username = if (separator >= 0) value.substring(0, separator) else null
+            val host = if (separator >= 0) value.substring(separator + 1) else value
+            if (username != null && !username.matches(Regex("[A-Za-z0-9_][A-Za-z0-9._-]{0,63}"))) return false
+            if (host.isBlank() || host.startsWith("-") || host.length > 253) return false
+            val labels = host.split('.')
+            if (labels.any { !it.matches(Regex("[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?")) }) return false
+            if (labels.size == 4 && labels.all { it.all(Char::isDigit) }) {
+                return labels.all { it.toIntOrNull()?.let { part -> part in 0..255 } == true }
+            }
+            return true
+        }
+
+        private const val SDK_ROOT_CACHE_TTL_MS = 2500L
+        private const val RUNTIME_COMMAND_CACHE_TTL_MS = 1500L
+        private const val MAX_PROCESS_LOG_BYTES = 8L * 1024L * 1024L
+        private const val MAX_PROGRESS_READ_BYTES = 256L * 1024L
+
         private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox", "ffmpeg", "ffprobe")
         private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
         private val NDK_TOOLCHAIN_COMMANDS = setOf(
