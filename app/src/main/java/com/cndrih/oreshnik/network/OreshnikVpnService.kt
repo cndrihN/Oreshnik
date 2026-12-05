@@ -103,8 +103,8 @@ class OreshnikVpnService : VpnService() {
         require(username.isBlank() == password.isBlank()) {
             "SOCKS5 authentication requires both a username and password."
         }
-        require(!username.any { it == '\\n' || it == '\\r' || it == '\\u0000' } &&
-            !password.any { it == '\\n' || it == '\\r' || it == '\\u0000' }) {
+        require(!username.any { it == '\n' || it == '\r' || it.code == 0 } &&
+            !password.any { it == '\n' || it == '\r' || it.code == 0 }) {
             "SOCKS5 credentials cannot contain line breaks or null characters."
         }
         if (username.isNotBlank()) {
