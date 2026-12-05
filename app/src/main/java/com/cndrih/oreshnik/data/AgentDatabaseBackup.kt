@@ -53,6 +53,11 @@ class AgentDatabaseBackup(
         require(messages.all { it.role in SUPPORTED_MESSAGE_ROLES }) {
             "Database contains a message role that this backup version cannot restore"
         }
+        require(messages.groupingBy { it.sessionId }.eachCount().values.all {
+            it <= ConversationSessionStore.MAX_MESSAGES
+        }) {
+            "A conversation exceeds the ${ConversationSessionStore.MAX_MESSAGES}-message backup limit"
+        }
         val sessionArray = JSONArray().apply {
             sessions.forEach { row ->
                 put(JSONObject()
@@ -187,6 +192,11 @@ class AgentDatabaseBackup(
         }
         require(messages.groupBy { it.sessionId to it.position }.values.all { it.size == 1 }) {
             "Backup contains duplicate message positions"
+        }
+        require(messages.groupingBy { it.sessionId }.eachCount().values.all {
+            it <= ConversationSessionStore.MAX_MESSAGES
+        }) {
+            "A backup conversation exceeds the ${ConversationSessionStore.MAX_MESSAGES}-message storage limit"
         }
 
         val providerProfiles = if (backupVersion >= 2) {
