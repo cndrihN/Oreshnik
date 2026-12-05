@@ -143,16 +143,17 @@ internal object McpToolArgumentValidator {
                 if (min >= 0) require(value.length >= min) { "$path is shorter than $min characters" }
                 if (max >= 0) require(value.length <= max) { "$path is longer than $max characters" }
                 schema.optString("pattern").takeIf { it.isNotBlank() }?.let { pattern ->
-                    require(value.length <= MAX_PATTERN_INPUT_LENGTH) { "$path is too long for safe pattern validation." }
-                    require(pattern.length <= MAX_PATTERN_LENGTH && !pattern.contains("(?") &&
-                        !pattern.contains("|") && !Regex("""\\[1-9]""").containsMatchIn(pattern) &&
+                    // This is only a defensive local validator. The remote server remains the
+                    // authority for its JSON Schema, so unsupported/invalid regex syntax must not
+                    // make an otherwise valid MCP tool impossible to call.
+                    if (value.length <= MAX_PATTERN_INPUT_LENGTH &&
+                        pattern.length <= MAX_PATTERN_LENGTH &&
+                        !pattern.contains("(?") && !pattern.contains("|") &&
+                        !Regex("""\\[1-9]""").containsMatchIn(pattern) &&
                         !pattern.contains("(") && !pattern.contains(")")) {
-                        "The server supplied a pattern outside the supported safe subset for $path."
+                        val matches = runCatching { Regex(pattern).containsMatchIn(value) }.getOrNull()
+                        if (matches != null) require(matches) { "$path does not match the required format" }
                     }
-                    val matches = runCatching { Regex(pattern).containsMatchIn(value) }.getOrElse {
-                        throw IllegalArgumentException("The server supplied an invalid pattern for $path")
-                    }
-                    require(matches) { "$path does not match the required format" }
                 }
             }
             is Number -> {
