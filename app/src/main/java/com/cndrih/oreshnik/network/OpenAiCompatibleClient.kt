@@ -231,9 +231,9 @@ class OpenAiCompatibleClient(
                 response.use { r ->
                     val body = r.body?.string().orEmpty()
                     if (!r.isSuccessful) throw ProviderHttpException(r.code, body.take(500))
-                    JSONObject(body).optJSONArray("choices")
-                        ?.optJSONObject(0)?.optJSONObject("message")
-                        ?: error("Provider returned no assistant message")
+                    val choice = JSONObject(body).optJSONArray("choices")?.optJSONObject(0)
+                        ?: error("Provider returned no assistant choice")
+                    assistantMessageFromChoice(choice)
                 }
             }
         } catch (cancelled: CancellationException) {
@@ -605,9 +605,9 @@ class OpenAiCompatibleClient(
             opened.response.use { r ->
                 if (r.header("Content-Type").orEmpty().contains("json", ignoreCase = true)) {
                     // The gateway ignored stream=true and returned an ordinary completion.
-                    val message = JSONObject(r.body?.string().orEmpty()).optJSONArray("choices")
-                        ?.optJSONObject(0)?.optJSONObject("message")
-                        ?: error("Provider returned no assistant message")
+                    val choice = JSONObject(r.body?.string().orEmpty()).optJSONArray("choices")
+                        ?.optJSONObject(0) ?: error("Provider returned no assistant choice")
+                    val message = assistantMessageFromChoice(choice)
                     val normalized = normalizeLegacyFunctionCall(message)
                     val text = normalized.text("content")
                     if (text.isNotEmpty()) onToken(text)
@@ -712,4 +712,16 @@ class OpenAiCompatibleClient(
 }
 
 /** org.json returns the string "null" for JSON null; streaming deltas use null constantly, so read them safely. */
+private fun assistantMessageFromChoice(choice: JSONObject): JSONObject {
+    val finishReason = (choice.opt("finish_reason") as? String)?.takeIf { it.isNotBlank() }
+    if (finishReason.equals("length", ignoreCase = true)) {
+        throw IOException("Provider truncated the response because the model reached its output-token limit (finish_reason=length).")
+    }
+    val message = choice.optJSONObject("message") ?: error("Provider returned no assistant message")
+    finishReason?.let { message.put("finish_reason", it) }
+    return message
+}
+
+private fun java.util.TreeMap<Int, *>.lastKeyOrNull(): Int? = if (isEmpty()) null else lastKey()
+
 private fun JSONObject.text(name: String): String = if (isNull(name)) "" else optString(name)
