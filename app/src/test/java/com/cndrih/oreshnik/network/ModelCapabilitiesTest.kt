@@ -6,6 +6,19 @@ import org.junit.Test
 
 class ModelCapabilitiesTest {
     @Test
+    fun reasonerPlannerAndRunnerNamesRemainGenerative() {
+        assertTrue(ModelCapabilities.isGenerativeChatModel("deepseek-reasoner"))
+        assertTrue(ModelCapabilities.isGenerativeChatModel("planner"))
+        assertTrue(ModelCapabilities.isGenerativeChatModel("runner"))
+    }
+
+    @Test
+    fun rejectsNerAsAWholeModelTokenButNotInsideOtherWords() {
+        assertFalse(ModelCapabilities.isGenerativeChatModel("provider/ner"))
+        assertTrue(ModelCapabilities.isGenerativeChatModel("provider/deepseek-reasoner"))
+        assertTrue(ModelCapabilities.isGenerativeChatModel("provider/runner"))
+    }
+    @Test
     fun detectsNvidiaVisionLanguageModels() {
         assertTrue(ModelCapabilities.detectVision("nvidia/nemotron-nano-12b-v2-vl"))
         assertTrue(ModelCapabilities.detectVision("nvidia/nemotron-vl-1"))
