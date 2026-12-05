@@ -141,7 +141,7 @@ class ToolRegistry(
             // Validation, permission and domain-level failures must be returned to the model/user.
             // Broad suffix matching (for example *_failed) misclassified validation_failed as an
             // infrastructure fault and rebuilt the registry for every invalid create request.
-            val infrastructureFailure = !result.success && isInfrastructureToolFailure(code)
+            val infrastructureFailure = !result.success && shouldAttemptRegistryRecovery(toolId, code)
             if (!infrastructureFailure) {
                 finish(result, if (result.success) "completed" else "tool_reported_failure")
             } else {
@@ -165,7 +165,10 @@ class ToolRegistry(
             AppFileLogger.warn("ToolRun", "FAILED id=$invocationId tool=$toolId durationMs=" +
                 (SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L) +
                 " type=${error.javaClass.simpleName}")
-            val recovered = recover(error)
+            // MCP profile CRUD is backed by its own persistent store. Rebuilding the entire
+            // tool registry cannot repair that store and only causes the model to see the same
+            // tool re-registered mid-turn. Surface the operation failure without registry churn.
+            val recovered = if (shouldAttemptRegistryRecovery(toolId, "execution_failed")) recover(error) else null
             if (recovered != null) {
                 AppFileLogger.info(
                     "ToolRepair",
@@ -173,6 +176,15 @@ class ToolRegistry(
                         "retryErrorCode=${recovered.errorCode ?: "-"}"
                 )
                 finish(recovered, if (recovered.success) "recovered" else "recovery_retry_failed")
+            } else if (toolId == "mcp_profile_manager") {
+                finish(
+                    ToolResult(
+                        false,
+                        "The MCP profile operation failed unexpectedly. The tool registry was left unchanged and the action was not retried. Check MCP profile storage and try again.",
+                        "profile_operation_failed"
+                    ),
+                    "profile_operation_failed"
+                )
             } else {
                 finish(ToolResult(false, error.message ?: "Tool execution failed", "execution_failed"), "exception")
             }
