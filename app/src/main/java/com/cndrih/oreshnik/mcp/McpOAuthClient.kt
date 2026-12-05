@@ -12,6 +12,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.concurrent.TimeUnit
 import android.util.Base64
+import android.content.Context
 
 data class McpOAuthMetadata(
     val resourceMetadataUrl: String,
@@ -99,7 +100,8 @@ class McpOAuthClient(
     private val http: OkHttpClient = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false)
-        .build()
+        .build(),
+    private val context: Context? = null
 ) {
     fun begin(
         profile: McpServerProfile,
@@ -446,25 +448,38 @@ class McpOAuthClient(
         val endpoint = metadata.registrationEndpoint
             ?: error("This authorization server does not support dynamic client registration. Supply a pre-registered OAuth client ID.")
         val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri
-        dynamicClientIds[cacheKey]?.let { return it }
-        val document = JSONObject()
-            .put("client_name", "Oreshnik Android")
-            .put("application_type", "native")
-            .put("redirect_uris", JSONArray().put(redirectUri))
-            .put("grant_types", JSONArray().put("authorization_code").put("refresh_token"))
-            .put("response_types", JSONArray().put("code"))
-            .put("token_endpoint_auth_method", "none")
-        if (scopes.isNotEmpty()) document.put("scope", scopes.joinToString(" "))
-        val request = Request.Builder().url(endpoint)
-            .header("Accept", "application/json")
-            .post(document.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
-            .build()
-        http.newCall(request).execute().use { response ->
-            if (!response.isSuccessful) throw IllegalStateException("OAuth client registration failed (HTTP " + response.code + ").")
-            val registered = JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth registration response"))
-            val clientId = registered.optString("client_id").takeIf { it.isNotBlank() }
-                ?: error("OAuth registration response did not contain a client_id.")
-            return dynamicClientIds.putIfAbsent(cacheKey, clientId) ?: clientId
+        val storageKey = "client_" + MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        val preferences = context?.getSharedPreferences("mcp_oauth_registration_v1", Context.MODE_PRIVATE)
+        synchronized(dynamicClientIds) {
+            dynamicClientIds[cacheKey]?.let { return it }
+            preferences?.getString(storageKey, null)?.takeIf { it.isNotBlank() }?.let { cached ->
+                dynamicClientIds[cacheKey] = cached
+                return cached
+            }
+            val document = JSONObject()
+                .put("client_name", "Oreshnik Android")
+                .put("application_type", "native")
+                .put("redirect_uris", JSONArray().put(redirectUri))
+                .put("grant_types", JSONArray().put("authorization_code").put("refresh_token"))
+                .put("response_types", JSONArray().put("code"))
+                .put("token_endpoint_auth_method", "none")
+            if (scopes.isNotEmpty()) document.put("scope", scopes.joinToString(" "))
+            val request = Request.Builder().url(endpoint)
+                .header("Accept", "application/json")
+                .post(document.toString().toRequestBody("application/json; charset=utf-8".toMediaType()))
+                .build()
+            http.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) throw IllegalStateException("OAuth client registration failed (HTTP " + response.code + ").")
+                val registered = JSONObject(McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth registration response"))
+                val clientId = registered.optString("client_id").takeIf { it.isNotBlank() }
+                    ?: error("OAuth registration response did not contain a client_id.")
+                dynamicClientIds[cacheKey] = clientId
+                // Client IDs are public identifiers. Persist by issuer + registration endpoint + redirect URI.
+                preferences?.edit()?.putString(storageKey, clientId)?.apply()
+                return clientId
+            }
         }
     }
     private fun fetchIdentity(url: String, accessToken: String): String? {
