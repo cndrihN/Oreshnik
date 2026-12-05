@@ -7799,11 +7799,26 @@ class MainActivity : AppCompatActivity() {
         val column = panel(
             "Tools & connections",
             chips = listOf("$enabledCount of ${registered.size} tools on", if (deviceReady) "Device Use ready" else "Device Use needs Accessibility"),
-            actions = listOf(overflowButton(listOf(
-                "Choose which tools are on" to { chooseTools() },
-                "Turn all tools on" to { permissionStore.grantAll(registered.map { it.id }); tools() },
-                "Set up Device Use" to { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-            )))
+            actions = listOf(overflowButton(buildList {
+                add("Choose which tools are on" to { chooseTools() })
+                add("Turn all tools on" to { permissionStore.grantAll(registered.map { it.id }); tools() })
+                add("Set up Device Use" to { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
+                if (workspaceFolderAccess.isExternalSelected) {
+                    add("Push workspace changes to linked folder" to {
+                        lifecycleScope.launch {
+                            runCatching {
+                                withContext(Dispatchers.IO) { workspaceFolderAccess.syncToSelected() }
+                            }.onSuccess {
+                                toast("Workspace synchronized to ${workspaceFolderAccess.selectedName}")
+                                tools()
+                            }.onFailure {
+                                AppFileLogger.error("WorkspaceSync", "User-requested workspace push failed.", it)
+                                toast("Workspace sync failed: ${it.message}")
+                            }
+                        }
+                    })
+                }
+            }))
         )
         column.row("Model connection", "${prefs.model.ifBlank { "No model selected" }} · ${prefs.baseUrl}",
             chip = com.cndrih.oreshnik.network.ModelCapabilities.label(prefs, prefs.model), onClick = { settings() })
@@ -7811,8 +7826,17 @@ class MainActivity : AppCompatActivity() {
             chip = if (deviceReady) "Connected" else "Setup needed",
             onClick = { startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) })
         column.row("Browser Use", "Live browsing in a compact in-chat browser with address bar, zoom and scrolling.", chip = "In-chat")
-        column.row("Project workspace", workspaceFolderAccess.selectedName?.let { "Connected directly to $it. File edits and agent operations sync to that folder." } ?: "Private sandbox is active. Select any existing project folder to work directly with it.",
-            chip = if (workspaceFolderAccess.isExternalSelected) "Direct folder" else "Sandbox", onClick = { projects() })
+        val workspaceDescription = when {
+            !workspaceFolderAccess.isExternalSelected -> "Private sandbox is active. Select any existing project folder to work directly with it."
+            workspaceFolderAccess.hasPendingLocalChanges -> "Local changes are waiting to be pushed. Use Tools > Push workspace changes to linked folder before starting another build or command."
+            else -> "Connected directly to ${workspaceFolderAccess.selectedName}. File edits and agent operations sync to that folder."
+        }
+        column.row("Project workspace", workspaceDescription,
+            chip = when {
+                !workspaceFolderAccess.isExternalSelected -> "Sandbox"
+                workspaceFolderAccess.hasPendingLocalChanges -> "Sync required"
+                else -> "Direct folder"
+            }, onClick = { projects() })
         column.row("Runtimes", workspaceCommandTool.runtimeStatus(), chip = "Runtime manager", onClick = {
             oreshnikAlertDialogBuilder(this).setTitle("Runtimes")
                 .setMessage(workspaceCommandTool.runtimeDetails() +

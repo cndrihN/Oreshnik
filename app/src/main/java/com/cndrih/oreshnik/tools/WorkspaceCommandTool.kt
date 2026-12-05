@@ -371,22 +371,26 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (command in PYTHON_SECURITY_TOOLS) {
                 validateAuthorizedSecurityTarget(command, args)
+                workspaceAccess.markLocalChangesPending()
                 val result = runBundledPythonTool(command, project, args, timeout)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
             if (command in SECURITY_NETWORK_TOOLS) validateAuthorizedSecurityTarget(command, args)
             if (command in EMBEDDED_PYTHON_COMMANDS) {
+                workspaceAccess.markLocalChangesPending()
                 val result = runEmbeddedPython(command, project, args, timeout)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
             if (command == "php" || command == "composer") {
+                workspaceAccess.markLocalChangesPending()
                 val result = runEmbeddedPhp(command, project, args)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
             if (command == "git") {
+                workspaceAccess.markLocalChangesPending()
                 val result = EmbeddedGitRunner(project).execute(args)
                 workspaceAccess.syncToSelected()
                 return@withContext result
@@ -441,6 +445,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 "binsider" -> listOf("-q", "-c", "iI; iS; iE; izz") + args
                 else -> args
             }
+            // Arbitrary external commands may write anywhere inside the selected project.
+            // Mark first so launch failures, cancellation and timeouts cannot allow a later pull
+            // to replace an unpushed mirror with stale SAF contents.
+            workspaceAccess.markLocalChangesPending()
             log = File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log")
             val path = listOf(
                 nativeCommandPath().path,

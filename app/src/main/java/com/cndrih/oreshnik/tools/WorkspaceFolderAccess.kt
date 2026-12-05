@@ -124,6 +124,15 @@ class WorkspaceFolderAccess(context: Context) {
         result
     }
 
+    /** Mark a potentially mutating external process before it starts touching the mirror. */
+    fun markLocalChangesPending() = synchronized(PROCESS_LOCK) {
+        if (selectedUri != null) {
+            check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
+                "Unable to record pending workspace changes safely"
+            }
+        }
+    }
+
     fun syncFromSelected() = synchronized(PROCESS_LOCK) {
         logged("Synchronize linked folder into workspace") { syncFromSelectedLocked() }
     }

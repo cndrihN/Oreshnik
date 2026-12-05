@@ -150,6 +150,9 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             }
             resourceManager.configureChildProcess(builder.environment(), "gradle", gradleCommand, forceHeavyTask = true)
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Starting Gradle · " + task, newOperation = true))
+            // Gradle can mutate build outputs before the final sync call. Persist the guard before
+            // launch so exceptions/cancellation cannot make the next pre-build pull destructive.
+            workspaceAccess.markLocalChangesPending()
             process = builder.start()
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Gradle is preparing project tasks…"))
             activeProcess.set(process)
