@@ -7229,7 +7229,7 @@ class MainActivity : AppCompatActivity() {
         // Re-read the currently advertised definition: tools/list_changed may have arrived
         // after the chat assembled its tool binding.
         val liveTool = (application as OreshnikApplication).mcpSdkConnectionManager
-            .connectedTools(account.id).firstOrNull { it.name == liveTool.name }
+            .connectedTools(account.id).firstOrNull { it.name == binding.tool.name }
             ?: run {
                 AppFileLogger.warn("ToolApproval", "Rejected stale MCP tool binding; server no longer advertises " + binding.tool.name)
                 return false
@@ -7237,10 +7237,10 @@ class MainActivity : AppCompatActivity() {
         val access = mcpToolPolicyStore.access(account.id, liveTool)
         if (access == McpToolPolicyStore.BLOCKED || !binding.profile.enabled ||
             !mcpDiscoveredTools.containsKey(account.id) || account.status == McpAccount.Status.NEEDS_REAUTH) {
-            AppFileLogger.warn("ToolApproval", "Blocked remote tool call for ${binding.profile.name}/${account.alias}/${binding.tool.name}")
+            AppFileLogger.warn("ToolApproval", "Blocked remote tool call for ${binding.profile.name}/${account.alias}/${liveTool.name}")
             return false
         }
-        val riskName = binding.tool.name.lowercase()
+        val riskName = liveTool.name.lowercase()
         val actionValues = listOf("action", "operation", "method", "intent", "command", "mode")
             .map { key -> arguments.optString(key).lowercase() }
         val riskTarget = (listOf(riskName) + actionValues).joinToString(" ")
