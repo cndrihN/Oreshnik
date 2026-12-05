@@ -70,6 +70,16 @@ class McpProfileStore(context: Context) {
             }
             prefs.edit().putBoolean(KEY_GITHUB_REMOTE_SEEDED, true).apply()
         }
+
+        // Add Kaggle to existing installations without re-seeding the full catalog.
+        if (!prefs.getBoolean(KEY_KAGGLE_MCP_SEEDED, false)) {
+            val current = list()
+            val kaggle = McpPreconfiguredCatalog.get("default-kaggle")?.profile
+            if (kaggle != null && current.none { it.id == kaggle.id }) {
+                persist(current + kaggle)
+            }
+            prefs.edit().putBoolean(KEY_KAGGLE_MCP_SEEDED, true).apply()
+        }
     }
 
     fun sessionId(id: String): String? = prefs.getString("session_$id", null)
@@ -110,5 +120,6 @@ class McpProfileStore(context: Context) {
         private const val KEY_FLOWBYTE_DEFAULT_SEEDED = "flowbyte_default_seeded_v1"
         private const val KEY_PRECONFIGURED_CATALOG_V2_SEEDED = "preconfigured_mcp_catalog_v2_seeded"
         private const val KEY_GITHUB_REMOTE_SEEDED = "github_remote_catalog_seeded_v1"
+        private const val KEY_KAGGLE_MCP_SEEDED = "kaggle_mcp_catalog_seeded_v1"
     }
 }
