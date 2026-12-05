@@ -1761,7 +1761,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     selectedRecentChatIds.clear()
                     selectingRecentChats = false
-                    if (activeBeforeDelete in ids) {
+                    if (activeBeforeDelete != null && activeBeforeDelete in ids) {
                         val active = sessionStore.activeFromRoom()
                         if (active != null) {
                             incognito = false
