@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.mcp
 
 import android.content.Context
+import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -51,27 +52,48 @@ internal fun pruneFailedMcpAccountList(
 /** Local account metadata. Secrets remain in McpCredentialVault under account-scoped keys. */
 class McpAccountStore(context: Context) {
     private val prefs = context.getSharedPreferences("mcp_accounts_v1", Context.MODE_PRIVATE)
+    @Volatile private var unreadableRowsDetected = false
 
-    @Synchronized fun list(connectorId: String? = null): List<McpAccount> = runCatching {
-        val array = JSONArray(prefs.getString(KEY_ACCOUNTS, "[]"))
-        (0 until array.length()).map { i ->
-            val o = array.getJSONObject(i)
-            McpAccount(
-                id = o.getString("id"), connectorId = o.getString("connectorId"),
-                alias = o.getString("alias").trim(), identity = o.optString("identity")
-                    .takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) },
-                status = runCatching { McpAccount.Status.valueOf(o.optString("status", "DISCONNECTED")) }
-                    .getOrDefault(McpAccount.Status.DISCONNECTED),
-                grantedScopes = o.optJSONArray("scopes").toStringList(),
-                accessTokenExpiresAtEpochMs = if (o.has("expiresAt") && !o.isNull("expiresAt")) o.optLong("expiresAt") else null,
-                isDefault = o.optBoolean("isDefault", false),
-                authMode = o.optString("authMode", "bearer"),
-                headerName = o.optString("headerName").takeIf { it.isNotBlank() && it != "null" },
-                authUsername = o.optString("authUsername").takeIf { it.isNotBlank() && it != "null" }
-            )
-        }.filter { connectorId == null || it.connectorId == connectorId }
-    }.getOrDefault(emptyList())
+    @Synchronized fun list(connectorId: String? = null): List<McpAccount> {
+        val raw = prefs.getString(KEY_ACCOUNTS, "[]") ?: "[]"
+        val array = try { JSONArray(raw) } catch (error: Exception) {
+            unreadableRowsDetected = true
+            preserveUnreadablePayload(raw, "Saved MCP account list is unreadable (" + error.javaClass.simpleName + "); refusing to overwrite it.")
+            return emptyList()
+        }
+        val accounts = ArrayList<McpAccount>(array.length())
+        var skipped = 0
+        for (i in 0 until array.length()) {
+            val account = runCatching { parseAccount(array.getJSONObject(i)) }.getOrNull()
+            if (account == null) skipped++ else accounts += account
+        }
+        if (skipped > 0) {
+            unreadableRowsDetected = true
+            preserveUnreadablePayload(raw, "Skipped " + skipped + " unreadable MCP account row(s); refusing to overwrite the original list.")
+        }
+        return accounts.filter { connectorId == null || it.connectorId == connectorId }
+    }
 
+    private fun parseAccount(o: JSONObject): McpAccount = McpAccount(
+        id = o.getString("id"), connectorId = o.getString("connectorId"),
+        alias = o.getString("alias").trim(), identity = o.optString("identity")
+            .takeUnless { it.isBlank() || it.equals("null", ignoreCase = true) },
+        status = runCatching { McpAccount.Status.valueOf(o.optString("status", "DISCONNECTED")) }
+            .getOrDefault(McpAccount.Status.DISCONNECTED),
+        grantedScopes = o.optJSONArray("scopes").toStringList(),
+        accessTokenExpiresAtEpochMs = if (o.has("expiresAt") && !o.isNull("expiresAt")) o.optLong("expiresAt") else null,
+        isDefault = o.optBoolean("isDefault", false),
+        authMode = o.optString("authMode", "bearer"),
+        headerName = o.optString("headerName").takeIf { it.isNotBlank() && it != "null" },
+        authUsername = o.optString("authUsername").takeIf { it.isNotBlank() && it != "null" }
+    )
+
+    private fun preserveUnreadablePayload(raw: String, reason: String) {
+        if (!prefs.contains(KEY_UNREADABLE_BACKUP)) {
+            prefs.edit().putString(KEY_UNREADABLE_BACKUP, raw).commit()
+        }
+        AppFileLogger.warn("McpAccounts", reason)
+    }
     /**
      * Returns a display alias that is unique within this connector. Existing account labels are retained;
      * a repeated preferred label receives a stable numeric suffix rather than blocking OAuth sign-in.
@@ -156,14 +178,27 @@ class McpAccountStore(context: Context) {
         profiles: List<McpServerProfile>,
         hasLegacyCredentials: (connectorId: String) -> Boolean
     ) {
-        persist(migrateLegacyMcpAccountList(list(), profiles, hasLegacyCredentials))
+        val existing = list()
+        if (unreadableRowsDetected) {
+            AppFileLogger.warn("McpAccounts", "Skipped migration because saved MCP accounts contain unreadable rows.")
+            return
+        }
+        persist(migrateLegacyMcpAccountList(existing, profiles, hasLegacyCredentials))
     }
 
     @Synchronized fun pruneFailedAccounts(hasAccountCredentials: (McpAccount) -> Boolean) {
-        persist(pruneFailedMcpAccountList(list(), hasAccountCredentials))
+        val existing = list()
+        if (unreadableRowsDetected) {
+            AppFileLogger.warn("McpAccounts", "Skipped pruning because saved MCP accounts contain unreadable rows.")
+            return
+        }
+        persist(pruneFailedMcpAccountList(existing, hasAccountCredentials))
     }
 
     private fun persist(accounts: List<McpAccount>) {
+        check(!unreadableRowsDetected) {
+            "Saved MCP account data contains unreadable rows. The original account list was backed up and will not be overwritten."
+        }
         val array = JSONArray()
         accounts.forEach { a -> array.put(JSONObject().put("id", a.id).put("connectorId", a.connectorId)
             .put("alias", a.alias).put("identity", a.identity ?: JSONObject.NULL)
@@ -177,5 +212,8 @@ class McpAccountStore(context: Context) {
     private fun JSONArray?.toStringList(): List<String> =
         this?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: emptyList()
 
-    companion object { private const val KEY_ACCOUNTS = "accounts_json" }
+    companion object {
+        private const val KEY_ACCOUNTS = "accounts_json"
+        private const val KEY_UNREADABLE_BACKUP = "accounts_json_unreadable_backup"
+    }
 }
