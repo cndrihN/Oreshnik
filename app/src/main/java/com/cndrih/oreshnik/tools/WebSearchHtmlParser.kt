@@ -250,7 +250,7 @@ internal object WebSearchHtmlParser {
         } else contextHtml
         val snippets = snippetRegex.findAll(localContext).map { clean(it.groupValues[1]) }
             .firstOrNull { it.isNotBlank() }
-            ?: Regex("""(?is)<p\\b[^>]*>(.*?)</p>""").findAll(localContext)
+            ?: Regex("""(?is)<p\b[^>]*>(.*?)</p>""").findAll(localContext)
                 .map { clean(it.groupValues[1]) }.firstOrNull { it.isNotBlank() }
                 .orEmpty()
         return ParsedWebSearchHit(title.take(300), url, snippets.take(900))
