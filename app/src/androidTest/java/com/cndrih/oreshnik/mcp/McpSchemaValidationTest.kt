@@ -56,6 +56,15 @@ class McpSchemaValidationTest {
     }
 
     @Test
+    fun complexRemoteRegexPatternsDoNotBlockToolCalls() {
+        val schema = JSONObject().put("type", "object")
+            .put("properties", JSONObject()
+                .put("code", JSONObject().put("type", "string").put("pattern", "^([a-z]+|[0-9]+)$")))
+        // Complex patterns are left to the remote MCP server's JSON Schema validator.
+        client.validateArguments(JSONObject().put("code", "not-matched-locally"), schema)
+    }
+
+    @Test
     fun rejectsWrongTypesAndPatternMismatch() {
         val schema = JSONObject().put("type", "object")
             .put("properties", JSONObject().put("id", JSONObject().put("type", "string").put("pattern", "^[a-z]{3,8}$")))
