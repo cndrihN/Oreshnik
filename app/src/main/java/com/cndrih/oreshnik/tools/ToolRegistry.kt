@@ -21,17 +21,19 @@ class ToolRegistry(
 ) {
     private val tools = linkedMapOf<String, AgentTool>()
 
+    @Synchronized
     fun register(tool: AgentTool) {
         require(tool.descriptor.id.isNotBlank()) { "Tool id cannot be blank" }
         require(!tools.containsKey(tool.descriptor.id)) { "Tool already registered: ${tool.descriptor.id}" }
         tools[tool.descriptor.id] = tool
     }
 
-    fun unregister(toolId: String) { tools.remove(toolId) }
-    fun find(toolId: String): AgentTool? = tools[toolId]
-    fun list(): List<ToolDescriptor> = tools.values.map { it.descriptor }
+    @Synchronized fun unregister(toolId: String) { tools.remove(toolId) }
+    @Synchronized fun find(toolId: String): AgentTool? = tools[toolId]
+    @Synchronized fun list(): List<ToolDescriptor> = tools.values.map { it.descriptor }
 
     /** Verify registry completeness and descriptor validity after registration or a repair pass. */
+    @Synchronized
     fun audit(requiredToolIds: Set<String>): ToolRegistryAudit {
         val startedAt = SystemClock.elapsedRealtime()
         AppFileLogger.functionEvent(
@@ -71,7 +73,7 @@ class ToolRegistry(
     suspend fun execute(toolId: String, request: ToolRequest): ToolResult {
         val invocationId = UUID.randomUUID().toString()
         val startedAt = SystemClock.elapsedRealtime()
-        val tool = tools[toolId]
+        val tool = find(toolId)
         val argumentKeys = request.arguments.keys.sorted().joinToString(",").take(500)
         val action = request.arguments["action"]?.take(80)
         val commandPresent = toolId == "workspace_command" && !request.arguments["command"].isNullOrBlank()

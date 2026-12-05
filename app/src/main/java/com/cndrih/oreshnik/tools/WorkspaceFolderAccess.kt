@@ -100,8 +100,8 @@ class WorkspaceFolderAccess(context: Context) {
                     .remove(KEY_PENDING_LOCAL_CHANGES)
                     .commit()) { "Unable to clear linked-folder settings after restoring the sandbox" }
             } catch (error: Exception) {
-                if (root.exists()) root.deleteRecursively()
                 if (backup.exists().not() && root.exists()) root.renameTo(backup)
+                else if (root.exists()) root.deleteRecursively()
                 if (hadMirror && linkedMirror.exists()) linkedMirror.renameTo(root)
                 throw error
             }
