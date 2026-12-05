@@ -119,7 +119,7 @@ class InterviewReferenceStore(context: Context) {
             "docx" -> extractDocx(bytes)
             "xlsx" -> extractXlsx(bytes)
             "txt", "md", "csv", "json", "xml", "html", "htm" ->
-                bytes.toString(Charsets.UTF_8).take(MAX_FILE_CHARS)
+                String(bytes, Charsets.UTF_8).take(MAX_FILE_CHARS)
             else -> error("This file type is stored but does not have a text extractor yet.")
         }.take(MAX_FILE_CHARS)
     }
@@ -135,7 +135,7 @@ class InterviewReferenceStore(context: Context) {
 
     private fun extractDocx(bytes: ByteArray): String {
         val xml = unzipEntry(bytes, "word/document.xml") ?: error("The DOCX document body was not found.")
-        return Regex("""(?is)<w:t\\b[^>]*>(.*?)</w:t>""").findAll(xml)
+        return Regex("""(?is)<w:t\b[^>]*>(.*?)</w:t>""").findAll(xml)
             .joinToString(" ") { decodeXml(it.groupValues[1]) }
             .ifBlank { stripXml(xml) }
     }
@@ -143,8 +143,8 @@ class InterviewReferenceStore(context: Context) {
     private fun extractXlsx(bytes: ByteArray): String {
         val entries = unzipEntries(bytes)
         val shared = entries["xl/sharedStrings.xml"]?.let { xml ->
-            Regex("""(?is)<si\\b[^>]*>(.*?)</si>""").findAll(xml).map { cell ->
-                Regex("""(?is)<t\\b[^>]*>(.*?)</t>""").findAll(cell.groupValues[1])
+            Regex("""(?is)<si\b[^>]*>(.*?)</si>""").findAll(xml).map { cell ->
+                Regex("""(?is)<t\b[^>]*>(.*?)</t>""").findAll(cell.groupValues[1])
                     .joinToString("") { decodeXml(it.groupValues[1]) }
             }.toList()
         }.orEmpty()
@@ -153,15 +153,15 @@ class InterviewReferenceStore(context: Context) {
         val result = StringBuilder()
         sheets.forEach { (name, xml) ->
             result.append("Sheet ").append(name.substringAfterLast('/')).append(":\n")
-            Regex("""(?is)<row\\b[^>]*>(.*?)</row>""").findAll(xml).forEach { row ->
-                val values = Regex("""(?is)<c\\b([^>]*)>(.*?)</c>""").findAll(row.groupValues[1]).mapNotNull { cell ->
+            Regex("""(?is)<row\b[^>]*>(.*?)</row>""").findAll(xml).forEach { row ->
+                val values = Regex("""(?is)<c\b([^>]*)>(.*?)</c>""").findAll(row.groupValues[1]).mapNotNull { cell ->
                     val attrs = cell.groupValues[1]
                     val body = cell.groupValues[2]
-                    val value = Regex("""(?is)<v\\b[^>]*>(.*?)</v>""").find(body)?.groupValues?.get(1)
-                        ?: Regex("""(?is)<t\\b[^>]*>(.*?)</t>""").find(body)?.groupValues?.get(1)
+                    val value = Regex("""(?is)<v\b[^>]*>(.*?)</v>""").find(body)?.groupValues?.get(1)
+                        ?: Regex("""(?is)<t\b[^>]*>(.*?)</t>""").find(body)?.groupValues?.get(1)
                         ?: return@mapNotNull null
                     val decoded = decodeXml(value)
-                    val resolved = if (Regex("""(?i)\\bt=["']s["']""").containsMatchIn(attrs)) {
+                    val resolved = if (Regex("""(?i)\bt=["']s["']""").containsMatchIn(attrs)) {
                         shared.getOrNull(decoded.toIntOrNull() ?: -1).orEmpty()
                     } else decoded
                     resolved.takeIf { it.isNotBlank() }
@@ -201,7 +201,7 @@ class InterviewReferenceStore(context: Context) {
     }
 
     private fun stripXml(xml: String): String = decodeXml(
-        xml.replace(Regex("""(?is)<[^>]+>"""), " ").replace(Regex("""\\s+"""), " ")
+        xml.replace(Regex("""(?is)<[^>]+>"""), " ").replace(Regex("""\s+"""), " ")
     ).trim()
 
     private fun decodeXml(value: String): String = value
