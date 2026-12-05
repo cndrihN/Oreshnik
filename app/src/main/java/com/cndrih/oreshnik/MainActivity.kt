@@ -880,6 +880,23 @@ class MainActivity : AppCompatActivity() {
     @Deprecated("Use Activity Result APIs in a future UI migration")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == requestInterviewScreenProjection) {
+            if (resultCode == RESULT_OK && data != null && prefs.aiScreenRecordingEnabled) {
+                runCatching {
+                    com.cndrih.oreshnik.interview.ScreenRecordingService.start(this, resultCode, data)
+                }.onSuccess {
+                    AppFileLogger.functionEvent("ScreenRecording", "projectionConsent", "GRANTED")
+                    toast("Screen recording started. Use the ongoing notification or Settings to stop.")
+                }.onFailure { error ->
+                    AppFileLogger.error("ScreenRecording", "Unable to start the approved screen recording session", error)
+                    toast("Screen recording could not start: ${error.message.orEmpty().take(140)}")
+                }
+            } else {
+                AppFileLogger.functionEvent("ScreenRecording", "projectionConsent", "CANCELLED")
+                toast("Screen recording was not started.")
+            }
+            return
+        }
         if (requestCode == requestGoogleWorkspaceAuthorization) {
             if (resultCode == RESULT_OK && data != null) {
                 runCatching {
