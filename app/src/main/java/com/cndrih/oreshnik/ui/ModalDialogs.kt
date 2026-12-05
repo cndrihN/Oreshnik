@@ -147,4 +147,5 @@ internal fun oreshnikBottomSheetDialog(context: Context): BottomSheetDialog =
 internal fun oreshnikFloatingDialog(context: Context): Dialog =
     Dialog(context, R.style.Theme_AICN_FloatingDialog).also { dialog ->
         applyOreshnikModalWindowEffects(context, dialog.window)
+        applyDarkModalSystemBars(context, dialog.window, R.color.modal_dialog_background)
     }
