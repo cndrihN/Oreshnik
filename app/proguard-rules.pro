@@ -25,3 +25,17 @@
 
 # Keep JGit's runtime-discovered transport/provider/configuration implementations.
 -keep class org.eclipse.jgit.** { *; }
+
+ 
+# MCP Kotlin SDK uses kotlinx.serialization-generated serializers and Ktor runtime adapters.
+# Preserve SDK protocol models and serializer entry points in minified release builds.
+-keep class io.modelcontextprotocol.kotlin.sdk.** { *; }
+-keep class **$$serializer { *; }
+-keepclassmembers class ** {
+    *** Companion;
+}
+-keep class kotlinx.serialization.internal.** { *; }
+-keep class kotlinx.serialization.json.** { *; }
+-keep class io.ktor.client.** { *; }
+-keep class io.ktor.http.** { *; }
+-keep class io.ktor.utils.io.** { *; }
