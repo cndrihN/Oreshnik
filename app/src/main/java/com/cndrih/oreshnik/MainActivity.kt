@@ -8662,6 +8662,12 @@ class MainActivity : AppCompatActivity() {
                     return@setOnClickListener
                 }
                 val id = existing?.id ?: UUID.randomUUID().toString()
+                val endpointChanged = existing != null &&
+                    !existing.endpoint.trim().trimEnd('/').equals(endpoint.trim().trimEnd('/'), ignoreCase = true)
+                if (endpointChanged && mcpAccountStore.list(id).isNotEmpty()) {
+                    toast("This connector has saved accounts and credentials. Remove those accounts first, or create a separate connector for the new endpoint.")
+                    return@setOnClickListener
+                }
                 val updated = McpServerProfile(
                     id = id,
                     name = label,
