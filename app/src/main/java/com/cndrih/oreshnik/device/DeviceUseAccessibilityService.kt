@@ -188,6 +188,10 @@ class DeviceUseAccessibilityService : AccessibilityService() {
 
     /** Encodes a bounded screenshot directly in memory. No screenshot file is created. */
     suspend fun captureScreenshotDataUrl(maxSide: Int = 1600): String {
+        check(getSharedPreferences("agent_settings", MODE_PRIVATE)
+            .getBoolean("ai_screen_observation_enabled", false)) {
+            "Enable Live screen observation & AI screenshots in Oreshnik Settings before capturing the display."
+        }
         check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             "Accessibility screenshots require Android 11 or newer; enable root for the screencap fallback."
         }
