@@ -1675,7 +1675,7 @@ class MainActivity : AppCompatActivity() {
         addDrawerItem("Agents", R.drawable.ic_agent, R.id.nav_agents)
         addDrawerItem("Sessions", R.drawable.ic_session, R.id.nav_sessions)
         addDrawerItem("Skills & memory", R.drawable.ic_auto_awesome, R.id.nav_skills)
-        addDrawerItem("Settings", R.drawable.ic_settings, R.id.nav_settings)
+        addDrawerItem("Settings", R.drawable.ic_settings_line, R.id.nav_settings)
         // The app opens in Chat; subsequent navigation updates the highlight through markDrawer().
         markDrawer(R.id.nav_chat)
 
