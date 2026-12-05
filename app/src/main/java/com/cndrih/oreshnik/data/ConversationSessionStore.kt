@@ -133,16 +133,25 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val id = item.optString("id").takeIf { it.isNotBlank() }
             ?: error("Conversation row has no id")
         val messagesJson = item.optJSONArray("messages") ?: JSONArray()
-        val parsedMessages = normalizedMessages?.takeIf { it.isNotEmpty() } ?: (0 until messagesJson.length()).map { messageIndex ->
-            // Treat an unreadable child as an unreadable session row. The raw session JSON is
-            // preserved by list() instead of silently dropping the message on the next save.
-            val message = messagesJson.optJSONObject(messageIndex)
-                ?: error("Conversation $id contains an unreadable message at position $messageIndex")
-            ChatMessage(
-                role = message.getString("role"),
-                content = message.getString("content"),
-                createdAt = message.optLong("createdAt", legacyMessageTimestamp(id, messageIndex))
-            )
+        val roomMessages = normalizedMessages?.takeIf { it.isNotEmpty() }
+        val parsedMessages = if (roomMessages != null) {
+            roomMessages.mapIndexed { messageIndex, message ->
+                if (message.createdAt > 0L) message
+                else message.copy(createdAt = legacyMessageTimestamp(id, messageIndex))
+            }
+        } else {
+            (0 until messagesJson.length()).map { messageIndex ->
+                // Treat an unreadable child as an unreadable session row. The raw session JSON is
+                // preserved by list() instead of silently dropping the message on the next save.
+                val message = messagesJson.optJSONObject(messageIndex)
+                    ?: error("Conversation $id contains an unreadable message at position $messageIndex")
+                val timestamp = message.optLong("createdAt", legacyMessageTimestamp(id, messageIndex))
+                ChatMessage(
+                    role = message.getString("role"),
+                    content = message.getString("content"),
+                    createdAt = if (timestamp > 0L) timestamp else legacyMessageTimestamp(id, messageIndex)
+                )
+            }
         }
         return ConversationSession(
             id = id,
@@ -156,6 +165,12 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
 
     private fun legacyMessageTimestamp(sessionId: String, messageIndex: Int): Long =
         LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * MAX_MESSAGES) + messageIndex
+
+    private fun normalizeLegacyTimestamps(sessionId: String, messages: List<ChatMessage>): List<ChatMessage> =
+        messages.mapIndexed { index, message ->
+            if (message.createdAt > 0L) message
+            else message.copy(createdAt = legacyMessageTimestamp(sessionId, index))
+        }
 
     private fun legacySessionTimestamp(sessionId: String): Long =
         LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * MAX_MESSAGES)
@@ -171,7 +186,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 id = UUID.randomUUID().toString(),
                 title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
                 agentId = defaultAgentId,
-                messages = legacyMessages.takeLast(MAX_MESSAGES)
+                messages = normalizeLegacyTimestamps(id, legacyMessages).takeLast(MAX_MESSAGES)
             )
             persistRoom(listOf(initial), changedSession = initial)
             prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
@@ -256,11 +271,12 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         mutationMutex.withLock {
             require(messages.size <= MAX_MESSAGES)
             require(messages.all { it.role in setOf("user", "assistant") && it.content.length <= 200_000 })
+            val importedId = UUID.randomUUID().toString()
             val imported = ConversationSession(
-                UUID.randomUUID().toString(),
+                importedId,
                 title.trim().take(80).ifBlank { "Imported conversation" },
                 agentId,
-                messages
+                normalizeLegacyTimestamps(importedId, messages)
             )
             persistRoom(listFromRoom() + imported, changedSession = imported)
             prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
@@ -311,11 +327,12 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             if (active() == null) activate(list().first().id)
             return
         }
+        val initialId = UUID.randomUUID().toString()
         val initial = ConversationSession(
-            id = UUID.randomUUID().toString(),
+            id = initialId,
             title = legacyMessages.firstOrNull { it.role == "user" }?.content?.take(48) ?: "New conversation",
             agentId = defaultAgentId,
-            messages = legacyMessages.takeLast(MAX_MESSAGES)
+            messages = normalizeLegacyTimestamps(initialId, legacyMessages).takeLast(MAX_MESSAGES)
         )
         persist(listOf(initial))
         prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
@@ -376,7 +393,9 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     fun importSession(title: String, agentId: String, messages: List<ChatMessage>): ConversationSession {
         require(messages.size <= MAX_MESSAGES)
         require(messages.all { it.role in setOf("user", "assistant") && it.content.length <= 200_000 })
-        val imported = ConversationSession(UUID.randomUUID().toString(), title.trim().take(80).ifBlank { "Imported conversation" }, agentId, messages)
+        val importedId = UUID.randomUUID().toString()
+        val imported = ConversationSession(importedId, title.trim().take(80).ifBlank { "Imported conversation" }, agentId,
+            normalizeLegacyTimestamps(importedId, messages))
         persist(list() + imported)
         prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
         return imported
@@ -394,7 +413,11 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             array.put(JSONObject(payload))
             roomRows += toEntity(session)
         }
-        malformedPreferenceEntries.forEach { array.put(it) }
+        malformedPreferenceEntries.forEach { entry ->
+            val opaqueId = (entry as? JSONObject)?.optString("id")?.takeIf { it.isNotBlank() }
+            // A Room-recovered session supersedes its unreadable stale SharedPreferences payload.
+            if (opaqueId == null || sessions.none { it.id == opaqueId }) array.put(entry)
+        }
         prefs.edit().putString(KEY_SESSIONS, array.toString()).apply()
         if (mirror) roomMirror?.replaceSessions(roomRows)
     }
