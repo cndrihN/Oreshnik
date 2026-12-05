@@ -58,18 +58,19 @@ class OpenAiCompatibleClient(
     private fun request(url: String) = Request.Builder().url(url).apply {
         apiKey().takeIf { it.isNotBlank() }?.let { header("Authorization", "Bearer $it") }
     }
-    fun listModels(timeoutSeconds: Long = 25L): List<String> {
+    suspend fun listModels(timeoutSeconds: Long = 25L): List<String> = withContext(Dispatchers.IO) {
         AppFileLogger.functionEvent("Provider", "listModels", "ENTER", "timeoutSeconds=" + timeoutSeconds)
         val timeout = timeoutSeconds.coerceIn(1L, 120L)
-        // Discovery needs a finite deadline so an unreachable saved provider cannot stall media routing.
         val discoveryHttp = http.newBuilder()
             .callTimeout(timeout, TimeUnit.SECONDS)
             .readTimeout(timeout, TimeUnit.SECONDS)
             .build()
-        discoveryHttp.newCall(request(endpoint("models")).get().build()).execute().use { r ->
-            if (!r.isSuccessful) error("Model discovery failed (${r.code}): ${r.body?.string().orEmpty()}")
-            val data = JSONObject(r.body?.string().orEmpty()).optJSONArray("data") ?: JSONArray()
-            return (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id") }.filter { it.isNotBlank() }.sorted()
+        discoveryHttp.newCall(request(endpoint("models")).get().build()).execute().use { response ->
+            val body = response.body?.string().orEmpty()
+            if (!response.isSuccessful) throw ProviderHttpException(response.code, body.take(500))
+            val data = JSONObject(body).optJSONArray("data") ?: JSONArray()
+            (0 until data.length()).mapNotNull { data.optJSONObject(it)?.optString("id") }
+                .filter { it.isNotBlank() }.sorted()
         }
     }
 
@@ -79,7 +80,8 @@ class OpenAiCompatibleClient(
         tools: JSONArray,
         modelOverride: String = "",
         reasoningOverride: String = "inherit",
-        useConfiguredFallbacks: Boolean = true
+        useConfiguredFallbacks: Boolean = true,
+        onNotice: (String) -> Unit = {}
     ): JSONObject {
         AppFileLogger.functionEvent("Provider", "completeWithTools", "ENTER", "model=" + modelOverride.ifBlank { prefs.model } + " toolCount=" + tools.length() + " configuredFallbacks=" + useConfiguredFallbacks)
         val body = JSONObject()
@@ -103,13 +105,17 @@ class OpenAiCompatibleClient(
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             val attempt = JSONObject(body.toString()).put("model", candidate)
             try {
-                val message = executeCompatibleCompletion(attempt)
-                return normalizeLegacyFunctionCall(message)
+                val message = normalizeLegacyFunctionCall(executeCompatibleCompletion(attempt, onNotice))
+                if (message.optBoolean("truncated")) {
+                    onNotice("The provider reached its output-token limit. The partial answer was kept; ask it to continue for the remainder.")
+                }
+                return message
             } catch (cancelled: kotlinx.coroutines.CancellationException) {
                 throw cancelled
             } catch (error: Exception) {
                 AppFileLogger.warn("Provider", "Request to model $candidate failed (${error.javaClass.simpleName})")
                 failures += "$candidate: ${error.message ?: "request failed"}"
+                if (!shouldTryAnotherModel(error)) break
             }
         }
         val safeFailures = AppFileLogger.redactForDiagnostics(failures.joinToString(" | "), 900)
@@ -190,13 +196,7 @@ class OpenAiCompatibleClient(
             val message = try {
                 executeCompletion(payload)
             } catch (firstError: Exception) {
-                val detail = firstError.message.orEmpty()
-                val rejectsReasoning = payload.has("reasoning_effort") &&
-                    detail.contains("reasoning_effort", ignoreCase = true) &&
-                    (detail.contains("unsupported", ignoreCase = true) ||
-                     detail.contains("unknown parameter", ignoreCase = true) ||
-                     detail.contains("unrecognized", ignoreCase = true))
-                if (!rejectsReasoning) throw firstError
+                if (!rejectsReasoning(payload, firstError)) throw firstError
                 val compatible = JSONObject(payload.toString()).apply { remove("reasoning_effort") }
                 return CompletionProbe(executeCompletion(compatible).optString("content"), false)
             }
@@ -267,14 +267,67 @@ class OpenAiCompatibleClient(
     private class OpenedCall(val call: okhttp3.Call, val response: okhttp3.Response)
     private class PartialCall { var id = ""; var name = ""; val args = StringBuilder() }
 
-    private fun rejectsReasoning(payload: JSONObject, detail: String) =
-        payload.has("reasoning_effort") &&
-            detail.contains("reasoning_effort", ignoreCase = true) &&
-            (detail.contains("unsupported", ignoreCase = true) ||
-                detail.contains("unknown parameter", ignoreCase = true) ||
-                detail.contains("unrecognized", ignoreCase = true))
+    private data class StructuredProviderError(
+        val status: Int,
+        val code: String,
+        val parameter: String,
+        val message: String
+    )
 
-    private suspend fun executeCompatibleCompletion(payload: JSONObject): JSONObject {
+    private fun structuredProviderError(error: Exception): StructuredProviderError? {
+        val httpError = error as? ProviderHttpException ?: return null
+        if (httpError.statusCode !in 400..499) return null
+        val root = runCatching { JSONObject(httpError.responseExcerpt) }.getOrNull() ?: return null
+        val body = root.optJSONObject("error") ?: root
+        return StructuredProviderError(
+            httpError.statusCode,
+            body.optString("code").lowercase(),
+            body.optString("param").lowercase(),
+            body.optString("message").trim()
+        )
+    }
+
+    private fun rejectsReasoning(payload: JSONObject, error: Exception): Boolean {
+        if (!payload.has("reasoning_effort")) return false
+        val providerError = structuredProviderError(error) ?: return false
+        if (providerError.parameter == "reasoning_effort") return true
+        val exactMessage = Regex(
+            """^(?:unknown parameter|unsupported parameter|unrecognized request argument supplied):?\s*['"]?reasoning_effort['"]?$""",
+            RegexOption.IGNORE_CASE
+        )
+        return providerError.code in setOf("unsupported_parameter", "unknown_parameter") &&
+            exactMessage.matches(providerError.message)
+    }
+
+    private fun rejectsTools(payload: JSONObject, error: Exception): Boolean {
+        if (!payload.has("tools") && !payload.has("tool_choice") &&
+            !payload.has("functions") && !payload.has("function_call")) return false
+        val providerError = structuredProviderError(error) ?: return false
+        if (providerError.parameter in setOf("tools", "tool_choice", "functions", "function_call")) return true
+        if (providerError.code in setOf(
+            "unsupported_tools", "tools_not_supported", "unsupported_tool_choice",
+            "functions_not_supported", "unsupported_parameter", "unknown_parameter"
+        )) {
+            val exactMessage = Regex(
+                """^(?:unrecognized request argument supplied:|unknown parameter:|unsupported parameter:)\s*['"]?(tools|tool_choice|functions|function_call)['"]?$""",
+                RegexOption.IGNORE_CASE
+            )
+            return exactMessage.matches(providerError.message)
+        }
+        return false
+    }
+
+    private fun shouldTryAnotherModel(error: Exception): Boolean {
+        val providerError = error as? ProviderHttpException ?: return true
+        // Authentication, quota and other permanent 4xx errors are not model-selection failures.
+        return providerError.statusCode == 408 || providerError.statusCode == 425 ||
+            providerError.statusCode >= 500
+    }
+
+    private suspend fun executeCompatibleCompletion(
+        payload: JSONObject,
+        onNotice: (String) -> Unit = {}
+    ): JSONObject {
         var attempt = JSONObject(payload.toString())
         var retriedReasoning = false
         var retriedLegacyFunctions = false
@@ -286,21 +339,28 @@ class OpenAiCompatibleClient(
                 if (error is CancellationException) throw error
                 val detail = error.message.orEmpty()
                 when {
-                    !retriedReasoning && rejectsReasoning(attempt, detail) -> {
+                    !retriedReasoning && rejectsReasoning(attempt, error) -> {
                         retriedReasoning = true
                         AppFileLogger.warn("ProviderRetry", "Retrying completion without unsupported reasoning_effort; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("reasoning_effort")
                     }
-                    !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, detail) -> {
+                    !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, error) -> {
                         retriedLegacyFunctions = true
-                        AppFileLogger.warn("ProviderRetry", "Retrying completion with legacy function calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
-                        attempt = legacyFunctionPayload(attempt) ?: JSONObject(attempt.toString()).apply {
-                            remove("tools"); remove("tool_choice")
+                        val legacy = legacyFunctionPayload(attempt)
+                        if (legacy != null) {
+                            AppFileLogger.warn("ProviderRetry", "Retrying completion with legacy function calling; model=${attempt.optString("model")}")
+                            attempt = legacy
+                            onNotice("This provider rejected the newer tools format. Retrying with legacy OpenAI functions.")
+                        } else {
+                            attempt.remove("tools")
+                            attempt.remove("tool_choice")
+                            onNotice("This endpoint does not support function calling. Continuing in normal chat mode; local tools will not be called in this turn.")
                         }
                     }
-                    !retriedWithoutFunctions && rejectsTools(attempt, detail) -> {
+                    !retriedWithoutFunctions && rejectsTools(attempt, error) -> {
                         retriedWithoutFunctions = true
-                        AppFileLogger.warn("ProviderRetry", "Retrying completion without tool calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
+                        AppFileLogger.warn("ProviderRetry", "Retrying completion without tool calling; model=${attempt.optString("model")}")
+                        onNotice("This endpoint does not support function calling. Continuing in normal chat mode; local tools will not be called in this turn.")
                         attempt.remove("tools")
                         attempt.remove("tool_choice")
                         attempt.remove("functions")
@@ -335,17 +395,6 @@ class OpenAiCompatibleClient(
         }
     }
 
-    private fun rejectsTools(payload: JSONObject, detail: String): Boolean {
-        if (!payload.has("tools") && !payload.has("tool_choice") &&
-            !payload.has("functions") && !payload.has("function_call")) return false
-        val message = detail.lowercase()
-        val mentionsToolCalling = message.contains("tool") || message.contains("function_call") ||
-            message.contains("function calling") || message.contains("functions")
-        val rejectsFeature = listOf("unsupported", "not supported", "does not support", "unknown parameter",
-            "unrecognized", "invalid parameter", "not allowed", "not implemented", "disabled").any(message::contains)
-        return mentionsToolCalling && rejectsFeature
-    }
-
     private suspend fun openCompatibleStream(payload: JSONObject, onNotice: (String) -> Unit): OpenedCall {
         var attempt = JSONObject(payload.toString())
         var retriedReasoning = false
@@ -358,21 +407,26 @@ class OpenAiCompatibleClient(
                 if (error is CancellationException) throw error
                 val detail = error.message.orEmpty()
                 when {
-                    !retriedReasoning && rejectsReasoning(attempt, detail) -> {
+                    !retriedReasoning && rejectsReasoning(attempt, error) -> {
                         retriedReasoning = true
                         AppFileLogger.warn("ProviderRetry", "Stream retry without unsupported reasoning_effort; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("reasoning_effort")
                         onNotice("This provider rejected reasoning_effort. Retrying without that optional parameter.")
                     }
-                    !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, detail) -> {
+                    !retriedLegacyFunctions && attempt.has("tools") && rejectsTools(attempt, error) -> {
                         retriedLegacyFunctions = true
                         AppFileLogger.warn("ProviderRetry", "Stream retry using legacy function calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
-                        attempt = legacyFunctionPayload(attempt) ?: JSONObject(attempt.toString()).apply {
-                            remove("tools"); remove("tool_choice")
+                        val legacy = legacyFunctionPayload(attempt)
+                        if (legacy != null) {
+                            attempt = legacy
+                            onNotice("This provider rejected the newer tools format. Retrying with legacy OpenAI functions.")
+                        } else {
+                            attempt.remove("tools")
+                            attempt.remove("tool_choice")
+                            onNotice("This endpoint does not support function calling. Continuing in normal chat mode; local tools will not be called in this turn.")
                         }
-                        onNotice("This provider rejected the newer tools format. Retrying with legacy OpenAI functions.")
                     }
-                    !retriedWithoutFunctions && rejectsTools(attempt, detail) -> {
+                    !retriedWithoutFunctions && rejectsTools(attempt, error) -> {
                         retriedWithoutFunctions = true
                         AppFileLogger.warn("ProviderRetry", "Stream retry without tool calling; model=${attempt.optString("model")}; error=${AppFileLogger.redactForDiagnostics(detail, 220)}")
                         attempt.remove("tools")
@@ -444,7 +498,7 @@ class OpenAiCompatibleClient(
         }
         if (!response.isSuccessful) {
             val detail = blockingRead(call) { response.use { it.body?.string().orEmpty() } }
-            error("HTTP ${response.code}: ${detail.take(500)}")
+            throw ProviderHttpException(response.code, detail.take(500))
         }
         return OpenedCall(call, response)
     }
@@ -555,6 +609,7 @@ class OpenAiCompatibleClient(
             } catch (failure: Exception) {
                 AppFileLogger.warn("ProviderFallback", "Streaming candidate failed model=$candidate type=${failure.javaClass.simpleName}: ${AppFileLogger.redactForDiagnostics(failure.message ?: "request failed", 300)}", failure)
                 failures += "$candidate: ${failure.message ?: "request failed"}"
+                if (!shouldTryAnotherModel(failure)) break
                 continue
             }
             AppFileLogger.functionEvent("ProviderFallback", "openStreamCandidate", "CONNECTED", "model=$candidate")
@@ -565,7 +620,8 @@ class OpenAiCompatibleClient(
                 return normalizeLegacyFunctionCall(readStream(
                     opened,
                     onToken = { chunk -> candidateEmitted = true; onToken(chunk) },
-                    onReasoning = { chunk -> candidateEmitted = true; onReasoning(chunk) }
+                    onReasoning = { chunk -> candidateEmitted = true; onReasoning(chunk) },
+                    onNotice = onNotice
                 ))
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -574,10 +630,11 @@ class OpenAiCompatibleClient(
                 val safeDetail = AppFileLogger.redactForDiagnostics(failure.message ?: "stream failed", 300)
                 AppFileLogger.warn("ProviderFallback", "Stream failed before output model=$candidate type=${failure.javaClass.simpleName}: $safeDetail", failure)
                 failures += "$candidate: $safeDetail"
+                if (!shouldTryAnotherModel(failure)) break
             }
         }
         if (failures.any { it.contains("stream", ignoreCase = true) }) {
-            val message = completeWithTools(messages, tools, modelOverride, reasoningOverride)
+            val message = completeWithTools(messages, tools, modelOverride, reasoningOverride, onNotice = onNotice)
             val text = message.text("content")
             if (text.isNotEmpty()) onToken(text)
             return message
@@ -587,7 +644,12 @@ class OpenAiCompatibleClient(
         error("All configured streaming models failed. " + safeFailures)
     }
 
-    private suspend fun readStream(opened: OpenedCall, onToken: (String) -> Unit, onReasoning: (String) -> Unit): JSONObject =
+    private suspend fun readStream(
+        opened: OpenedCall,
+        onToken: (String) -> Unit,
+        onReasoning: (String) -> Unit,
+        onNotice: (String) -> Unit
+    ): JSONObject =
         blockingRead(opened.call) {
             val content = StringBuilder()
             val reasoning = StringBuilder()
@@ -609,6 +671,9 @@ class OpenAiCompatibleClient(
                         ?.optJSONObject(0) ?: error("Provider returned no assistant choice")
                     val message = assistantMessageFromChoice(choice)
                     val normalized = normalizeLegacyFunctionCall(message)
+                    if (normalized.optBoolean("truncated")) {
+                        onNotice("The provider reached its output-token limit. The partial answer was kept; ask it to continue for the remainder.")
+                    }
                     val text = normalized.text("content")
                     if (text.isNotEmpty()) onToken(text)
                     return@blockingRead normalized
@@ -688,15 +753,17 @@ class OpenAiCompatibleClient(
                 }
             }
             flush()
-            if (finishReason.equals("length", ignoreCase = true)) {
-                throw IOException("Provider truncated the response because the model reached its output-token limit (finish_reason=length).")
+            val truncated = finishReason.equals("length", ignoreCase = true)
+            if (truncated) {
+                onNotice("The provider reached its output-token limit. The partial answer was kept; ask it to continue for the remainder.")
             }
             if (!receivedDone && finishReason.isNullOrBlank()) {
                 throw IOException("Provider stream ended before a finish_reason or [DONE] marker was received; the response may be truncated.")
             }
             val message = JSONObject().put("role", "assistant").put("content", content.toString())
             finishReason?.let { message.put("finish_reason", it) }
-            if (calls.isNotEmpty()) {
+            if (truncated) message.put("truncated", true).put("truncation_reason", "output_token_limit")
+            if (!truncated && calls.isNotEmpty()) {
                 val array = JSONArray()
                 calls.values.forEachIndexed { position, c ->
                     array.put(JSONObject()
@@ -714,11 +781,13 @@ class OpenAiCompatibleClient(
 /** org.json returns the string "null" for JSON null; streaming deltas use null constantly, so read them safely. */
 private fun assistantMessageFromChoice(choice: JSONObject): JSONObject {
     val finishReason = (choice.opt("finish_reason") as? String)?.takeIf { it.isNotBlank() }
-    if (finishReason.equals("length", ignoreCase = true)) {
-        throw IOException("Provider truncated the response because the model reached its output-token limit (finish_reason=length).")
-    }
     val message = choice.optJSONObject("message") ?: error("Provider returned no assistant message")
     finishReason?.let { message.put("finish_reason", it) }
+    if (finishReason.equals("length", ignoreCase = true)) {
+        message.remove("tool_calls")
+        message.remove("function_call")
+        message.put("truncated", true).put("truncation_reason", "output_token_limit")
+    }
     return message
 }
 
