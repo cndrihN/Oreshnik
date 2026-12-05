@@ -59,6 +59,8 @@ class InterviewAssistantOverlay(
     private var statusText: TextView? = null
     private var startButton: Button? = null
     private val history = ArrayDeque<String>()
+    private val pendingAudio = ArrayDeque<ByteArray>()
+    private var audioConsumerJob: Job? = null
 
     private fun dp(value: Int): Int = (value * activity.resources.displayMetrics.density).toInt()
 
@@ -238,11 +240,7 @@ class InterviewAssistantOverlay(
                 return
             }
             InterviewAudioCaptureService.onAudioChunk = { chunk ->
-                if (capturing && mode == Mode.AUDIO) {
-                    scope.launch {
-                        analyzeChunk("audio") { analyzeAudio(chunk) }
-                    }
-                }
+                enqueueAudioChunk(chunk)
             }
             InterviewAudioCaptureService.onCaptureError = { message ->
                 if (!closed) {
@@ -289,6 +287,35 @@ class InterviewAssistantOverlay(
         }
     }
 
+    /**
+     * Model inference may take longer than the four-second microphone capture window.
+     * Keep a short FIFO so those segments are processed sequentially instead of silently
+     * dropping every chunk while the previous provider request is in flight.
+     */
+    private fun enqueueAudioChunk(chunk: ByteArray) {
+        if (!capturing || mode != Mode.AUDIO || closed) return
+        if (pendingAudio.size >= MAX_PENDING_AUDIO_CHUNKS) {
+            pendingAudio.removeFirst()
+            AppFileLogger.warn(
+                "InterviewAssistant",
+                "Audio inference backlog reached $MAX_PENDING_AUDIO_CHUNKS chunks; discarded the oldest queued segment."
+            )
+            setStatus("Audio analysis is behind live capture. Keeping the newest segments…")
+        }
+        pendingAudio.addLast(chunk)
+        if (audioConsumerJob?.isActive == true) return
+        audioConsumerJob = scope.launch {
+            while (capturing && mode == Mode.AUDIO && !closed && pendingAudio.isNotEmpty()) {
+                val next = pendingAudio.removeFirst()
+                analyzeChunk("audio") { analyzeAudio(next) }
+            }
+            audioConsumerJob = null
+            if (capturing && mode == Mode.AUDIO && pendingAudio.isNotEmpty()) {
+                enqueueAudioChunk(pendingAudio.removeFirst())
+            }
+        }
+    }
+
     private suspend fun analyzeChunk(kind: String, operation: suspend () -> String) {
         if (!busy.compareAndSet(false, true)) return
         setStatus(if (kind == "audio") "Transcribing and analyzing speech…" else "Analyzing the visible screen…")
@@ -319,6 +346,9 @@ class InterviewAssistantOverlay(
         capturing = false
         visualJob?.cancel()
         visualJob = null
+        audioConsumerJob?.cancel()
+        audioConsumerJob = null
+        pendingAudio.clear()
         InterviewAudioCaptureService.stop(activity)
         startButton?.text = "Start"
         setStatus("Capture paused. Select a mode and Start to resume.")
@@ -344,5 +374,6 @@ class InterviewAssistantOverlay(
     companion object {
         private const val VISUAL_INTERVAL_MS = 5_000L
         private const val MAX_HISTORY_ITEMS = 10
+        private const val MAX_PENDING_AUDIO_CHUNKS = 3
     }
 }
