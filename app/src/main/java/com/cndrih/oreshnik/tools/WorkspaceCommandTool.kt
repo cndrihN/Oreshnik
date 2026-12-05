@@ -489,6 +489,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val progressTitle = processProgressTitle(command, args)
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Starting " + command + "…", newOperation = true))
             val logFile = log ?: File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log").also { log = it }
+            logFile.parentFile?.mkdirs()
+            check(logFile.createNewFile()) { "Unable to create the workspace command output log." }
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project)
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
@@ -609,6 +611,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 runningProcess.waitFor(2, TimeUnit.SECONDS)
             }
             outputThread.join(2000)
+            outputCaptureError.get()?.let { captureError ->
+                AppFileLogger.warn("WorkspaceCommand", "Unable to capture all process output: " + (captureError.message ?: captureError.javaClass.simpleName))
+            }
             if (outputThread.isAlive) {
                 runCatching { runningProcess.inputStream.close() }
                 outputThread.join(1000)
@@ -874,13 +879,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val exitMarker = raw.substringBefore('\n')
             val exitCode = exitMarker.removePrefix("EXIT:").toIntOrNull() ?: 1
             val output = raw.substringAfter('\n', "")
-            ToolResult(exitCode == 0, "Command: " + command + " " + args.joinToString(" ") +
-                "\nRuntime: embedded PHP 8.4" + "\nExit code: " + exitCode + "\n\n" + output.takeLast(MAX_OUTPUT),
-                if (exitCode == 0) null else "php_execution_failed")
+            if (token.get()) {
+                ToolResult(false, "PHP stop was requested; the embedded native PHP call has returned.", "php_execution_cancelled")
+            } else {
+                ToolResult(exitCode == 0, "Command: " + command + " " + args.joinToString(" ") +
+                    "\nRuntime: embedded PHP 8.4" + "\nExit code: " + exitCode + "\n\n" + output.takeLast(MAX_OUTPUT),
+                    if (exitCode == 0) null else "php_execution_failed")
+            }
         } catch (error: Throwable) {
-            AppFileLogger.error("PHP", "Embedded PHP execution failed", error)
-            if (token.get()) ToolResult(false, "PHP command was cancelled after the native PHP runner returned.", "php_execution_cancelled")
-            else ToolResult(false, "Embedded PHP error: " + (error.message ?: error.javaClass.simpleName), "php_runtime_error")
+            if (token.get()) {
+                AppFileLogger.warn("PHP", "PHP stop was requested while the native PHP call was active.")
+                ToolResult(false, "PHP stop was requested; the native embedded PHP call has returned.", "php_execution_cancelled")
+            } else {
+                AppFileLogger.error("PHP", "Embedded PHP execution failed", error)
+                ToolResult(false, "Embedded PHP error: " + (error.message ?: error.javaClass.simpleName), "php_runtime_error")
+            }
         } finally {
             temporaryScript?.delete()
             activeCancellation.compareAndSet(token, null)
