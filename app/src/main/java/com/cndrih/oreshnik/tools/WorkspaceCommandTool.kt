@@ -925,8 +925,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     else -> "python_execution_failed"
                 })
         } catch (error: Exception) {
-            AppFileLogger.error("Python", "Embedded Python execution failed", error)
-            ToolResult(false, "Embedded Python error: " + (error.message ?: error.javaClass.simpleName), "python_runtime_error")
+            if (token.get()) {
+                AppFileLogger.warn("Python", "Python cancellation was requested while the interpreter call was active.")
+                ToolResult(false, "Python execution was cancelled.", "python_execution_cancelled")
+            } else {
+                AppFileLogger.error("Python", "Embedded Python execution failed", error)
+                ToolResult(false, "Embedded Python error: " + (error.message ?: error.javaClass.simpleName), "python_runtime_error")
+            }
         } finally {
             activeCancellation.compareAndSet(token, null)
             activeEmbeddedThread.compareAndSet(thread, null)
