@@ -49,10 +49,14 @@ class OreshnikVpnService : VpnService() {
             ACTION_STOP -> {
                 serviceScope.launch {
                     tunnelMutex.withLock {
-                        stopTunnelInternal()
+                        val stopped = stopTunnelInternal()
                         withContext(Dispatchers.Main) {
-                            stopForeground(STOP_FOREGROUND_REMOVE)
-                            stopSelf(startId)
+                            if (stopped) {
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf(startId)
+                            } else {
+                                getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+                            }
                         }
                     }
                 }
@@ -71,12 +75,17 @@ class OreshnikVpnService : VpnService() {
                         } catch (error: Exception) {
                             runCatching { TProxyService.TProxyStopService() }
                             closeDetachedTunFd()
+                            val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(false)
                             cleanupConfigIfStopped()
-                            state.edit().putBoolean(KEY_ACTIVE, false).apply()
+                            state.edit().putBoolean(KEY_ACTIVE, stillRunning).apply()
                             AppFileLogger.error("VpnService", "Unable to start SOCKS5 tunnel", error)
                             withContext(Dispatchers.Main) {
-                                stopForeground(STOP_FOREGROUND_REMOVE)
-                                stopSelf(startId)
+                                if (stillRunning) {
+                                    getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+                                } else {
+                                    stopForeground(STOP_FOREGROUND_REMOVE)
+                                    stopSelf(startId)
+                                }
                             }
                         }
                     }
@@ -224,22 +233,35 @@ class OreshnikVpnService : VpnService() {
         runCatching { File(filesDir, "vpn/hev-socks5.yml").delete() }
     }
 
-    private fun stopTunnelInternal() {
+    private fun stopTunnelInternal(): Boolean {
         runCatching { TProxyService.TProxyStopService() }
             .onFailure { AppFileLogger.error("VpnService", "Native tunnel stop failed.", it) }
         closeDetachedTunFd()
+        val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)
+        if (stillRunning) {
+            // Preserve the config while the native process may still be reading it, and keep
+            // the UI state honest rather than announcing a disconnect that did not happen.
+            state.edit().putBoolean(KEY_ACTIVE, true).apply()
+            AppFileLogger.error("VpnService", "Native tunnel remains active after the stop request; configuration was preserved.")
+            return false
+        }
         cleanupConfigIfStopped()
         state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
         AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN stopped")
+        return true
     }
 
     private fun stopTunnel() {
         serviceScope.launch {
             tunnelMutex.withLock {
-                stopTunnelInternal()
+                val stopped = stopTunnelInternal()
                 withContext(Dispatchers.Main) {
-                    stopForeground(STOP_FOREGROUND_REMOVE)
-                    stopSelf()
+                    if (stopped) {
+                        stopForeground(STOP_FOREGROUND_REMOVE)
+                        stopSelf()
+                    } else {
+                        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification())
+                    }
                 }
             }
         }
@@ -255,8 +277,10 @@ class OreshnikVpnService : VpnService() {
         runCatching { TProxyService.TProxyStopService() }
             .onFailure { AppFileLogger.error("VpnService", "Native tunnel cleanup failed during service destruction.", it) }
         closeDetachedTunFd()
+        val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)
         cleanupConfigIfStopped()
-        state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
+        state.edit().putBoolean(KEY_ACTIVE, stillRunning).apply()
+        if (!stillRunning) state.edit().remove(KEY_URL).apply()
         super.onDestroy()
     }
 
