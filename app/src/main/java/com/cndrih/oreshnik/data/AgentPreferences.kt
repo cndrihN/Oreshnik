@@ -49,6 +49,22 @@ class AgentPreferences(context: Context) {
         set(v) { p.edit().putString("vision_mode", v).apply() }
     var audioMode: String get() = p.getString("audio_mode", "auto") ?: "auto"
         set(v) { p.edit().putString("audio_mode", v).apply() }
+    /** Master switch for the user-started floating interview assistant. Disabled by default. */
+    var aiInterviewAssistantEnabled: Boolean
+        get() = p.getBoolean("ai_interview_assistant_enabled", false)
+        set(v) { p.edit().putBoolean("ai_interview_assistant_enabled", v).apply() }
+    /** Allows live microphone chunks to be sent to an audio-capable model during an explicit session. */
+    var aiInterviewAudioEnabled: Boolean
+        get() = p.getBoolean("ai_interview_audio_enabled", false)
+        set(v) { p.edit().putBoolean("ai_interview_audio_enabled", v).apply() }
+    /** Allows screenshots of the currently visible screen to be sent to a vision model on request. */
+    var aiScreenObservationEnabled: Boolean
+        get() = p.getBoolean("ai_screen_observation_enabled", false)
+        set(v) { p.edit().putBoolean("ai_screen_observation_enabled", v).apply() }
+    /** Allows starting a user-approved MediaProjection screen recording session. */
+    var aiScreenRecordingEnabled: Boolean
+        get() = p.getBoolean("ai_screen_recording_enabled", false)
+        set(v) { p.edit().putBoolean("ai_screen_recording_enabled", v).apply() }
     var rootAccessEnabled: Boolean
         get() = p.getBoolean("root_access_enabled", false)
         set(v) { p.edit().putBoolean("root_access_enabled", v).apply() }
