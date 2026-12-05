@@ -99,7 +99,7 @@ class OreshnikVpnService : VpnService() {
         }
     }
 
-    private fun startTunnel(rawUrl: String, username: String, password: String) {
+    private suspend fun startTunnel(rawUrl: String, username: String, password: String) {
         require(username.isBlank() == password.isBlank()) {
             "SOCKS5 authentication requires both a username and password."
         }
