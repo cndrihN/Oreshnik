@@ -6621,12 +6621,15 @@ class MainActivity : AppCompatActivity() {
         return interviewReferenceContext
     }
 
+    private fun interviewWebResearchAllowed(): Boolean =
+        prefs.webSearchEnabled && permissionStore.isGranted(com.cndrih.oreshnik.tools.WebSearch.SEARCH)
+
     /** Targeted public web research runs only when the model requests it and Web search is enabled. */
     private suspend fun refineInterviewAnswer(candidate: MediaModelCandidate, draft: String): String {
         val researchPattern = Regex("""(?im)^\s*RESEARCH_QUERY:\s*(.+)$""")
         val query = researchPattern.find(draft)?.groupValues?.getOrNull(1)?.trim().orEmpty()
         val cleanDraft = draft.replace(researchPattern, "").trim()
-        if (query.isBlank() || !prefs.webSearchEnabled) return cleanDraft
+        if (query.isBlank() || !interviewWebResearchAllowed()) return cleanDraft
         val searchResults = runCatching {
             com.cndrih.oreshnik.tools.WebSearch.runWithResults(
                 com.cndrih.oreshnik.tools.WebSearch.SEARCH,
@@ -6672,7 +6675,7 @@ class MainActivity : AppCompatActivity() {
         val system = "You are Oreshnik's live interview assistant. Analyze only the supplied microphone audio segment and short prior transcript context. " +
             "Use attached documents as primary evidence for the candidate's name, date of birth, qualifications, employment history and experience. Never invent personal details; when a fact is missing, say it is not in the supplied documents and prompt the candidate to clarify. " +
             "For technical or workplace questions outside the documents, answer from reliable knowledge in a natural concise first-person spoken style suitable for an HR interview. " +
-            (if (prefs.webSearchEnabled) "When external/current facts would improve an answer, add one line RESEARCH_QUERY: followed by a short query; that line is for Oreshnik's web research only. " else "Live web research is disabled; rely on established knowledge and say when uncertain. ") +
+            (if (interviewWebResearchAllowed()) "When external/current facts would improve an answer, add one line RESEARCH_QUERY: followed by a short query; that line is for Oreshnik's web research only. " else "Live web research is disabled; rely on established knowledge and say when uncertain. ") +
             "Return: (1) a faithful transcript in the spoken language, marking uncertain words [unclear]; " +
             "(2) speaker turns labelled Speaker A / Speaker B only, never infer real identities; " +
             "(3) the likely question or request; (4) a concise suggested answer the user can say next; " +
@@ -10962,7 +10965,7 @@ class MainActivity : AppCompatActivity() {
 
         val interviewReferenceStore = com.cndrih.oreshnik.interview.InterviewReferenceStore(applicationContext)
         val savedInterviewReferences = interviewReferenceStore.list()
-        interviewSettings.note("Supporting documents stay in Oreshnik's private reference list. PDF, DOCX and XLSX text is extracted on-device; images use on-device text recognition. Extracted content is sent only to the currently selected provider during an explicitly started interview. Up to 12 documents (20 MB each) are supported.")
+        interviewSettings.note("Supporting documents stay in Oreshnik's private reference list. PDF (including scanned-page OCR), DOCX, XLSX, PPTX, ODT, ODS, ODP, EPUB, RTF, supported text/code files and ZIP-based archives are extracted on-device; images use on-device text recognition. Extracted content is sent only to the currently selected provider during an explicitly started interview. Up to 12 documents (20 MB each) are supported.")
         interviewSettings.row(
             "Add interview reference documents",
             "Attach your CV, certificates, work history, spreadsheets, images or notes as context for live interview answers.",
@@ -10976,6 +10979,13 @@ class MainActivity : AppCompatActivity() {
                         "application/pdf",
                         "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                        "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                        "application/vnd.oasis.opendocument.text",
+                        "application/vnd.oasis.opendocument.spreadsheet",
+                        "application/vnd.oasis.opendocument.presentation",
+                        "application/epub+zip",
+                        "application/rtf",
+                        "application/zip",
                         "image/*",
                         "text/*",
                         "application/octet-stream"
