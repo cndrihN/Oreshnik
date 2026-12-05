@@ -173,7 +173,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     }
 
     private fun legacyMessageTimestamp(sessionId: String, messageIndex: Int): Long =
-        LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * MAX_MESSAGES) + messageIndex
+        LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * LEGACY_TIMESTAMP_STRIDE) + messageIndex
 
     private fun normalizeLegacyTimestamps(sessionId: String, messages: List<ChatMessage>): List<ChatMessage> =
         messages.mapIndexed { index, message ->
@@ -182,7 +182,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         }
 
     private fun legacySessionTimestamp(sessionId: String): Long =
-        LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * MAX_MESSAGES)
+        LEGACY_TIMESTAMP_BASE + ((sessionId.hashCode().toLong() and 0x7fffffffL) * LEGACY_TIMESTAMP_STRIDE)
 
     suspend fun ensureInitializedInRoom(defaultAgentId: String, legacyMessages: List<ChatMessage>) =
         mutationMutex.withLock {
@@ -461,6 +461,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         private const val KEY_ACTIVE = "active_session_id"
         private const val KEY_SESSIONS_CORRUPT_BACKUP = "sessions_json_corrupt_backup"
         private const val LEGACY_TIMESTAMP_BASE = Long.MIN_VALUE / 2
+        private const val LEGACY_TIMESTAMP_STRIDE = 500
         /** Messages kept per conversation (was 100). Only a character-bounded window is sent to the model. */
         const val MAX_MESSAGES = 5_000
     }
