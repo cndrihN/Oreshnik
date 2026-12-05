@@ -42,6 +42,8 @@ class OreshnikVpnService : VpnService() {
     override fun onCreate() {
         super.onCreate()
         createNotificationChannel()
+        // Remove orphaned plaintext configs from prior process lifetimes only when Hev is stopped.
+        cleanupConfigIfStopped()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
