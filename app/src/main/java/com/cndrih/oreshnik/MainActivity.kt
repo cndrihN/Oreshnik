@@ -12851,6 +12851,12 @@ class MainActivity : AppCompatActivity() {
     /** Opens the conversation a pinned home-screen shortcut points at. */
     internal fun handleLaunchIntent(launch: Intent?) {
         val request = launch ?: return
+        if (request.action == ACTION_REQUEST_SCREEN_RECORDING) {
+            request.action = null
+            if (prefs.aiScreenRecordingEnabled) requestScreenRecordingConsent()
+            else toast("Enable Allow screen recording in Oreshnik Settings first.")
+            return
+        }
         if (request.action == com.cndrih.oreshnik.mcp.McpOAuthCallbackActivity.ACTION_MCP_OAUTH_CALLBACK) {
             val callback = request.getStringExtra(com.cndrih.oreshnik.mcp.McpOAuthCallbackActivity.EXTRA_MCP_OAUTH_CALLBACK_URI).orEmpty()
             request.action = null
