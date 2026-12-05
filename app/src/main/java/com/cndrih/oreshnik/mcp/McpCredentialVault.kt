@@ -30,34 +30,43 @@ class McpCredentialVault(context: Context) {
         prefs.edit().putString(serverId, Base64.encodeToString(packed, Base64.NO_WRAP)).apply()
     }
 
+    /**
+     * A missing credential is empty; a present but undecryptable credential is an explicit error.
+     * Do not let Keystore loss or ciphertext corruption masquerade as a disconnected account.
+     */
     fun read(serverId: String): String {
-        if (!prefs.contains(serverId)) return ""
+        val stored = prefs.getString(serverId, null) ?: return ""
         return try {
-            decrypt(serverId)
+            decrypt(stored)
         } catch (error: Exception) {
             AppFileLogger.warn("McpVault", "Stored credential '" + serverId.substringBefore(':') +
                 "' could not be decrypted (" + error.javaClass.simpleName + "); reconnect is required.")
-            ""
+            throw IllegalStateException(
+                "The saved MCP credential '" + serverId.substringBefore(':').take(80) +
+                    "' cannot be decrypted. Reconnect the account; the encrypted value was preserved.",
+                error
+            )
         }
     }
 
     fun isUnreadable(serverId: String): Boolean =
-        prefs.contains(serverId) && runCatching { decrypt(serverId) }.isFailure
+        prefs.contains(serverId) && runCatching { read(serverId) }.isFailure
 
     fun isTokenSetUnreadable(accountId: String): Boolean {
         val key = "oauth_account:$accountId"
         if (!prefs.contains(key)) return false
-        val payload = read(key)
-        if (payload.isBlank()) return true
-        return runCatching { JSONObject(payload).getString("accessToken").isNotBlank() }
-            .getOrDefault(false).not()
+        return runCatching { readTokenSet(accountId) }.fold(
+            onSuccess = { it == null },
+            onFailure = { true }
+        )
     }
 
-    private fun decrypt(serverId: String): String {
-        val packed = Base64.decode(prefs.getString(serverId, null) ?: return "", Base64.NO_WRAP)
+    private fun decrypt(stored: String): String {
+        val packed = Base64.decode(stored, Base64.NO_WRAP)
+        require(packed.size > GCM_IV_BYTES) { "Encrypted MCP credential payload is incomplete" }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed.copyOfRange(0, 12)))
-        return String(cipher.doFinal(packed.copyOfRange(12, packed.size)), Charsets.UTF_8)
+        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, packed.copyOfRange(0, GCM_IV_BYTES)))
+        return String(cipher.doFinal(packed.copyOfRange(GCM_IV_BYTES, packed.size)), Charsets.UTF_8)
     }
 
     // Commit token rotations before returning: providers may invalidate the previous refresh token immediately.
@@ -89,11 +98,25 @@ class McpCredentialVault(context: Context) {
         saveDurable("oauth_account:$accountId", payload.toString())
     }
 
-    fun readTokenSet(accountId: String): McpOAuthTokenSet? = runCatching {
-        val payload = JSONObject(read("oauth_account:$accountId").takeIf { it.isNotBlank() } ?: return null)
+    fun readTokenSet(accountId: String): McpOAuthTokenSet? {
+        val storageKey = "oauth_account:$accountId"
+        if (!prefs.contains(storageKey)) return null
+        val raw = read(storageKey)
+        val payload = try {
+            JSONObject(raw)
+        } catch (error: Exception) {
+            throw IllegalStateException(
+                "The saved OAuth token set for this MCP account is damaged. Reconnect the account; the stored value was preserved.",
+                error
+            )
+        }
+        val accessToken = payload.optString("accessToken")
+        require(accessToken.isNotBlank()) {
+            "The saved OAuth token set is incomplete. Reconnect the account; the stored value was preserved."
+        }
         val scopes = payload.optJSONArray("scopes") ?: JSONArray()
-        McpOAuthTokenSet(
-            accessToken = payload.getString("accessToken"),
+        return McpOAuthTokenSet(
+            accessToken = accessToken,
             refreshToken = payload.optString("refreshToken").takeIf { it.isNotBlank() && it != "null" },
             expiresAtEpochMs = if (payload.has("expiresAt") && !payload.isNull("expiresAt")) payload.optLong("expiresAt") else null,
             scopes = (0 until scopes.length()).map { scopes.optString(it) },
@@ -103,7 +126,7 @@ class McpCredentialVault(context: Context) {
             authorizationServer = payload.optString("authorizationServer").takeIf { it.isNotBlank() && it != "null" },
             resource = payload.optString("resource").takeIf { it.isNotBlank() && it != "null" }
         )
-    }.getOrNull()
+    }
 
     fun saveAccountBearer(accountId: String, value: String) = save("account_bearer:$accountId", value)
 
