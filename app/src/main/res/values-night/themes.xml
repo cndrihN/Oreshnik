@@ -38,6 +38,8 @@
         <item name="android:colorAccent">@color/md3_primary</item>
         <item name="colorControlActivated">@color/md3_primary</item>
         <item name="colorControlHighlight">@color/md3_primary_container</item>
+        <item name="colorControlNormal">@color/modal_switch_track</item>
+        <item name="android:colorControlNormal">@color/modal_switch_track</item>
         <item name="android:textColorPrimary">@color/text_primary</item>
         <item name="android:textColorSecondary">@color/text_secondary</item>
         <item name="materialButtonStyle">@style/Widget.AICN.Button</item>
@@ -70,7 +72,7 @@
         <item name="boxCornerRadiusBottomEnd">14dp</item>
         <item name="boxStrokeWidth">0dp</item>
         <item name="boxStrokeWidthFocused">0dp</item>
-        <item name="boxBackgroundColor">@color/md3_surface_container</item>
+        <item name="boxBackgroundColor">@color/modal_card_nested_background</item>
     </style>
 
     <!-- Centered, medium-weight toolbar title like the Claude app -->
@@ -83,7 +85,7 @@
     <style name="Widget.AICN.Card" parent="Widget.Material3.CardView.Filled">
         <item name="cardElevation">0dp</item>
         <item name="strokeWidth">0dp</item>
-        <item name="cardBackgroundColor">@color/button_surface</item>
+        <item name="cardBackgroundColor">@color/modal_card_background</item>
     </style>
 
     <!-- All standard alert dialogs use the shared modal surface and typography tokens. -->
@@ -109,13 +111,15 @@
         <item name="colorSurfaceBright">@color/modal_dialog_background</item>
         <item name="colorControlActivated">@color/md3_primary</item>
         <item name="colorControlHighlight">@color/md3_primary_container</item>
+        <item name="colorControlNormal">@color/modal_switch_track</item>
+        <item name="android:colorControlNormal">@color/modal_switch_track</item>
         <item name="android:colorAccent">@color/md3_primary</item>
         <item name="colorOnSurface">@color/modal_primary_text</item>
         <item name="colorSurfaceContainerLowest">@color/modal_dialog_background</item>
         <item name="colorSurfaceContainerLow">@color/modal_dialog_background</item>
-        <item name="colorSurfaceContainer">@color/modal_dialog_background</item>
-        <item name="colorSurfaceContainerHigh">@color/modal_dialog_background</item>
-        <item name="colorSurfaceContainerHighest">@color/modal_dialog_background</item>
+        <item name="colorSurfaceContainer">@color/modal_card_background</item>
+        <item name="colorSurfaceContainerHigh">@color/modal_card_nested_background</item>
+        <item name="colorSurfaceContainerHighest">@color/modal_card_nested_background</item>
         <item name="android:colorBackground">@color/modal_dialog_background</item>
         <item name="alertDialogStyle">@style/MaterialAlertDialog.AICN</item>
         <item name="materialAlertDialogTitleTextStyle">@style/TextAppearance.AICN.Dialog.Title</item>
@@ -151,6 +155,12 @@
         <item name="android:fontFamily">sans-serif</item>
         <item name="android:textSize">16sp</item>
         <item name="android:textColor">@color/modal_secondary_text</item>
+    </style>
+
+    <style name="TextAppearance.AICN.Dialog.Tertiary" parent="TextAppearance.Material3.BodySmall">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textColor">@color/modal_tertiary_text</item>
     </style>
 
     <style name="Widget.AICN.Dialog.PrimaryButton" parent="Widget.Material3.Button.TextButton.Dialog">
@@ -196,6 +206,8 @@
         <item name="colorSurface">@color/modal_sheet_background</item>
         <item name="colorControlActivated">@color/md3_primary</item>
         <item name="colorControlHighlight">@color/md3_primary_container</item>
+        <item name="colorControlNormal">@color/modal_switch_track</item>
+        <item name="android:colorControlNormal">@color/modal_switch_track</item>
         <item name="colorOnSurface">@color/modal_primary_text</item>
         <item name="colorSurfaceVariant">@color/modal_card_background</item>
         <item name="colorOnSurfaceVariant">@color/modal_secondary_text</item>
@@ -203,9 +215,9 @@
         <item name="colorSurfaceBright">@color/modal_sheet_background</item>
         <item name="colorSurfaceContainerLowest">@color/modal_sheet_background</item>
         <item name="colorSurfaceContainerLow">@color/modal_sheet_background</item>
-        <item name="colorSurfaceContainer">@color/modal_sheet_background</item>
-        <item name="colorSurfaceContainerHigh">@color/modal_sheet_background</item>
-        <item name="colorSurfaceContainerHighest">@color/modal_sheet_background</item>
+        <item name="colorSurfaceContainer">@color/modal_card_background</item>
+        <item name="colorSurfaceContainerHigh">@color/modal_card_nested_background</item>
+        <item name="colorSurfaceContainerHighest">@color/modal_card_nested_background</item>
         <item name="colorOutline">@color/modal_divider</item>
         <item name="colorOutlineVariant">@color/modal_divider</item>
         <item name="android:colorBackground">@color/modal_sheet_background</item>
