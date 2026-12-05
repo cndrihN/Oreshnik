@@ -129,6 +129,7 @@ class AgentDatabaseBackupTest {
     @Test
     fun restoreDisablesMcpProfilesAndRequiresApprovalRegardlessOfBackupFlags() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("mcp_profiles", Context.MODE_PRIVATE).edit().clear().commit()
         val data = JSONObject()
             .put("sessions", org.json.JSONArray())
             .put("tasks", org.json.JSONArray())
@@ -158,6 +159,7 @@ class AgentDatabaseBackupTest {
     @Test
     fun changedExistingProviderEndpointRequiresConfirmationBeforeRestore() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("provider_profiles_v1", Context.MODE_PRIVATE).edit().clear().commit()
         val profiles = ProviderProfileStore(context)
         profiles.save(ProviderProfile("same-id", "Existing provider", "https://old.example/v1", "model-a"))
         val existingSession = ConversationSessionEntity(
