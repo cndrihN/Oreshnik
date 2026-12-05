@@ -10322,7 +10322,10 @@ class MainActivity : AppCompatActivity() {
         current: com.cndrih.oreshnik.mcp.McpOAuthTokenSet,
         resource: String
     ): com.cndrih.oreshnik.mcp.McpOAuthTokenSet = withContext(Dispatchers.IO) {
-        if (current.authorizationServer == "https://github.com") {
+        if (current.authorizationServer == "https://github.com" && current.clientSecret.isNullOrBlank()) {
+            // Backward compatibility for older direct GitHub Device Flow accounts. The hosted
+            // remote MCP OAuth flow stores its registered client secret and must use the generic
+            // OAuth refresh request so GitHub receives that client authentication.
             McpGitHubDeviceAuthClient().refresh(current)
         } else {
             McpOAuthClient(context = applicationContext).refresh(current, resource)
