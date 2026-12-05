@@ -291,8 +291,15 @@ class MainActivity : AppCompatActivity() {
     internal val requestTakePhoto = 6112
     internal val requestRecordVideo = 6113
     internal val requestMicPermission = 6114
+    internal val requestInterviewScreenProjection = 6130
     internal var pendingMicAction: (() -> Unit)? = null
     internal var voiceMode: VoiceModeController? = null
+    private var interviewAssistantOverlay: com.cndrih.oreshnik.interview.InterviewAssistantOverlay? = null
+    private var interviewContext = ""
+    private var interviewAudioCandidatesProvider = ""
+    private var interviewAudioCandidatesCache: List<MediaModelCandidate> = emptyList()
+    private var interviewVisionCandidatesProvider = ""
+    private var interviewVisionCandidatesCache: List<MediaModelCandidate> = emptyList()
     internal val liveSteps = mutableListOf<String>()
     internal var liveStartedAt = 0L
     internal var liveStepLabel: TextView? = null
