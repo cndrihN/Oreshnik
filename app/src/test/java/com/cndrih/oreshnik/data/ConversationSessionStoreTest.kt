@@ -22,4 +22,19 @@ class ConversationSessionStoreTest {
         val completed = placeholder.copy(content = "completed reply")
         assertEquals(listOf(completed), mergeConversationMessages(listOf(placeholder), listOf(completed)))
     }
+
+    @Test
+    fun sameMillisecondMessagesWithSameRoleRemainDistinct() {
+        val first = ChatMessage("assistant", "first", 50L)
+        val second = ChatMessage("assistant", "second", 50L)
+        val updatedFirst = first.copy(content = "first updated")
+
+        assertEquals(
+            listOf(updatedFirst, second),
+            mergeConversationMessages(
+                listOf(first, second),
+                listOf(updatedFirst, second)
+            )
+        )
+    }
 }
