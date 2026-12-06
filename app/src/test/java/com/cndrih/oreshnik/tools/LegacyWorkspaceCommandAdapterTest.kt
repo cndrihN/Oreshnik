@@ -61,6 +61,15 @@ class LegacyWorkspaceCommandAdapterTest {
         )
     }
 
+
+    @Test
+    fun treatsRipgrepExitCodeOneAsACompletedNoMatchSearch() {
+        assertEquals(true, LegacyWorkspaceCommandAdapter.isSuccessfulExit("rg", 1))
+        assertEquals(true, LegacyWorkspaceCommandAdapter.isSuccessfulExit("rg", 0))
+        assertEquals(false, LegacyWorkspaceCommandAdapter.isSuccessfulExit("rg", 2))
+        assertEquals(false, LegacyWorkspaceCommandAdapter.isSuccessfulExit("php", 1))
+    }
+
     @Test
     fun rejectsUnknownFlagsInsteadOfGuessingAnExecutable() {
         assertNull(
