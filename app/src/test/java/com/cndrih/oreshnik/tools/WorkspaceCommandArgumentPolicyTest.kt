@@ -10,7 +10,7 @@ class WorkspaceCommandArgumentPolicyTest {
     fun jadxHelpAndVersionDoNotNeedInputFiles() {
         assertTrue(WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(listOf("--version")))
         assertTrue(WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(listOf("--help")))
-        assertTrue(!WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(listOf("--version", "app.apk")))
+        assertTrue(WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(listOf("--version", "app.apk")))
     }
 
     @Test
@@ -29,7 +29,14 @@ class WorkspaceCommandArgumentPolicyTest {
     }
 
     @Test
-    fun batchTopUsesNonInteractiveHtopAndPreservesOtherCalls() {
+    fun batchTopTranslatesToSupportedHtopArguments() {
+        val translated = WorkspaceCommandArgumentPolicy.htopBatchArguments(listOf("-b", "-n", "1"))
+        assertTrue("-b" !in translated)
+        assertTrue("-n" in translated)
+        assertTrue("1" in translated)
+        assertTrue("-C" in translated)
+        val default = WorkspaceCommandArgumentPolicy.htopBatchArguments(listOf("-b"))
+        assertEquals(listOf("-C", "-n", "1"), default)
         assertTrue(WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop("top", listOf("-b", "-n", "1")))
         assertTrue(!WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop("top", emptyList()))
         assertTrue(!WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop("htop", listOf("-b")))
