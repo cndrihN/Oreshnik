@@ -103,7 +103,7 @@ class WorkspaceSecurityTargetPolicyTest {
     @Test
     fun sshHostValidatorRejectsLeadingHyphensAndMalformedLabels() {
         assertTrue(WorkspaceSecurityTargetPolicy.isValidSshTargetHost("user@scan.example.com"))
-        assertTrue(!WorkspaceCommandTool.isValidSshTargetHost("-oProxyCommand=bad"))
-        assertTrue(!WorkspaceCommandTool.isValidSshTargetHost("user@-host.example.com"))
+        assertTrue(!WorkspaceSecurityTargetPolicy.isValidSshTargetHost("-oProxyCommand=bad"))
+        assertTrue(!WorkspaceSecurityTargetPolicy.isValidSshTargetHost("user@-host.example.com"))
     }
 }
