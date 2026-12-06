@@ -55,14 +55,14 @@ def _invalidate_project_modules(project_root):
     importlib.invalidate_caches()
 
 
-def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None, extra_package_dirs_json=None):
+def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None, extra_package_dirs_json=None, stdin_text=None):
     args = json.loads(args_json)
     output = io.StringIO()
     root = os.path.realpath(project)
     previous_cwd = os.getcwd()
     previous_argv = list(sys.argv)
     previous_path = list(sys.path)
-    previous_stdout, previous_stderr = sys.stdout, sys.stderr
+    previous_stdout, previous_stderr, previous_stdin = sys.stdout, sys.stderr, sys.stdin
     previous_trace = sys.gettrace()
     previous_sleep = time.sleep
     previous_dont_write_bytecode = sys.dont_write_bytecode
@@ -106,6 +106,7 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         sys.path.insert(0, root)
         sys.stdout = output
         sys.stderr = output
+        sys.stdin = io.StringIO(stdin_text or "")
         sys.settrace(time_limit)
         time.sleep = interruptible_sleep
 
@@ -144,9 +145,13 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
                 "nohup python3 are not standalone executables; invoke the Python tool directly.\n"
             )
         elif args[0] == "-":
-            raise ValueError(
-                "python - reads source code from standard input, but workspace_command does not provide stdin. "
-                "Use python -c <code> or write the code to a project script and run python <script.py>."
+            # Standard Python CLI behavior: execute source supplied through the explicit
+            # workspace_command_run stdin field; an absent value behaves like EOF.
+            sys.argv = ["-"] + args[1:]
+            source = sys.stdin.read()
+            exec(
+                compile(source, "<stdin>", "exec"),
+                {"__name__": "__main__", "__file__": "<stdin>"},
             )
         elif args[0] == "-c":
             if len(args) < 2:
@@ -187,7 +192,7 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         sys.settrace(previous_trace)
         time.sleep = previous_sleep
         sys.dont_write_bytecode = previous_dont_write_bytecode
-        sys.stdout, sys.stderr = previous_stdout, previous_stderr
+        sys.stdout, sys.stderr, sys.stdin = previous_stdout, previous_stderr, previous_stdin
         sys.argv = previous_argv
         sys.path[:] = previous_path
         os.chdir(previous_cwd)
