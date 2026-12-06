@@ -32,4 +32,14 @@ class RootUiHierarchyParserTest {
         assertTrue(summary.length < 150)
         assertTrue(summary.contains("uiautomator hierarchy summary"))
     }
+    @Test
+    fun sensitiveNodeValuesAreRedactedButViewIdRemainsUsable() {
+        val sensitive = """<hierarchy><node text="MySecret123" content-desc="Password field" resource-id="app:id/password" password="true" class="EditText" bounds="[0,0][300,60]" /></hierarchy>"""
+        val match = RootUiHierarchyParser.findNode(sensitive, "app:id/password")
+        assertNotNull(match)
+        assertTrue(match!!.contains("viewId=app:id/password"))
+        assertTrue(match.contains("[REDACTED_SENSITIVE_FIELD]"))
+        assertFalse(match.contains("MySecret123"))
+    }
+
 }
