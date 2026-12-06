@@ -50,7 +50,7 @@ class PythonRunnerRegressionTest(unittest.TestCase):
     def test_dash_executes_supplied_stdin_and_accepts_eof_without_script_lookup(self):
         with tempfile.TemporaryDirectory() as directory:
             project = pathlib.Path(directory)
-            result = self.run_command(project, ["-"], stdin="print('stdin-ready')\\n")
+            result = self.run_command(project, ["-"], stdin="print('stdin-ready')\n")
             self.assertEqual(0, result["exit_code"], result["output"])
             self.assertIn("stdin-ready", result["output"])
             empty = self.run_command(project, ["-"])
