@@ -162,8 +162,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return bundled.distinct().joinToString(" · ")
     }
 
+    private fun unavailableRuntimeDescription(command: String): String = when (command) {
+        in EMBEDDED_PYTHON_COMMANDS ->
+            "embedded Chaquopy runtime; invoke directly through workspace_command_run (not a child-shell executable)"
+        "git" -> "embedded Eclipse JGit; invoke directly through workspace_command_run"
+        "grep", "file" -> "built-in workspace command; invoke directly through workspace_command_run"
+        else -> "not installed or not executable for this device ABI"
+    }
+
     fun runtimeDetails(): String = runtimeCommands().entries.joinToString("\n") { entry ->
-        entry.key + ": " + (entry.value?.absolutePath ?: "not a standalone executable")
+        entry.key + ": " + (entry.value?.absolutePath ?: unavailableRuntimeDescription(entry.key))
     } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
         "\nPython: CPython 3.13 via embedded Chaquopy API; direct Oreshnik tool only, not available as child-shell python3" +
         "\nPip: " + (if (isEmbeddedPipAvailable()) "25.3 bundled in the app-private Chaquopy package path; direct Oreshnik tool only" else "not bundled; python -m pip and pip/pip3 are unavailable") +
@@ -1489,6 +1497,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             return File(nativeCommandPath(), command).takeIf { it.isFile && it.canExecute() }
         }
         if (command in ANDROID_SDK_NATIVE_COMMANDS) {
+            // APK-extracted Bionic launchers work before the optional SDK metadata/packages
+            // are installed. The SDK symlink is a compatibility fallback, not the sole source.
+            val bundled = File(nativeCommandPath(), command).takeIf { it.isFile && it.canExecute() }
+            if (bundled != null) return bundled
             val sdk = findAndroidSdkRoot() ?: return null
             return File(sdk, "build-tools/36.0.0/" + command).takeIf { it.isFile && it.canExecute() }
         }
