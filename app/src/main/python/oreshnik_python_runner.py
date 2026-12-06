@@ -97,13 +97,13 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
                 "Embedded Python 3.13 is ready. Run a script path, -c <code>, or -m <module>.\n"
             )
         elif args[0] in ("-V", "--version", "-VV"):
-            output.write(sys.version + "\\n")
+            output.write(sys.version + "\n")
         elif args[0] in ("-h", "--help"):
             output.write(
-                "Oreshnik embedded Python 3.13\\n"
-                "Usage: python [script.py] [args...]\\n"
-                "       python -c <code> [args...]\\n"
-                "       python -m <module> [args...]\\n"
+                "Oreshnik embedded Python 3.13\n"
+                "Usage: python [script.py] [args...]\n"
+                "       python -c <code> [args...]\n"
+                "       python -m <module> [args...]\n"
                 "       python --version | --help\\n"
             )
         elif args[0] == "-":
