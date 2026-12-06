@@ -231,7 +231,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (action == "pipeline") return@withContext executePipeline(request)
             if (action in setOf("preview_start", "preview_status", "preview_stop")) {
-                return@withContext executeLocalPreviewAction(request)
+                return@withContext executeLocalPreviewAction(request, action)
             }
             require(action == "run") { "Supported actions: capabilities, run, pipeline, preview_start, preview_status, preview_stop" }
             val rawArgs = request.arguments["args"].orEmpty()
@@ -694,8 +694,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
     }
 
-    private fun executeLocalPreviewAction(request: ToolRequest): ToolResult {
-        val action = request.arguments["action"].orEmpty()
+    private fun executeLocalPreviewAction(request: ToolRequest, action: String): ToolResult {
         return when (action) {
             "preview_start" -> {
                 val workspaceRoot = workspace.canonicalFile
