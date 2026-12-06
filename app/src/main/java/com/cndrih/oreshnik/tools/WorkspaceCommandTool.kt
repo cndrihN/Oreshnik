@@ -372,7 +372,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.info("WorkspaceCommand", "Pruned Android/data and Android/obb from recursive shared-storage find.")
                 }
             }
-            if (command == "jadx") {
+            if (command == "jadx" && !WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(args)) {
                 val supportedInputExtensions = setOf("apk", "dex", "aar", "aab", "jar", "zip", "class", "apkm", "xapk")
                 fun inputFile(argument: String): File? {
                     if (argument.startsWith("-")) return null
@@ -483,10 +483,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (command == "git") {
                 return@withContext runEmbeddedGit(project, args)
             }
+            WorkspaceCommandArgumentPolicy.missingSmaliSubcommand(command, args)?.let { message ->
+                return@withContext ToolResult(false, message, "subcommand_required")
+            }
             val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
-            val executable = if (command in JAVA_LAUNCHER_COMMANDS) {
-                javaExecutable.takeIf { it.isFile && it.canExecute() }
-            } else resolve(command)
+            val executable = when {
+                WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args) -> resolve("htop")
+                command in JAVA_LAUNCHER_COMMANDS -> javaExecutable.takeIf { it.isFile && it.canExecute() }
+                else -> resolve(command)
+            }
             if (executable == null) {
                 AppFileLogger.warn("WorkspaceCommand", "Requested runtime command is unavailable: command=$command action=$action appAbi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
                 return@withContext ToolResult(
@@ -722,6 +727,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
                         "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
                 }
+                WorkspaceCommandArgumentPolicy.pmapFailureMessage(code, output)
+                    ?.takeIf { command == "pmap" && code != 0 }
+                    ?.let { diagnostic ->
+                        return@withContext ToolResult(false, "Command: pmap " + args.joinToString(" ") +
+                            "\\nExit code: $code\\n\\n$diagnostic", "pmap_no_diagnostic")
+                    }
                 val noSearchMatches = command == "rg" && code == 1
                 val commandSucceeded = LegacyWorkspaceCommandAdapter.isSuccessfulExit(command, code)
                 if (noSearchMatches) {
@@ -1147,6 +1158,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
     }
     private fun runEmbeddedGrep(project: File, args: List<String>): ToolResult {
+        WorkspaceCommandArgumentPolicy.grepInformationalOutput(args)?.let { return ToolResult(true, it) }
         return try {
             var ignoreCase = false
             var showLineNumbers = false
