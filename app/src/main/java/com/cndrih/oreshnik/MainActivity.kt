@@ -3842,6 +3842,7 @@ class MainActivity : AppCompatActivity() {
             .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
         val taskProjectId = if (isIncognito) null else chatProjectId
+        val taskBrowserOwner = BrowserPanelOwner(taskSessionId, isIncognito, placeholder.createdAt)
         appTaskState.updateAgentProgress(placeholder.createdAt, "AI is working", "Reading your request…")
         liveSteps.clear()
         streamBuffer.setLength(0)
@@ -4521,10 +4522,26 @@ class MainActivity : AppCompatActivity() {
                                             "VISION_NOT_ENABLED"
                                         )
                                     localId == "browser_use" -> {
-                                        val browserResult = withContext(Dispatchers.Main) {
-                                            val panel = ensureBrowserPanel()
-                                            chat()
-                                            panel.performActionForAgent(argsMap)
+                                        val browserResult = withContext(Dispatchers.Main.immediate) {
+                                            val visibleTimestamps = if (incognito) messages.mapTo(hashSetOf()) { it.createdAt } else emptySet()
+                                            val belongsToVisibleChat = taskBrowserOwner.belongsToVisibleConversation(
+                                                activeSessionId = if (incognito) null else sessionStore.activeId(),
+                                                visibleIncognito = incognito,
+                                                visibleMessageTimestamps = visibleTimestamps
+                                            )
+                                            if (!chatScreenActive || !belongsToVisibleChat) {
+                                                BrowserActionResult(
+                                                    false,
+                                                    "The in-chat browser belongs to the conversation that started this task. Return to that same chat before continuing browser actions; Oreshnik will not open the old task's browser inside a different session or screen."
+                                                )
+                                            } else {
+                                                val panel = ensureBrowserPanel(taskBrowserOwner)
+                                                // Attach once when the card is first created or has been detached.
+                                                // Do not rebuild the chat for every scroll/navigation call: that
+                                                // detached and reattached the WebView, resetting layout position.
+                                                if (panel.parent == null) chat()
+                                                panel.performActionForAgent(argsMap)
+                                            }
                                         }
                                         com.cndrih.oreshnik.tools.ToolResult(
                                             success = browserResult.success,
@@ -4673,6 +4690,11 @@ class MainActivity : AppCompatActivity() {
                     finishRun("failed", e.message ?: "Unknown error")
                 }
             } finally {
+                // An AI-created browser is scoped to this task and is always torn down on
+                // completion, failure or cancellation. A newer task's panel is never closed.
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    closeBrowserPanelForOwner(taskBrowserOwner)
+                }
                 val taskState = application as OreshnikApplication
                 val currentJob = currentCoroutineContext()[Job]
                 if (taskState.activeAgentTask === currentJob) {
