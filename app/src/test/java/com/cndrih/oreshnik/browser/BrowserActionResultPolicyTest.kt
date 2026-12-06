@@ -21,6 +21,9 @@ class BrowserActionResultPolicyTest {
         assertTrue(BrowserActionResultPolicy.isSuccessful("back", "Back"))
         assertTrue(BrowserActionResultPolicy.isSuccessful("click", "Tapped the browser page at (120,240)."))
         assertTrue(BrowserActionResultPolicy.isSuccessful("new_tab", "New tab opened"))
+        assertTrue(BrowserActionResultPolicy.isSuccessful("close_tab", "Tab closed"))
+        assertTrue(BrowserActionResultPolicy.isSuccessful("switch_tab", "Switched to tab 2"))
+        assertTrue(BrowserActionResultPolicy.isSuccessful("find", "Search requested"))
         assertFalse(BrowserActionResultPolicy.isSuccessful("back", "Back failed: no history"))
     }
 }
