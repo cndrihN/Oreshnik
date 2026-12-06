@@ -12,7 +12,7 @@ internal object WorkspaceDnsResolver {
         if (args.any { it.startsWith("@") }) return args
         if (args.any { it.trim().lowercase() in informationalFlags }) return args
         val resolver = dnsServers.asSequence()
-            .map { it.trim().substringBefore('%') }
+            .map { it.trim() }
             .firstOrNull { it.isNotBlank() && !it.contains('/') && !it.contains(' ') }
             ?: return args
         return listOf("@$resolver") + args
