@@ -256,11 +256,26 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         "Recovered action=run request with omitted command property; command=$legacyCommand was moved from args[0]."
                     )
                 } else {
-                    return@withContext ToolResult(
-                        false,
-                        "This direct command request is missing its command field. Use the dedicated workspace_command_run tool and provide BOTH command and args as separate fields. Example: workspace_command_run(command=rg, args=[\"-n\",\"shadow\",\"resources/views/home.blade.php\"], project=chat-app). Do not retry workspace_command with action=run; that tool is reserved for capabilities and preview controls.",
-                        "missing_command"
+                    // Older provider/model combinations may select the retired workspace_command
+                    // action=run schema and send only grep/ripgrep flags, a pattern and a path.
+                    // Recover only this read-only search shape; never guess mutating commands.
+                    val inferredSearchCommand = LegacyWorkspaceCommandAdapter.inferReadOnlySearchCommand(
+                        args,
+                        availableCommands().toSet()
                     )
+                    if (inferredSearchCommand != null) {
+                        requestedCommand = inferredSearchCommand
+                        AppFileLogger.warn(
+                            "WorkspaceCommand",
+                            "Recovered legacy action=run search request with omitted executable; inferred=$inferredSearchCommand"
+                        )
+                    } else {
+                        return@withContext ToolResult(
+                            false,
+                            "This legacy workspace_command(action=run) request omitted its executable, so it was not run. Do not repeat the same call. Use workspace_command_run with command and args as separate fields, for example command=rg and args=[\"-n\",\"shadow\",\"resources/views/home.blade.php\"], project=chat-app. The workspace_command tool is for capabilities and preview lifecycle only.",
+                            "missing_command"
+                        )
+                    }
                 }
             }
             val command = requestedCommand.lowercase()
@@ -667,12 +682,22 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
                         "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
                 }
-                if (code != 0) AppFileLogger.warn("WorkspaceCommand",
-                    "$command exited with code $code; outputChars=${output.length}; " +
-                        AppFileLogger.redactForDiagnostics(output.take(500), 500))
-                ToolResult(code == 0, "Command: " + command + " " + args.joinToString(" ") +
-                    "\nProject: " + relative.ifBlank { "." } + "\nExit code: " + code + "\n\n" + output,
-                    if (code == 0) null else "command_failed")
+                val noSearchMatches = command == "rg" && code == 1
+                val commandSucceeded = code == 0 || noSearchMatches
+                if (noSearchMatches) {
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(progressTitle, "Search completed · no matches found.")
+                    )
+                } else if (code != 0) {
+                    AppFileLogger.warn("WorkspaceCommand",
+                        "$command exited with code $code; outputChars=${output.length}; " +
+                            AppFileLogger.redactForDiagnostics(output.take(500), 500))
+                }
+                ToolResult(commandSucceeded, "Command: " + command + " " + args.joinToString(" ") +
+                    "\nProject: " + relative.ifBlank { "." } + "\nExit code: " + code +
+                    if (noSearchMatches) " (no matches; search completed normally)\n\n" + output
+                    else "\n\n" + output,
+                    if (commandSucceeded) null else "command_failed")
             }
         } catch (cancelled: CancellationException) {
             cancel()
@@ -1147,8 +1172,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val count = if (listFiles) matchingFiles else matchingLines
             val unit = if (listFiles) "matching file(s)" else "matching line(s)"
-            ToolResult(count > 0, "grep: $count $unit\n" + output.toString().take(MAX_OUTPUT),
-                if (count > 0) null else "grep_no_matches")
+            // Zero matching lines is a valid completed search, not an execution failure.
+            // Returning success prevents models from repeating the same no-match query.
+            ToolResult(true, "grep: $count $unit" +
+                if (count == 0) " (no matches; search completed normally)\n"
+                else "\n" + output.toString().take(MAX_OUTPUT))
         } catch (error: Exception) {
             AppFileLogger.warn("WorkspaceGrep", "Workspace search rejected or failed: " + (error.message ?: error.javaClass.simpleName))
             ToolResult(false, "grep: ${error.message}", "grep_error")
