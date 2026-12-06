@@ -900,7 +900,8 @@ object WebSearch {
         )
         val output = if (rich.isEmpty()) {
             "Image search did not return any usable image previews for \"$query\" across Bing Images and Google Images. " +
-                "Try a more specific description or use web_search to locate an original source page."
+                "This does not prove that no matching images exist. Try a more specific image description with the subject, setting, style or source domain. " +
+                "For text-only source discovery, use browser_use action=search, or enable the separate Web search setting if web_search/web_fetch are needed."
         } else buildString {
             appendLine("Image search results for \"$query\" (source=$source):")
             rich.forEachIndexed { index, item ->
