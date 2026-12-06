@@ -63,7 +63,7 @@ class PythonRunnerRegressionTest(unittest.TestCase):
             self.assertEqual(124, result["exit_code"])
             self.assertIn("during time.sleep", result["output"])
 
-    def test_cancel_interrupts_time_sleep_and_returns promptly(self):
+    def test_cancel_interrupts_time_sleep_and_returns_promptly(self):
         with tempfile.TemporaryDirectory() as directory:
             flag = _Flag()
             timer = threading.Timer(0.25, setattr, args=(flag, "value", True))
