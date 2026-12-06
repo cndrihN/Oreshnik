@@ -137,7 +137,7 @@ internal fun MainActivity.projects() {
             }
             clipToOutline = true
             addView(search, FrameLayout.LayoutParams(-1, -1))
-            addView(ImageView(this@projects).apply {
+            addView(ImageView(activity).apply {
                 setImageResource(R.drawable.ic_search)
                 setColorFilter(getColor(R.color.text_secondary))
                 scaleType = ImageView.ScaleType.CENTER_INSIDE
