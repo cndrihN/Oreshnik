@@ -41,14 +41,18 @@ class WorkspaceFileTool(
                 ToolResult(true, target.readText(Charsets.UTF_8))
             }
             "write" -> {
-                val content = request.arguments["content"] ?: throw IllegalArgumentException("content is required")
+                val content = request.arguments["content"] ?: return ToolResult(
+                    false, WorkspaceFileArgumentPolicy.missingContentMessage(action), "missing_content"
+                )
                 val bytes = content.toByteArray(Charsets.UTF_8)
                 require(bytes.size <= MAX_BYTES) { "Content exceeds 1 MB write limit" }
                 workspaceAccess.mutateLocalAndSync { writeLocalAtomically(target, content) }
                 ToolResult(true, "Wrote " + bytes.size + " bytes to " + relative(target))
             }
             "stage_write" -> {
-                val content = request.arguments["content"] ?: throw IllegalArgumentException("content is required")
+                val content = request.arguments["content"] ?: return ToolResult(
+                    false, WorkspaceFileArgumentPolicy.missingContentMessage(action), "missing_content"
+                )
                 ToolResult(true, changeSet.stageWrite(path, content))
             }
             "stage_delete" -> ToolResult(true, changeSet.stageDelete(path))
