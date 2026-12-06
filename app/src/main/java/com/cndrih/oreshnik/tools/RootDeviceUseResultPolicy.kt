@@ -9,15 +9,14 @@ internal object RootDeviceUseResultPolicy {
     fun isSuccessful(action: String, output: String): Boolean {
         val value = output.trim()
         if (value.isEmpty() || value.contains("[ROOT OUTPUT TRUNCATED]")) return false
-        val lower = value.lowercase()
-        if (listOf(
-                "error:", "failed", "cancelled", "canceled", "not found",
-                "no activities found", "no such", "permission denied",
-                "requires ", "unable to", "not available", "no active window",
-                "no node matched", "could not read"
-            ).any { lower.contains(it) }) return false
         return when (action.trim().lowercase()) {
-            "launch_app" -> value.contains("Launched ")
+            "launch_app" -> {
+                val preamble = value.substringBefore("Launched ").lowercase()
+                value.contains("Launched ") && listOf(
+                    "error:", "failed", "no activities found", "no such",
+                    "permission denied", "unable to", "not available"
+                ).none { preamble.contains(it) }
+            }
             "read_tree" -> value.startsWith("uiautomator hierarchy summary (")
             "find_node" -> value.startsWith("Matching UI node:")
             "back", "tap", "swipe", "type_text", "scroll" ->
