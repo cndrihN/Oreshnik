@@ -4283,6 +4283,15 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                     val toolDefs = buildAgentToolDefinitions()
+                    // Execute only web tools actually included in this request. A stale or
+                    // hallucinated tool name must not bypass Settings > Web search or
+                    // Advanced image verification capability isolation.
+                    val advertisedWebToolNames = (0 until toolDefs.first.length()).mapNotNull { index ->
+                        toolDefs.first.optJSONObject(index)
+                            ?.optJSONObject("function")
+                            ?.optString("name")
+                            ?.takeIf { WebSearch.isWebTool(it) }
+                    }.toSet()
                     trace("model", "Model request", "Round $rounds · ${toolDefs.first.length()} available tool(s)")
                     streamBuffer.setLength(0)
                     liveAnswer?.visibility = View.GONE
@@ -4392,7 +4401,7 @@ class MainActivity : AppCompatActivity() {
                         val callId = call.optString("id")
                         val fn = call.optJSONObject("function") ?: JSONObject()
                         val exposedName = fn.optString("name")
-                        if (WebSearch.isWebTool(exposedName)) {
+                        if (WebSearch.isWebTool(exposedName) && exposedName in advertisedWebToolNames) {
                             val webArgs = runCatching { JSONObject(fn.optString("arguments", "{}")) }.getOrElse { JSONObject() }
                             val query = webArgs.optString("query").take(80)
                             val label = when (exposedName) {
@@ -4439,6 +4448,32 @@ class MainActivity : AppCompatActivity() {
                             runtimeMessages.put(JSONObject().put("role", "tool").put("tool_call_id", callId)
                                 .put("content", if (webOutput.length > 24_000) webOutput.take(24_000) + "\n[truncated]" else webOutput))
                             runtimeHistoryTimestamps.add(null)
+                            val emptyWebSearch = when (exposedName) {
+                                WebSearch.SEARCH -> webOutput.startsWith("No usable external results") ||
+                                    webOutput.startsWith("No usable web results") ||
+                                    webOutput.startsWith("No results found")
+                                WebSearch.IMAGE_SEARCH -> webOutput.startsWith("Image search did not return any usable image previews")
+                                else -> false
+                            }
+                            val repeatedEmptySearchCount = if (emptyWebSearch) {
+                                repeatedToolFailureGuard.recordFailure(
+                                    exposedName,
+                                    webArgs.optString("query") + "|" + webOutput
+                                )
+                            } else {
+                                repeatedToolFailureGuard.reset()
+                                0
+                            }
+                            if (repeatedEmptySearchCount >= repeatedToolFailureGuard.maxConsecutiveIdenticalFailures) {
+                                repeatedToolFailureStopReason = "Stopped this task after $repeatedEmptySearchCount identical no-result responses from $exposedName. The search provider returned no usable results or was blocked; this does not prove the query has no indexed results. Inspect the search URL or change the query, then ask Oreshnik to continue."
+                                finalText = repeatedToolFailureStopReason.orEmpty()
+                                AppFileLogger.warn(
+                                    "AgentTask",
+                                    "Circuit breaker stopped repeated empty web search: tool=$exposedName count=$repeatedEmptySearchCount"
+                                )
+                                step("note", repeatedToolFailureStopReason.orEmpty())
+                                break@agentLoop
+                            }
                             continue
                         }
                         val binding = toolDefs.second[exposedName]
@@ -4621,8 +4656,9 @@ class MainActivity : AppCompatActivity() {
                             if (failed) AppFileLogger.warn("ToolRun", message) else AppFileLogger.info("ToolRun", message)
                         }
                         val eventKind = when {
-                            completedText.startsWith("Tool error") || completedText.startsWith("Root error") -> "error"
-                            completedText.contains("denied") || completedText.contains("cancelled") || completedText.contains("unavailable") -> "warning"
+                            completedText.startsWith("Tool error") || completedText.startsWith("Root error") ||
+                                completedText.startsWith("Tool unavailable") -> "error"
+                            completedText.contains("denied") || completedText.contains("cancelled") -> "warning"
                             else -> "success"
                         }
                         val safeToolArgs = if (localId == "browser_use") {
