@@ -209,6 +209,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     request.arguments["command"].orEmpty().isBlank() &&
                         (request.arguments["directory"].orEmpty().isNotBlank() ||
                             request.arguments["port"].orEmpty().isNotBlank()) -> "preview_start"
+                    request.arguments["command"].orEmpty().isBlank() &&
+                        request.arguments["args"].orEmpty().trim().let { it.isBlank() || it == "[]" } -> "preview_status"
                     else -> "run"
                 }
             }
