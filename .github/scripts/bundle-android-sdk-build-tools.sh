@@ -234,8 +234,30 @@ build_abi x86_64 X86-64
 mkdir -p "$ROOT/app/src/main/assets/android-sdk-tools"
 ECJ_VERSION=3.46.100
 ECJ_JAR="$ROOT/app/src/main/assets/android-sdk-tools/ecj.jar"
-curl -fL --retry 4 --retry-all-errors "https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/$ECJ_VERSION/ecj-$ECJ_VERSION.jar" -o "$ECJ_JAR"
-echo "74c93172475fee0cd4e6eefb44233516dd40525642da35d009146d97ea598229  $ECJ_JAR" | sha256sum -c -
+ECJ_SHA256=74c93172475fee0cd4e6eefb44233516dd40525642da35d009146d97ea598229
+ECJ_PATHS=(
+  "https://maven-central.storage-download.googleapis.com/maven2/org/eclipse/jdt/ecj/$ECJ_VERSION/ecj-$ECJ_VERSION.jar"
+  "https://repo.maven.apache.org/maven2/org/eclipse/jdt/ecj/$ECJ_VERSION/ecj-$ECJ_VERSION.jar"
+  "https://repo1.maven.org/maven2/org/eclipse/jdt/ecj/$ECJ_VERSION/ecj-$ECJ_VERSION.jar"
+)
+ECJ_FETCHED=0
+for ECJ_URL in "${ECJ_PATHS[@]}"; do
+  echo "Downloading ECJ $ECJ_VERSION from $ECJ_URL"
+  rm -f "$ECJ_JAR"
+  if curl -fL --retry 2 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 "$ECJ_URL" -o "$ECJ_JAR"; then
+    if echo "$ECJ_SHA256  $ECJ_JAR" | sha256sum -c -; then
+      ECJ_FETCHED=1
+      break
+    fi
+    echo "::warning::ECJ checksum mismatch from $ECJ_URL; trying the next mirror"
+  else
+    echo "::warning::ECJ download failed from $ECJ_URL; trying the next mirror"
+  fi
+done
+if [ "$ECJ_FETCHED" -ne 1 ]; then
+  echo "::error::Could not download a checksum-verified ECJ $ECJ_VERSION archive from any configured Maven mirror."
+  exit 1
+fi
 curl -fL --retry 3 "https://www.eclipse.org/legal/epl-2.0/" -o "$ROOT/app/src/main/assets/android-sdk-tools/EPL-2.0.txt"
 cat > "$ROOT/app/src/main/assets/android-sdk-tools/THIRD_PARTY_NOTICES.txt" <<'EOF'
 Oreshnik Android SDK native tools
