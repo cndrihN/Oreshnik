@@ -90,7 +90,14 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
             if remaining <= 0:
                 return
             # Poll cancellation and timeout while Python is inside this native blocking call.
-            previous_sleep(min(remaining, 0.1))
+            try:
+                previous_sleep(min(remaining, 0.1))
+            except (InterruptedError, OSError):
+                if cancel_flag is not None and cancel_flag.get():
+                    raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
+                if time.monotonic() > deadline:
+                    raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
+                raise
 
     packages_dir = os.path.join(os.environ.get("HOME", project), "python-packages")
     os.makedirs(packages_dir, exist_ok=True)
