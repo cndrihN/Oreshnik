@@ -76,6 +76,7 @@ import androidx.lifecycle.lifecycleScope
 import com.cndrih.oreshnik.data.*
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
+import com.cndrih.oreshnik.agents.RepeatedToolFailureGuard
 import com.cndrih.oreshnik.mcp.McpMarketplaceMetadataStore
 import com.cndrih.oreshnik.mcp.McpRegistryClient
 import com.cndrih.oreshnik.mcp.McpRegistryEntry
@@ -4254,7 +4255,9 @@ class MainActivity : AppCompatActivity() {
                 trace("success", "Agent initialized", "Loaded ${selectedSkills.size} enabled skill(s).")
                 var finalText = ""
                 var rounds = 0
-                while (rounds++ < prefs.maxAgentSteps) {
+                val repeatedToolFailureGuard = RepeatedToolFailureGuard()
+                var repeatedToolFailureStopReason: String? = null
+                agentLoop@ while (rounds++ < prefs.maxAgentSteps) {
                     currentCoroutineContext().ensureActive()
                     AppFileLogger.functionEvent(
                         "AgentTask", "modelRound", "START",
@@ -4643,6 +4646,19 @@ class MainActivity : AppCompatActivity() {
                         runtimeMessages.put(JSONObject().put("role", "tool")
                             .put("tool_call_id", callId).put("content", boundedToolOutput))
                         runtimeHistoryTimestamps.add(null)
+                        val identicalFailureCount = if (eventKind == "error") {
+                            repeatedToolFailureGuard.recordFailure(exposedName, completedText)
+                        } else {
+                            repeatedToolFailureGuard.reset()
+                            0
+                        }
+                        if (identicalFailureCount >= repeatedToolFailureGuard.maxConsecutiveIdenticalFailures) {
+                            repeatedToolFailureStopReason = "Stopped this task after $identicalFailureCount consecutive identical failures from $traceToolName to prevent an endless tool-call retry loop. The failed tool step is preserved above. Correct the command or tool configuration, then ask Oreshnik to continue."
+                            finalText = repeatedToolFailureStopReason.orEmpty()
+                            AppFileLogger.warn("AgentTask", "Circuit breaker stopped repeated tool failure: tool=$exposedName count=$identicalFailureCount")
+                            step("note", repeatedToolFailureStopReason.orEmpty())
+                            break@agentLoop
+                        }
                         completedImageDataUrl?.let { dataUrl ->
                             if (visionOk) {
                                 val imageParts = JSONArray()
@@ -4667,9 +4683,18 @@ class MainActivity : AppCompatActivity() {
                 if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = finalText)
                 saveSteps()
                 persist()
-                step("note", "Task completed · ${finalText.length} response characters")
-                trace("success", "Task completed", "Assistant response saved (${finalText.length} characters).")
-                finishRun("completed", "Assistant response saved (${finalText.length} characters).")
+                val stoppedForRepeatedFailure = repeatedToolFailureStopReason != null
+                step("note", (if (stoppedForRepeatedFailure) "Task stopped after repeated tool failures" else "Task completed") + " · ${finalText.length} response characters")
+                trace(
+                    if (stoppedForRepeatedFailure) "warning" else "success",
+                    if (stoppedForRepeatedFailure) "Task stopped after repeated tool failures" else "Task completed",
+                    if (stoppedForRepeatedFailure) repeatedToolFailureStopReason.orEmpty()
+                    else "Assistant response saved (${finalText.length} characters)."
+                )
+                finishRun(
+                    if (stoppedForRepeatedFailure) "failed" else "completed",
+                    repeatedToolFailureStopReason ?: "Assistant response saved (${finalText.length} characters)."
+                )
                 taskProjectId?.let { maybeUpdateProjectMemory(it, messages.toList(), force = false) }
             } catch (e: CancellationException) {
                 // Keep whatever had already streamed in; otherwise show the stop notice (which is kept out of model context).
