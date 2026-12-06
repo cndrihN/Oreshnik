@@ -9,7 +9,7 @@ import java.net.URLEncoder
 internal object WebSearchQueryBuilder {
     val supportedEngines = setOf("google", "bing", "duckduckgo")
 
-    private val domainPattern = Regex("^[A-Za-z0-9.-]{1,253}$")
+    private val domainPattern = Regex("^(?:\\\\*\\\\.)?[A-Za-z0-9.-]{1,253}$")
     private val extensionPattern = Regex("^[A-Za-z0-9]{2,8}$")
     private val datePattern = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val operatorPattern = Regex(
