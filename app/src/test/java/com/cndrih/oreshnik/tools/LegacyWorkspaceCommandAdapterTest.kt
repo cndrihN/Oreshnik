@@ -79,4 +79,28 @@ class LegacyWorkspaceCommandAdapterTest {
             )
         )
     }
+
+    @Test
+    fun onlyFallsBackToEmbeddedGrepForFlagsThatItsParserSupports() {
+        assertEquals(
+            "grep",
+            LegacyWorkspaceCommandAdapter.inferReadOnlySearchCommand(
+                listOf("-n", "shadow", "resources/views/home.blade.php"),
+                setOf("grep")
+            )
+        )
+        assertNull(
+            LegacyWorkspaceCommandAdapter.inferReadOnlySearchCommand(
+                listOf("-w", "shadow", "resources/views/home.blade.php"),
+                setOf("grep")
+            )
+        )
+        assertEquals(
+            "rg",
+            LegacyWorkspaceCommandAdapter.inferReadOnlySearchCommand(
+                listOf("-w", "shadow", "resources/views/home.blade.php"),
+                setOf("rg", "grep")
+            )
+        )
+    }
 }
