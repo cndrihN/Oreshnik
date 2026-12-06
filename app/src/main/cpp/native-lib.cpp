@@ -166,7 +166,7 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
         const std::string runtimeBin = runtimeRoot + "/network/bin";
         const char *existingPath = std::getenv("PATH");
         std::string childPath = runtimeBin;
-        if (existingPath != nullptr && existingPath[0] != '\\0') {
+        if (existingPath != nullptr && existingPath[0] != '\0') {
             childPath += ":" + std::string(existingPath);
         } else {
             childPath += ":/system/bin:/vendor/bin";
