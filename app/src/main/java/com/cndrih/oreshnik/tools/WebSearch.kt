@@ -399,6 +399,22 @@ object WebSearch {
         val engine: String
     )
 
+    private data class SearchEngineOutcome(
+        val hits: List<SearchHit>,
+        val blockedReason: String? = null,
+        val errorType: String? = null
+    )
+
+    private data class SearchCollection(
+        val hits: List<SearchHit>,
+        val blockedEngines: List<String> = emptyList(),
+        val failedEngines: List<String> = emptyList()
+    )
+
+    private class SearchProviderChallengeException(
+        val reason: String
+    ) : IOException(reason)
+
     private fun jsonStringArray(array: JSONArray?): List<String> {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { index ->
@@ -442,9 +458,10 @@ object WebSearch {
             operators = args.optString("operators")
         )
         val limit = args.optInt("max_results", 12).coerceIn(3, 15)
-        val hits = collectSearchHits(
+        val searchCollection = collectSearchHits(
             variants, engines, limit, onProgress = onProgress, progressTitle = "Searching the web"
         )
+        val hits = searchCollection.hits
         val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
         val output = if (hits.isEmpty()) {
             val fallback = if (allowWikipediaFallback) {
@@ -470,16 +487,24 @@ object WebSearch {
                 ""
             }
             fallback.ifBlank {
-                if (allowWikipediaFallback) {
-                    "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
-                        ". The search providers may be blocking this network request. Try different keywords, " +
-                        "a narrower site/date filter, or inspect the public search page with browser_use."
-                } else {
-                    "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
-                        ". The Google-style operators and filters were sent to the search providers unchanged. " +
-                        "Wikipedia fallback was skipped because it cannot honour those search constraints. " +
-                        "Try adjusting one operator at a time or open the generated search URL with browser_use.\n" +
+                val providerStatus = when {
+                    searchCollection.blockedEngines.isNotEmpty() ->
+                        "Search-provider verification/block pages were detected for " +
+                            searchCollection.blockedEngines.joinToString(", ") + ". This is not proof that the query has no indexed results."
+                    searchCollection.failedEngines.isNotEmpty() ->
+                        "Search requests failed for " + searchCollection.failedEngines.joinToString(", ") +
+                            ". Check network access, provider reachability and response status."
+                    else ->
+                        "The providers returned pages from which no usable result links could be parsed. This can indicate changed page markup, a consent page or an empty result set."
+                }
+                if (!allowWikipediaFallback) {
+                    "No usable external results were parsed for \"$query\" across " + engines.joinToString(", ") +
+                        ". " + providerStatus + " Wikipedia fallback was skipped because it cannot honour Google-style operators or structured filters. " +
+                        "Open the generated search URL with browser_use, inspect the visible page and complete any human verification manually.\n" +
                         "Search URL: " + searchUrl
+                } else {
+                    "No usable external results were parsed for \"$query\" across " + engines.joinToString(", ") +
+                        ". " + providerStatus + " Try opening a provider search page with browser_use to inspect the response."
                 }
             }
         } else {
@@ -497,21 +522,31 @@ object WebSearch {
         AppFileLogger.info(
             "WebSearch",
             "Completed mode=$mode engines=${engines.joinToString(",")} variants=${variants.size} " +
-                "results=${hits.size} queryChars=${query.length}"
+                "results=${hits.size} blockedEngines=${searchCollection.blockedEngines.size} " +
+                "failedEngines=${searchCollection.failedEngines.size} queryChars=${query.length}"
         )
         return WebToolResponse(output, rich)
     }
 
     private suspend fun search(query: String): String {
         if (query.isBlank()) return "Tool error: empty query"
-        val hits = collectSearchHits(
+        val collection = collectSearchHits(
             queries = listOf(query.take(800)),
             engines = listOf("google", "bing", "duckduckgo"),
             limit = 12
         )
+        val hits = collection.hits
         if (hits.isEmpty()) {
             val wiki = attempt { wikipedia(query) }.orEmpty()
-            return wiki.ifBlank { "No results found for \"$query\". Try different keywords." }
+            return wiki.ifBlank {
+                if (collection.blockedEngines.isNotEmpty()) {
+                    "Search-provider verification/block pages were detected for " +
+                        collection.blockedEngines.joinToString(", ") +
+                        ". This is not proof that the query has no results. Open the provider page with browser_use and complete any verification manually."
+                } else {
+                    "No usable web results were parsed for \"$query\". Search pages may have changed markup, returned a consent page or contained no matches."
+                }
+            }
         }
         return buildString {
             hits.forEachIndexed { index, hit ->
@@ -528,10 +563,10 @@ object WebSearch {
         limit: Int,
         onProgress: ((ToolProgressUpdate) -> Unit)? = null,
         progressTitle: String = "Searching the web"
-    ): List<SearchHit> = coroutineScope {
+    ): SearchCollection = coroutineScope {
         val queryList = queries.take(3)
         val engineList = engines.take(3)
-        if (queryList.isEmpty() || engineList.isEmpty()) return@coroutineScope emptyList()
+        if (queryList.isEmpty() || engineList.isEmpty()) return@coroutineScope SearchCollection(emptyList())
 
         // Keep every engine represented in the merged results instead of letting the first
         // provider consume the entire result limit before the other providers are considered.
@@ -548,27 +583,43 @@ object WebSearch {
         val tasks = queryList.flatMap { query ->
             engineList.map { engine ->
                 async(Dispatchers.IO) {
-                    val hits = searchWithDiagnostics(query, engine)
+                    val outcome = searchWithDiagnostics(query, engine)
                     val completed = completedAttempts.incrementAndGet()
+                    val state = when {
+                        outcome.blockedReason != null -> "verification required"
+                        outcome.errorType != null -> "request failed"
+                        outcome.hits.isEmpty() -> "no links parsed"
+                        else -> "results found"
+                    }
                     onProgress?.invoke(
                         ToolProgressUpdate(
                             progressTitle,
-                            engine.replaceFirstChar { it.uppercase() } + " finished · " +
-                                completed + " of " + totalAttempts + " search attempts",
+                            engine.replaceFirstChar { it.uppercase() } + " finished · " + state +
+                                " · " + completed + " of " + totalAttempts + " search attempts",
                             completedUnits = completed.toLong(),
                             totalUnits = totalAttempts.toLong()
                         )
                     )
-                    hits
+                    outcome
                 }
             }
         }
         val taskResults = tasks.awaitAll()
         val perEngine = engineList.indices.map { engineIndex ->
             queryList.indices.flatMap { queryIndex ->
-                taskResults.getOrNull(queryIndex * engineList.size + engineIndex).orEmpty()
+                taskResults.getOrNull(queryIndex * engineList.size + engineIndex)?.hits.orEmpty()
             }
         }
+        val blockedEngines = engineList.filter { engine ->
+            taskResults.withIndex().any { (index, outcome) ->
+                engineList[index % engineList.size] == engine && outcome.blockedReason != null
+            }
+        }.distinct()
+        val failedEngines = engineList.filter { engine ->
+            taskResults.withIndex().any { (index, outcome) ->
+                engineList[index % engineList.size] == engine && outcome.errorType != null
+            }
+        }.distinct()
         val interleaved = mutableListOf<SearchHit>()
         val seenUrls = mutableSetOf<String>()
         var offset = 0
@@ -586,10 +637,10 @@ object WebSearch {
             if (!added && perEngine.all { it.size <= offset }) break
             offset++
         }
-        interleaved.take(limit)
+        SearchCollection(interleaved.take(limit), blockedEngines, failedEngines)
     }
 
-    private suspend fun searchWithDiagnostics(query: String, engine: String): List<SearchHit> {
+    private suspend fun searchWithDiagnostics(query: String, engine: String): SearchEngineOutcome {
         val startedAt = SystemClock.elapsedRealtime()
         AppFileLogger.functionEvent(
             "WebSearch", "searchEngine", "START",
@@ -602,13 +653,21 @@ object WebSearch {
                 "engine=" + engine + " results=" + hits.size +
                     " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
-            hits
+            SearchEngineOutcome(hits)
         } catch (cancelled: CancellationException) {
             AppFileLogger.functionEvent(
                 "WebSearch", "searchEngine", "CANCELLED",
                 "engine=" + engine + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
             throw cancelled
+        } catch (blocked: SearchProviderChallengeException) {
+            AppFileLogger.warn("WebSearch", "Search engine " + engine + " requires verification: " + blocked.reason)
+            AppFileLogger.functionEvent(
+                "WebSearch", "searchEngine", "BLOCKED",
+                "engine=" + engine + " reason=" + blocked.reason +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            SearchEngineOutcome(emptyList(), blockedReason = blocked.reason)
         } catch (error: Exception) {
             AppFileLogger.warn(
                 "WebSearch",
@@ -619,7 +678,7 @@ object WebSearch {
                 "engine=" + engine + " errorType=" + error.javaClass.simpleName +
                     " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
-            emptyList()
+            SearchEngineOutcome(emptyList(), errorType = error.javaClass.simpleName)
         }
     }
 
