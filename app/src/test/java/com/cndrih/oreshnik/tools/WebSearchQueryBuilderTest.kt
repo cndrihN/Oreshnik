@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.tools
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -71,5 +72,54 @@ class WebSearchQueryBuilderTest {
         assertFalse(quick.first().contains("filetype:"))
         assertFalse(quick.first().contains("after:"))
         assertFalse(quick.first().contains("unknown:value"))
+    }
+
+    @Test
+    fun advancedAndDeepModesPreserveInlineGoogleDorkOperators() {
+        val dork = "site:example.gov filetype:pdf inurl:reports after:2026-01-01"
+
+        val advanced = WebSearchQueryBuilder.buildVariants(dork, mode = "advanced")
+        val deep = WebSearchQueryBuilder.buildVariants(dork, mode = "deep")
+
+        assertEquals(listOf(dork), advanced)
+        assertEquals(listOf(dork), deep)
+        assertTrue(WebSearchQueryBuilder.containsPublicSearchOperators(dork))
+        assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback(dork))
+    }
+
+    @Test
+    fun supportsExtensionAndInAnchorOperatorFields() {
+        val query = WebSearchQueryBuilder.buildQuery(
+            query = "public documentation",
+            operators = "ext:pdf inanchor:download"
+        )
+
+        assertTrue(query.contains("filetype:pdf"))
+        assertTrue(query.contains("inanchor:download"))
+    }
+
+    @Test
+    fun wikipediaFallbackIsOnlyAllowedForUnconstrainedNaturalLanguageSearch() {
+        assertTrue(WebSearchQueryBuilder.allowsWikipediaFallback("Android developer documentation"))
+        assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("site:example.gov public records"))
+        assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("public records", site = "example.gov"))
+        assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("public records", fileType = "pdf"))
+        assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("public records", operators = "inurl:download"))
+        assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("public records", after = "2026-01-01"))
+    }
+
+    @Test
+    fun acceptsWildcardSubdomainsInSiteOperators() {
+        val query = WebSearchQueryBuilder.buildQuery(
+            query = "public records",
+            operators = "site:*.example.gov"
+        )
+        assertTrue(query.contains("site:*.example.gov"))
+
+        val variants = WebSearchQueryBuilder.buildVariants(
+            query = "site:*.example.gov public records",
+            mode = "deep"
+        )
+        assertEquals(listOf("site:*.example.gov public records"), variants)
     }
 }

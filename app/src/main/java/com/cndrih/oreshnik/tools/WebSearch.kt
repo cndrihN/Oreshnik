@@ -105,14 +105,19 @@ object WebSearch {
         Regex("(?m)^\\d+\\.\\s+(.+)\\n\\s+(https?://\\S+)").findAll(output)
             .map { it.groupValues[1].trim() to it.groupValues[2] }.toList()
 
-    /** Search-capable tools exposed only when Advanced image verification is enabled. */
+    /**
+     * Advanced image verification is not the general Web search setting.
+     * It exposes image search only; source pages can be opened through browser_use.
+     * Generic web_search/web_fetch are advertised only when the separate Web search
+     * setting is enabled.
+     */
     fun imageVerificationToolDefinitions(): JSONArray {
         val all = toolDefinitions()
         val selected = JSONArray()
         for (index in 0 until all.length()) {
             val definition = all.optJSONObject(index) ?: continue
             val name = definition.optJSONObject("function")?.optString("name").orEmpty()
-            if (name in setOf(SEARCH, FETCH, IMAGE_SEARCH)) selected.put(definition)
+            if (name == IMAGE_SEARCH) selected.put(definition)
         }
         return selected
     }
@@ -120,29 +125,29 @@ object WebSearch {
     fun toolDefinitions(): JSONArray {
         val searchProperties = JSONObject()
             .put("query", JSONObject().put("type", "string")
-                .put("description", "The main subject, question or entity to search for. Keep it focused; the model should create separate alternate searches for broad research."))
+                .put("description", "The main subject, question or entity to search for. You may include Google dork operators directly in this query, for example site:example.gov filetype:pdf inurl:reports after:2026-01-01. Keep operator expressions intact; do not quote the entire dork."))
             .put("mode", JSONObject().put("type", "string")
                 .put("enum", JSONArray(listOf("quick", "advanced", "deep")))
-                .put("description", "quick searches one query; advanced adds exact/broad variations; deep adds a title-focused variation. All modes combine the selected engines."))
+                .put("description", "quick searches one query. advanced and deep expand natural-language queries, but preserve a query that already contains Google dork operators as-is so site:, filetype:, inurl:, intitle:, after: and before: retain their meaning. Wikipedia fallback is skipped for constrained/operator searches."))
             .put("engines", JSONObject().put("type", "array")
                 .put("items", JSONObject().put("type", "string").put("enum", JSONArray(listOf("google", "bing", "duckduckgo"))))
                 .put("description", "Optional engines to use. Defaults to Google, Bing and DuckDuckGo in parallel."))
             .put("site", JSONObject().put("type", "string").put("description", "Optional domain restriction, for example example.com."))
             .put("file_type", JSONObject().put("type", "string").put("description", "Optional extension such as pdf, docx, xlsx, mp3 or apk."))
-            .put("exact_phrase", JSONObject().put("type", "string").put("description", "Optional phrase that must appear together in results."))
+            .put("exact_phrase", JSONObject().put("type", "string").put("description", "Optional additional exact phrase. Do not put an entire Google dork expression here; put operators in query or operators so they are not quoted as literal words."))
             .put("exclude_terms", JSONObject().put("type", "array")
                 .put("items", JSONObject().put("type", "string"))
                 .put("description", "Optional terms to exclude from results."))
             .put("after", JSONObject().put("type", "string").put("description", "Optional publication/content date lower bound, YYYY-MM-DD."))
             .put("before", JSONObject().put("type", "string").put("description", "Optional publication/content date upper bound, YYYY-MM-DD."))
             .put("operators", JSONObject().put("type", "string")
-                .put("description", "Optional public search operators: site:, filetype:, intitle:, allintitle:, inurl:, allinurl:, intext:, after:, before:, related:. Example: site:github.com inurl:issues intitle:Android."))
+                .put("description", "Optional public Google-style operator clauses: site:, filetype:/ext:, intitle:, allintitle:, inurl:, allinurl:, intext:, inanchor:, after:, before:, related:. Example: site:github.com inurl:issues intitle:Android. Operators may also be supplied inline in query."))
             .put("max_results", JSONObject().put("type", "integer").put("minimum", 3).put("maximum", 15)
                 .put("description", "Maximum combined results, 3–15; defaults to 12."))
         return JSONArray()
             .put(JSONObject().put("type", "function").put("function", JSONObject()
                 .put("name", SEARCH)
-                .put("description", "Multi-engine web research across Google, Bing and DuckDuckGo. Search engines run concurrently and results are deduplicated. In advanced/deep mode the tool runs query variants and supports public Google-style operators such as site:, filetype:, intitle:, inurl:, intext:, after: and before:. For broad or difficult questions, use model reasoning to split the topic into 2–4 focused searches (alternate names, acronyms, dates, source domains and file formats), then verify important claims by calling web_fetch on primary sources. Keep searches to public, authorized information; do not use operators to hunt credentials, authentication tokens, private personal data or restricted files, or to bypass access controls.")
+                .put("description", "Multi-engine web research across Google, Bing and DuckDuckGo. Search engines run concurrently and results are deduplicated. Google dork operators can be provided inline in query or in operators. Do not wrap a complete operator expression in exact_phrase. Advanced/deep modes preserve inline dork syntax instead of quoting or broadening it; Wikipedia fallback is used only for unconstrained natural-language queries. When no results are returned for an operator query, inspect the supplied search URL with browser_use instead of repeating the same request or switching to unrelated local commands. For broad or difficult research, split natural-language topics into 2–4 focused searches, then verify important claims by calling web_fetch on primary sources. Keep searches to public, authorized information; do not use operators to hunt credentials, authentication tokens, private personal data or restricted files, or to bypass access controls.")
                 .put("parameters", JSONObject().put("type", "object")
                     .put("properties", searchProperties)
                     .put("required", JSONArray().put("query")))))
@@ -221,7 +226,12 @@ object WebSearch {
             val failed = result.output.startsWith("Tool error:") ||
                 result.output.contains(" search failed:", true) ||
                 (name == IMAGE_SEARCH && result.richResults.isEmpty()) ||
-                (name == SEARCH && result.output.startsWith("No external web results were returned", true))
+                (name == SEARCH && (
+                    result.output.startsWith("No external web results were returned", true) ||
+                        result.output.startsWith("No usable external results were parsed", true) ||
+                        result.output.startsWith("No usable web results were parsed", true) ||
+                        result.output.startsWith("No results found", true)
+                    ))
             if (failed) {
                 onProgress?.invoke(ToolProgressUpdate(progressTitle, "Search could not complete; check the reported error."))
             } else {
@@ -399,6 +409,28 @@ object WebSearch {
         val engine: String
     )
 
+    private data class SearchEngineOutcome(
+        val hits: List<SearchHit>,
+        val blockedReason: String? = null,
+        val errorType: String? = null
+    )
+
+    private data class SearchCollection(
+        val hits: List<SearchHit>,
+        val blockedEngines: List<String> = emptyList(),
+        val failedEngines: List<String> = emptyList()
+    )
+
+    private class SearchProviderChallengeException(
+        val reason: String
+    ) : IOException(reason)
+
+    private fun requireUnchallengedSearchPage(html: String, engine: String) {
+        val reason = WebSearchHtmlParser.detectSearchChallengeReason(html, engine)
+        if (reason != null) throw SearchProviderChallengeException(reason)
+    }
+
+
     private fun jsonStringArray(array: JSONArray?): List<String> {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { index ->
@@ -430,26 +462,66 @@ object WebSearch {
             operators = args.optString("operators")
         )
         if (variants.isEmpty()) return WebToolResponse("Tool error: the search query contains no searchable text.")
+
+        val allowWikipediaFallback = WebSearchQueryBuilder.allowsWikipediaFallback(
+            query = query,
+            site = args.optString("site"),
+            fileType = args.optString("file_type"),
+            exactPhrase = args.optString("exact_phrase"),
+            excludeTerms = jsonStringArray(args.optJSONArray("exclude_terms")),
+            after = args.optString("after"),
+            before = args.optString("before"),
+            operators = args.optString("operators")
+        )
         val limit = args.optInt("max_results", 12).coerceIn(3, 15)
-        val hits = collectSearchHits(
+        val searchCollection = collectSearchHits(
             variants, engines, limit, onProgress = onProgress, progressTitle = "Searching the web"
         )
+        val hits = searchCollection.hits
         val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
         val output = if (hits.isEmpty()) {
-            AppFileLogger.functionEvent("WebSearch", "advancedFallback", "START", "source=wikipedia")
-            onProgress?.invoke(
-                ToolProgressUpdate("Searching the web", "Trying the Wikipedia fallback search…", newOperation = true)
-            )
-            val fallback = attempt { wikipedia(query) }.orEmpty()
-            AppFileLogger.functionEvent(
-                "WebSearch", "advancedFallback", if (fallback.isBlank()) "EMPTY" else "SUCCESS",
-                "source=wikipedia resultCount=" + parseDetailedResults(fallback).size +
-                    " outputChars=" + fallback.length
-            )
+            val fallback = if (allowWikipediaFallback) {
+                AppFileLogger.functionEvent("WebSearch", "advancedFallback", "START", "source=wikipedia")
+                onProgress?.invoke(
+                    ToolProgressUpdate("Searching the web", "Trying the Wikipedia fallback search…", newOperation = true)
+                )
+                attempt { wikipedia(query) }.orEmpty().also { result ->
+                    AppFileLogger.functionEvent(
+                        "WebSearch", "advancedFallback", if (result.isBlank()) "EMPTY" else "SUCCESS",
+                        "source=wikipedia resultCount=" + parseDetailedResults(result).size +
+                            " outputChars=" + result.length
+                    )
+                }
+            } else {
+                // Do not feed Google dorks, date/site filters or exact-phrase constraints to
+                // Wikipedia's natural-language API: it cannot honour those operators and its
+                // empty response is not evidence that the original web query was invalid.
+                AppFileLogger.functionEvent(
+                    "WebSearch", "advancedFallback", "SKIPPED",
+                    "reason=google_dork_or_structured_filter"
+                )
+                ""
+            }
             fallback.ifBlank {
-                "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
-                    ". The search providers may be blocking this network request. Try different keywords, " +
-                    "a narrower site/date filter, or inspect the public search page with browser_use."
+                val providerStatus = when {
+                    searchCollection.blockedEngines.isNotEmpty() ->
+                        "Search-provider verification/block pages were detected for " +
+                            searchCollection.blockedEngines.joinToString(", ") + ". This is not proof that the query has no indexed results."
+                    searchCollection.failedEngines.isNotEmpty() ->
+                        "Search requests failed for " + searchCollection.failedEngines.joinToString(", ") +
+                            ". Check network access, provider reachability and response status."
+                    else ->
+                        "The providers returned pages from which no usable result links could be parsed. This can indicate changed page markup, a consent page or an empty result set."
+                }
+                if (!allowWikipediaFallback) {
+                    "No usable external results were parsed for \"$query\" across " + engines.joinToString(", ") +
+                        ". " + providerStatus + " Wikipedia fallback was skipped because it cannot honour Google-style operators or structured filters. " +
+                        "Open the generated search URL with browser_use, inspect the visible page and complete any human verification manually.\n" +
+                        "Search URL: " + searchUrl
+                } else {
+                    "No usable external results were parsed for \"$query\" across " + engines.joinToString(", ") +
+                        ". " + providerStatus + " Try opening a provider search page with browser_use to inspect the response."
+                }
             }
         } else {
             buildString {
@@ -466,21 +538,38 @@ object WebSearch {
         AppFileLogger.info(
             "WebSearch",
             "Completed mode=$mode engines=${engines.joinToString(",")} variants=${variants.size} " +
-                "results=${hits.size} queryChars=${query.length}"
+                "results=${hits.size} blockedEngines=${searchCollection.blockedEngines.size} " +
+                "failedEngines=${searchCollection.failedEngines.size} queryChars=${query.length}"
         )
         return WebToolResponse(output, rich)
     }
 
     private suspend fun search(query: String): String {
         if (query.isBlank()) return "Tool error: empty query"
-        val hits = collectSearchHits(
+        val collection = collectSearchHits(
             queries = listOf(query.take(800)),
             engines = listOf("google", "bing", "duckduckgo"),
             limit = 12
         )
+        val hits = collection.hits
         if (hits.isEmpty()) {
-            val wiki = attempt { wikipedia(query) }.orEmpty()
-            return wiki.ifBlank { "No results found for \"$query\". Try different keywords." }
+            val allowWikipediaFallback = WebSearchQueryBuilder.allowsWikipediaFallback(query)
+            val wiki = if (allowWikipediaFallback) attempt { wikipedia(query) }.orEmpty() else ""
+            return wiki.ifBlank {
+                when {
+                    collection.blockedEngines.isNotEmpty() ->
+                        "Search-provider verification/throttling was detected for " +
+                            collection.blockedEngines.joinToString(", ") +
+                            ". This is not proof that the query has no results. Open the provider search page with browser_use and complete any verification manually."
+                    collection.failedEngines.isNotEmpty() ->
+                        "Search requests failed for " + collection.failedEngines.joinToString(", ") +
+                            ". Check provider reachability, HTTP status and network access."
+                    !allowWikipediaFallback ->
+                        "No usable web results were parsed for \"$query\". Google-style operators cannot be honoured by Wikipedia, so its fallback was skipped."
+                    else ->
+                        "No usable web results were parsed for \"$query\". Search pages may have changed markup, returned a consent page or contained no matches."
+                }
+            }
         }
         return buildString {
             hits.forEachIndexed { index, hit ->
@@ -497,10 +586,10 @@ object WebSearch {
         limit: Int,
         onProgress: ((ToolProgressUpdate) -> Unit)? = null,
         progressTitle: String = "Searching the web"
-    ): List<SearchHit> = coroutineScope {
+    ): SearchCollection = coroutineScope {
         val queryList = queries.take(3)
         val engineList = engines.take(3)
-        if (queryList.isEmpty() || engineList.isEmpty()) return@coroutineScope emptyList()
+        if (queryList.isEmpty() || engineList.isEmpty()) return@coroutineScope SearchCollection(emptyList())
 
         // Keep every engine represented in the merged results instead of letting the first
         // provider consume the entire result limit before the other providers are considered.
@@ -517,27 +606,43 @@ object WebSearch {
         val tasks = queryList.flatMap { query ->
             engineList.map { engine ->
                 async(Dispatchers.IO) {
-                    val hits = searchWithDiagnostics(query, engine)
+                    val outcome = searchWithDiagnostics(query, engine)
                     val completed = completedAttempts.incrementAndGet()
+                    val state = when {
+                        outcome.blockedReason != null -> "verification required"
+                        outcome.errorType != null -> "request failed"
+                        outcome.hits.isEmpty() -> "no links parsed"
+                        else -> "results found"
+                    }
                     onProgress?.invoke(
                         ToolProgressUpdate(
                             progressTitle,
-                            engine.replaceFirstChar { it.uppercase() } + " finished · " +
-                                completed + " of " + totalAttempts + " search attempts",
+                            engine.replaceFirstChar { it.uppercase() } + " finished · " + state +
+                                " · " + completed + " of " + totalAttempts + " search attempts",
                             completedUnits = completed.toLong(),
                             totalUnits = totalAttempts.toLong()
                         )
                     )
-                    hits
+                    outcome
                 }
             }
         }
         val taskResults = tasks.awaitAll()
         val perEngine = engineList.indices.map { engineIndex ->
             queryList.indices.flatMap { queryIndex ->
-                taskResults.getOrNull(queryIndex * engineList.size + engineIndex).orEmpty()
+                taskResults.getOrNull(queryIndex * engineList.size + engineIndex)?.hits.orEmpty()
             }
         }
+        val blockedEngines = engineList.filter { engine ->
+            taskResults.withIndex().any { (index, outcome) ->
+                engineList[index % engineList.size] == engine && outcome.blockedReason != null
+            }
+        }.distinct()
+        val failedEngines = engineList.filter { engine ->
+            taskResults.withIndex().any { (index, outcome) ->
+                engineList[index % engineList.size] == engine && outcome.errorType != null
+            }
+        }.distinct()
         val interleaved = mutableListOf<SearchHit>()
         val seenUrls = mutableSetOf<String>()
         var offset = 0
@@ -555,10 +660,10 @@ object WebSearch {
             if (!added && perEngine.all { it.size <= offset }) break
             offset++
         }
-        interleaved.take(limit)
+        SearchCollection(interleaved.take(limit), blockedEngines, failedEngines)
     }
 
-    private suspend fun searchWithDiagnostics(query: String, engine: String): List<SearchHit> {
+    private suspend fun searchWithDiagnostics(query: String, engine: String): SearchEngineOutcome {
         val startedAt = SystemClock.elapsedRealtime()
         AppFileLogger.functionEvent(
             "WebSearch", "searchEngine", "START",
@@ -571,13 +676,45 @@ object WebSearch {
                 "engine=" + engine + " results=" + hits.size +
                     " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
-            hits
+            SearchEngineOutcome(hits)
         } catch (cancelled: CancellationException) {
             AppFileLogger.functionEvent(
                 "WebSearch", "searchEngine", "CANCELLED",
                 "engine=" + engine + " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
             throw cancelled
+        } catch (blocked: SearchProviderChallengeException) {
+            AppFileLogger.warn("WebSearch", "Search engine " + engine + " requires verification: " + blocked.reason)
+            AppFileLogger.functionEvent(
+                "WebSearch", "searchEngine", "BLOCKED",
+                "engine=" + engine + " reason=" + blocked.reason +
+                    " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+            )
+            SearchEngineOutcome(emptyList(), blockedReason = blocked.reason)
+        } catch (error: IOException) {
+            val status = Regex("""HTTP\s+(403|429)""")
+                .find(error.message.orEmpty())?.groupValues?.getOrNull(1)
+            if (status != null) {
+                val reason = "HTTP $status from search provider (access denied or throttled)"
+                AppFileLogger.warn("WebSearch", "Search engine " + engine + " blocked: " + reason)
+                AppFileLogger.functionEvent(
+                    "WebSearch", "searchEngine", "BLOCKED",
+                    "engine=" + engine + " reason=" + reason +
+                        " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+                )
+                SearchEngineOutcome(emptyList(), blockedReason = reason)
+            } else {
+                AppFileLogger.warn(
+                    "WebSearch",
+                    "Search engine " + engine + " failed · type=" + error.javaClass.simpleName
+                )
+                AppFileLogger.functionEvent(
+                    "WebSearch", "searchEngine", "FAILED",
+                    "engine=" + engine + " errorType=" + error.javaClass.simpleName +
+                        " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+                )
+                SearchEngineOutcome(emptyList(), errorType = error.javaClass.simpleName)
+            }
         } catch (error: Exception) {
             AppFileLogger.warn(
                 "WebSearch",
@@ -588,7 +725,7 @@ object WebSearch {
                 "engine=" + engine + " errorType=" + error.javaClass.simpleName +
                     " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
-            emptyList()
+            SearchEngineOutcome(emptyList(), errorType = error.javaClass.simpleName)
         }
     }
 
@@ -601,6 +738,7 @@ object WebSearch {
 
     private suspend fun googleSearch(query: String): List<SearchHit> {
         val html = get(WebSearchQueryBuilder.searchUrl("google", query) + "&num=10")
+        requireUnchallengedSearchPage(html, "Google")
         return WebSearchHtmlParser.parseGoogleResults(html).map {
             SearchHit(it.title, it.url, it.snippet, "Google")
         }
@@ -608,6 +746,7 @@ object WebSearch {
 
     private suspend fun bingSearch(query: String): List<SearchHit> {
         val html = get(WebSearchQueryBuilder.searchUrl("bing", query) + "&count=10")
+        requireUnchallengedSearchPage(html, "Bing")
         return WebSearchHtmlParser.parseBingResults(html).map {
             SearchHit(it.title, it.url, it.snippet, "Bing")
         }
@@ -615,18 +754,54 @@ object WebSearch {
 
     private suspend fun duckDuckGoSearch(query: String): List<SearchHit> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val htmlEndpoint = attempt { get("https://html.duckduckgo.com/html/?q=$encoded") }.orEmpty()
-        val htmlHits = WebSearchHtmlParser.parseDuckDuckGoResults(htmlEndpoint)
-        if (htmlHits.isNotEmpty()) {
-            return htmlHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo") }
+        var lastEndpointFailure: Exception? = null
+
+        suspend fun fetchEndpoint(url: String, endpoint: String): String? = try {
+            get(url)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val status = Regex("""HTTP\s+(403|429)""")
+                .find(error.message.orEmpty())?.groupValues?.getOrNull(1)
+            if (status != null) {
+                throw SearchProviderChallengeException(
+                    "DuckDuckGo throttled or refused the $endpoint endpoint (HTTP $status)"
+                )
+            }
+            lastEndpointFailure = error
+            null
+        }
+
+        val htmlEndpoint = fetchEndpoint(
+            "https://html.duckduckgo.com/html/?q=$encoded",
+            "HTML search"
+        )
+        if (htmlEndpoint != null) {
+            requireUnchallengedSearchPage(htmlEndpoint, "DuckDuckGo")
+            val htmlHits = WebSearchHtmlParser.parseDuckDuckGoResults(htmlEndpoint)
+            if (htmlHits.isNotEmpty()) {
+                return htmlHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo") }
+            }
         }
 
         // DuckDuckGo changes its full HTML markup periodically; the lightweight endpoint has a
         // different and often more stable result-link layout, so try it before declaring no data.
-        val liteHtml = attempt { get("https://lite.duckduckgo.com/lite/?q=$encoded") }.orEmpty()
-        return WebSearchHtmlParser.parseDuckDuckGoLiteResults(liteHtml).map {
-            SearchHit(it.title, it.url, it.snippet, "DuckDuckGo Lite")
+        val liteHtml = fetchEndpoint(
+            "https://lite.duckduckgo.com/lite/?q=$encoded",
+            "lightweight HTML search"
+        )
+        if (liteHtml != null) {
+            requireUnchallengedSearchPage(liteHtml, "DuckDuckGo Lite")
+            val liteHits = WebSearchHtmlParser.parseDuckDuckGoLiteResults(liteHtml)
+            if (liteHits.isNotEmpty()) {
+                return liteHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo Lite") }
+            }
         }
+
+        if (htmlEndpoint == null && liteHtml == null && lastEndpointFailure != null) {
+            throw IOException("Both DuckDuckGo search endpoints failed.", lastEndpointFailure)
+        }
+        return emptyList()
     }
 
     private fun unwrapSearchUrl(raw: String, engine: String): String {

@@ -56,7 +56,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Workspace control tool for runtime capabilities and loopback website preview lifecycle. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm, embedded PHP/Composer (invoke only through workspace_command_run; no standalone PHP executable or PHP -S server is exposed; preview_start serves static files only), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
+        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm, embedded PHP/Composer (invoke only through workspace_command_run; no standalone PHP executable or PHP -S server is exposed; preview_start serves static files only), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -256,11 +256,26 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         "Recovered action=run request with omitted command property; command=$legacyCommand was moved from args[0]."
                     )
                 } else {
-                    return@withContext ToolResult(
-                        false,
-                        "This direct command request is missing its command field. Use the dedicated workspace_command_run tool and provide BOTH command and args as separate fields. Example: workspace_command_run(command=rg, args=[\"-n\",\"shadow\",\"resources/views/home.blade.php\"], project=chat-app). Do not retry workspace_command with action=run; that tool is reserved for capabilities and preview controls.",
-                        "missing_command"
+                    // Older provider/model combinations may select the retired workspace_command
+                    // action=run schema and send only grep/ripgrep flags, a pattern and a path.
+                    // Recover only this read-only search shape; never guess mutating commands.
+                    val inferredSearchCommand = LegacyWorkspaceCommandAdapter.inferReadOnlySearchCommand(
+                        args,
+                        availableCommands().toSet()
                     )
+                    if (inferredSearchCommand != null) {
+                        requestedCommand = inferredSearchCommand
+                        AppFileLogger.warn(
+                            "WorkspaceCommand",
+                            "Recovered legacy action=run search request with omitted executable; inferred=$inferredSearchCommand"
+                        )
+                    } else {
+                        return@withContext ToolResult(
+                            false,
+                            "This legacy workspace_command(action=run) request omitted its executable, so it was not run. Do not repeat the same call. Use workspace_command_run with command and args as separate fields, for example command=rg and args=[\"-n\",\"shadow\",\"resources/views/home.blade.php\"], project=chat-app. The workspace_command tool is for capabilities and preview lifecycle only.",
+                            "missing_command"
+                        )
+                    }
                 }
             }
             val command = requestedCommand.lowercase()
@@ -667,12 +682,22 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
                         "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
                 }
-                if (code != 0) AppFileLogger.warn("WorkspaceCommand",
-                    "$command exited with code $code; outputChars=${output.length}; " +
-                        AppFileLogger.redactForDiagnostics(output.take(500), 500))
-                ToolResult(code == 0, "Command: " + command + " " + args.joinToString(" ") +
-                    "\nProject: " + relative.ifBlank { "." } + "\nExit code: " + code + "\n\n" + output,
-                    if (code == 0) null else "command_failed")
+                val noSearchMatches = command == "rg" && code == 1
+                val commandSucceeded = LegacyWorkspaceCommandAdapter.isSuccessfulExit(command, code)
+                if (noSearchMatches) {
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(progressTitle, "Search completed · no matches found.")
+                    )
+                } else if (code != 0) {
+                    AppFileLogger.warn("WorkspaceCommand",
+                        "$command exited with code $code; outputChars=${output.length}; " +
+                            AppFileLogger.redactForDiagnostics(output.take(500), 500))
+                }
+                ToolResult(commandSucceeded, "Command: " + command + " " + args.joinToString(" ") +
+                    "\nProject: " + relative.ifBlank { "." } + "\nExit code: " + code +
+                    if (noSearchMatches) " (no matches; search completed normally)\n\n" + output
+                    else "\n\n" + output,
+                    if (commandSucceeded) null else "command_failed")
             }
         } catch (cancelled: CancellationException) {
             cancel()
@@ -1147,8 +1172,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val count = if (listFiles) matchingFiles else matchingLines
             val unit = if (listFiles) "matching file(s)" else "matching line(s)"
-            ToolResult(count > 0, "grep: $count $unit\n" + output.toString().take(MAX_OUTPUT),
-                if (count > 0) null else "grep_no_matches")
+            // Zero matching lines is a valid completed search, not an execution failure.
+            // Returning success prevents models from repeating the same no-match query.
+            ToolResult(true, "grep: $count $unit" +
+                if (count == 0) " (no matches; search completed normally)\n"
+                else "\n" + output.toString().take(MAX_OUTPUT))
         } catch (error: Exception) {
             AppFileLogger.warn("WorkspaceGrep", "Workspace search rejected or failed: " + (error.message ?: error.javaClass.simpleName))
             ToolResult(false, "grep: ${error.message}", "grep_error")
