@@ -11,6 +11,9 @@ internal object BrowserActionResultPolicy {
             "forward" -> value == "Forward"
             "reload" -> value == "Reloaded"
             "new_tab" -> value == "New tab opened"
+            "close_tab" -> value == "Tab closed"
+            "switch_tab" -> value.startsWith("Switched to tab ")
+            "find" -> value == "Search requested"
             "click", "tap" -> value.startsWith("Tapped the browser page at (")
             else -> !value.startsWith("Unsupported browser action") &&
                 !value.startsWith("No active browser tab") &&
