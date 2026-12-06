@@ -682,8 +682,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
                         "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
                 }
-                val noSearchMatches = command == "rg" && code == 1
-                val commandSucceeded = code == 0 || noSearchMatches
+                val noSearchMatches = command in setOf("rg", "grep") && code == 1
+                val commandSucceeded = LegacyWorkspaceCommandAdapter.isSuccessfulExit(command, code)
                 if (noSearchMatches) {
                     request.onProgress?.invoke(
                         ToolProgressUpdate(progressTitle, "Search completed · no matches found.")
