@@ -96,6 +96,21 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
             output.write(
                 "Embedded Python 3.13 is ready. Run a script path, -c <code>, or -m <module>.\n"
             )
+        elif args[0] in ("-V", "--version", "-VV"):
+            # These are interpreter options, not script paths. Return the actual
+            # Chaquopy interpreter version without trying to resolve "-V" in the project.
+            output.write("Python " + sys.version.splitlines()[0] + "\\n")
+        elif args[0] in ("-h", "--help"):
+            output.write(
+                "Embedded Python 3.13 command usage:\\n"
+                "  python [script.py] [args ...]\\n"
+                "  python -c <code> [args ...]\\n"
+                "  python -m module [args ...]\\n"
+                "  python -V | --version\\n"
+                "  python -h | --help\\n"
+                "Python runs inside Oreshnik through Chaquopy. Child-shell commands such as "
+                "nohup python3 are not standalone executables; invoke the Python tool directly.\\n"
+            )
         elif args[0] == "-c":
             if len(args) < 2:
                 raise ValueError("python -c requires a code argument")
