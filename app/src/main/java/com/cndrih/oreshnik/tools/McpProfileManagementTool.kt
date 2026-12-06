@@ -33,6 +33,26 @@ internal fun suggestedMcpProfileName(endpoint: String): String {
 }
 
 /**
+ * Resolve either the displayed profile name or its stable ID from the name field.
+ * Some model/provider combinations put the ID in the name field despite the schema
+ * describing both alternatives. Accepting that value is unambiguous and keeps the
+ * documented get/update/delete workflows recoverable.
+ */
+internal fun findMcpProfileMatch(
+    profiles: List<McpServerProfile>,
+    profileId: String,
+    nameOrId: String
+): McpServerProfile? {
+    val id = profileId.trim()
+    val name = nameOrId.trim()
+    return profiles.firstOrNull { profile ->
+        (id.isNotBlank() && profile.id.equals(id, ignoreCase = true)) ||
+            (name.isNotBlank() &&
+                (profile.name.equals(name, ignoreCase = true) || profile.id.equals(name, ignoreCase = true)))
+    }
+}
+
+/**
  * Agent CRUD boundary for MCP catalog entries. It manages profile metadata only:
  * no accounts, credentials, connection, enablement, approval policy, or remote calls.
  */
@@ -135,13 +155,12 @@ class McpProfileManagementTool(
         }
     }
 
-    private fun find(args: Map<String, String>): McpServerProfile? {
-        val id = args["profile_id"]?.trim().orEmpty()
-        val name = args["name"]?.trim().orEmpty()
-        return profiles.list().firstOrNull {
-            (id.isNotBlank() && it.id == id) || (name.isNotBlank() && it.name.equals(name, true))
-        }
-    }
+    private fun find(args: Map<String, String>): McpServerProfile? =
+        findMcpProfileMatch(
+            profiles.list(),
+            profileId = args["profile_id"].orEmpty(),
+            nameOrId = args["name"].orEmpty()
+        )
 
     private fun normalizeEndpoint(raw: String): String = raw.trim().trimEnd('/')
 
