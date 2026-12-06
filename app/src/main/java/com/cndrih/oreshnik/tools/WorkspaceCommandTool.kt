@@ -424,13 +424,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             }
             if (command in PYTHON_SECURITY_TOOLS) {
-                validateAuthorizedSecurityTarget(command, args)
+                if (!WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
+                    validateAuthorizedSecurityTarget(command, args)
+                }
                 workspaceAccess.markLocalChangesPending()
                 val result = runBundledPythonTool(command, project, args, timeout)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
-            if (command in SECURITY_NETWORK_TOOLS) validateAuthorizedSecurityTarget(command, args)
+            if (command in SECURITY_NETWORK_TOOLS &&
+                !WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
+                validateAuthorizedSecurityTarget(command, args)
+            }
             if (command in EMBEDDED_PYTHON_COMMANDS) {
                 workspaceAccess.markLocalChangesPending()
                 val result = runEmbeddedPython(command, project, args, timeout)
