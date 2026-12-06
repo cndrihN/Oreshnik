@@ -30,6 +30,8 @@ class RootDeviceUseResultPolicyTest {
         assertTrue(RootDeviceUseResultPolicy.isSuccessful("launch_app", "Events injected: 1\nLaunched Notes (com.example.notes)."))
         assertTrue(RootDeviceUseResultPolicy.isSuccessful("read_tree", "uiautomator hierarchy summary (2 nodes):\nclass=Root"))
         assertTrue(RootDeviceUseResultPolicy.isSuccessful("find_node", "Matching UI node:\nclass=Button"))
+        assertTrue(RootDeviceUseResultPolicy.isSuccessful("find_node", "Matching UI node:\ntext=Not found"))
+        assertTrue(RootDeviceUseResultPolicy.isSuccessful("read_tree", "uiautomator hierarchy summary (1 nodes):\ntext=Error: this is a UI label"))
         assertFalse(RootDeviceUseResultPolicy.isSuccessful("read_tree", "Could not read hierarchy"))
         assertFalse(RootDeviceUseResultPolicy.isSuccessful("find_node", "No node matched selector"))
     }
