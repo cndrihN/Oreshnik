@@ -264,16 +264,16 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         if (pid != null && pid > 1L) {
             val script = listOf(
                 "kill_tree() {",
-                "  parent=\"\\$1\"",
-                "  for child in \\$(ps -A -o PID,PPID 2>/dev/null | awk -v p=\"\\$parent\" 'NR > 1 && \\$2 == p { print \\$1 }'); do",
-                "    kill_tree \"\\$child\"",
+                "  parent=\"\$1\"",
+                "  for child in \$(ps -A -o PID,PPID 2>/dev/null | awk -v p=\"\$parent\" 'NR > 1 && \$2 == p { print \$1 }'); do",
+                "    kill_tree \"\$child\"",
                 "  done",
-                "  kill -TERM \"\\$parent\" 2>/dev/null || true",
+                "  kill -TERM \"\$parent\" 2>/dev/null || true",
                 "}",
                 "kill_tree $pid",
                 "sleep 0.2",
                 "kill -KILL $pid 2>/dev/null || true"
-            ).joinToString("\\n")
+            ).joinToString("\n")
             runCatching {
                 val killer = ProcessBuilder("/system/bin/sh", "-c", script).redirectErrorStream(true).start()
                 if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
