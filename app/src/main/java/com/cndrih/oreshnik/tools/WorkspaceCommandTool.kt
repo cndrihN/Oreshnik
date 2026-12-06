@@ -841,7 +841,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun runFileInspection(project: File, args: List<String>): ToolResult {
-        if (args.isEmpty()) return ToolResult(false, "Usage: file <path> [path ...]", "invalid_arguments")
+        FileInspectionArguments.informationalOutput(args)?.let { return ToolResult(true, it) }
+        val unsupported = FileInspectionArguments.unsupportedOptions(args)
+        if (unsupported.isNotEmpty()) {
+            return ToolResult(
+                false,
+                "file: unsupported option(s): " + unsupported.joinToString(", ") + "\\n" +
+                    FileInspectionArguments.USAGE,
+                "unsupported_option"
+            )
+        }
         val output = args.map { argument ->
             val target = File(project, argument).canonicalFile
             require(target.path == project.canonicalPath || target.path.startsWith(project.canonicalPath + File.separator)) {
