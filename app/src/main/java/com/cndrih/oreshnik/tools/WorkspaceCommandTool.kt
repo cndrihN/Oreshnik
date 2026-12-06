@@ -813,99 +813,137 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
 
     private suspend fun runEmbeddedPhp(command: String, project: File, args: List<String>): ToolResult =
-        embeddedRuntimeMutex.withLock {
-        val token = AtomicBoolean(false)
-        val thread = Thread.currentThread()
-        activeCancellation.set(token)
-        activeEmbeddedThread.set(thread)
-        try {
-        if (Build.VERSION.SDK_INT < 28) {
-            return ToolResult(false, "Embedded PHP 8.4 requires Android API 28 or newer on this device.", "php_api_unsupported")
-        }
-        val ini = File(runtimeRoot, "php/php.ini")
-        if (!ini.isFile) return ToolResult(false, "Bundled PHP runtime is missing. Reinstall the current Oreshnik APK.", "php_runtime_missing")
-        var temporaryScript: File? = null
-        return try {
-            val script: File
-            val scriptArgs: List<String>
-            if (command == "composer") {
-                script = File(runtimeRoot, "composer/composer.phar")
-                require(script.isFile) { "Bundled Composer PHAR is missing" }
-                scriptArgs = args
-            } else {
-                require(args.isNotEmpty()) { "Usage: php <script.php> [arguments], php -r <code>, php -v, php -m or php -i" }
-                when (args.first()) {
-                    "-v", "--version" -> {
-                        temporaryScript = File.createTempFile("oreshnik-php-version-", ".php", app.cacheDir)
-                        temporaryScript!!.writeText("<?php echo 'PHP ' . PHP_VERSION . PHP_EOL;")
-                        script = temporaryScript!!
-                        scriptArgs = emptyList()
-                    }
-                    "-m" -> {
-                        temporaryScript = File.createTempFile("oreshnik-php-modules-", ".php", app.cacheDir)
-                        temporaryScript!!.writeText("<?php echo implode(PHP_EOL, get_loaded_extensions()) . PHP_EOL;")
-                        script = temporaryScript!!
-                        scriptArgs = emptyList()
-                    }
-                    "-i" -> {
-                        temporaryScript = File.createTempFile("oreshnik-php-info-", ".php", app.cacheDir)
-                        temporaryScript!!.writeText("<?php phpinfo();")
-                        script = temporaryScript!!
-                        scriptArgs = emptyList()
-                    }
-                    "-r" -> {
-                        require(args.size >= 2) { "Usage: php -r <code>" }
-                        val code = args[1].removePrefix("<?php").removeSuffix("?>")
-                        temporaryScript = File.createTempFile("oreshnik-php-inline-", ".php", app.cacheDir)
-                        temporaryScript!!.writeText("<?php\n" + code)
-                        script = temporaryScript!!
-                        scriptArgs = args.drop(2)
-                    }
-                    else -> {
-                        script = File(project, args.first()).canonicalFile
-                        require(script.path.startsWith(project.canonicalPath + File.separator) || script == project) {
-                            "PHP script must stay inside the selected project"
+        EMBEDDED_RUNTIME_MUTEX.withLock {
+            val token = AtomicBoolean(false)
+            val thread = Thread.currentThread()
+            activeCancellation.set(token)
+            activeEmbeddedThread.set(thread)
+            var temporaryScript: File? = null
+            try {
+                if (Build.VERSION.SDK_INT < 28) {
+                    ToolResult(
+                        false,
+                        "Embedded PHP 8.4 requires Android API 28 or newer on this device.",
+                        "php_api_unsupported"
+                    )
+                } else {
+                    val ini = File(runtimeRoot, "php/php.ini")
+                    if (!ini.isFile) {
+                        ToolResult(
+                            false,
+                            "Bundled PHP runtime is missing. Reinstall the current Oreshnik APK.",
+                            "php_runtime_missing"
+                        )
+                    } else {
+                        try {
+                            val script: File
+                            val scriptArgs: List<String>
+                            if (command == "composer") {
+                                script = File(runtimeRoot, "composer/composer.phar")
+                                require(script.isFile) { "Bundled Composer PHAR is missing" }
+                                scriptArgs = args
+                            } else {
+                                require(args.isNotEmpty()) {
+                                    "Usage: php <script.php> [arguments], php -r <code>, php -v, php -m or php -i"
+                                }
+                                when (args.first()) {
+                                    "-v", "--version" -> {
+                                        temporaryScript = File.createTempFile("oreshnik-php-version-", ".php", app.cacheDir)
+                                        temporaryScript!!.writeText("<?php echo 'PHP ' . PHP_VERSION . PHP_EOL;")
+                                        script = temporaryScript!!
+                                        scriptArgs = emptyList()
+                                    }
+                                    "-m" -> {
+                                        temporaryScript = File.createTempFile("oreshnik-php-modules-", ".php", app.cacheDir)
+                                        temporaryScript!!.writeText("<?php echo implode(PHP_EOL, get_loaded_extensions()) . PHP_EOL;")
+                                        script = temporaryScript!!
+                                        scriptArgs = emptyList()
+                                    }
+                                    "-i" -> {
+                                        temporaryScript = File.createTempFile("oreshnik-php-info-", ".php", app.cacheDir)
+                                        temporaryScript!!.writeText("<?php phpinfo();")
+                                        script = temporaryScript!!
+                                        scriptArgs = emptyList()
+                                    }
+                                    "-r" -> {
+                                        require(args.size >= 2) { "Usage: php -r <code>" }
+                                        val code = args[1].removePrefix("<?php").removeSuffix("?>")
+                                        temporaryScript = File.createTempFile("oreshnik-php-inline-", ".php", app.cacheDir)
+                                        temporaryScript!!.writeText("<?php\n" + code)
+                                        script = temporaryScript!!
+                                        scriptArgs = args.drop(2)
+                                    }
+                                    else -> {
+                                        script = File(project, args.first()).canonicalFile
+                                        require(
+                                            script.path.startsWith(project.canonicalPath + File.separator) ||
+                                                script == project
+                                        ) { "PHP script must stay inside the selected project" }
+                                        require(script.isFile) { "PHP script not found: " + args.first() }
+                                        scriptArgs = args.drop(1)
+                                    }
+                                }
+                            }
+
+                            val phpHome = File(home, "php-home").apply { mkdirs() }
+                            File(phpHome, ".composer").mkdirs()
+                            File(phpHome, "tmp").mkdirs()
+                            // php_embed runs inside this process. Java interruption cannot safely
+                            // preempt Zend execution; Stop is acknowledged when the JNI call returns.
+                            val raw = PhpRunner().runPhpFile(
+                                script.absolutePath,
+                                ini.absolutePath,
+                                project.absolutePath,
+                                phpHome.absolutePath,
+                                scriptArgs.toTypedArray()
+                            )
+                            val exitMarker = raw.substringBefore('\n')
+                            val exitCode = exitMarker.removePrefix("EXIT:").toIntOrNull() ?: 1
+                            val output = raw.substringAfter('\n', "")
+                            if (token.get()) {
+                                ToolResult(
+                                    false,
+                                    "PHP stop was requested; the embedded native PHP call has returned.",
+                                    "php_execution_cancelled"
+                                )
+                            } else {
+                                ToolResult(
+                                    exitCode == 0,
+                                    "Command: " + command + " " + args.joinToString(" ") +
+                                        "\nRuntime: embedded PHP 8.4\nExit code: " + exitCode +
+                                        "\n\n" + output.takeLast(MAX_OUTPUT),
+                                    if (exitCode == 0) null else "php_execution_failed"
+                                )
+                            }
+                        } catch (error: Throwable) {
+                            if (token.get()) {
+                                AppFileLogger.warn("PHP", "PHP stop was requested while the native PHP call was active.")
+                                ToolResult(
+                                    false,
+                                    "PHP stop was requested; the native embedded PHP call has returned.",
+                                    "php_execution_cancelled"
+                                )
+                            } else {
+                                AppFileLogger.error("PHP", "Embedded PHP execution failed", error)
+                                ToolResult(
+                                    false,
+                                    "Embedded PHP error: " + (error.message ?: error.javaClass.simpleName),
+                                    "php_runtime_error"
+                                )
+                            }
                         }
-                        require(script.isFile) { "PHP script not found: " + args.first() }
-                        scriptArgs = args.drop(1)
                     }
                 }
+            } finally {
+                temporaryScript?.delete()
+                activeCancellation.compareAndSet(token, null)
+                activeEmbeddedThread.compareAndSet(thread, null)
+                Thread.interrupted()
             }
-            val phpHome = File(home, "php-home").apply { mkdirs() }
-            File(phpHome, ".composer").mkdirs()
-            File(phpHome, "tmp").mkdirs()
-            // php_embed executes inside this process. Java thread interruption cannot safely preempt
-            // Zend execution; a Stop request is reported when this JNI call returns.
-            val raw = PhpRunner().runPhpFile(script.absolutePath, ini.absolutePath, project.absolutePath, phpHome.absolutePath, scriptArgs.toTypedArray())
-            val exitMarker = raw.substringBefore('\n')
-            val exitCode = exitMarker.removePrefix("EXIT:").toIntOrNull() ?: 1
-            val output = raw.substringAfter('\n', "")
-            if (token.get()) {
-                ToolResult(false, "PHP stop was requested; the embedded native PHP call has returned.", "php_execution_cancelled")
-            } else {
-                ToolResult(exitCode == 0, "Command: " + command + " " + args.joinToString(" ") +
-                    "\nRuntime: embedded PHP 8.4" + "\nExit code: " + exitCode + "\n\n" + output.takeLast(MAX_OUTPUT),
-                    if (exitCode == 0) null else "php_execution_failed")
-            }
-        } catch (error: Throwable) {
-            if (token.get()) {
-                AppFileLogger.warn("PHP", "PHP stop was requested while the native PHP call was active.")
-                ToolResult(false, "PHP stop was requested; the native embedded PHP call has returned.", "php_execution_cancelled")
-            } else {
-                AppFileLogger.error("PHP", "Embedded PHP execution failed", error)
-                ToolResult(false, "Embedded PHP error: " + (error.message ?: error.javaClass.simpleName), "php_runtime_error")
-            }
-        } finally {
-            temporaryScript?.delete()
-            activeCancellation.compareAndSet(token, null)
-            activeEmbeddedThread.compareAndSet(thread, null)
-            Thread.interrupted()
         }
-        }
-    }
 
     private suspend fun runEmbeddedPython(command: String, project: File, args: List<String>, timeout: Long): ToolResult =
-        embeddedRuntimeMutex.withLock {
+        EMBEDDED_RUNTIME_MUTEX.withLock {
         val token = AtomicBoolean(false)
         val thread = Thread.currentThread()
         activeCancellation.set(token)
@@ -1156,7 +1194,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
-    private fun runBundledPythonTool(command: String, project: File, args: List<String>, timeout: Long): ToolResult {
+    private suspend fun runBundledPythonTool(command: String, project: File, args: List<String>, timeout: Long): ToolResult {
         val base = File(runtimeRoot, "security-tools/python")
         val relative = when (command) {
             "sqlmap" -> "sqlmap/sqlmap.py"
