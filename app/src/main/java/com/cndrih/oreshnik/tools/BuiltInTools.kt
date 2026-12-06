@@ -410,10 +410,12 @@ class DeviceUseTool(
         if (backend != "root" && service != null) {
             val result = runCatching {
                 val output = service.executeAction(request.arguments)
-                val failed = output.startsWith("Unsupported") || output.startsWith("No active") ||
-                    output.startsWith("No visible") || output.startsWith("No launchable") ||
-                    output.contains("requires app_name") || output.contains("rejected") || output.contains("unavailable")
-                ToolResult(!failed, output, if (failed) "ACCESSIBILITY_ACTION_FAILED" else null)
+                val succeeded = DeviceUseResultPolicy.isSuccessful(action, output)
+                ToolResult(
+                    succeeded,
+                    output,
+                    if (succeeded) null else "ACCESSIBILITY_ACTION_FAILED"
+                )
             }.getOrElse { ToolResult(false, it.message ?: "Accessibility action failed.", "ACCESSIBILITY_ACTION_FAILED") }
             return addPostActionScreenshot(result, backend, service)
         }
@@ -466,8 +468,12 @@ class DeviceUseTool(
                 "scroll" -> {
                     val metrics = app.resources.displayMetrics
                     val centerX = metrics.widthPixels / 2
-                    val startY = if (request.arguments["direction"] == "up") metrics.heightPixels * 3 / 4 else metrics.heightPixels / 4
-                    val endY = if (request.arguments["direction"] == "up") metrics.heightPixels / 4 else metrics.heightPixels * 3 / 4
+                    // ACTION_SCROLL_FORWARD ("down") maps to a finger swipe up. Keep the
+                    // same convention as the Accessibility backend, including its default.
+                    val direction = request.arguments["direction"]?.lowercase().orEmpty()
+                    val scrollUp = direction == "up" || direction == "backward"
+                    val startY = if (scrollUp) metrics.heightPixels / 4 else metrics.heightPixels * 3 / 4
+                    val endY = if (scrollUp) metrics.heightPixels * 3 / 4 else metrics.heightPixels / 4
                     ToolResult(true, root.executeCancellable("input swipe $centerX $startY $centerX $endY 420"))
                 }
                 else -> ToolResult(false, "Root backend supports screenshot, read_tree, find_node, tap, swipe, scroll, Back and text entry. Use Accessibility for selector-based click and long-click.", "ROOT_ACTION_UNSUPPORTED")
@@ -567,16 +573,32 @@ class DeviceUseTool(
         require(root.enabled)
         val file = java.io.File(app.cacheDir, "oreshnik-uiautomator-${java.util.UUID.randomUUID()}.xml")
         try {
-            val xml = root.executeCancellable(
-                "uiautomator dump ${shellQuote(file.absolutePath)} >/dev/null 2>&1 && chmod 644 ${shellQuote(file.absolutePath)} && cat ${shellQuote(file.absolutePath)}; rm -f ${shellQuote(file.absolutePath)}"
-            ).take(24000)
-            require(xml.contains("<hierarchy")) { "uiautomator returned no active window hierarchy. Unlock the device and bring the target app to the foreground, then retry. If the app does not expose its hierarchy to uiautomator, enable Oreshnik in Android Settings > Accessibility and use backend=accessibility. Secure windows and some system surfaces may still block inspection." }
+            // Keep uiautomator's stderr/stdout: the XML dumper reports device/window failures there.
+            // Do not truncate the one-line XML until after selector matching is complete.
+            val command = buildString {
+                append("dump_output=\$(uiautomator dump ${shellQuote(file.absolutePath)} 2>&1); ")
+                append("dump_status=\$?; ")
+                append("printf '%s\\n' \"\$dump_output\"; ")
+                append("if [ -s ${shellQuote(file.absolutePath)} ]; then ")
+                append("chmod 644 ${shellQuote(file.absolutePath)} && cat ${shellQuote(file.absolutePath)}; ")
+                append("else printf '%s\\n' 'uiautomator did not create a hierarchy XML file.'; fi; ")
+                append("rm -f ${shellQuote(file.absolutePath)}; ")
+                append("printf 'uiautomator_exit_code=%s\\n' \"\$dump_status\"")
+            }
+            val output = root.executeCancellable(command).take(32000)
+            val xmlStart = output.indexOf("<hierarchy")
+            if (xmlStart < 0) {
+                return "uiautomator could not read the active window hierarchy. Unlock the device and bring the target app to the foreground, then retry. Diagnostic output: " +
+                    output.replace(Regex("\\s+"), " ").take(1400)
+            }
+            val xml = output.substring(xmlStart)
             val selector = args["selector"].orEmpty()
             if (args["action"] == "find_node" && selector.isNotBlank()) {
-                return xml.lineSequence().firstOrNull { it.contains(selector, true) }?.let(::redactUiTree)
-                    ?: "No node matched selector: $selector"
+                val node = RootUiHierarchyParser.findNode(xml, selector)
+                    ?: return "No node matched selector: $selector. The hierarchy was inspected in full; try visible text, content description or resource ID."
+                return "Matching UI node:\\n$node"
             }
-            return "Root uiautomator hierarchy (limited to 24,000 characters):\n" + redactUiTree(xml)
+            return RootUiHierarchyParser.summarize(xml, 24000)
         } finally {
             file.delete()
         }
