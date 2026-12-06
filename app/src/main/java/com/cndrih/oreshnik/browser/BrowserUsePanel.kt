@@ -975,9 +975,19 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             while (!destroyed && current === web) {
                 if (web.width > 0 && web.height > 0) return@withTimeoutOrNull true
 
-                val availableWidth = frame.width
-                val availableHeight = frame.height
+                // Prefer the frame's actual measured dimensions. If the frame has not
+                // completed its own measure pass but its card has a real width, use that
+                // width and the browser's declared 420dp viewport height for one layout pass.
+                val availableWidth = frame.width.takeIf { it > 0 }
+                    ?: (width - paddingLeft - paddingRight - dp(20)).coerceAtLeast(0)
+                val availableHeight = frame.height.takeIf { it > 0 } ?: dp(420)
                 if (availableWidth > 0 && availableHeight > 0) {
+                    if (frame.width <= 0 || frame.height <= 0) {
+                        val frameWidthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
+                        val frameHeightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
+                        frame.measure(frameWidthSpec, frameHeightSpec)
+                        frame.layout(0, 0, availableWidth, availableHeight)
+                    }
                     val widthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
                     val heightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
                     web.measure(widthSpec, heightSpec)
