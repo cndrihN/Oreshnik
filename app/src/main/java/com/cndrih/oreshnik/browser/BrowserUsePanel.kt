@@ -39,6 +39,27 @@ data class BrowserActionResult(
     val richResults: List<RichResult> = emptyList()
 )
 
+/**
+ * Binds an in-chat WebView to the exact conversation/task that requested it.
+ * A null session ID is valid only for an incognito task and is disambiguated
+ * by the live assistant placeholder timestamp.
+ */
+internal data class BrowserPanelOwner(
+    val sessionId: String?,
+    val incognito: Boolean,
+    val placeholderTimestamp: Long
+) {
+    fun belongsToVisibleConversation(
+        activeSessionId: String?,
+        visibleIncognito: Boolean,
+        visibleMessageTimestamps: Set<Long>
+    ): Boolean = if (incognito) {
+        visibleIncognito && placeholderTimestamp in visibleMessageTimestamps
+    } else {
+        !visibleIncognito && !sessionId.isNullOrBlank() && sessionId == activeSessionId
+    }
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     private data class Tab(val web: WebView, var title: String)
@@ -147,7 +168,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     fun expand() = setMinimized(false)
 
     private fun setMinimized(value: Boolean) {
-        if (destroyed) return
+        if (destroyed || minimized == value) return
         minimized = value
         foldableViews.forEach { it.visibility = if (value) View.GONE else View.VISIBLE }
         minimizeControl?.text = if (value) "+" else "−"
