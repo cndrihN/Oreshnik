@@ -415,6 +415,15 @@ object WebSearch {
         val reason: String
     ) : IOException(reason)
 
+    private fun requireUnchallengedSearchPage(html: String, engine: String) {
+        val reason = WebSearchHtmlParser.detectSearchChallengeReason(html, engine)
+        if (reason != null) throw SearchProviderChallengeException(reason)
+    }
+
+    private class SearchProviderChallengeException(
+        val reason: String
+    ) : IOException(reason)
+
     private fun jsonStringArray(array: JSONArray?): List<String> {
         if (array == null) return emptyList()
         return (0 until array.length()).mapNotNull { index ->
@@ -691,6 +700,7 @@ object WebSearch {
 
     private suspend fun googleSearch(query: String): List<SearchHit> {
         val html = get(WebSearchQueryBuilder.searchUrl("google", query) + "&num=10")
+        requireUnchallengedSearchPage(html, "Google")
         return WebSearchHtmlParser.parseGoogleResults(html).map {
             SearchHit(it.title, it.url, it.snippet, "Google")
         }
@@ -698,6 +708,7 @@ object WebSearch {
 
     private suspend fun bingSearch(query: String): List<SearchHit> {
         val html = get(WebSearchQueryBuilder.searchUrl("bing", query) + "&count=10")
+        requireUnchallengedSearchPage(html, "Bing")
         return WebSearchHtmlParser.parseBingResults(html).map {
             SearchHit(it.title, it.url, it.snippet, "Bing")
         }
@@ -706,6 +717,7 @@ object WebSearch {
     private suspend fun duckDuckGoSearch(query: String): List<SearchHit> {
         val encoded = URLEncoder.encode(query, "UTF-8")
         val htmlEndpoint = attempt { get("https://html.duckduckgo.com/html/?q=$encoded") }.orEmpty()
+        requireUnchallengedSearchPage(htmlEndpoint, "DuckDuckGo")
         val htmlHits = WebSearchHtmlParser.parseDuckDuckGoResults(htmlEndpoint)
         if (htmlHits.isNotEmpty()) {
             return htmlHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo") }
@@ -714,6 +726,7 @@ object WebSearch {
         // DuckDuckGo changes its full HTML markup periodically; the lightweight endpoint has a
         // different and often more stable result-link layout, so try it before declaring no data.
         val liteHtml = attempt { get("https://lite.duckduckgo.com/lite/?q=$encoded") }.orEmpty()
+        requireUnchallengedSearchPage(liteHtml, "DuckDuckGo Lite")
         return WebSearchHtmlParser.parseDuckDuckGoLiteResults(liteHtml).map {
             SearchHit(it.title, it.url, it.snippet, "DuckDuckGo Lite")
         }
