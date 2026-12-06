@@ -57,6 +57,10 @@ internal object WorkspaceSecurityTargetPolicy {
         .distinct()
 
     fun validate(command: String, args: List<String>, scopes: List<String>): String {
+        val informationalFlags = setOf("-version", "--version", "-v", "--help", "-h", "help")
+        if (args.isNotEmpty() && args.all { it.trim().lowercase() in informationalFlags }) {
+            return "informational invocation"
+        }
         require(scopes.isNotEmpty()) {
             "Security tools are blocked: configure authorized domains/IPs in Settings > Authorized target scope."
         }
