@@ -833,6 +833,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     private fun runFileInspection(project: File, args: List<String>): ToolResult {
         if (args.isEmpty()) return ToolResult(false, "Usage: file <path> [path ...]", "invalid_arguments")
+        val unsupportedOptions = args.filter { it.startsWith("-") }
+        if (unsupportedOptions.isNotEmpty()) {
+            val option = unsupportedOptions.first()
+            return when (option) {
+                "-V", "--version" -> ToolResult(true, "Oreshnik built-in file inspector 1.0 (magic-signature detection; project-confined paths)")
+                "-h", "--help" -> ToolResult(true, "Usage: file <path> [path ...]\\nIdentifies common file formats from their magic signatures. Flags are limited to -V/--version and -h/--help.")
+                else -> ToolResult(false, "file: unsupported option '$option'. Usage: file <path> [path ...]", "invalid_arguments")
+            }
+        }
         val output = args.map { argument ->
             val target = File(project, argument).canonicalFile
             require(target.path == project.canonicalPath || target.path.startsWith(project.canonicalPath + File.separator)) {
