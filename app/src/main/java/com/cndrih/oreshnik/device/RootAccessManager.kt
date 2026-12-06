@@ -3,7 +3,6 @@ package com.cndrih.oreshnik.device
 import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
 import java.util.concurrent.TimeUnit
-import java.io.BufferedReader
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
