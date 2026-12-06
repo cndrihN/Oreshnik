@@ -52,7 +52,9 @@ class ProjectStore(context: Context) {
     fun delete(id: String) {
         save(list().filterNot { it.id == id })
         val links = links().filterValues { it != id }
-        prefs.edit().putString(KEY_LINKS, JSONObject(links as Map<*, *>).toString()).apply()
+        check(prefs.edit().putString(KEY_LINKS, JSONObject(links as Map<*, *>).toString()).commit()) {
+            "Could not remove deleted project chat associations"
+        }
     }
 
     fun addFile(id: String, name: String, content: String) {
@@ -68,6 +70,7 @@ class ProjectStore(context: Context) {
     fun removeFile(id: String, fileId: String) = update(id) { p -> p.copy(files = p.files.filterNot { it.id == fileId }) }
 
     // ---- chat <-> project links ----
+    @Synchronized
     private fun links(): Map<String, String> = runCatching {
         val json = JSONObject(prefs.getString(KEY_LINKS, "{}"))
         json.keys().asSequence().associateWith { json.getString(it) }
@@ -75,10 +78,13 @@ class ProjectStore(context: Context) {
 
     fun projectOf(sessionId: String?): String? = if (sessionId == null) null else links()[sessionId]
 
+    @Synchronized
     fun link(sessionId: String, projectId: String?) {
         val map = links().toMutableMap()
         if (projectId == null) map.remove(sessionId) else map[sessionId] = projectId
-        prefs.edit().putString(KEY_LINKS, JSONObject(map as Map<*, *>).toString()).apply()
+        check(prefs.edit().putString(KEY_LINKS, JSONObject(map as Map<*, *>).toString()).commit()) {
+            "Could not save the project chat association"
+        }
         if (projectId != null) update(projectId) { it }
     }
 
