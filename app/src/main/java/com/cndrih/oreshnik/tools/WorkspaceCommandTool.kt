@@ -1346,7 +1346,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             ?: return@runCatching emptyList()
         val network = manager.activeNetwork ?: return@runCatching emptyList()
         manager.getLinkProperties(network)?.dnsServers.orEmpty()
-            .filterNot { it.isAnyLocalAddress || it.isMulticastAddress || it.isLinkLocalAddress }
+            .filterNot { it.isAnyLocalAddress || it.isMulticastAddress }
             .mapNotNull { it.hostAddress }
     }.getOrDefault(emptyList())
 
