@@ -6,7 +6,7 @@ package com.cndrih.oreshnik.tools
  */
 internal object RootUiHierarchyParser {
     private val nodeTag = Regex("""<node\b[^>]*?/?>""")
-    private val attribute = Regex("""([A-Za-z_:][A-Za-z0-9_.:-]*)\s*=\s*"([^"]*)"""")
+    private val attribute = Regex("([A-Za-z_:][A-Za-z0-9_.:-]*)\\s*=\\s*\"([^\"]*)\"")
 
     fun findNode(xml: String, selector: String): String? {
         val query = selector.trim()
