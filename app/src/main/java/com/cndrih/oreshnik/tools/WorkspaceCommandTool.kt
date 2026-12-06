@@ -6,6 +6,7 @@ import com.cndrih.oreshnik.data.AdaptiveResourceManager
 
 import android.content.Context
 import android.os.Build
+import android.net.ConnectivityManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -463,7 +464,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "runtime_missing"
                 )
             }
-            val commandArgs = when (command) {
+            var commandArgs = when (command) {
                 "kotlinc" -> listOf("-Djava.awt.headless=true", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
                     "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler") + args
@@ -500,6 +501,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "-jar", File(runtimeRoot, "security-tools/reverse/baksmali.jar").absolutePath, "dump") + args
                 "binsider" -> listOf("-q", "-c", "iI; iS; iE; izz") + args
                 else -> args
+            }
+            if (command == "dig") {
+                commandArgs = WorkspaceDnsResolver.withSystemResolver(commandArgs, activeNetworkDnsServers())
             }
             // Arbitrary external commands may write anywhere inside the selected project.
             // Mark first so launch failures, cancellation and timeouts cannot allow a later pull
@@ -1310,6 +1314,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             ToolResult(false, "Unable to read PID $pid metadata: " + (error.message ?: error.javaClass.simpleName), "proc_read_failed")
         }
     }
+
+    /** Uses Android's active network resolver configuration rather than assuming /etc/resolv.conf exists. */
+    private fun activeNetworkDnsServers(): List<String> = runCatching {
+        val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching emptyList()
+        val network = manager.activeNetwork ?: return@runCatching emptyList()
+        manager.getLinkProperties(network)?.dnsServers.orEmpty()
+            .filterNot { it.isAnyLocalAddress || it.isMulticastAddress || it.isLinkLocalAddress }
+            .mapNotNull { it.hostAddress }
+    }.getOrDefault(emptyList())
 
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
