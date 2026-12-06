@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
     <files-path name="attachments" path="attachments/"/>
+    <files-path name="browser-captures" path="browser-captures/"/>
     <external-files-path name="workspace-mirror" path="workspace/projects/"/>
     <external-files-path name="screen-recordings" path="Movies/Oreshnik/"/>
     <files-path name="workspace-mirror-private" path="workspace/projects/"/>
