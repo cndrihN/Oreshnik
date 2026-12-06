@@ -5,7 +5,7 @@ internal object WorkspaceCommandArgumentPolicy {
     private val informationalJadxFlags = setOf("--version", "-version", "-v", "--help", "-h", "-?")
 
     fun isJadxInformationalInvocation(args: List<String>): Boolean =
-        args.isNotEmpty() && args.all { it.trim().lowercase() in informationalJadxFlags }
+        args.firstOrNull()?.trim()?.lowercase() in informationalJadxFlags
 
     fun missingSmaliSubcommand(command: String, args: List<String>): String? {
         val executable = command.trim().lowercase()
@@ -27,6 +27,18 @@ internal object WorkspaceCommandArgumentPolicy {
 
     fun shouldUseHtopForBatchTop(command: String, args: List<String>): Boolean =
         command.equals("top", true) && args.any { it == "-b" || it == "--batch" }
+
+    /**
+     * Translate procps top's batch-mode arguments to htop's non-interactive iteration mode.
+     * htop does not accept top's -b flag; -n/--max-iterations provides bounded output instead.
+     */
+    fun htopBatchArguments(args: List<String>): List<String> {
+        val translated = args.filterNot { it == "-b" || it == "--batch" }.toMutableList()
+        val hasIterationLimit = translated.any { it == "-n" || it == "--max-iterations" }
+        if (!hasIterationLimit) translated.addAll(listOf("-n", "1"))
+        if (translated.none { it == "-C" || it == "--no-color" }) translated.add(0, "-C")
+        return translated
+    }
 
     fun pmapFailureMessage(exitCode: Int, output: String): String? {
         if (output.isNotBlank()) return null
