@@ -207,7 +207,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 command.isNotBlank() &&
                     command in COMMANDS &&
                     isCommandCategoryEnabled(command) &&
-                    resolve(command)?.let { it.isFile && it.canExecute() } == true
+                    if (command in PYTHON_SECURITY_TOOLS) {
+                        isHeadlessToolAvailable(command)
+                    } else {
+                        resolve(command)?.let { it.isFile && it.canExecute() } == true
+                    }
             }
             .distinct()
     }
