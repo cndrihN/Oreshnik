@@ -43,4 +43,25 @@ class ToolFailureClassifierTest {
         assertTrue(shouldAttemptRegistryRecovery("device_use", "execution_failed"))
         assertFalse(shouldAttemptRegistryRecovery("workspace_files", "invalid_arguments"))
     }
+
+    @Test
+    fun scannerInformationalFlagsDoNotRequireAuthorizedTargets() {
+        assertTrue(
+            WorkspaceSecurityTargetPolicy.validate("nuclei", listOf("-version"), emptyList())
+                .contains("informational")
+        )
+        assertTrue(
+            WorkspaceSecurityTargetPolicy.validate("httpx", listOf("--help"), emptyList())
+                .contains("informational")
+        )
+    }
+
+    @Test
+    fun scannerNetworkTargetsStillRequireAuthorizedTargets() {
+        val result = runCatching {
+            WorkspaceSecurityTargetPolicy.validate("nuclei", listOf("-u", "https://example.com"), emptyList())
+        }
+        assertTrue(result.isFailure)
+        assertTrue(result.exceptionOrNull()?.message.orEmpty().contains("authorized"))
+    }
 }
