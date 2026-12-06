@@ -4396,7 +4396,7 @@ class MainActivity : AppCompatActivity() {
                         val binding = toolDefs.second[exposedName]
                         val localId = toolDefs.third[exposedName]
                         val args = runCatching { JSONObject(fn.optString("arguments", "{}")) }.getOrElse { JSONObject() }
-                        val traceToolName = binding?.tool?.name ?: localId ?: exposedName
+                        val traceToolName = binding?.tool?.name ?: exposedName
                         val toolStep = step("tool", "Using $traceToolName")
                         trace("tool", "Tool requested: $traceToolName", "Waiting for required user approval or executing approved tool.")
                         val argsMap = linkedMapOf<String, String>()
