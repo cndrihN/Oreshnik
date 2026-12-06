@@ -43,4 +43,20 @@ class RepeatedToolFailureGuardTest {
         assertEquals(0, guard.recordFailure("workspace_command", " "))
         assertEquals(1, guard.recordFailure("workspace_command", "missing command"))
     }
+
+    @Test
+    fun stableErrorCodesGroupFailuresWithDifferentDiagnosticDetails() {
+        val guard = RepeatedToolFailureGuard()
+        assertEquals(1, guard.recordFailure("workspace_command", "PHP failed at /one/file.php:10", "php_execution_failed"))
+        assertEquals(2, guard.recordFailure("workspace_command", "PHP failed at /two/file.php:22", "php_execution_failed"))
+        assertEquals(3, guard.recordFailure("workspace_command", "PHP failed at /three/file.php:31", "php_execution_failed"))
+    }
+
+    @Test
+    fun genericCommandFailuresStillCompareTheirMessages() {
+        val guard = RepeatedToolFailureGuard()
+        assertEquals(1, guard.recordFailure("workspace_command", "npm exited with code 139", "command_failed"))
+        assertEquals(1, guard.recordFailure("workspace_command", "bash exited with code 127", "command_failed"))
+        assertEquals(2, guard.recordFailure("workspace_command", "bash exited with code 127", "command_failed"))
+    }
 }
