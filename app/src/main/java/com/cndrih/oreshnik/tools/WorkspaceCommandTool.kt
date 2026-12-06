@@ -176,7 +176,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nAndroid ARM64 C/C++: " + (if ("clang" in availableCommands()) "Clang 21.1.8 + LLVM binutils with NDK r30 sysroot (direct compiler tools); Gradle externalNativeBuild/CMake integration remains CI-only." else "Clang toolchain not installed for this ABI; use desktop CI.") +
         "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
-        "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
+        "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt")
+            .takeIf { it.isFile }?.readLines()?.map { it.trim().substringBefore(' ') }
+            ?.filter { it.isNotBlank() && resolve(it)?.let { binary -> binary.isFile && binary.canExecute() } == true }
+            ?.distinct()?.joinToString().orEmpty().ifBlank { "none (manifest entries are not currently executable)" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
