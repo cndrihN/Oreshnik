@@ -106,4 +106,25 @@ class WorkspaceSecurityTargetPolicyTest {
         assertTrue(!WorkspaceSecurityTargetPolicy.isValidSshTargetHost("-oProxyCommand=bad"))
         assertTrue(!WorkspaceSecurityTargetPolicy.isValidSshTargetHost("user@-host.example.com"))
     }
+
+    @Test
+    fun helpAndVersionFlagsDoNotRequireTargetScope() {
+        listOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch").forEach { command ->
+            assertTrue(WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, listOf("-version")))
+            assertTrue(WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, listOf("--help")))
+            assertTrue(WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, listOf("-h")))
+        }
+    }
+
+    @Test
+    fun informationalExemptionDoesNotApplyWhenAnyTargetOrOtherOptionIsPresent() {
+        assertTrue(!WorkspaceSecurityTargetPolicy.isInformationalInvocation(
+            "nuclei", listOf("-version", "-target", "https://example.com")
+        ))
+        assertTrue(!WorkspaceSecurityTargetPolicy.isInformationalInvocation(
+            "httpx", listOf("-u", "https://example.com")
+        ))
+        assertTrue(!WorkspaceSecurityTargetPolicy.isInformationalInvocation("nuclei", emptyList()))
+        assertTrue(!WorkspaceSecurityTargetPolicy.isInformationalInvocation("curl", listOf("--help")))
+    }
 }
