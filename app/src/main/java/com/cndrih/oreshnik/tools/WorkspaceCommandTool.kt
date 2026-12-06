@@ -1261,9 +1261,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val dir = File(runtimeRoot, "security-tools/python")
             if (command == "r2" || command == "radare2") {
             val launcher = File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so")
-            return launcher.takeIf {
-                it.isFile && it.canExecute() && radare2MainLibraryDirectories().isNotEmpty()
-            }
+            return launcher.isFile && launcher.canExecute() &&
+                radare2MainLibraryDirectories().isNotEmpty()
         }
         val relative = when (command) {
                 "sqlmap" -> "sqlmap/sqlmap.py"
