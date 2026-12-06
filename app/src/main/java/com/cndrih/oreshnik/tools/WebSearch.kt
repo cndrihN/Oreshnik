@@ -226,7 +226,12 @@ object WebSearch {
             val failed = result.output.startsWith("Tool error:") ||
                 result.output.contains(" search failed:", true) ||
                 (name == IMAGE_SEARCH && result.richResults.isEmpty()) ||
-                (name == SEARCH && result.output.startsWith("No external web results were returned", true))
+                (name == SEARCH && (
+                    result.output.startsWith("No external web results were returned", true) ||
+                        result.output.startsWith("No usable external results were parsed", true) ||
+                        result.output.startsWith("No usable web results were parsed", true) ||
+                        result.output.startsWith("No results found", true)
+                    ))
             if (failed) {
                 onProgress?.invoke(ToolProgressUpdate(progressTitle, "Search could not complete; check the reported error."))
             } else {
@@ -548,14 +553,21 @@ object WebSearch {
         )
         val hits = collection.hits
         if (hits.isEmpty()) {
-            val wiki = attempt { wikipedia(query) }.orEmpty()
+            val allowWikipediaFallback = WebSearchQueryBuilder.allowsWikipediaFallback(query)
+            val wiki = if (allowWikipediaFallback) attempt { wikipedia(query) }.orEmpty() else ""
             return wiki.ifBlank {
-                if (collection.blockedEngines.isNotEmpty()) {
-                    "Search-provider verification/block pages were detected for " +
-                        collection.blockedEngines.joinToString(", ") +
-                        ". This is not proof that the query has no results. Open the provider page with browser_use and complete any verification manually."
-                } else {
-                    "No usable web results were parsed for \"$query\". Search pages may have changed markup, returned a consent page or contained no matches."
+                when {
+                    collection.blockedEngines.isNotEmpty() ->
+                        "Search-provider verification/throttling was detected for " +
+                            collection.blockedEngines.joinToString(", ") +
+                            ". This is not proof that the query has no results. Open the provider search page with browser_use and complete any verification manually."
+                    collection.failedEngines.isNotEmpty() ->
+                        "Search requests failed for " + collection.failedEngines.joinToString(", ") +
+                            ". Check provider reachability, HTTP status and network access."
+                    !allowWikipediaFallback ->
+                        "No usable web results were parsed for \"$query\". Google-style operators cannot be honoured by Wikipedia, so its fallback was skipped."
+                    else ->
+                        "No usable web results were parsed for \"$query\". Search pages may have changed markup, returned a consent page or contained no matches."
                 }
             }
         }
@@ -679,6 +691,30 @@ object WebSearch {
                     " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
             )
             SearchEngineOutcome(emptyList(), blockedReason = blocked.reason)
+        } catch (error: IOException) {
+            val status = Regex("""HTTP\\s+(403|429)""")
+                .find(error.message.orEmpty())?.groupValues?.getOrNull(1)
+            if (status != null) {
+                val reason = "HTTP $status from search provider (access denied or throttled)"
+                AppFileLogger.warn("WebSearch", "Search engine " + engine + " blocked: " + reason)
+                AppFileLogger.functionEvent(
+                    "WebSearch", "searchEngine", "BLOCKED",
+                    "engine=" + engine + " reason=" + reason +
+                        " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+                )
+                SearchEngineOutcome(emptyList(), blockedReason = reason)
+            } else {
+                AppFileLogger.warn(
+                    "WebSearch",
+                    "Search engine " + engine + " failed · type=" + error.javaClass.simpleName
+                )
+                AppFileLogger.functionEvent(
+                    "WebSearch", "searchEngine", "FAILED",
+                    "engine=" + engine + " errorType=" + error.javaClass.simpleName +
+                        " durationMs=" + (SystemClock.elapsedRealtime() - startedAt)
+                )
+                SearchEngineOutcome(emptyList(), errorType = error.javaClass.simpleName)
+            }
         } catch (error: Exception) {
             AppFileLogger.warn(
                 "WebSearch",
