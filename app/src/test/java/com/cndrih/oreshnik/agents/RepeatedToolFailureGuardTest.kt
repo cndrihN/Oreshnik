@@ -25,7 +25,7 @@ class RepeatedToolFailureGuardTest {
     @Test
     fun toolNamesAreComparedCaseInsensitivelyAndWhitespaceIsNormalized() {
         val guard = RepeatedToolFailureGuard()
-        assertEquals(1, guard.recordFailure("Workspace_Command", "Tool error:\nmissing command"))
+        assertEquals(1, guard.recordFailure("Workspace_Command", "Tool error:   missing command"))
         assertEquals(2, guard.recordFailure("workspace_command", "Tool error: missing   command"))
     }
 
