@@ -28,17 +28,21 @@ class RootAccessManager(context: Context) {
     suspend fun executeCancellable(
         command: String,
         timeoutMs: Long = 30000,
-        sensitiveOutput: Boolean = false
+        sensitiveOutput: Boolean = false,
+        maxOutputChars: Int = DEFAULT_MAX_OUTPUT_CHARS
     ): String = withContext(Dispatchers.IO) {
         require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
         require(command.isNotBlank()) { "Command is empty." }
         require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+        require(maxOutputChars in 1024..MAX_CAPTURE_OUTPUT_CHARS) {
+            "Root output capture limit must be between 1 KiB and 2 MiB."
+        }
 
         val process = startRootShell()
         val stopping = AtomicBoolean(false)
         val shellPid = AtomicReference<Int?>(null)
         val output = StringBuilder()
-        val reader = startOutputReader(process, output, shellPid, stopping, "root command")
+        val reader = startOutputReader(process, output, shellPid, stopping, "root command", maxOutputChars)
         val job = currentCoroutineContext()[Job]
         val cancellation = job?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
@@ -200,8 +204,10 @@ class RootAccessManager(context: Context) {
         output: StringBuilder,
         shellPid: AtomicReference<Int?>,
         stopping: AtomicBoolean,
-        label: String
+        label: String,
+        maxOutputChars: Int = DEFAULT_MAX_OUTPUT_CHARS
     ): Thread = Thread {
+        val truncationReported = AtomicBoolean(false)
         runCatching {
             process.inputStream.bufferedReader().useLines { lines ->
                 // Keep draining even after the capture limit is reached so a noisy command
@@ -211,7 +217,17 @@ class RootAccessManager(context: Context) {
                         line.removePrefix(ROOT_PID_PREFIX).toIntOrNull()?.takeIf { it > 1 }?.let(shellPid::set)
                     } else {
                         synchronized(output) {
-                            if (output.length < 32000) output.append(line).append('\n')
+                            val remaining = (maxOutputChars - output.length).coerceAtLeast(0)
+                            if (remaining > 0) {
+                                val kept = line.take(remaining)
+                                output.append(kept)
+                                if (kept.length == line.length && output.length < maxOutputChars) {
+                                    output.append('\n')
+                                }
+                            }
+                            if (line.length > remaining && truncationReported.compareAndSet(false, true)) {
+                                output.append("\n[ROOT OUTPUT TRUNCATED at ").append(maxOutputChars).append(" characters]\n")
+                            }
                         }
                     }
                 }
@@ -256,5 +272,7 @@ class RootAccessManager(context: Context) {
 
     private companion object {
         const val ROOT_PID_PREFIX = "__ORESHNIK_ROOT_PID__="
+        const val DEFAULT_MAX_OUTPUT_CHARS = 32_000
+        const val MAX_CAPTURE_OUTPUT_CHARS = 2 * 1024 * 1024
     }
 }
