@@ -725,7 +725,7 @@ object WebSearch {
         } catch (cancelled: CancellationException) {
             throw cancelled
         } catch (error: Exception) {
-            val status = Regex("""HTTP\\s+(403|429)""")
+            val status = Regex("""HTTP\s+(403|429)""")
                 .find(error.message.orEmpty())?.groupValues?.getOrNull(1)
             if (status != null) {
                 throw SearchProviderChallengeException(
