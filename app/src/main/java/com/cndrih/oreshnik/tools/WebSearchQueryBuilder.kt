@@ -13,8 +13,33 @@ internal object WebSearchQueryBuilder {
     private val extensionPattern = Regex("^[A-Za-z0-9]{2,8}$")
     private val datePattern = Regex("^\\d{4}-\\d{2}-\\d{2}$")
     private val operatorPattern = Regex(
-        """(?i)(site|filetype|intitle|allintitle|inurl|allinurl|intext|after|before|related):(?:"([^"]+)"|'([^']+)'|([^\s]+))"""
+        """(?i)(site|filetype|ext|intitle|allintitle|inurl|allinurl|intext|inanchor|after|before|related):(?:"([^"]+)"|'([^']+)'|([^\\s]+))"""
     )
+    private val inlineSearchOperatorPattern = Regex(
+        """(?i)(?:^|\\s)(site|filetype|ext|intitle|allintitle|inurl|allinurl|intext|inanchor|after|before|related|cache|info):"""
+    )
+
+    /** True when the raw search text already contains Google-style operators. */
+    fun containsPublicSearchOperators(query: String): Boolean =
+        inlineSearchOperatorPattern.containsMatchIn(query)
+
+    /**
+     * Wikipedia's plain-text search cannot honour Google dorks or structured search filters.
+     * Only use it for an unconstrained natural-language query.
+     */
+    fun allowsWikipediaFallback(
+        query: String,
+        site: String = "",
+        fileType: String = "",
+        exactPhrase: String = "",
+        excludeTerms: List<String> = emptyList(),
+        after: String = "",
+        before: String = "",
+        operators: String = ""
+    ): Boolean =
+        !containsPublicSearchOperators(query) &&
+            site.isBlank() && fileType.isBlank() && exactPhrase.isBlank() &&
+            excludeTerms.isEmpty() && after.isBlank() && before.isBlank() && operators.isBlank()
 
     fun buildQuery(
         query: String,
@@ -72,7 +97,11 @@ internal object WebSearchQueryBuilder {
         val variants = linkedSetOf(primary)
         val normalizedMode = mode.lowercase().trim()
 
-        if (normalizedMode == "advanced" || normalizedMode == "deep") {
+        // Quoting an entire dork expression turns operators such as site: and filetype:
+        // into literal search terms. Preserve raw operator queries instead of generating an
+        // exact-phrase variant that silently disables their search semantics.
+        val hasInlineDorks = containsPublicSearchOperators(query)
+        if ((normalizedMode == "advanced" || normalizedMode == "deep") && !hasInlineDorks) {
             val broad = buildQuery(query, site, fileType, "", excludeTerms, after, before, operators)
             if (broad.isNotBlank()) variants += broad
             if (exactPhrase.isBlank() && query.trim().split(Regex("\\s+")).size > 1) {
@@ -81,7 +110,7 @@ internal object WebSearchQueryBuilder {
                 if (exact.isNotBlank()) variants += exact
             }
         }
-        if (normalizedMode == "deep") {
+        if (normalizedMode == "deep" && !hasInlineDorks) {
             val titleTerms = query.trim().split(Regex("\\s+")).take(3).joinToString(" ")
             if (titleTerms.length >= 3) {
                 val titleOperator = "intitle:\"$titleTerms\""
@@ -110,9 +139,9 @@ internal object WebSearchQueryBuilder {
             if (value.isBlank() || value.length > 180 || value.contains("://")) return@mapNotNull null
             when (operator) {
                 "site" -> value.takeIf { domainPattern.matches(it.substringBefore('/')) }?.let { "site:$it" }
-                "filetype" -> value.removePrefix(".").takeIf { extensionPattern.matches(it) }?.let { "filetype:$it" }
+                "filetype", "ext" -> value.removePrefix(".").takeIf { extensionPattern.matches(it) }?.let { "filetype:$it" }
                 "after", "before" -> value.takeIf { it.matches(datePattern) }?.let { "$operator:$it" }
-                "intitle", "allintitle", "inurl", "allinurl", "intext", "related" ->
+                "intitle", "allintitle", "inurl", "allinurl", "intext", "inanchor", "related" ->
                     value.takeIf { it.matches(Regex("^[A-Za-z0-9_./*+ -]{1,120}$")) }?.let {
                         val rendered = if (it.any(Char::isWhitespace)) "\"$it\"" else it
                         "$operator:$rendered"
