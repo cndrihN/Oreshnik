@@ -470,16 +470,24 @@ class DeviceUseTool(
                     val centerX = metrics.widthPixels / 2
                     // ACTION_SCROLL_FORWARD ("down") maps to a finger swipe up. Keep the
                     // same convention as the Accessibility backend, including its default.
-                    val direction = request.arguments["direction"]?.lowercase().orEmpty()
-                    val scrollUp = direction == "up" || direction == "backward"
-                    val startY = if (scrollUp) metrics.heightPixels / 4 else metrics.heightPixels * 3 / 4
-                    val endY = if (scrollUp) metrics.heightPixels * 3 / 4 else metrics.heightPixels / 4
+                    val fingerMovesDown = RootDeviceUseResultPolicy.fingerMovesDown(request.arguments["direction"])
+                    val startY = if (fingerMovesDown) metrics.heightPixels / 4 else metrics.heightPixels * 3 / 4
+                    val endY = if (fingerMovesDown) metrics.heightPixels * 3 / 4 else metrics.heightPixels / 4
                     ToolResult(true, root.executeCancellable("input swipe $centerX $startY $centerX $endY 420"))
                 }
                 else -> ToolResult(false, "Root backend supports screenshot, read_tree, find_node, tap, swipe, scroll, Back and text entry. Use Accessibility for selector-based click and long-click.", "ROOT_ACTION_UNSUPPORTED")
             }
         }.getOrElse { ToolResult(false, it.message ?: "Root Device Use failed.", "ROOT_DEVICE_USE_FAILED") }
-        return addPostActionScreenshot(rootResult, backend, service)
+        val validatedRootResult = if (
+            rootResult.success && !RootDeviceUseResultPolicy.isSuccessful(action, rootResult.output)
+        ) {
+            ToolResult(
+                false,
+                rootResult.output,
+                "ROOT_DEVICE_ACTION_FAILED"
+            )
+        } else rootResult
+        return addPostActionScreenshot(validatedRootResult, backend, service)
     }
 
     /**
@@ -585,7 +593,12 @@ class DeviceUseTool(
                 append("rm -f ${shellQuote(file.absolutePath)}; ")
                 append("printf 'uiautomator_exit_code=%s\\n' \"\$dump_status\"")
             }
-            val output = root.executeCancellable(command).take(32000)
+            val output = root.executeCancellable(command, maxOutputChars = 2 * 1024 * 1024)
+            if (output.contains("[ROOT OUTPUT TRUNCATED]")) {
+                throw IllegalStateException(
+                    "The Android UI hierarchy exceeded the 2 MiB safety capture limit. Narrow the foreground screen or inspect a smaller window before retrying."
+                )
+            }
             val xmlStart = output.indexOf("<hierarchy")
             if (xmlStart < 0) {
                 throw IllegalStateException(
@@ -599,7 +612,7 @@ class DeviceUseTool(
                 require(selector.isNotBlank()) { "find_node requires selector text, content description or resource ID." }
                 val node = RootUiHierarchyParser.findNode(xml, selector)
                     ?: throw IllegalStateException("No node matched selector: $selector. The hierarchy was inspected in full; try visible text, content description or resource ID.")
-                return "Matching UI node:\\n$node"
+                return "Matching UI node:\n$node"
             }
             return RootUiHierarchyParser.summarize(xml, 24000)
         } finally {
