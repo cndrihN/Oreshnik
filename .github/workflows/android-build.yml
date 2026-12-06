@@ -112,6 +112,23 @@ jobs:
           COMPOSER_SHA256=04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec
           curl -fL --retry 3 "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar" -o /tmp/composer.phar
           echo "$COMPOSER_SHA256  /tmp/composer.phar" | sha256sum -c -
+
+          # The bundled Android PHP library does not include the PHAR extension.
+          # Unpack the verified Composer archive on the build host and ship its
+          # regular PHP source entrypoint instead of requiring PHAR at runtime.
+          if ! command -v php >/dev/null 2>&1 || ! php -r 'exit(class_exists("Phar") ? 0 : 1);'; then
+            sudo apt-get update -qq
+            sudo apt-get install -y php-cli
+          fi
+          COMPOSER_SOURCE=/tmp/oreshnik-composer-source
+          rm -rf "$COMPOSER_SOURCE"
+          mkdir -p "$COMPOSER_SOURCE"
+          php -r 'if (!class_exists("Phar")) { fwrite(STDERR, "Build-host PHP must provide the Phar extension.\\n"); exit(1); } $archive = new Phar($argv[1]); $archive->extractTo($argv[2], null, true);' /tmp/composer.phar "$COMPOSER_SOURCE"
+          test -s "$COMPOSER_SOURCE/bin/composer"
+          test -s "$COMPOSER_SOURCE/src/bootstrap.php"
+          test -s "$COMPOSER_SOURCE/vendor/autoload.php"
+          php "$COMPOSER_SOURCE/bin/composer" --version
+
           for ABI in arm64-v8a x86_64; do
             LIB_SRC="$PHP_REPO/app/src/main/jniLibs/$ABI"
             test -s "$LIB_SRC/libphp.so"
@@ -121,8 +138,9 @@ jobs:
             mkdir -p "$DEST/php" "$DEST/composer"
             cp "$PHP_REPO/app/src/main/assets/php/php.ini" "$DEST/php/php.ini"
             cp "$PHP_REPO/LICENSE" "$DEST/php/LICENSE.PHPAndro-BSD-2-Clause.txt"
-            cp /tmp/composer.phar "$DEST/composer/composer.phar"
-            printf 'PHPAndro embedded PHP 8.4\nComposer %s\nABI=%s\n' "$COMPOSER_VERSION" "$ABI" > "$DEST/manifest.txt"
+            cp -a "$COMPOSER_SOURCE/." "$DEST/composer/"
+            chmod 755 "$DEST/composer/bin/composer"
+            printf 'PHPAndro embedded PHP 8.4\nComposer source %s (verified PHAR unpacked at build time)\nABI=%s\n' "$COMPOSER_VERSION" "$ABI" > "$DEST/manifest.txt"
           done
           mkdir -p app/src/main/assets/runtimes/arm64-v8a/node
           curl -fsSL https://raw.githubusercontent.com/Towartz/nodejs-arm/18bdd63b165df2cd27ce1b5e0c9341c51d23633c/LICENSE -o app/src/main/assets/runtimes/arm64-v8a/node/LICENSE.Towartz-GPL-3.0.txt
