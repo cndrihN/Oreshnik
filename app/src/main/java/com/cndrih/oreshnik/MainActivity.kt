@@ -4563,6 +4563,12 @@ class MainActivity : AppCompatActivity() {
                                     completedFailureCode = result.errorCode
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
+                            } else if (
+                                localId == "workspace_files" &&
+                                WorkspaceFileArgumentPolicy.isMissingRequiredContent(argsMap["action"], args.opt("content"))
+                            ) {
+                                completedFailureCode = "missing_content"
+                                "Tool error: " + WorkspaceFileArgumentPolicy.missingContentMessage(argsMap["action"])
                             } else if (approveLocalTool(localId, argsMap)) {
                                 val result = when {
                                     localId == "device_use" && !visionOk &&
@@ -7264,7 +7270,8 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files", "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
+                            "workspace_files" -> JSONArray(listOf("action", "content"))
+                            "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
                         })
