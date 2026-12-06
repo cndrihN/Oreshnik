@@ -266,9 +266,21 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         if (!process.isAlive) return
         val pid = processPid(process)
         if (pid != null && pid > 1L) {
+            val shellDollar = 36.toChar().toString()
             val script = """
                 kill_tree() {
-                  parent="${'
+                  parent="@@DOLLAR@@1"
+                  for child in @@DOLLAR@@(ps -A -o PID,PPID 2>/dev/null | awk -v p="@@DOLLAR@@parent" 'NR > 1 && @@DOLLAR@@2 == p { print @@DOLLAR@@1 }'); do
+                    kill_tree "@@DOLLAR@@child"
+                  done
+                  kill -TERM "@@DOLLAR@@parent" 2>/dev/null || true
+                }
+                kill_tree @@PID@@
+                sleep 0.2
+                kill -KILL @@PID@@ 2>/dev/null || true
+            """.trimIndent()
+                .replace("@@DOLLAR@@", shellDollar)
+                .replace("@@PID@@", pid.toString())
             runCatching {
                 val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
                 if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
