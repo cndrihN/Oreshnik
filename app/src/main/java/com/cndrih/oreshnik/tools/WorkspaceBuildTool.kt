@@ -258,23 +258,45 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     }
 
     /**
-     * Gradle wrappers spawn a JVM child. Destroy descendants before the wrapper process so
-     * timeout/cancel does not leave a daemon or compiler running after the tool returns.
-     * Reflection keeps compatibility with Android runtimes where ProcessHandle is absent.
+     * Gradle wrappers spawn a JVM child. First try ProcessHandle where the Android runtime
+     * exposes it; otherwise use this app's own UID to walk /proc-visible PID/PPID pairs and
+     * terminate descendants. The fallback does not require root and stays within this process UID.
      */
     private fun terminateProcessTree(process: Process) {
+        if (!process.isAlive) return
+        val pid = processPid(process)
+        if (pid != null && pid > 1L) {
+            val script = """
+                kill_tree() {
+                  parent="$1"
+                  for child in \$(ps -A -o PID,PPID 2>/dev/null | awk -v p="\$parent" 'NR > 1 && \$2 == p { print \$1 }'); do
+                    kill_tree "\$child"
+                  done
+                  kill -TERM "\$parent" 2>/dev/null || true
+                }
+                kill_tree $pid
+                sleep 0.2
+                kill -KILL $pid 2>/dev/null || true
+            """.trimIndent()
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
         fun destroyDescendants(force: Boolean) {
             runCatching {
                 val handle = Process::class.java.getMethod("toHandle").invoke(process)
                 val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
                     ?: return
                 try {
-                    val children = mutableListOf<Any>()
                     val iterator = stream.iterator()
-                    while (iterator.hasNext()) iterator.next()?.let(children::add)
-                    children.asReversed().forEach { child ->
-                        val method = child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy")
-                        method.invoke(child)
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
                     }
                 } finally {
                     stream.close()
@@ -290,6 +312,15 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
         }
     }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
 
     private fun findAndroidSdk(requestedPath: String, project: File): File? {
         AndroidSdkManager(appContext).status()
