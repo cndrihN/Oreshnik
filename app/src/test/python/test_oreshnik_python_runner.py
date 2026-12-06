@@ -25,7 +25,7 @@ class _Flag:
 
 
 class PythonRunnerRegressionTest(unittest.TestCase):
-    def run_command(self, project, args, timeout=5, cancel=None):
+    def run_command(self, project, args, timeout=5, cancel=None, stdin=None):
         payload = RUNNER.run_command(
             "python",
             str(project),
@@ -33,6 +33,7 @@ class PythonRunnerRegressionTest(unittest.TestCase):
             timeout,
             cancel,
             "[]",
+            stdin,
         )
         return json.loads(payload)
 
@@ -46,12 +47,15 @@ class PythonRunnerRegressionTest(unittest.TestCase):
             self.assertIn("hello", result["output"])
             self.assertEqual(old_flag, sys.dont_write_bytecode)
 
-    def test_dash_stdin_is_reported_as_unsupported_not_a_script_path(self):
+    def test_dash_executes_supplied_stdin_and_accepts_eof_without_script_lookup(self):
         with tempfile.TemporaryDirectory() as directory:
-            result = self.run_command(pathlib.Path(directory), ["-"])
-            self.assertEqual(1, result["exit_code"])
-            self.assertIn("does not provide stdin", result["output"])
-            self.assertNotIn("Python script not found: -", result["output"])
+            project = pathlib.Path(directory)
+            result = self.run_command(project, ["-"], stdin="print('stdin-ready')\\n")
+            self.assertEqual(0, result["exit_code"], result["output"])
+            self.assertIn("stdin-ready", result["output"])
+            empty = self.run_command(project, ["-"])
+            self.assertEqual(0, empty["exit_code"], empty["output"])
+            self.assertNotIn("Python script not found: -", empty["output"])
 
     def test_timeout_interrupts_time_sleep(self):
         with tempfile.TemporaryDirectory() as directory:
