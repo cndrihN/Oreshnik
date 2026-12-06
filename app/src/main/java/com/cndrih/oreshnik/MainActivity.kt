@@ -513,7 +513,6 @@ class MainActivity : AppCompatActivity() {
             .build()
         roomStoreMirror = RoomStoreMirror(agentDatabase)
         sessionStore = ConversationSessionStore(this, roomStoreMirror)
-        chatProjectId = projectStore.projectOf(sessionStore.activeId())
         taskRunStore = TaskRunStore(this, roomStoreMirror)
         lifecycleScope.launch {
             val migration = withContext(Dispatchers.IO) {
@@ -526,7 +525,11 @@ class MainActivity : AppCompatActivity() {
             }
             if (activeTaskJob?.isActive != true) taskRunStore.recoverInterruptedInRoom()
             sessionStore.ensureInitializedInRoom(agentProfileStore.active().id, store.load())
-            messages.addAll(sessionStore.activeFromRoom()?.messages.orEmpty())
+            val restoredSession = sessionStore.activeFromRoom()
+            chatProjectId = restoredSession?.id
+                ?.let(projectStore::projectOf)
+                ?.takeIf { projectStore.get(it) != null }
+            messages.addAll(restoredSession?.messages.orEmpty())
             shell()
             chat()
             handleLaunchIntent(intent)
@@ -816,7 +819,12 @@ class MainActivity : AppCompatActivity() {
                 // Returning from the launcher starts a fresh navigation visit at the Chat root.
                 // Suppress normal history recording so Back cannot reopen the stale MCP screen.
                 screenHistory.clear()
-                chatProjectId = null
+                // The launcher return resets navigation to Chat, but the active conversation may
+                // still belong to a Project. Rehydrate that association from the durable session
+                // link instead of silently converting the project chat into a general chat.
+                chatProjectId = sessionStore.activeId()
+                    ?.let(projectStore::projectOf)
+                    ?.takeIf { projectStore.get(it) != null }
                 val wasRestoring = restoringScreenHistory
                 restoringScreenHistory = true
                 try {
@@ -5726,7 +5734,11 @@ class MainActivity : AppCompatActivity() {
         }.take(24)
         if (items.isEmpty()) return
         parent.addView(TextView(this).apply {
-            text = "Search results · " + items.size
+            text = when {
+                items.all { it.isLocal } -> "Captured files · " + items.size
+                items.any { it.isLocal } -> "Results and captures · " + items.size
+                else -> "Search results · " + items.size
+            }
             textSize = 12.5f
             typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
             setTextColor(getColor(R.color.text_secondary))
@@ -5804,13 +5816,25 @@ class MainActivity : AppCompatActivity() {
         setContentPadding(dp(9), dp(9), dp(9), dp(9))
     }
 
-    /** Local image/video thumbnails are decoded only from the selected project workspace. */
+    /**
+     * Resolve only app-owned local media. Workspace files remain confined to the selected
+     * workspace; browser captures and explicit chat attachments live in their own private
+     * filesDir subfolders and must be previewable without widening access to all of filesDir.
+     */
+    private fun trustedLocalRichFile(item: RichResult): java.io.File? {
+        if (item.localPath.isBlank()) return null
+        val roots = mutableListOf(
+            java.io.File(filesDir, "browser-captures"),
+            java.io.File(filesDir, "attachments")
+        )
+        runCatching { roots += workspaceFolderAccess.root }
+        val file = runCatching { java.io.File(item.localPath).canonicalFile }.getOrNull() ?: return null
+        return file.takeIf { RichResult.isFileInsideRoots(it, roots) }
+    }
+
+    /** Decode local image/video thumbnails only from explicitly trusted app/workspace folders. */
     private fun localRichPreview(item: RichResult): android.graphics.Bitmap? {
-        val path = item.localPath
-        if (path.isBlank()) return null
-        val file = runCatching { java.io.File(path).canonicalFile }.getOrNull() ?: return null
-        val root = runCatching { workspaceFolderAccess.root.canonicalFile }.getOrNull() ?: return null
-        if (!file.isFile || !file.path.startsWith(root.path + java.io.File.separator)) return null
+        val file = trustedLocalRichFile(item) ?: return null
         if (item.kind == "image") return thumbFor(file.absolutePath)
         if (item.kind != "video") return null
         val key = "rich-video:" + file.absolutePath
@@ -6011,11 +6035,9 @@ class MainActivity : AppCompatActivity() {
             return
         }
         if (item.localPath.isNotBlank()) {
-            val file = runCatching { java.io.File(item.localPath).canonicalFile }.getOrNull()
-            val workspace = runCatching { workspaceFolderAccess.root.canonicalFile }.getOrNull()
-            if (file == null || workspace == null || !file.isFile ||
-                !file.path.startsWith(workspace.path + java.io.File.separator)) {
-                toast("This local workspace file is no longer available")
+            val file = trustedLocalRichFile(item)
+            if (file == null) {
+                toast("This local file is no longer available or is outside Oreshnik's trusted storage folders")
                 return
             }
             oreshnikAlertDialogBuilder(this)
