@@ -105,4 +105,17 @@ class WebSearchHtmlParserTest {
         assertEquals("Second photo", lazy.title)
         assertEquals("https://img.example.test/second.webp", lazy.imageUrl)
     }
+
+    @Test
+    fun identifiesSearchEngineVerificationPagesSeparatelyFromEmptyResults() {
+        val google = """<title>Google Search</title><div>Our systems have detected unusual traffic from your computer network</div>"""
+        val duckDuckGo = """<script src="https://duckduckgo.com/anomaly.js"></script><div>Automated requests</div>"""
+        val bing = """<form id="challenge-form"><p>Please solve the puzzle to continue</p></form>"""
+        val ordinaryEmptyPage = """<html><body><div>No results found</div></body></html>"""
+
+        assertTrue(WebSearchHtmlParser.detectSearchChallengeReason(google, "Google").orEmpty().contains("unusual-traffic"))
+        assertTrue(WebSearchHtmlParser.detectSearchChallengeReason(duckDuckGo, "DuckDuckGo").orEmpty().contains("automated-access"))
+        assertTrue(WebSearchHtmlParser.detectSearchChallengeReason(bing, "Bing").orEmpty().contains("human-verification"))
+        assertEquals(null, WebSearchHtmlParser.detectSearchChallengeReason(ordinaryEmptyPage, "Google"))
+    }
 }
