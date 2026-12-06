@@ -117,7 +117,7 @@ for pair in "sqlmap:/tmp/oreshnik-sqlmap" "dirsearch:/tmp/oreshnik-dirsearch" "w
   rsync -a --delete --exclude='.git' --exclude='__pycache__' "$src/" "$PY/$name/"
 done
 
-# Pure-Python dependencies used by the vendored scanners; wheels are installed into the app-private Python path.
+# Pure-Python dependencies used by the vendored scanners and the pip CLI are installed into app-private Python paths.
 python -m pip install --disable-pip-version-check --no-compile --target "$PY/site-packages" \
   'requests==2.32.5' 'urllib3==2.5.0' 'certifi==2025.11.12' 'charset-normalizer==3.4.4' \
   'idna==3.11' 'colorama==0.4.6' 'PyYAML==6.0.3' 'tldextract==5.3.0' 'filelock==3.20.0' \
@@ -125,7 +125,7 @@ python -m pip install --disable-pip-version-check --no-compile --target "$PY/sit
   'PySocks==1.7.1' 'Jinja2==3.1.6' 'beautifulsoup4==4.14.3' 'defusedcsv==3.0.0' \
   'requests-toolbelt==1.0.0' 'httpx==0.28.1' 'socksio==1.0.0' \
   'tld==0.13.1' 'fuzzywuzzy==0.18.0' 'anyio==4.11.0' 'httpcore==1.0.9' 'h11==0.16.0' \
-  'sniffio==1.3.1' 'soupsieve==2.8' 'MarkupSafe==3.0.3'
+  'sniffio==1.3.1' 'soupsieve==2.8' 'MarkupSafe==3.0.3' 'pip==25.3'
 # The host runner downloads wheels for its own architecture; discard native host extensions.
 # Chaquopy uses pure-Python fallbacks where available, never x86_64 .so modules on Android.
 find "$PY/site-packages" -type f -name '*.so' -delete

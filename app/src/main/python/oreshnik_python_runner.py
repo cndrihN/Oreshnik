@@ -55,7 +55,7 @@ def _invalidate_project_modules(project_root):
     importlib.invalidate_caches()
 
 
-def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None):
+def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None, extra_package_dirs_json=None):
     args = json.loads(args_json)
     output = io.StringIO()
     root = os.path.realpath(project)
@@ -80,6 +80,11 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         _invalidate_project_modules(root)
         os.chdir(root)
         sys.path.insert(0, packages_dir)
+        # Bundled app-owned packages (including pip and the vendored scanner dependencies)
+        # are loaded from the extracted security-tools payload, not from the build host.
+        for package_dir in reversed(json.loads(extra_package_dirs_json or "[]")):
+            if os.path.isdir(package_dir) and package_dir not in sys.path:
+                sys.path.insert(0, package_dir)
         sys.path.insert(0, root)
         sys.stdout = output
         sys.stderr = output
@@ -95,6 +100,21 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         elif not args:
             output.write(
                 "Embedded Python 3.13 is ready. Run a script path, -c <code>, or -m <module>.\n"
+            )
+        elif args[0] in ("-V", "--version", "-VV"):
+            # These are interpreter options, not script paths. Return the actual
+            # Chaquopy interpreter version without trying to resolve "-V" in the project.
+            output.write("Python " + sys.version.splitlines()[0] + "\n")
+        elif args[0] in ("-h", "--help"):
+            output.write(
+                "Embedded Python 3.13 command usage:\n"
+                "  python [script.py] [args ...]\n"
+                "  python -c <code> [args ...]\n"
+                "  python -m module [args ...]\n"
+                "  python -V | --version\n"
+                "  python -h | --help\n"
+                "Python runs inside Oreshnik through Chaquopy. Child-shell commands such as "
+                "nohup python3 are not standalone executables; invoke the Python tool directly.\n"
             )
         elif args[0] == "-c":
             if len(args) < 2:

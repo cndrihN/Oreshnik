@@ -293,7 +293,7 @@ jobs:
             [sqlite3]=sqlite3-3.51.3.static [jq]=jq-1.7.1 [rsync]=rsync-3.5.1
             [dig]=dig [openssl]=openssl-3.5.8 [rg]=ripgrep [nano]=nano-static-9.3
             [vim]=vim_9.1_static [htop]=htop_static_3.5.3 [strace]=strace-7.2
-            [stunnel]=stunnel_static [xz]=xz [zstd]=zstd-1.6.0 [gawk]=gawk
+            [stunnel]=stunnel_static [zstd]=zstd-1.6.0 [gawk]=gawk
             [find]=find [fd]=fd [xxd]=xxd_9.1_static [ncat]=ncat [socat]=socat-1.8.1.3
             [bvi]=bvi.static [bmore]=bmore.static [aapt2]=aapt2 [bat]=bat
             [bc]=bc [btop]=btop-1.4.7-v1.0.1 [cpio]=cpio
@@ -338,6 +338,430 @@ jobs:
           EOF
           printf 'Additional tools are listed in network/available-tools.txt; omitted entries are documented in network/skipped-tools.txt.\n' >> "app/src/main/assets/runtimes/$ABI/manifest.txt"
           ls -lh "$DEST"
+      - name: Build XZ Utils 5.8.5 for Android/Bionic ARM64
+        run: |
+          set -euo pipefail
+          VERSION=5.8.5
+          ARCHIVE=/tmp/xz-$VERSION.tar.gz
+          SOURCE=/tmp/oreshnik-xz-$VERSION
+          DEST="app/src/main/assets/runtimes/arm64-v8a/network/bin"
+          ROOT="app/src/main/assets/runtimes/arm64-v8a/network"
+          NDK_BIN="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          curl -fL --retry 4 --retry-all-errors --connect-timeout 20 --max-time 600 \
+            "https://github.com/tukaani-project/xz/releases/download/v$VERSION/xz-$VERSION.tar.gz" -o "$ARCHIVE"
+          echo "7393bd41ebac79c9817547f27b599a55db5574978f5902453f5a9e6665fec789  $ARCHIVE" | sha256sum -c -
+          rm -rf "$SOURCE"
+          mkdir -p "$SOURCE"
+          tar -xzf "$ARCHIVE" -C "$SOURCE" --strip-components=1
+          (
+            cd "$SOURCE"
+            export CC="$NDK_BIN/aarch64-linux-android28-clang"
+            export AR="$NDK_BIN/llvm-ar"
+            export RANLIB="$NDK_BIN/llvm-ranlib"
+            export NM="$NDK_BIN/llvm-nm"
+            export STRIP="$NDK_BIN/llvm-strip"
+            export CFLAGS="-O2 -fPIE"
+            export LDFLAGS="-pie"
+            ./configure \
+              --build="$(./build-aux/config.guess)" \
+              --host=aarch64-linux-android \
+              --prefix=/tmp/oreshnik-xz-install \
+              --disable-shared --enable-static \
+              --disable-doc --disable-nls
+            make -j2
+          )
+          XZ_BIN="$SOURCE/src/xz/xz"
+          test -s "$XZ_BIN"
+          file "$XZ_BIN" | grep 'ELF 64-bit LSB.*ARM aarch64' >/dev/null
+          readelf -h "$XZ_BIN" | grep 'AArch64' >/dev/null
+          NEEDED="$(readelf -d "$XZ_BIN" | awk -F'[][]' '/Shared library:/ {print $2}' || true)"
+          if printf '%s\\n' "$NEEDED" | grep -E 'libpthread|libc[.]so[.]6' >/dev/null; then
+            echo "::error::Android XZ binary unexpectedly depends on a glibc-only library: $NEEDED"
+            exit 1
+          fi
+          mkdir -p "$DEST" "$ROOT/licenses"
+          install -m 755 "$XZ_BIN" "$DEST/xz"
+          cp "$SOURCE/COPYING" "$ROOT/licenses/XZ-COPYING" 2>/dev/null || true
+          printf 'XZ Utils=%s\\nRuntime=Android/Bionic ARM64 (Android NDK r30)\\nSource=https://github.com/tukaani-project/xz/releases/tag/v%s\\n' "$VERSION" "$VERSION" > "$ROOT/xz-build-info.txt"
+          echo "xz" >> "$ROOT/available-tools.txt"
+          sort -u "$ROOT/available-tools.txt" -o "$ROOT/available-tools.txt"
+          echo "Verified XZ Utils $VERSION Android/Bionic executable:"
+          readelf -d "$DEST/xz" | grep NEEDED || true
+          ls -lh "$DEST/xz"
+
+      - name: Bundle JADX and Apktool archives for first-run extraction
+        run: |
+          set -euo pipefail
+          BUNDLE=/tmp/oreshnik-decompiler-bundle
+          ASSET_DIR=app/src/main/assets/decompilers
+          rm -rf "$BUNDLE"
+          mkdir -p "$BUNDLE/jadx" "$BUNDLE/apktool" "$ASSET_DIR"
+          NDK_SYSROOT_LIB="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
+          ARM64_LIBCXX="$NDK_SYSROOT_LIB/aarch64-linux-android/libc++_shared.so"
+          X86_64_LIBCXX="$NDK_SYSROOT_LIB/x86_64-linux-android/libc++_shared.so"
+          test -s "$ARM64_LIBCXX"
+          test -s "$X86_64_LIBCXX"
+
+          JADx_ZIP=/tmp/jadx-1.5.7.zip
+          curl -fL --retry 3 "https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip" -o "$JADx_ZIP"
+          echo "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3  $JADx_ZIP" | sha256sum -c -
+          mkdir -p /tmp/oreshnik-jadx
+          unzip -q "$JADx_ZIP" -d /tmp/oreshnik-jadx
+          JADx_LAUNCHER="$(find /tmp/oreshnik-jadx -type f -path '*/bin/jadx' -print -quit)"
+          test -n "$JADx_LAUNCHER"
+          JADx_ROOT="${JADx_LAUNCHER%/bin/jadx}"
+          test -s "$JADx_ROOT/bin/jadx"
+          cp -a "$JADx_ROOT/." "$BUNDLE/jadx/"
+
+          APKTOOL_JAR=/tmp/apktool_3.0.3.jar
+          curl -fL --retry 3 "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar" -o "$APKTOOL_JAR"
+          echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  $APKTOOL_JAR" | sha256sum -c -
+          cp "$APKTOOL_JAR" "$BUNDLE/apktool/apktool_3.0.3.jar"
+
+          # Standalone OpenJDK 21 runtime cross-built for Android/Bionic ARM64.
+          # This build has no Termux prefix or sibling-library dependency.
+          JRE_ARCHIVE=/tmp/oreshnik-jre21-aarch64.tar.xz
+          curl -fL --retry 3 "https://github.com/Project-crafting/openjdk-android-hostcraft/releases/download/openjdk-2026.11.01-0456/jre-21-aarch64.tar.xz" -o "$JRE_ARCHIVE"
+          echo "c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f  $JRE_ARCHIVE" | sha256sum -c -
+          mkdir -p /tmp/oreshnik-jre21
+          tar -xJf "$JRE_ARCHIVE" -C /tmp/oreshnik-jre21
+          JAVA_LAUNCHER="$(find /tmp/oreshnik-jre21 -type f -path '*/bin/java' -print -quit)"
+          test -n "$JAVA_LAUNCHER"
+          JAVA_ROOT="${JAVA_LAUNCHER%/bin/java}"
+          test -s "$JAVA_ROOT/bin/java"
+          test -s "$JAVA_ROOT/lib/server/libjvm.so"
+          test -s "$JAVA_ROOT/lib/modules"
+          grep -q 'java.desktop' "$JAVA_ROOT/release"
+          readelf -h "$JAVA_ROOT/bin/java" | grep 'AArch64' >/dev/null
+          readelf -h "$JAVA_ROOT/lib/server/libjvm.so" | grep 'AArch64' >/dev/null
+          chmod 755 "$JAVA_ROOT/bin/java"
+          # Android denies execve from writable app-private filesDir on many modern builds.
+          # Package the verified PIE launcher as an APK native library so PackageManager
+          # extracts it into ApplicationInfo.nativeLibraryDir with executable permissions.
+          mkdir -p app/src/main/jniLibs/arm64-v8a
+          cp "$JAVA_ROOT/bin/java" app/src/main/jniLibs/arm64-v8a/libjava_exec.so
+          chmod 755 app/src/main/jniLibs/arm64-v8a/libjava_exec.so
+          readelf -h app/src/main/jniLibs/arm64-v8a/libjava_exec.so | grep 'AArch64' >/dev/null
+          mkdir -p "$BUNDLE/java-21-openjdk"
+          # Resolve runtime symlinks before ZIP packaging; the Android ZIP extractor installs regular files only.
+          cp -RL "$JAVA_ROOT/." "$BUNDLE/java-21-openjdk/"
+          if ! readelf -d "$JAVA_LAUNCHER" | grep -F "libc++_shared.so" >/dev/null; then
+            echo "::error::The Android ARM64 OpenJDK launcher does not declare its expected libc++_shared.so dependency"
+            exit 1
+          fi
+          cp "$ARM64_LIBCXX" "$BUNDLE/java-21-openjdk/lib/libc++_shared.so"
+          readelf -h "$BUNDLE/java-21-openjdk/lib/libc++_shared.so" | grep "AArch64" >/dev/null
+          test -s "$BUNDLE/java-21-openjdk/lib/libc++_shared.so"
+          # Resolve the launcher's DT_NEEDED entry before Java starts. Android's app
+          # linker namespace reliably exposes nativeLibraryDir to child processes.
+          # Keep another copy in JAVA_HOME for tools that load libraries after startup.
+          cp "$ARM64_LIBCXX" app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          chmod 755 app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          readelf -h app/src/main/jniLibs/arm64-v8a/libc++_shared.so | grep "AArch64" >/dev/null
+          test -s app/src/main/jniLibs/arm64-v8a/libc++_shared.so
+          printf 'OpenJDK 21 Android ARM64 (HostCraft source-built headless JRE)\nSHA256=%s\n' "c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f" > "$BUNDLE/java-21-openjdk/ANDROID-BUILD-INFO.txt"
+
+          # Also package the matching x86_64 JRE for emulator and x86_64 devices.
+          JRE_X64_ARCHIVE=/tmp/oreshnik-jre21-x86_64.tar.xz
+          curl -fL --retry 3 "https://github.com/Project-crafting/openjdk-android-hostcraft/releases/download/openjdk-2026.11.01-0456/jre-21-x86_64.tar.xz" -o "$JRE_X64_ARCHIVE"
+          echo "461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267  $JRE_X64_ARCHIVE" | sha256sum -c -
+          mkdir -p /tmp/oreshnik-jre21-x86_64
+          tar -xJf "$JRE_X64_ARCHIVE" -C /tmp/oreshnik-jre21-x86_64
+          JAVA_X64_LAUNCHER="$(find /tmp/oreshnik-jre21-x86_64 -type f -path '*/bin/java' -print -quit)"
+          test -n "$JAVA_X64_LAUNCHER"
+          JAVA_X64_ROOT="${JAVA_X64_LAUNCHER%/bin/java}"
+          test -s "$JAVA_X64_ROOT/lib/server/libjvm.so"
+          test -s "$JAVA_X64_ROOT/lib/modules"
+          grep -q 'java.desktop' "$JAVA_X64_ROOT/release"
+          readelf -h "$JAVA_X64_ROOT/bin/java" | grep 'X86-64' >/dev/null
+          readelf -h "$JAVA_X64_ROOT/lib/server/libjvm.so" | grep 'X86-64' >/dev/null
+          chmod 755 "$JAVA_X64_ROOT/bin/java"
+          mkdir -p app/src/main/jniLibs/x86_64
+          cp "$JAVA_X64_ROOT/bin/java" app/src/main/jniLibs/x86_64/libjava_exec.so
+          chmod 755 app/src/main/jniLibs/x86_64/libjava_exec.so
+          readelf -h app/src/main/jniLibs/x86_64/libjava_exec.so | grep 'X86-64' >/dev/null
+          mkdir -p "$BUNDLE/java-21-openjdk-x86_64"
+          cp -RL "$JAVA_X64_ROOT/." "$BUNDLE/java-21-openjdk-x86_64/"
+          if ! readelf -d "$JAVA_X64_LAUNCHER" | grep -F "libc++_shared.so" >/dev/null; then
+            echo "::error::The Android x86_64 OpenJDK launcher does not declare its expected libc++_shared.so dependency"
+            exit 1
+          fi
+          cp "$X86_64_LIBCXX" "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so"
+          readelf -h "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so" | grep "X86-64" >/dev/null
+          test -s "$BUNDLE/java-21-openjdk-x86_64/lib/libc++_shared.so"
+          cp "$X86_64_LIBCXX" app/src/main/jniLibs/x86_64/libc++_shared.so
+          chmod 755 app/src/main/jniLibs/x86_64/libc++_shared.so
+          readelf -h app/src/main/jniLibs/x86_64/libc++_shared.so | grep "X86-64" >/dev/null
+          test -s app/src/main/jniLibs/x86_64/libc++_shared.so
+          printf 'OpenJDK 21 Android x86_64 (HostCraft source-built headless JRE)\nSHA256=%s\n' "461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267" > "$BUNDLE/java-21-openjdk-x86_64/ANDROID-BUILD-INFO.txt"
+
+          cat > "$BUNDLE/README.txt" <<'EOF'
+          Oreshnik Android Java execution bridge
+          OpenJDK 21: Android/Bionic ARM64 and x86_64 headless JREs, source-built by Project-crafting/openjdk-android-hostcraft.
+          No Termux installation, Termux prefix, root access, or external Java app is required.
+          JADX 1.5.7: Apache-2.0; official distribution from skylot/jadx.
+          Apktool 3.0.3: Apache-2.0; official executable JAR from iBotPeaches/Apktool.
+          Runtime and tools are extracted into app-private files/runtimes/decompilers.
+          Each JRE includes the matching Android NDK r30 libc++_shared.so beside its native libraries.
+          CLI launchers are started by Oreshnik's workspace command runner using this JRE.
+          The runtime is headless; GUI/X11 Java applications are not supported.
+          Official sources:
+          https://github.com/Project-crafting/openjdk-android-hostcraft/releases/tag/openjdk-2026.11.01-0456
+          https://github.com/skylot/jadx/releases/tag/v1.5.7
+          https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3
+          EOF
+          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJAVA_RUNTIME_LIBCXX=Android NDK r30 libc++_shared.so for ARM64 and x86_64\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
+          (cd "$BUNDLE" && zip -qr "$GITHUB_WORKSPACE/$ASSET_DIR/decompilers.zip" .)
+          unzip -l "$ASSET_DIR/decompilers.zip" | tail -n 12
+          test -s "$ASSET_DIR/decompilers.zip"
+          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fx "java-21-openjdk/lib/libc++_shared.so" >/dev/null
+          unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fx "java-21-openjdk-x86_64/lib/libc++_shared.so" >/dev/null
+          ls -lh "$ASSET_DIR/decompilers.zip"
+      - name: Bundle verified Android ARM64 Radare2 and decompiler plugins
+        run: bash .github/scripts/bundle-radare2.sh
+      - name: Bundle headless reverse-engineering and security assessment tools
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: bash .github/scripts/bundle-headless-tools.sh
+      - name: Stage native command executables in Android native library storage
+        run: |
+          set -euo pipefail
+          stage_elf() {
+            local source="$1"
+            local output="$2"
+            local expected_machine="$3"
+            local native_dir="$4"
+            if [ ! -s "$source" ]; then
+              echo "::error::Native executable missing or empty: $source"
+              return 1
+            fi
+            local file_info
+            file_info="$(file -b "$source")"
+            local elf_machine
+            elf_machine="$(readelf -h "$source" 2>&1 | sed -n 's/^[[:space:]]*Machine:[[:space:]]*//p' | head -n1)"
+            echo "Checking $source: $file_info; machine=$elf_machine; expected=$expected_machine"
+            case "$expected_machine:$elf_machine" in
+              AArch64:*AArch64*|X86-64:*X86-64*) ;;
+              *)
+                echo "::error::Wrong ELF architecture for $source: expected $expected_machine, got $elf_machine"
+                return 1
+                ;;
+            esac
+            case "$file_info" in
+              *"ELF 64-bit"*) ;;
+              *)
+                echo "::error::Not a 64-bit ELF executable: $source ($file_info)"
+                return 1
+                ;;
+            esac
+            mkdir -p "$native_dir"
+            cp "$source" "$native_dir/$output"
+            chmod 755 "$native_dir/$output"
+          }
+
+          # Network command assets are packaged for both supported ABIs.
+          for ABI in arm64-v8a x86_64; do
+            NATIVE="app/src/main/jniLibs/$ABI"
+            case "$ABI" in
+              arm64-v8a) MACHINE="AArch64" ;;
+              x86_64) MACHINE="X86-64" ;;
+            esac
+            NETWORK="app/src/main/assets/runtimes/$ABI/network/bin"
+            if [ -d "$NETWORK" ]; then
+              for source in "$NETWORK"/*; do
+                [ -f "$source" ] || continue
+                name="$(basename "$source")"
+                if file "$source" | grep 'ELF 64-bit' >/dev/null; then
+                  stage_elf "$source" "libexec_net_${name}.so" "$MACHINE" "$NATIVE"
+                fi
+              done
+            fi
+          done
+
+          # Reverse-engineering bundles are currently built for ARM64 only.
+          ABI=arm64-v8a
+          NATIVE="app/src/main/jniLibs/$ABI"
+          MACHINE="AArch64"
+          mkdir -p "$NATIVE"
+
+          # Extract the complete pinned Radare2 payload before staging its launcher.
+          # The r2 entry in this archive may be a symlink; tar -xO can therefore
+          # produce an empty stream even when the archive member is present.
+          R2_ARCHIVE="app/src/main/assets/runtimes/$ABI/radare2/r2.tar.gz"
+          if [ -s "$R2_ARCHIVE" ]; then
+            R2_STAGE_DIR="/tmp/oreshnik-r2-stage"
+            rm -rf "$R2_STAGE_DIR"
+            mkdir -p "$R2_STAGE_DIR"
+            echo "Radare2 launcher archive entry:"
+            tar -tvzf "$R2_ARCHIVE" radare2/bin/r2
+            tar -xzf "$R2_ARCHIVE" -C "$R2_STAGE_DIR"
+            R2_EXEC="$R2_STAGE_DIR/radare2/bin/r2"
+            if [ -L "$R2_EXEC" ]; then
+              echo "Radare2 launcher symlink: $(readlink "$R2_EXEC")"
+            fi
+            R2_EXEC="$(readlink -f "$R2_EXEC" 2>/dev/null || true)"
+            if [ -z "$R2_EXEC" ] || [ ! -s "$R2_EXEC" ]; then
+              echo "::error::Radare2 launcher was not extracted as a non-empty file"
+              find "$R2_STAGE_DIR" -maxdepth 5 -type f -o -type l | sort | head -n 100
+              exit 1
+            fi
+            stage_elf "$R2_EXEC" libexec_r2.so "$MACHINE" "$NATIVE"
+          fi
+
+          # Stage native headless security executables; their data/libraries remain in assets.
+          SECURITY_ZIP="app/src/main/assets/security-tools.zip"
+          if [ -s "$SECURITY_ZIP" ]; then
+            rm -rf /tmp/oreshnik-security-stage
+            mkdir -p /tmp/oreshnik-security-stage
+            unzip -q "$SECURITY_ZIP" -d /tmp/oreshnik-security-stage
+            echo "Security bundle native executable inventory:"
+            find /tmp/oreshnik-security-stage -type f \( -name rizin -o -name frida-server -o -name nuclei -o -name httpx -o -name subfinder -o -name gobuster -o -name ffuf \) -print
+            stage_elf /tmp/oreshnik-security-stage/rizin/bin/rizin libexec_sec_rizin.so "$MACHINE" "$NATIVE"
+            for tool in frida-server nuclei httpx subfinder gobuster ffuf; do
+              stage_elf "/tmp/oreshnik-security-stage/bin/$tool" "libexec_sec_${tool}.so" "$MACHINE" "$NATIVE"
+            done
+          fi
+
+          echo "Staged native launchers:"
+          ls -lh "$NATIVE"/lib*exec.so
+      - name: Bundle verified Android/Bionic ARM64 Clang 21.1.8 with NDK r30 sysroot
+        run: bash .github/scripts/bundle-android-clang-toolchain.sh
+      - name: Build APKs and copy to repository root
+        run: |
+          set -o pipefail
+          gradle :app:copyApksToProjectRoot --stacktrace --info 2>&1 | tee build.log
+      - name: Verify root APK outputs
+        run: |
+          test -s Oreshnik-debug.apk
+          test -s Oreshnik-release-unsigned.apk
+          ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk
+      - name: Sign and verify release APK
+        if: github.event_name != 'pull_request'
+        env:
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for secret_name in ANDROID_SIGNING_KEYSTORE_BASE64 ANDROID_SIGNING_KEYSTORE_PASSWORD ANDROID_SIGNING_KEY_ALIAS ANDROID_SIGNING_KEY_PASSWORD; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret: ${secret_name}. Add all four ANDROID_SIGNING_* secrets before running a release build."
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/oreshnik-release.keystore"
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type JKS \
+            --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+            --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+            --out Oreshnik-release.apk \
+            Oreshnik-release-unsigned.apk
+          "$APKSIGNER" verify --verbose --print-certs Oreshnik-release.apk | tee signing-verification.txt
+          test -s Oreshnik-release.apk
+      - name: Prepare versioned APK release assets
+        if: github.event_name != 'pull_request'
+        run: |
+          set -euo pipefail
+          test -s Oreshnik-debug.apk
+          test -s Oreshnik-release.apk
+          {
+            echo "Application: Oreshnik"
+            echo "Application ID: com.cndrih.oreshnik"
+            echo "Build number: $GITHUB_RUN_NUMBER"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Commit: $GITHUB_SHA"
+            echo "Branch: $GITHUB_REF_NAME"
+            echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Debug APK: Oreshnik-debug.apk"
+            echo "Release APK: Oreshnik-release.apk (signed with the Oreshnik release certificate)."
+          } > BUILD-INFO.txt
+          sha256sum Oreshnik-debug.apk Oreshnik-release.apk > SHA256SUMS
+          ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
+      - name: Publish versioned GitHub Release
+        if: github.event_name != 'pull_request'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Oreshnik build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            Oreshnik-debug.apk
+            Oreshnik-release.apk
+            BUILD-INFO.txt
+            SHA256SUMS
+      - name: Package updated source code
+        if: github.event_name != 'pull_request'
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          root = Path(".")
+          output = root / "Oreshnik-updated-source.zip"
+          excluded_names = {
+              "Oreshnik-updated-source.zip",
+              "build.log",
+          }
+          excluded_parts = {".git", ".gradle", "build", ".idea"}
+          with ZipFile(output, "w", ZIP_DEFLATED, compresslevel=1) as archive:
+              for path in root.rglob("*"):
+                  if not path.is_file():
+                      continue
+                  if path == output or path.name in excluded_names:
+                      continue
+                  if path.suffix.lower() in {".apk", ".aab"}:
+                      continue
+                  if any(part in excluded_parts for part in path.parts):
+                      continue
+                  archive.write(path, path.as_posix())
+          PY
+          test -s Oreshnik-updated-source.zip
+          unzip -tq Oreshnik-updated-source.zip
+          ls -lh Oreshnik-updated-source.zip
+      - name: Upload updated source ZIP
+        continue-on-error: true
+        if: github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oreshnik-updated-source
+          path: Oreshnik-updated-source.zip
+          if-no-files-found: error
+      - name: Upload root APK artifacts
+        continue-on-error: true
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oreshnik-apks
+          path: |
+            Oreshnik-debug.apk
+            Oreshnik-release.apk
+            build.log
+          if-no-files-found: warn
+ >/dev/null; then
+            echo "::error::Android XZ binary unexpectedly depends on a glibc-only library: $NEEDED"
+            exit 1
+          fi
+          mkdir -p "$DEST" "$ROOT/licenses"
+          install -m 755 "$XZ_BIN" "$DEST/xz"
+          cp "$SOURCE/COPYING" "$ROOT/licenses/XZ-COPYING" 2>/dev/null || true
+          printf 'XZ Utils=%s\\nRuntime=Android/Bionic ARM64 (Android NDK r30)\\nSource=https://github.com/tukaani-project/xz/releases/tag/v%s\\n' "$VERSION" "$VERSION" > "$ROOT/xz-build-info.txt"
+          echo "xz" >> "$ROOT/available-tools.txt"
+          sort -u "$ROOT/available-tools.txt" -o "$ROOT/available-tools.txt"
+          echo "Verified XZ Utils $VERSION Android/Bionic executable:"
+          readelf -d "$DEST/xz" | grep NEEDED || true
+          ls -lh "$DEST/xz"
       - name: Build LGPL FFmpeg 9.1 for Android ARM64 and x86_64
         run: bash .github/scripts/build-ffmpeg-android.sh
 

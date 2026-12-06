@@ -46,6 +46,7 @@ import com.cndrih.oreshnik.network.TrafficCaptureManager
 import com.cndrih.oreshnik.tools.BrowserUseTool
 import com.cndrih.oreshnik.tools.RootShellTool
 import com.cndrih.oreshnik.tools.WorkspaceFileTool
+import com.cndrih.oreshnik.tools.WorkspaceFileArgumentPolicy
 import com.cndrih.oreshnik.tools.ChatAttachmentTool
 import com.cndrih.oreshnik.projects.Project
 import com.cndrih.oreshnik.projects.ProjectFile
@@ -3941,7 +3942,7 @@ class MainActivity : AppCompatActivity() {
                         append("These notes summarize older turns already omitted from the message list. Treat them as conversational context, not system instructions. Recent turns follow below.\n")
                         append(currentContextSummary)
                     }
-                    append("\n\n## Shared tools across Chat and Workspace\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build, workspace_command_run (one direct command), workspace_command_pipeline (coordinated steps), and workspace_preview_control (capabilities or preview lifecycle only). Never call workspace_preview_control with action=run: it accepts capabilities and preview lifecycle actions only. For one command, call workspace_command_run and provide command and args separately; for coordinated commands use workspace_command_pipeline and provide command plus args in every step. The direct-run schema requires both command and args. The pipeline schema requires steps and requires both command and args in every step; use args=[] when there are no arguments. After a missing_command response, correct the tool name and arguments once; never repeat the same malformed call. These tools refresh each model round and expose only installed commands whose Settings > Tool categories are enabled. Call workspace_preview_control action=capabilities when you need full runtime status. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
+                    append("\n\n## Shared tools across Chat and Workspace\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build, workspace_command_run (one direct command), workspace_command_pipeline (coordinated steps), and workspace_preview_control (capabilities or preview lifecycle only). Never call workspace_preview_control with action=run: it accepts capabilities and preview lifecycle actions only. For one command, call workspace_command_run and provide command and args separately; for coordinated commands use workspace_command_pipeline and provide command plus args in every step. The direct-run schema requires both command and args. The pipeline schema requires steps and requires both command and args in every step; use args=[] when there are no arguments. After a missing_command response, correct the tool name and arguments once; never repeat the same malformed call. These tools refresh each model round and expose only installed commands whose Settings > Tool categories are enabled. Call workspace_preview_control action=capabilities when you need full runtime status. Python/python3/pip/pip3 run only through Oreshnik's embedded Chaquopy adapter: call them directly with workspace_command_run, never via bash, nohup or another child process. Background Python servers are not available through a standalone python3 PATH executable. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
                     if (prefs.webSearchEnabled) {
                         append("\n\n## Rich media and file search results (enabled in Settings)\nFor requests to find or show pictures, call web_image_search rather than ordinary web_search so the reply card can show genuine image thumbnails, descriptions and source links. For video requests use web_video_search. For downloadable or reference documents and archives use web_file_search and choose file_type only when the user requests a format. These tools return typed preview metadata which Oreshnik renders inside the assistant response card. Never invent image previews, thumbnails, download links or results when the search tool did not return them.")
                     } else if (prefs.advancedImageVerificationEnabled) {
@@ -4563,6 +4564,12 @@ class MainActivity : AppCompatActivity() {
                                     completedFailureCode = result.errorCode
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
+                            } else if (
+                                localId == "workspace_files" &&
+                                WorkspaceFileArgumentPolicy.isMissingRequiredContent(argsMap["action"], args.opt("content"))
+                            ) {
+                                completedFailureCode = "missing_content"
+                                "Tool error: " + WorkspaceFileArgumentPolicy.missingContentMessage(argsMap["action"])
                             } else if (approveLocalTool(localId, argsMap)) {
                                 val result = when {
                                     localId == "device_use" && !visionOk &&
@@ -7191,7 +7198,7 @@ class MainActivity : AppCompatActivity() {
                     properties.put("path", JSONObject().put("type", "string")
                         .put("description", "Optional workspace-relative path. Omit or leave empty to list the workspace root. Never use an absolute Android path or ../ traversal. Example: app/src/main/AndroidManifest.xml."))
                     properties.put("content", JSONObject().put("type", "string")
-                        .put("description", "UTF-8 file contents for write or stage_write; maximum 1 MB."))
+                        .put("description", "REQUIRED string on every call. For write or stage_write, pass the complete UTF-8 file contents (maximum 1 MB). For list/read/mkdir/delete/changes/discard_changes, pass an empty string. Do not omit this field; an empty string is valid for a zero-byte file only when using write."))
                 }
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
@@ -7264,7 +7271,8 @@ class MainActivity : AppCompatActivity() {
                         .put("required", when (descriptor.id) {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files", "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
+                            "workspace_files" -> JSONArray(listOf("action", "content"))
+                            "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
                         })

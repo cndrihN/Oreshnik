@@ -6,6 +6,7 @@ import com.cndrih.oreshnik.data.AdaptiveResourceManager
 
 import android.content.Context
 import android.os.Build
+import android.net.ConnectivityManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -56,7 +57,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm, embedded PHP/Composer (invoke only through workspace_command_run; no standalone PHP executable or PHP -S server is exposed; preview_start serves static files only), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
+        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip; Python 3.13 is an embedded Chaquopy adapter, not a standalone shell executable. Invoke python/python3/pip/pip3 directly through workspace_command_run; do not try to launch it from bash, nohup or another child process. Embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm, embedded PHP/Composer (invoke only through workspace_command_run; no standalone PHP executable or PHP -S server is exposed; preview_start serves static files only), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -96,7 +97,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 command in PROCESS_INSPECTION_COMMANDS -> true
                 command == "remote-tool" -> isCategoryEnabled("network") && resolved["ssh"] != null
                 command == "git" -> true
-                command in EMBEDDED_PYTHON_COMMANDS -> true
+                command == "python" || command == "python3" -> true
+                command == "pip" || command == "pip3" -> isEmbeddedPipAvailable()
                 command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
                 command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
                 command == "grep" || command == "file" -> true
@@ -106,9 +108,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     fun capabilityReport(): String = buildString {
-        appendLine("Available commands on this device:")
+        appendLine("Commands callable through Oreshnik on this device (standalone, built-in and embedded adapters):")
         appendLine(availableCommands().joinToString(", ").ifBlank { "No external commands are currently available." })
         appendLine()
+        appendLine("Embedded Python: python/python3 run through Chaquopy inside Oreshnik. They are not standalone shell/PATH executables; call them directly with workspace_command_run, not from bash/nohup child processes. pip/pip3 are exposed only when the bundled pip module is present; they are also direct-tool only.")
         append(runtimeDetails())
         appendLine()
         val headless = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "smali", "baksmali", "dexdump", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
@@ -120,7 +123,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun runtimeStatus(): String {
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
-        val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
+        val bundled = mutableListOf("CPython 3.13 · embedded Chaquopy runner (not a standalone shell executable)", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
+        if (isEmbeddedPipAvailable()) bundled += "pip · embedded Chaquopy adapter (direct tool only)"
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
         if (File(runtimeRoot, "composer/bin/composer").isFile) bundled += "Composer 2.11.3 · extracted PHP source"
         if ("node" in available) bundled += "Node.js · bundled"
@@ -134,7 +138,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (mediaFfmpeg.canExecute() && mediaFfprobe.canExecute()) {
             bundled += "FFmpeg 9.1 + FFprobe 9.1 · Android/Bionic · local video/audio conversion and probing"
         }
-        if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
+        if (isRadare2Available()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
         if (isHeadlessToolAvailable("rizin")) bundled += "Rizin · Android ARM64"
         if (isHeadlessToolAvailable("binsider")) bundled += "Binsider headless static-analysis bridge · Rizin"
         if (isHeadlessToolAvailable("frida-server")) bundled += "Frida server · Android ARM64 (root required)"
@@ -161,8 +165,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun runtimeDetails(): String = runtimeCommands().entries.joinToString("\n") { entry ->
         entry.key + ": " + (entry.value?.absolutePath ?: "not a standalone executable")
     } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
-        "\nPython: bundled CPython 3.13 (Chaquopy)" +
-        "\nRadare2: " + (if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) "6.2.6 with r2ghidra/r2dec plugins" else "not installed") +
+        "\nPython: CPython 3.13 via embedded Chaquopy API; direct Oreshnik tool only, not available as child-shell python3" +
+        "\nPip: " + (if (isEmbeddedPipAvailable()) "25.3 bundled in the app-private Chaquopy package path; direct Oreshnik tool only" else "not bundled; python -m pip and pip/pip3 are unavailable") +
+        "\nRadare2: " + (if (isRadare2Available()) "6.2.6 with r2ghidra/r2dec plugins and libr_main.so verified" else "not installed or missing required libr_main.so runtime library") +
         "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
         "\nFrida: " + (if (isHeadlessToolAvailable("frida-server")) "Android ARM64 server bundled; root required; local Frida client not bundled" else "not installed") +
         "\nSmali/Baksmali: " + (if (isHeadlessToolAvailable("smali") && isHeadlessToolAvailable("baksmali")) "3.0.10 headless Java CLI" else "not installed") +
@@ -176,7 +181,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nAndroid ARM64 C/C++: " + (if ("clang" in availableCommands()) "Clang 21.1.8 + LLVM binutils with NDK r30 sysroot (direct compiler tools); Gradle externalNativeBuild/CMake integration remains CI-only." else "Clang toolchain not installed for this ABI; use desktop CI.") +
         "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
-        "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
+        "\\nOptional ARM64 tools verified (cross-checked against current command resolution): " + verifiedOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
+        "\nOptional ARM64 tools listed but not currently executable: " + unavailableOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
@@ -194,6 +200,32 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nAdditional Bionic utilities: " + listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { File(app.applicationInfo.nativeLibraryDir, "libexec_net_" + it + ".so").canExecute() }.joinToString(", ") +
         "\nThird-party runtime credits: Towartz (GPL-3.0 with additional terms), OpenSSH (BSD-style), curl (curl license), libsmb2 (LGPL-2.1; smb2-cp GPL-3.0), npm CLI (Artistic-2.0), PHPAndro (BSD-2-Clause), Composer (MIT)" +
         "\nApp runtime folder: " + runtimeRoot.absolutePath
+
+    private fun declaredOptionalArm64Tools(): List<String> {
+        val manifest = File(runtimeRoot, "network/available-tools.txt")
+        if (!manifest.isFile) return emptyList()
+        return manifest.readText()
+            .split(Regex("[,;\\s]+"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+
+    private fun verifiedOptionalArm64Tools(): List<String> =
+        declaredOptionalArm64Tools().filter { command ->
+            command in COMMANDS &&
+                isCommandCategoryEnabled(command) &&
+                if (command in PYTHON_SECURITY_TOOLS) {
+                    isHeadlessToolAvailable(command)
+                } else {
+                    resolve(command)?.let { it.isFile && it.canExecute() } == true
+                }
+        }
+
+    private fun unavailableOptionalArm64Tools(): List<String> {
+        val verified = verifiedOptionalArm64Tools().toSet()
+        return declaredOptionalArm64Tools().filterNot { it in verified }
+    }
 
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
@@ -340,7 +372,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.info("WorkspaceCommand", "Pruned Android/data and Android/obb from recursive shared-storage find.")
                 }
             }
-            if (command == "jadx") {
+            if (command == "jadx" && !WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(args)) {
                 val supportedInputExtensions = setOf("apk", "dex", "aar", "aab", "jar", "zip", "class", "apkm", "xapk")
                 fun inputFile(argument: String): File? {
                     if (argument.startsWith("-")) return null
@@ -424,13 +456,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             }
             if (command in PYTHON_SECURITY_TOOLS) {
-                validateAuthorizedSecurityTarget(command, args)
+                if (!WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
+                    validateAuthorizedSecurityTarget(command, args)
+                }
                 workspaceAccess.markLocalChangesPending()
                 val result = runBundledPythonTool(command, project, args, timeout)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
-            if (command in SECURITY_NETWORK_TOOLS) validateAuthorizedSecurityTarget(command, args)
+            if (command in SECURITY_NETWORK_TOOLS &&
+                !WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
+                validateAuthorizedSecurityTarget(command, args)
+            }
             if (command in EMBEDDED_PYTHON_COMMANDS) {
                 workspaceAccess.markLocalChangesPending()
                 val result = runEmbeddedPython(command, project, args, timeout)
@@ -446,10 +483,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (command == "git") {
                 return@withContext runEmbeddedGit(project, args)
             }
+            WorkspaceCommandArgumentPolicy.missingSmaliSubcommand(command, args)?.let { message ->
+                return@withContext ToolResult(false, message, "subcommand_required")
+            }
             val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
-            val executable = if (command in JAVA_LAUNCHER_COMMANDS) {
-                javaExecutable.takeIf { it.isFile && it.canExecute() }
-            } else resolve(command)
+            val executable = when {
+                WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args) -> resolve("htop")
+                command in JAVA_LAUNCHER_COMMANDS -> javaExecutable.takeIf { it.isFile && it.canExecute() }
+                else -> resolve(command)
+            }
             if (executable == null) {
                 AppFileLogger.warn("WorkspaceCommand", "Requested runtime command is unavailable: command=$command action=$action appAbi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
                 return@withContext ToolResult(
@@ -458,13 +500,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "runtime_missing"
                 )
             }
-            val commandArgs = when (command) {
-                "kotlinc" -> listOf("-Djava.awt.headless=true", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
+            var commandArgs = when (command) {
+                "kotlinc" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
                     "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler") + args
-                "kotlin" -> listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
+                "kotlin" -> listOf("-Djava.awt.headless=true", "-Dkotlin.home=${kotlinHome.absolutePath}", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
                     "org.jetbrains.kotlin.runner.Main") + args
+                "java" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}") + args
                 "npm" -> listOf(File(runtimeRoot, "node/lib/node_modules/npm/bin/npm-cli.js").absolutePath) + args
                 "npx" -> listOf(File(runtimeRoot, "node/lib/node_modules/npm/bin/npx-cli.js").absolutePath) + args
                 "jadx" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
@@ -495,6 +538,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "-jar", File(runtimeRoot, "security-tools/reverse/baksmali.jar").absolutePath, "dump") + args
                 "binsider" -> listOf("-q", "-c", "iI; iS; iE; izz") + args
                 else -> args
+            }
+            if (WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args)) {
+                commandArgs = WorkspaceCommandArgumentPolicy.htopBatchArguments(args)
+            }
+            if (command == "dig") {
+                commandArgs = WorkspaceDnsResolver.withSystemResolver(commandArgs, activeNetworkDnsServers())
             }
             // Arbitrary external commands may write anywhere inside the selected project.
             // Mark first so launch failures, cancellation and timeouts cannot allow a later pull
@@ -528,7 +577,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                 .redirectErrorStream(true)
                 .apply {
-                    environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
+                    environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
                     environment()["PATH"] = path
                     // Child commands launched from bash/npm/build scripts need the same verified
@@ -547,7 +596,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         environment()["JAVA_HOME"] = javaHome.absolutePath
                         if (command == "javac") environment()["ANDROID_HOME"] =
                             findAndroidSdkRoot()?.absolutePath.orEmpty()
-                        environment()["JAVA_TOOL_OPTIONS"] = "-Djava.awt.headless=true -Duser.home=${home.absolutePath} -Djava.io.tmpdir=${app.cacheDir.absolutePath}"
                     }
                     if (command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider")) {
                         environment()["RZ_PREFIX"] = File(runtimeRoot, "security-tools/rizin").absolutePath
@@ -557,6 +605,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         javaHome.resolve("lib").path, javaHome.resolve("lib/server").path, javaHome.resolve("lib/jli").path,
                         File(runtimeRoot, "lib").path, File(runtimeRoot, "lib64").path, File(runtimeRoot, "network/lib").path, File(runtimeRoot, "security-tools/rizin/lib").path, File(runtimeRoot, "security-tools/rizin/lib64").path,
                         File(app.filesDir, "radare2/lib").path, File(app.filesDir, "libs").path,
+                        if (command == "r2" || command == "radare2") radare2LibraryDirectories().map { it.absolutePath }.joinToString(File.pathSeparator) else "",
                         System.getenv("LD_LIBRARY_PATH").orEmpty()
                     ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
                     environment()["COMPOSER_HOME"] = File(home, ".composer").apply { mkdirs() }.absolutePath
@@ -682,6 +731,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
                         "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
                 }
+                WorkspaceCommandArgumentPolicy.pmapFailureMessage(code, output)
+                    ?.takeIf { command == "pmap" && code != 0 }
+                    ?.let { diagnostic ->
+                        return@withContext ToolResult(false, "Command: pmap " + args.joinToString(" ") +
+                            "\\nExit code: $code\\n\\n$diagnostic", "pmap_no_diagnostic")
+                    }
                 val noSearchMatches = command == "rg" && code == 1
                 val commandSucceeded = LegacyWorkspaceCommandAdapter.isSuccessfulExit(command, code)
                 if (noSearchMatches) {
@@ -832,7 +887,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun runFileInspection(project: File, args: List<String>): ToolResult {
-        if (args.isEmpty()) return ToolResult(false, "Usage: file <path> [path ...]", "invalid_arguments")
+        FileInspectionArguments.informationalOutput(args)?.let { return ToolResult(true, it) }
+        val unsupported = FileInspectionArguments.unsupportedOptions(args)
+        if (unsupported.isNotEmpty()) {
+            return ToolResult(
+                false,
+                "file: unsupported option(s): " + unsupported.joinToString(", ") + "\\n" +
+                    FileInspectionArguments.USAGE,
+                "unsupported_option"
+            )
+        }
         val output = args.map { argument ->
             val target = File(project, argument).canonicalFile
             require(target.path == project.canonicalPath || target.path.startsWith(project.canonicalPath + File.separator)) {
@@ -1062,7 +1126,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         try {
             if (!Python.isStarted()) Python.start(AndroidPlatform(app))
             val payload = Python.getInstance().getModule("oreshnik_python_runner")
-                .callAttr("run_command", command, project.absolutePath, JSONArray(args).toString(), timeout.toInt(), token).toString()
+                .callAttr(
+                    "run_command",
+                    command,
+                    project.absolutePath,
+                    JSONArray(args).toString(),
+                    timeout.toInt(),
+                    token,
+                    JSONArray(listOf(File(runtimeRoot, "security-tools/python/site-packages").absolutePath)).toString()
+                ).toString()
             val result = JSONObject(payload)
             val exitCode = result.optInt("exit_code", 1)
             val output = result.optString("output", "(no output)").takeLast(MAX_OUTPUT)
@@ -1090,6 +1162,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
     }
     private fun runEmbeddedGrep(project: File, args: List<String>): ToolResult {
+        WorkspaceCommandArgumentPolicy.grepInformationalOutput(args)?.let { return ToolResult(true, it) }
         return try {
             var ignoreCase = false
             var showLineNumbers = false
@@ -1186,7 +1259,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun isHeadlessToolAvailable(command: String): Boolean {
         if (command in PYTHON_SECURITY_TOOLS) {
             val dir = File(runtimeRoot, "security-tools/python")
-            val relative = when (command) {
+            if (command == "r2" || command == "radare2") {
+            val launcher = File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so")
+            return launcher.isFile && launcher.canExecute() &&
+                radare2MainLibraryDirectories().isNotEmpty()
+        }
+        val relative = when (command) {
                 "sqlmap" -> "sqlmap/sqlmap.py"
                 "dirsearch" -> "dirsearch/dirsearch.py"
                 "wafw00f" -> "wafw00f/main.py"
@@ -1306,6 +1384,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
     }
 
+    /** Uses Android's active network resolver configuration rather than assuming /etc/resolv.conf exists. */
+    private fun activeNetworkDnsServers(): List<String> = runCatching {
+        val manager = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            ?: return@runCatching emptyList()
+        val network = manager.activeNetwork ?: return@runCatching emptyList()
+        manager.getLinkProperties(network)?.dnsServers.orEmpty()
+            .filterNot { it.isAnyLocalAddress || it.isMulticastAddress }
+            .mapNotNull { it.hostAddress }
+    }.getOrDefault(emptyList())
+
     private fun shellQuote(value: String): String = "'" + value.replace("'", "'\\''") + "'"
 
     private suspend fun runBundledPythonTool(command: String, project: File, args: List<String>, timeout: Long): ToolResult {
@@ -1387,6 +1475,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return directory
     }
 
+    private fun isEmbeddedPipAvailable(): Boolean =
+        File(runtimeRoot, "security-tools/python/site-packages/pip/__init__.py").isFile
+
     private fun resolve(command: String): File? {
         if (command in NDK_TOOLCHAIN_COMMANDS) {
             if (Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a") return null
@@ -1409,7 +1500,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "php" -> listOf("php/bin/php", "php/php")
             "composer" -> listOf("composer/bin/composer", "composer/composer")
             "node", "npm", "npx" -> emptyList()
-            "r2", "radare2" -> listOf("radare2/bin/r2")
+            "r2", "radare2" -> emptyList()
             "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" -> listOf("security-tools/rizin/bin/rizin")
             "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf" -> listOf("security-tools/bin/$command")
             "ssh" -> listOf("network/bin/ssh")
@@ -1443,6 +1534,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             return java.takeIf { toolReady && it.isFile && it.canExecute() }
         }
+        // Resolve Rizin command aliases through their symlink paths so argv[0] is
+        // rz-bin/rz-asm/etc., not the shared libexec_sec_rizin.so filename.
+        if (command in RIZIN_COMMAND_ALIASES) {
+            val aliasExecutable = File(nativeCommandPath(), command)
+            if (aliasExecutable.isFile && aliasExecutable.canExecute()) return aliasExecutable
+        }
         val nativeExecutableName = when {
             command == "r2" || command == "radare2" -> "libexec_r2.so"
             command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider") -> "libexec_sec_rizin.so"
@@ -1472,6 +1569,27 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         relative.map { File(runtimeRoot, it) }.firstOrNull { it.isFile && it.canExecute() }?.let { return it }
         return System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
             .asSequence().map { File(it, command) }.firstOrNull { it.isFile && it.canExecute() }
+    }
+
+    private fun radare2MainLibraryDirectories(): List<File> {
+        val base = File(app.filesDir, "radare2")
+        if (!base.isDirectory) return emptyList()
+        return base.walkTopDown().maxDepth(10).filter { directory ->
+            directory.isDirectory && directory.listFiles()?.any { it.isFile && it.name == "libr_main.so" } == true
+        }.toList()
+    }
+
+    private fun radare2LibraryDirectories(): List<File> {
+        val base = File(app.filesDir, "radare2")
+        if (!base.isDirectory) return emptyList()
+        return base.walkTopDown().maxDepth(10).filter { directory ->
+            directory.isDirectory && directory.listFiles()?.any { it.isFile && it.extension == "so" } == true
+        }.toList()
+    }
+
+    private fun isRadare2Available(): Boolean {
+        val launcher = File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so")
+        return launcher.isFile && launcher.canExecute() && radare2MainLibraryDirectories().isNotEmpty()
     }
 
     private fun androidClangArguments(command: String): List<String> {
@@ -1739,6 +1857,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
             "llvm-as", "llvm-dis", "llvm-link"
         )
+        private val RIZIN_COMMAND_ALIASES = setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin", "apksigner", "d8", "r8")

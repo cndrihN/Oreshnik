@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.delay
 import java.io.ByteArrayOutputStream
 import java.io.File
 import kotlin.coroutines.resume
@@ -957,9 +958,65 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         return json.optString("message", "Form submission requested.")
     }
 
-    private fun captureScreenshot(): BrowserActionResult {
+    /**
+     * Wait for the actual WebView view hierarchy to be measured before drawing it.
+     * Navigation may finish before the chat card is attached/measured, especially when
+     * the browser panel has just been created or expanded by an agent tool call.
+     */
+    private suspend fun awaitBrowserViewport(web: WebView): Boolean {
+        expand()
+        visibility = View.VISIBLE
+        frame.visibility = View.VISIBLE
+        requestLayout()
+        frame.requestLayout()
+        web.requestLayout()
+        invalidate()
+        val ready = withTimeoutOrNull(BROWSER_VIEWPORT_LAYOUT_TIMEOUT_MS) {
+            while (!destroyed && current === web) {
+                if (web.width > 0 && web.height > 0) return@withTimeoutOrNull true
+
+                // Prefer the frame's actual measured dimensions. If the frame has not
+                // completed its own measure pass but its card has a real width, use that
+                // width and the browser's declared 420dp viewport height for one layout pass.
+                val displayWidth = resources.displayMetrics.widthPixels.takeIf { it > 0 } ?: dp(412)
+                val fallbackWidth = minOf(dp(412), (displayWidth - dp(24)).coerceAtLeast(dp(280)))
+                val availableWidth = frame.width.takeIf { it > 0 }
+                    ?: (width - paddingLeft - paddingRight - dp(20)).takeIf { it > 0 }
+                    ?: fallbackWidth
+                // A fixed fallback viewport is intentional: some WebView implementations
+                // report 0x0 from the view hierarchy even while the DOM has a live layout.
+                // Use a phone-sized 412x915dp viewport so screenshots remain possible.
+                val availableHeight = frame.height.takeIf { it > 0 } ?: dp(915)
+                if (availableWidth > 0 && availableHeight > 0) {
+                    val widthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
+                    val heightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
+                    // Measure only the WebView child. Do not reposition its parent frame;
+                    // Android owns the frame's position below the browser controls.
+                    web.measure(widthSpec, heightSpec)
+                    web.layout(0, 0, availableWidth, availableHeight)
+                    if (web.width > 0 && web.height > 0) return@withTimeoutOrNull true
+                }
+                frame.requestLayout()
+                web.requestLayout()
+                delay(BROWSER_VIEWPORT_POLL_INTERVAL_MS)
+            }
+            false
+        } ?: false
+        return ready && !destroyed && current === web && web.width > 0 && web.height > 0
+    }
+
+    private suspend fun captureScreenshot(): BrowserActionResult {
         val web = current ?: return BrowserActionResult(false, "No active browser tab.")
-        if (web.width <= 0 || web.height <= 0) return BrowserActionResult(false, "The browser viewport is not laid out yet.")
+        if (!awaitBrowserViewport(web)) {
+            val attached = web.isAttachedToWindow
+            return BrowserActionResult(
+                false,
+                "The browser screenshot could not be captured because the WebView did not receive a measured viewport within " +
+                    (BROWSER_VIEWPORT_LAYOUT_TIMEOUT_MS / 1000) + " seconds " +
+                    "(panel attached=$isAttachedToWindow, WebView attached=$attached, frame=${frame.width}x${frame.height}, " +
+                    "WebView=${web.width}x${web.height}). Return to the chat that opened this browser and expand the browser panel, then retry."
+            )
+        }
         return runCatching {
             val factor = minOf(1f, 1280f / web.width.toFloat())
             val outWidth = (web.width * factor).toInt().coerceAtLeast(1)
@@ -1232,6 +1289,9 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     }
 
     companion object {
+        private const val BROWSER_VIEWPORT_LAYOUT_TIMEOUT_MS = 3_000L
+        private const val BROWSER_VIEWPORT_POLL_INTERVAL_MS = 50L
+
         private const val FILE_CHOOSER_TIMEOUT_MS = 180_000L
     }
 

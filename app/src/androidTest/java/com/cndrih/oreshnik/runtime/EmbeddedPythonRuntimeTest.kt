@@ -76,4 +76,17 @@ class EmbeddedPythonRuntimeTest {
         assertEquals(130, result.getInt("exit_code"))
         assertTrue(!result.getString("output").contains("must not run"))
     }
+    @Test fun supportsVersionAndHelpFlags() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        if (!Python.isStarted()) Python.start(AndroidPlatform(context))
+        val runner = Python.getInstance().getModule("oreshnik_python_runner")
+        listOf("--version", "-V", "--help").forEach { flag ->
+            val response = runner.callAttr("run_command", "python", context.filesDir.absolutePath,
+                JSONArray(listOf(flag)).toString(), 30).toString()
+            val result = JSONObject(response)
+            assertEquals(0, result.getInt("exit_code"))
+            assertTrue(result.getString("output").isNotBlank())
+        }
+    }
+
 }

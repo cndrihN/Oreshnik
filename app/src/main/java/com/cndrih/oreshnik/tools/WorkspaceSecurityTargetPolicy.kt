@@ -56,6 +56,23 @@ internal object WorkspaceSecurityTargetPolicy {
         .mapNotNull(::normalizeScope)
         .distinct()
 
+    private val informationalFlags = setOf(
+        "-h", "--help", "-help", "help",
+        "-v", "-version", "--version", "version"
+    )
+
+    /**
+     * Informational scanner invocations do not contact a target and must remain usable
+     * before the user configures an authorized target scope.
+     *
+     * Only an invocation made entirely of explicit help/version tokens is exempt. Any
+     * URL/domain/target argument (or any other option) keeps the normal scope gate.
+     */
+    fun isInformationalInvocation(command: String, args: List<String>): Boolean {
+        if (command.lowercase() !in targetFlags || args.isEmpty()) return false
+        return args.all { it.trim().lowercase() in informationalFlags }
+    }
+
     fun validate(command: String, args: List<String>, scopes: List<String>): String {
         require(scopes.isNotEmpty()) {
             "Security tools are blocked: configure authorized domains/IPs in Settings > Authorized target scope."
