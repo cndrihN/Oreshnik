@@ -4563,6 +4563,17 @@ class MainActivity : AppCompatActivity() {
                                     completedFailureCode = result.errorCode
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
+                            } else if (localId == "workspace_files" &&
+                                WorkspaceFileRequestGuard.missingContentError(
+                                    argsMap["action"].orEmpty(),
+                                    args.opt("content") is String
+                                ) != null
+                            ) {
+                                completedFailureCode = "missing_content"
+                                "Tool error: " + WorkspaceFileRequestGuard.missingContentError(
+                                    argsMap["action"].orEmpty(),
+                                    args.opt("content") is String
+                                ).orEmpty()
                             } else if (approveLocalTool(localId, argsMap)) {
                                 val result = when {
                                     localId == "device_use" && !visionOk &&
