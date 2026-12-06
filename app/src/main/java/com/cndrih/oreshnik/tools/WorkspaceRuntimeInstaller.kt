@@ -106,7 +106,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val marker = File(root, ".bundled-runtime-$abi")
         val radare2Marker = File(root, ".radare2-installed")
         val phpIni = File(root, "php/php.ini")
-        val composerPhar = File(root, "composer/composer.phar")
+        val composerEntryPoint = File(root, "composer/bin/composer")
+        val composerAutoloader = File(root, "composer/vendor/autoload.php")
         val hasNodeAsset = app.assets.list("$assetPath/node")?.isNotEmpty() == true
         val hasNetworkAssets = app.assets.list("$assetPath/network/bin")?.isNotEmpty() == true
         val hasMediaAssets = app.assets.list("$assetPath/media")?.contains("manifest.txt") == true
@@ -147,7 +148,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val radare2Ready = !hasRadare2Assets || (radare2Marker.isFile && radare2Marker.readText() == radare2Manifest &&
             r2Binary.isFile && r2Binary.canExecute() && File(app.filesDir, "libs/libc++_shared.so").isFile &&
             File(app.filesDir, "r2work/radare2/plugins").isDirectory)
-        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerPhar.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
+        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerEntryPoint.isFile && composerAutoloader.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
             AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
             return "Bundled runtimes already installed for $abi: $manifest"
@@ -229,7 +230,13 @@ class WorkspaceRuntimeInstaller(context: Context) {
                     "abi=$abi manifest=${ndkManifest.take(220)}")
             }
             require(phpIni.isFile) { "Bundled PHP configuration is missing" }
-            require(composerPhar.isFile) { "Bundled Composer PHAR is missing" }
+            require(composerEntryPoint.isFile && composerAutoloader.isFile) {
+                "Bundled Composer source files are incomplete. Reinstall the current Oreshnik APK."
+            }
+            composerEntryPoint.setReadable(true, false)
+            require(composerEntryPoint.setExecutable(true, false) && composerEntryPoint.canExecute()) {
+                "Bundled Composer entrypoint could not be made executable."
+            }
             val temp = File(root, "php/tmp").apply { mkdirs() }
             val modifiedIni = phpIni.readText()
                 .replace(Regex("(?m)^date\\.timezone\\s*=.*$"), "date.timezone=UTC")

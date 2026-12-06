@@ -4,6 +4,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStreamReader
+import java.net.BindException
 import java.net.InetAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -27,6 +28,9 @@ class LocalWebPreviewServer(
     requestedPort: Int = 0
 ) : AutoCloseable {
     private val configuredPort = requestedPort
+    val documentRootPath: String = documentRoot.canonicalPath
+    @Volatile var didFallbackToEphemeralPort: Boolean = false
+        private set
     private val running = AtomicBoolean(false)
     @Volatile private var workers: ExecutorService? = null
     @Volatile private var accessToken: String = ""
@@ -50,13 +54,26 @@ class LocalWebPreviewServer(
     @Synchronized
     fun start(): Int {
         check(!isRunning) { "Website preview server is already running." }
-        val token = UUID.randomUUID().toString().replace("-", "") +
-            UUID.randomUUID().toString().replace("-", "")
+        // An accept-loop failure can leave a listener open while running=false. Release it
+        // before attempting another bind so restart does not leak the previous port.
+        if (listener?.isClosed == false) close()
+        didFallbackToEphemeralPort = false
+        val bindAddress = InetAddress.getByName("127.0.0.1")
+        val socket = try {
+            ServerSocket(configuredPort, 24, bindAddress)
+        } catch (error: BindException) {
+            if (configuredPort == 0) throw error
+            // A requested development port may already be used by another local tool or app.
+            // Keep the preview usable without binding anything beyond loopback.
+            didFallbackToEphemeralPort = true
+            ServerSocket(0, 24, bindAddress)
+        }
+        socket.soTimeout = 0
         val workerPool = Executors.newCachedThreadPool { runnable ->
             Thread(runnable, "oreshnik-web-preview-worker").apply { isDaemon = true }
         }
-        val socket = ServerSocket(configuredPort, 24, InetAddress.getByName("127.0.0.1"))
-        socket.soTimeout = 0
+        val token = UUID.randomUUID().toString().replace("-", "") +
+            UUID.randomUUID().toString().replace("-", "")
         accessToken = token
         workers = workerPool
         listener = socket

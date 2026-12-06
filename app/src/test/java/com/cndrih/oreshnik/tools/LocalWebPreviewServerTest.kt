@@ -7,6 +7,8 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.ServerSocket
 import java.net.URL
 import java.nio.file.Files
 
@@ -143,6 +145,32 @@ class LocalWebPreviewServerTest {
             newUrl.disconnect()
         } finally {
             server.close()
+        }
+    }
+
+    @Test
+    fun fallsBackToEphemeralLoopbackPortWhenRequestedPortIsBusy() {
+        val root = temporaryFolder.newFolder("busy-port-site")
+        root.resolve("index.html").writeText("<title>Fallback Preview</title>")
+        ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { occupied ->
+            val requestedPort = occupied.localPort
+            val server = LocalWebPreviewServer(root, requestedPort)
+            try {
+                val actualPort = server.start()
+                assertTrue(actualPort > 0)
+                assertTrue(actualPort != requestedPort)
+                assertTrue(server.didFallbackToEphemeralPort)
+                assertTrue(server.isRunning)
+
+                val page = URL(server.url).openConnection() as HttpURLConnection
+                page.connectTimeout = 3000
+                page.readTimeout = 3000
+                assertEquals(200, page.responseCode)
+                assertTrue(page.inputStream.bufferedReader().use { it.readText() }.contains("Fallback Preview"))
+                page.disconnect()
+            } finally {
+                server.close()
+            }
         }
     }
 

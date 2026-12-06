@@ -956,7 +956,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             file.writeBytes(bytes)
             folder.listFiles()?.sortedByDescending { it.lastModified() }?.drop(12)?.forEach { it.delete() }
             val dataUrl = "data:image/jpeg;base64," + Base64.encodeToString(bytes, Base64.NO_WRAP)
-            val rich = RichResult.localFile(file)
+            val pageLabel = web.url?.takeIf { it.isNotBlank() } ?: "the in-chat browser"
+            val rich = RichResult.localFile(file, description = "Screenshot captured from $pageLabel")
             BrowserActionResult(
                 true,
                 "Captured the visible website viewport at " + (web.url ?: "the current page") +

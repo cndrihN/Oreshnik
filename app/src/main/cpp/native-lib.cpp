@@ -156,6 +156,27 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
     setenv("COMPOSER_HOME", composerHome.c_str(), 1);
     setenv("TMPDIR", tempDirectory.c_str(), 1);
 
+    // Composer may need an external ZIP extractor when ext-zip is not bundled.
+    // Expose only Oreshnik's app-private runtime utilities, then preserve Android's
+    // normal system PATH. This lets Composer resolve the bundled 7zz binary.
+    const std::size_t iniDirectoryEnd = iniPath.find_last_of('/');
+    const std::size_t runtimeDirectoryEnd = iniDirectoryEnd == std::string::npos || iniDirectoryEnd == 0
+        ? std::string::npos
+        : iniPath.find_last_of('/', iniDirectoryEnd - 1);
+    if (iniDirectoryEnd != std::string::npos && runtimeDirectoryEnd != std::string::npos &&
+        iniPath.substr(runtimeDirectoryEnd + 1, iniDirectoryEnd - runtimeDirectoryEnd - 1) == "php") {
+        const std::string runtimeRoot = iniPath.substr(0, runtimeDirectoryEnd);
+        const std::string runtimeBin = runtimeRoot + "/network/bin";
+        const char *existingPath = std::getenv("PATH");
+        std::string childPath = runtimeBin;
+        if (existingPath != nullptr && existingPath[0] != '\0') {
+            childPath += ":" + std::string(existingPath);
+        } else {
+            childPath += ":/system/bin:/vendor/bin";
+        }
+        setenv("PATH", childPath.c_str(), 1);
+    }
+
     std::vector<std::string> arguments;
     const jsize argumentCount = jArguments == nullptr ? 0 : env->GetArrayLength(jArguments);
     arguments.reserve(static_cast<size_t>(argumentCount));

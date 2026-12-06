@@ -51,13 +51,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     @Volatile private var runtimeCommandCache: Map<String, File?>? = null
     @Volatile private var runtimeCommandCacheExpiresAt = 0L
     private val runtimeCommandCacheLock = Any()
-    private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
     @Volatile var onProgress: ((String) -> Unit)? = null
 
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
+        description = "Workspace control tool for runtime capabilities and loopback website preview lifecycle. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm, embedded PHP/Composer (invoke only through workspace_command_run; no standalone PHP executable or PHP -S server is exposed; preview_start serves static files only), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -123,7 +122,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
         val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
-        if (File(runtimeRoot, "composer/composer.phar").isFile) bundled += "Composer 2.11.3 · bundled"
+        if (File(runtimeRoot, "composer/bin/composer").isFile) bundled += "Composer 2.11.3 · extracted PHP source"
         if ("node" in available) bundled += "Node.js · bundled"
         if ("npm" in available) bundled += "npm/npx · bundled"
         if ("clang" in available && "clang++" in available) bundled += "Android/Bionic Clang 21.1.8 + LLVM tools · ARM64 · NDK r30 sysroot"
@@ -181,7 +180,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
-        "\nComposer: " + (if (File(runtimeRoot, "composer/composer.phar").isFile) "bundled Composer 2.11.3 PHAR" else "not bundled") +
+        "\nComposer: " + (if (File(runtimeRoot, "composer/bin/composer").isFile) "Composer 2.11.3 source entrypoint (no runtime PHAR extension required)" else "not bundled") +
         "\nNode.js/npm: " + (if (File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so").isFile) "Node.js 26.13.1 for Android ARM by Towartz (ARM64; APK-extracted)" else "not bundled for this ABI") +
         "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
         "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
@@ -203,7 +202,25 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         var commandForDiagnostics = ""
         try {
             workspaceAccess.syncFromSelected()
-            val action = request.arguments["action"].orEmpty().ifBlank { "run" }
+            val requestedAction = request.arguments["action"].orEmpty().trim().lowercase()
+            val action = requestedAction.ifBlank {
+                when {
+                    request.arguments["steps"].orEmpty().trim().let { it.startsWith("[") && it != "[]" } -> "pipeline"
+                    request.arguments["server_id"].orEmpty().isNotBlank() -> "preview_stop"
+                    request.arguments["command"].orEmpty().isBlank() &&
+                        (request.arguments["directory"].orEmpty().isNotBlank() ||
+                            request.arguments["port"].orEmpty().isNotBlank()) -> "preview_start"
+                    request.arguments["command"].orEmpty().isBlank() &&
+                        request.arguments["args"].orEmpty().trim().let { it.isBlank() || it == "[]" } -> "preview_status"
+                    else -> "run"
+                }
+            }
+            if (requestedAction.isBlank() && action in setOf("preview_start", "preview_stop")) {
+                AppFileLogger.warn(
+                    "WebPreview",
+                    "Recovered preview request with omitted action field: action=$action"
+                )
+            }
             if (action == "capabilities") {
                 WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
                     request.onProgress?.invoke(
@@ -217,7 +234,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (action == "pipeline") return@withContext executePipeline(request)
             if (action in setOf("preview_start", "preview_status", "preview_stop")) {
-                return@withContext executeLocalPreviewAction(request)
+                return@withContext executeLocalPreviewAction(request, action)
             }
             require(action == "run") { "Supported actions: capabilities, run, pipeline, preview_start, preview_status, preview_stop" }
             val rawArgs = request.arguments["args"].orEmpty()
@@ -241,7 +258,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 } else {
                     return@withContext ToolResult(
                         false,
-                        "action=run requires a command. Include command as a separate field and args as an array of individual arguments. Example: command=jadx args=[\"-d\",\"decompiled\",\"app.apk\"]. Do not send the command name in directory or omit it. If you sent the command as args[0], resend it as command and keep only flags/paths in args.",
+                        "This direct command request is missing its command field. Use the dedicated workspace_command_run tool and provide BOTH command and args as separate fields. Example: workspace_command_run(command=rg, args=[\"-n\",\"shadow\",\"resources/views/home.blade.php\"], project=chat-app). Do not retry workspace_command with action=run; that tool is reserved for capabilities and preview controls.",
                         "missing_command"
                     )
                 }
@@ -407,7 +424,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (command == "php" || command == "composer") {
                 workspaceAccess.markLocalChangesPending()
-                val result = runEmbeddedPhp(command, project, args)
+                val result = runEmbeddedPhp(command, project, args, timeout)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
@@ -472,7 +489,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val path = listOf(
                 nativeCommandPath().path,
                 File(runtimeRoot, "python/bin").path, File(runtimeRoot, "php/bin").path,
-                javaHome.resolve("bin").path, File(app.applicationInfo.nativeLibraryDir).path,
+                javaHome.resolve("bin").path, File(runtimeRoot, "node/bin").path,
+                File(app.applicationInfo.nativeLibraryDir).path,
                 File(runtimeRoot, "composer/bin").path, File(runtimeRoot, "network/bin").path,
                 File(runtimeRoot, "media/bin").path,
                 File(kotlinHome, "bin").path,
@@ -498,6 +516,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
                     environment()["PATH"] = path
+                    // Child commands launched from bash/npm/build scripts need the same verified
+                    // bundled JDK and Node executables as direct workspace_command invocations.
+                    if (File(javaHome, "bin/java").exists()) {
+                        environment()["JAVA_HOME"] = javaHome.absolutePath
+                        environment()["JDK_HOME"] = javaHome.absolutePath
+                    }
                     if (command in NDK_TOOLCHAIN_COMMANDS) {
                         val ndkRoot = File(runtimeRoot, "ndk")
                         environment()["ORESHNIK_NDK_HOME"] = ndkRoot.absolutePath
@@ -673,8 +697,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
     }
 
-    private fun executeLocalPreviewAction(request: ToolRequest): ToolResult {
-        val action = request.arguments["action"].orEmpty()
+    private fun executeLocalPreviewAction(request: ToolRequest, action: String): ToolResult {
         return when (action) {
             "preview_start" -> {
                 val workspaceRoot = workspace.canonicalFile
@@ -707,19 +730,44 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "preview_entry_missing"
                 )
 
-                val port = request.arguments["port"]?.toIntOrNull() ?: 0
-                val server = LocalWebPreviewServer(documentRoot, port)
-                val actualPort = server.start()
-                val id = UUID.randomUUID().toString().replace("-", "").take(10)
-                localPreviewServers[id] = server
-                AppFileLogger.info(
-                    "WebPreview",
-                    "Started loopback website preview · id=$id · port=$actualPort · root=${documentRoot.name}"
-                )
-                ToolResult(
-                    true,
-                    "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
-                )
+                synchronized(PREVIEW_SERVER_LOCK) {
+                    localPreviewServers.entries.toList().forEach { entry ->
+                        if (!entry.value.isRunning) {
+                            localPreviewServers.remove(entry.key, entry.value)
+                            entry.value.close()
+                        }
+                    }
+                    val port = request.arguments["port"]?.toIntOrNull() ?: 0
+                    val existing = localPreviewServers.entries.firstOrNull { (_, activeServer) ->
+                        activeServer.isRunning &&
+                            activeServer.documentRootPath == documentRoot.canonicalPath &&
+                            (port == 0 || activeServer.port == port)
+                    }
+                    if (existing != null) {
+                        val (id, server) = existing
+                        ToolResult(
+                            true,
+                            "Local website preview is already running for this project.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}\nReusing the existing loopback server; no second listener was created."
+                        )
+                    } else {
+                        val server = LocalWebPreviewServer(documentRoot, port)
+                        val actualPort = server.start()
+                        val id = UUID.randomUUID().toString().replace("-", "").take(10)
+                        localPreviewServers[id] = server
+                        AppFileLogger.info(
+                            "WebPreview",
+                            "Started loopback website preview · id=$id · port=$actualPort · root=${documentRoot.name}" +
+                                if (server.didFallbackToEphemeralPort) " · requested port $port busy; using an available port" else ""
+                        )
+                        val portNotice = if (server.didFallbackToEphemeralPort) {
+                            "\nRequested port $port was already occupied; using available port $actualPort instead."
+                        } else ""
+                        ToolResult(
+                            true,
+                            "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}$portNotice\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
+                        )
+                    }
+                }
             }
             "preview_status" -> {
                 localPreviewServers.entries.toList().forEach { entry ->
@@ -746,7 +794,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ToolResult(true, "Stopped $count local website preview server(s).")
                 } else {
                     val server = localPreviewServers.remove(id)
-                    if (server == null) ToolResult(false, "No preview server was found for ID $id.", "preview_server_not_found")
+                    if (server == null) ToolResult(true, "Preview server $id is already stopped or is no longer active.")
                     else {
                         server.close()
                         AppFileLogger.info("WebPreview", "Stopped loopback website preview · id=$id")
@@ -812,13 +860,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         }
 
-    private suspend fun runEmbeddedPhp(command: String, project: File, args: List<String>): ToolResult =
-        EMBEDDED_RUNTIME_MUTEX.withLock {
+    private suspend fun runEmbeddedPhp(
+        command: String,
+        project: File,
+        args: List<String>,
+        timeoutSeconds: Long
+    ): ToolResult = EMBEDDED_RUNTIME_MUTEX.withLock {
             val token = AtomicBoolean(false)
             val thread = Thread.currentThread()
             activeCancellation.set(token)
             activeEmbeddedThread.set(thread)
             var temporaryScript: File? = null
+            var temporaryIni: File? = null
             try {
                 if (Build.VERSION.SDK_INT < 28) {
                     ToolResult(
@@ -836,15 +889,47 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         )
                     } else {
                         try {
+                            val phpTimeout = timeoutSeconds.coerceIn(1, 600)
+                            // Keep the temporary INI beside php.ini so extension_dir and
+                            // other relative paths continue resolving from the runtime folder.
+                            val effectiveIni = File.createTempFile("oreshnik-php-run-", ".ini", ini.parentFile).also {
+                                val original = ini.readText()
+                                val timeoutRegex = Regex("(?m)^\\s*max_execution_time\\s*=.*$")
+                                val timeoutConfig = "max_execution_time=$phpTimeout"
+                                val updated = if (timeoutRegex.containsMatchIn(original)) {
+                                    original.replace(timeoutRegex, timeoutConfig)
+                                } else {
+                                    original.trimEnd() + "\n" + timeoutConfig + "\n"
+                                }
+                                it.writeText(updated)
+                                temporaryIni = it
+                            }
                             val script: File
                             val scriptArgs: List<String>
                             if (command == "composer") {
-                                script = File(runtimeRoot, "composer/composer.phar")
-                                require(script.isFile) { "Bundled Composer PHAR is missing" }
+                                script = File(runtimeRoot, "composer/bin/composer")
+                                require(script.isFile) {
+                                    "Bundled Composer source entrypoint is missing. Reinstall the current Oreshnik APK."
+                                }
+                                if (args.firstOrNull()?.lowercase() in setOf("self-update", "selfupdate")) {
+                                    return@withLock ToolResult(
+                                        false,
+                                        "Composer self-update requires the PHP PHAR extension, which is not included in Oreshnik's embedded PHP runtime. Update Oreshnik to receive the bundled Composer version instead.",
+                                        "composer_self_update_unsupported"
+                                    )
+                                }
                                 scriptArgs = args
                             } else {
                                 require(args.isNotEmpty()) {
                                     "Usage: php <script.php> [arguments], php -r <code>, php -v, php -m or php -i"
+                                }
+                                val firstArgument = args.first().trim()
+                                if (firstArgument == "-S" || firstArgument.startsWith("-S") || firstArgument == "--server") {
+                                    return@withLock ToolResult(
+                                        false,
+                                        "The bundled PHP runtime uses the in-process embed SAPI and does not support the PHP CLI development server (php -S). For static HTML/CSS/JS projects, use workspace_command action=preview_start with a folder containing index.html. PHP-backed dynamic web serving is not available in this embedded runtime.",
+                                        "php_server_mode_unsupported"
+                                    )
                                 }
                                 when (args.first()) {
                                     "-v", "--version" -> {
@@ -892,7 +977,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                             // preempt Zend execution; Stop is acknowledged when the JNI call returns.
                             val raw = PhpRunner().runPhpFile(
                                 script.absolutePath,
-                                ini.absolutePath,
+                                effectiveIni.absolutePath,
                                 project.absolutePath,
                                 phpHome.absolutePath,
                                 scriptArgs.toTypedArray()
@@ -936,6 +1021,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             } finally {
                 temporaryScript?.delete()
+                temporaryIni?.delete()
                 activeCancellation.compareAndSet(token, null)
                 activeEmbeddedThread.compareAndSet(thread, null)
                 Thread.interrupted()
@@ -1253,6 +1339,23 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     }
                 }
             }
+        val nodeExecutable = File(nativeDirectory, "libnode_exec.so")
+        if (nodeExecutable.isFile && nodeExecutable.canExecute()) {
+            val alias = File(directory, "node")
+            val alreadyLinked = alias.exists() && runCatching {
+                alias.canonicalPath == nodeExecutable.canonicalPath
+            }.getOrDefault(false)
+            if (!alreadyLinked) {
+                runCatching { android.system.Os.remove(alias.absolutePath) }
+                runCatching { android.system.Os.symlink(nodeExecutable.absolutePath, alias.absolutePath) }
+                    .onFailure {
+                        AppFileLogger.warn(
+                            "WorkspaceCommand",
+                            "Could not expose bundled Node.js on child-shell PATH: " + it.javaClass.simpleName
+                        )
+                    }
+            }
+        }
         return directory
     }
 
@@ -1592,6 +1695,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     companion object {
         private val EMBEDDED_RUNTIME_MUTEX = Mutex()
+        /** Shared across tool instances so preview status/stop and duplicate starts see one registry. */
+        private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
+        private val PREVIEW_SERVER_LOCK = Any()
 
         private const val SDK_ROOT_CACHE_TTL_MS = 2500L
         private const val RUNTIME_COMMAND_CACHE_TTL_MS = 1500L

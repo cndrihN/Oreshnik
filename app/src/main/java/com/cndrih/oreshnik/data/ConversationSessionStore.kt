@@ -192,7 +192,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 // Idempotent migration: Room payload arrays are removed only after all their
                 // messages have been confirmed in the normalized conversation_messages table.
                 roomMirror?.compactSessionPayloadsAndWait()
-                if (activeId() !in existing.map { it.id }) prefs.edit().putString(KEY_ACTIVE, existing.first().id).apply()
+                if (activeId() !in existing.map { it.id }) persistActiveId(existing.first().id)
                 return@withLock
             }
             val initialId = UUID.randomUUID().toString()
@@ -204,25 +204,29 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 messages = normalizeLegacyTimestamps(initialId, legacyMessages)
             )
             persistRoom(listOf(initial), changedSession = initial)
-            prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
+            persistActiveId(initial.id)
         }
 
     suspend fun activeFromRoom(): ConversationSession? {
         val items = listFromRoom()
-        val id = activeId()
-        return items.firstOrNull { it.id == id } ?: items.firstOrNull()
+        val storedId = activeId()
+        val selected = items.firstOrNull { it.id == storedId } ?: items.firstOrNull()
+        // Recover a stale/missing preference pointer from the authoritative Room rows.
+        // This keeps the same chat (and its Project association) selected after process death.
+        if (selected?.id != storedId) persistActiveId(selected?.id)
+        return selected
     }
 
     suspend fun createInRoom(agentId: String): ConversationSession = mutationMutex.withLock {
         val created = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
         persistRoom(listFromRoom() + created, changedSession = created)
-        prefs.edit().putString(KEY_ACTIVE, created.id).apply()
+        persistActiveId(created.id)
         created
     }
 
     suspend fun activateFromRoom(id: String): ConversationSession {
         val session = findFromRoom(id) ?: error("Conversation not found")
-        prefs.edit().putString(KEY_ACTIVE, id).apply()
+        persistActiveId(id)
         return session
     }
 
@@ -281,7 +285,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val activeId = activeId()
         val active = if (activeId == id || activeId !in next.map { it.id }) next.first()
             else next.first { it.id == activeId }
-        prefs.edit().putString(KEY_ACTIVE, active.id).apply()
+        persistActiveId(active.id)
         active
     }
 
@@ -297,7 +301,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
                 normalizeLegacyTimestamps(importedId, messages)
             )
             persistRoom(listFromRoom() + imported, changedSession = imported)
-            prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
+            persistActiveId(imported.id)
             imported
         }
 
@@ -316,7 +320,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val sessions = listFromRoom()
         persist(sessions, mirror = false, repairCorruptCache = true)
         if (activeId() !in sessions.map { it.id }) {
-            prefs.edit().putString(KEY_ACTIVE, sessions.firstOrNull()?.id).apply()
+            persistActiveId(sessions.firstOrNull()?.id)
         }
     }
 
@@ -334,6 +338,19 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     }
 
     fun activeId(): String? = prefs.getString(KEY_ACTIVE, null)
+
+    /**
+     * The active session determines which conversation is restored on the next app launch.
+     * Unlike the larger compatibility snapshot, this single pointer is small and must reach
+     * disk before a Project chat can be considered safely backgrounded.
+     */
+    private fun persistActiveId(id: String?) {
+        val editor = prefs.edit()
+        if (id.isNullOrBlank()) editor.remove(KEY_ACTIVE) else editor.putString(KEY_ACTIVE, id)
+        if (!editor.commit()) {
+            Log.e("ConversationStore", "Could not synchronously persist the active conversation ID.")
+        }
+    }
 
     fun active(): ConversationSession? {
         val id = activeId()
@@ -353,19 +370,19 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             messages = normalizeLegacyTimestamps(initialId, legacyMessages)
         )
         persist(listOf(initial))
-        prefs.edit().putString(KEY_ACTIVE, initial.id).apply()
+        persistActiveId(initial.id)
     }
 
     fun create(agentId: String): ConversationSession {
         val session = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
         persist(list() + session)
-        prefs.edit().putString(KEY_ACTIVE, session.id).apply()
+        persistActiveId(session.id)
         return session
     }
 
     fun activate(id: String): ConversationSession {
         val session = list().firstOrNull { it.id == id } ?: error("Conversation not found")
-        prefs.edit().putString(KEY_ACTIVE, id).apply()
+        persistActiveId(id)
         return session
     }
 
@@ -402,11 +419,11 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         if (remaining.isEmpty()) {
             val replacement = ConversationSession(UUID.randomUUID().toString(), "New conversation", fallbackAgentId)
             persist(listOf(replacement))
-            prefs.edit().putString(KEY_ACTIVE, replacement.id).apply()
+            persistActiveId(replacement.id)
             return replacement
         }
         persist(remaining)
-        if (activeId() == id) prefs.edit().putString(KEY_ACTIVE, remaining.first().id).apply()
+        if (activeId() == id) persistActiveId(remaining.first().id)
         return active()
     }
 
@@ -417,7 +434,7 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val imported = ConversationSession(importedId, title.trim().take(80).ifBlank { "Imported conversation" }, agentId,
             normalizeLegacyTimestamps(importedId, messages))
         persist(list() + imported)
-        prefs.edit().putString(KEY_ACTIVE, imported.id).apply()
+        persistActiveId(imported.id)
         return imported
     }
 

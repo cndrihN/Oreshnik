@@ -77,6 +77,21 @@ data class RichResult(
             }
         }
 
+        /**
+         * Canonical containment check for local media opened or previewed by chat cards.
+         * Canonical paths prevent a symlink inside an allowed directory from escaping its root.
+         */
+        fun isFileInsideRoots(file: File, roots: Collection<File>): Boolean {
+            val candidate = runCatching { file.canonicalFile }.getOrNull() ?: return false
+            if (!candidate.isFile) return false
+            return roots.any { root ->
+                val canonicalRoot = runCatching { root.canonicalFile }.getOrNull() ?: return@any false
+                if (!canonicalRoot.isDirectory) return@any false
+                val prefix = canonicalRoot.path.trimEnd(File.separatorChar) + File.separator
+                candidate.path.startsWith(prefix)
+            }
+        }
+
         fun mimeFor(extension: String): String = when (extension.lowercase()) {
             "png" -> "image/png"
             "jpg", "jpeg" -> "image/jpeg"
@@ -144,14 +159,14 @@ data class RichResult(
             )
         }
 
-        fun localFile(file: File): RichResult? {
+        fun localFile(file: File, description: String = "Saved locally in Oreshnik"): RichResult? {
             if (!file.isFile || !file.exists()) return null
             val ext = file.extension.lowercase()
             val mime = mimeFor(ext)
             return RichResult(
                 kind = kindFor(ext, mime),
                 title = file.name.cleanLabel().ifBlank { "File" },
-                description = file.absolutePath.cleanLabel(220),
+                description = description.cleanLabel(220),
                 mimeType = mime,
                 extension = ext,
                 localPath = file.absolutePath,
