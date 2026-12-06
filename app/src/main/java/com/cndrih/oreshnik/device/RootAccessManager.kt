@@ -214,8 +214,8 @@ class RootAccessManager(context: Context) {
                 val remaining = (maxOutputChars - output.length).coerceAtLeast(0)
                 if (remaining > 0) output.append(chars, 0, minOf(remaining, count))
                 if (count > remaining && truncationReported.compareAndSet(false, true)) {
-                    output.append("\\n[ROOT OUTPUT TRUNCATED at ")
-                        .append(maxOutputChars).append(" characters]\\n")
+                    output.append("\n[ROOT OUTPUT TRUNCATED at ")
+                        .append(maxOutputChars).append(" characters]\n")
                 }
             }
         }
@@ -230,7 +230,7 @@ class RootAccessManager(context: Context) {
                         firstLine.removePrefix(ROOT_PID_PREFIX).toIntOrNull()
                             ?.takeIf { it > 1 }?.let(shellPid::set)
                     } else {
-                        appendBounded((firstLine + "\\n").toCharArray(), firstLine.length + 1)
+                        appendBounded((firstLine + "\n").toCharArray(), firstLine.length + 1)
                     }
                 }
                 val buffer = CharArray(8192)
