@@ -430,26 +430,57 @@ object WebSearch {
             operators = args.optString("operators")
         )
         if (variants.isEmpty()) return WebToolResponse("Tool error: the search query contains no searchable text.")
+
+        val allowWikipediaFallback = WebSearchQueryBuilder.allowsWikipediaFallback(
+            query = query,
+            site = args.optString("site"),
+            fileType = args.optString("file_type"),
+            exactPhrase = args.optString("exact_phrase"),
+            excludeTerms = jsonStringArray(args.optJSONArray("exclude_terms")),
+            after = args.optString("after"),
+            before = args.optString("before"),
+            operators = args.optString("operators")
+        )
         val limit = args.optInt("max_results", 12).coerceIn(3, 15)
         val hits = collectSearchHits(
             variants, engines, limit, onProgress = onProgress, progressTitle = "Searching the web"
         )
         val searchUrl = WebSearchQueryBuilder.searchUrl(engines.first(), variants.first())
         val output = if (hits.isEmpty()) {
-            AppFileLogger.functionEvent("WebSearch", "advancedFallback", "START", "source=wikipedia")
-            onProgress?.invoke(
-                ToolProgressUpdate("Searching the web", "Trying the Wikipedia fallback search…", newOperation = true)
-            )
-            val fallback = attempt { wikipedia(query) }.orEmpty()
-            AppFileLogger.functionEvent(
-                "WebSearch", "advancedFallback", if (fallback.isBlank()) "EMPTY" else "SUCCESS",
-                "source=wikipedia resultCount=" + parseDetailedResults(fallback).size +
-                    " outputChars=" + fallback.length
-            )
+            val fallback = if (allowWikipediaFallback) {
+                AppFileLogger.functionEvent("WebSearch", "advancedFallback", "START", "source=wikipedia")
+                onProgress?.invoke(
+                    ToolProgressUpdate("Searching the web", "Trying the Wikipedia fallback search…", newOperation = true)
+                )
+                attempt { wikipedia(query) }.orEmpty().also { result ->
+                    AppFileLogger.functionEvent(
+                        "WebSearch", "advancedFallback", if (result.isBlank()) "EMPTY" else "SUCCESS",
+                        "source=wikipedia resultCount=" + parseDetailedResults(result).size +
+                            " outputChars=" + result.length
+                    )
+                }
+            } else {
+                // Do not feed Google dorks, date/site filters or exact-phrase constraints to
+                // Wikipedia's natural-language API: it cannot honour those operators and its
+                // empty response is not evidence that the original web query was invalid.
+                AppFileLogger.functionEvent(
+                    "WebSearch", "advancedFallback", "SKIPPED",
+                    "reason=google_dork_or_structured_filter"
+                )
+                ""
+            }
             fallback.ifBlank {
-                "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
-                    ". The search providers may be blocking this network request. Try different keywords, " +
-                    "a narrower site/date filter, or inspect the public search page with browser_use."
+                if (allowWikipediaFallback) {
+                    "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
+                        ". The search providers may be blocking this network request. Try different keywords, " +
+                        "a narrower site/date filter, or inspect the public search page with browser_use."
+                } else {
+                    "No external web results were returned for \"$query\" across " + engines.joinToString(", ") +
+                        ". The Google-style operators and filters were sent to the search providers unchanged. " +
+                        "Wikipedia fallback was skipped because it cannot honour those search constraints. " +
+                        "Try adjusting one operator at a time or open the generated search URL with browser_use.\n" +
+                        "Search URL: " + searchUrl
+                }
             }
         } else {
             buildString {
