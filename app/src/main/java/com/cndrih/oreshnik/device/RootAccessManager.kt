@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.device
 import android.content.Context
 import com.cndrih.oreshnik.AppFileLogger
 import java.util.concurrent.TimeUnit
+import java.io.BufferedReader
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.CancellationException
@@ -208,33 +209,41 @@ class RootAccessManager(context: Context) {
         maxOutputChars: Int = DEFAULT_MAX_OUTPUT_CHARS
     ): Thread = Thread {
         val truncationReported = AtomicBoolean(false)
+        fun appendBounded(chars: CharArray, count: Int) {
+            synchronized(output) {
+                val remaining = (maxOutputChars - output.length).coerceAtLeast(0)
+                if (remaining > 0) output.append(chars, 0, minOf(remaining, count))
+                if (count > remaining && truncationReported.compareAndSet(false, true)) {
+                    output.append("\\n[ROOT OUTPUT TRUNCATED at ")
+                        .append(maxOutputChars).append(" characters]\\n")
+                }
+            }
+        }
         runCatching {
-            process.inputStream.bufferedReader().useLines { lines ->
-                // Keep draining even after the capture limit is reached so a noisy command
-                // cannot block on a full pipe.
-                lines.forEach { line ->
-                    if (line.startsWith(ROOT_PID_PREFIX)) {
-                        line.removePrefix(ROOT_PID_PREFIX).toIntOrNull()?.takeIf { it > 1 }?.let(shellPid::set)
+            // writeRootScript always emits the PID marker as the first short line. After it,
+            // stream raw character chunks rather than readLine(): uiautomator emits one very
+            // long XML line, and readLine would allocate the entire hierarchy before capping it.
+            process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val firstLine = reader.readLine()
+                if (firstLine != null) {
+                    if (firstLine.startsWith(ROOT_PID_PREFIX)) {
+                        firstLine.removePrefix(ROOT_PID_PREFIX).toIntOrNull()
+                            ?.takeIf { it > 1 }?.let(shellPid::set)
                     } else {
-                        synchronized(output) {
-                            val remaining = (maxOutputChars - output.length).coerceAtLeast(0)
-                            if (remaining > 0) {
-                                val kept = line.take(remaining)
-                                output.append(kept)
-                                if (kept.length == line.length && output.length < maxOutputChars) {
-                                    output.append('\n')
-                                }
-                            }
-                            if (line.length > remaining && truncationReported.compareAndSet(false, true)) {
-                                output.append("\n[ROOT OUTPUT TRUNCATED at ").append(maxOutputChars).append(" characters]\n")
-                            }
-                        }
+                        appendBounded((firstLine + "\\n").toCharArray(), firstLine.length + 1)
                     }
+                }
+                val buffer = CharArray(8192)
+                while (true) {
+                    val count = reader.read(buffer, 0, buffer.size)
+                    if (count < 0) break
+                    if (count > 0) appendBounded(buffer, count)
                 }
             }
         }.onFailure {
             if (!stopping.get()) AppFileLogger.warn("RootAccess", "Could not read " + label + " output.", it)
         }
+
     }.apply { isDaemon = true; name = "oreshnik-root-output"; start() }
 
     /**
