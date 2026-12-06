@@ -588,14 +588,17 @@ class DeviceUseTool(
             val output = root.executeCancellable(command).take(32000)
             val xmlStart = output.indexOf("<hierarchy")
             if (xmlStart < 0) {
-                return "uiautomator could not read the active window hierarchy. Unlock the device and bring the target app to the foreground, then retry. Diagnostic output: " +
-                    output.replace(Regex("\\s+"), " ").take(1400)
+                throw IllegalStateException(
+                    "uiautomator could not read the active window hierarchy. Unlock the device and bring the target app to the foreground, then retry. Diagnostic output: " +
+                        output.replace(Regex("\\s+"), " ").take(1400)
+                )
             }
             val xml = output.substring(xmlStart)
             val selector = args["selector"].orEmpty()
-            if (args["action"] == "find_node" && selector.isNotBlank()) {
+            if (args["action"] == "find_node") {
+                require(selector.isNotBlank()) { "find_node requires selector text, content description or resource ID." }
                 val node = RootUiHierarchyParser.findNode(xml, selector)
-                    ?: return "No node matched selector: $selector. The hierarchy was inspected in full; try visible text, content description or resource ID."
+                    ?: throw IllegalStateException("No node matched selector: $selector. The hierarchy was inspected in full; try visible text, content description or resource ID.")
                 return "Matching UI node:\\n$node"
             }
             return RootUiHierarchyParser.summarize(xml, 24000)
