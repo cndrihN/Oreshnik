@@ -60,6 +60,12 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 "Project path escapes the workspace"
             }
             require(project.isDirectory) { "Project directory does not exist" }
+            val hasGradleProjectFiles = listOf(
+                "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"
+            ).any { File(project, it).isFile }
+            require(hasGradleProjectFiles) {
+                "The selected folder is not a Gradle project (no settings.gradle or build.gradle file found). Select a Gradle project root or use workspace_command for non-Gradle projects."
+            }
             val wrapper = File(project, "gradlew").canonicalFile
             require(wrapper.path.startsWith(base.path + File.separator) || wrapper.parentFile == base) {
                 "Gradle wrapper resolves outside the workspace"
