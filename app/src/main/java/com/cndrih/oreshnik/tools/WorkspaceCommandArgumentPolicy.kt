@@ -20,7 +20,7 @@ internal object WorkspaceCommandArgumentPolicy {
     }
 
     fun grepInformationalOutput(args: List<String>): String? = when (args.firstOrNull()?.trim()?.lowercase()) {
-        "-v", "--version" -> "Oreshnik built-in grep version 1.0 (project-confined text search)"
+        "-V", "--version" -> "Oreshnik built-in grep version 1.0 (project-confined text search)"
         "-h", "--help" -> "Usage: grep [-invrRlFE] PATTERN [FILE or DIRECTORY...]\nSupported options: -i ignore case, -n line numbers, -v invert, -r/-R recursive, -l list files, -F fixed string, -E extended regex."
         else -> null
     }
