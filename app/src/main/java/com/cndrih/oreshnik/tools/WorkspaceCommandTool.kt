@@ -56,7 +56,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Run approved commands in the selected Oreshnik project folder. This same tool is available to OpenAI-compatible models in Chat and Workspace. Use action=capabilities to discover commands verified on this device and enabled by Settings > Tool categories; action=run MUST include command and args as an array of individual argument strings (never send only action/args/directory); action=pipeline MUST include steps with a command in every step. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer (PHP -S built-in web server is not supported; use preview_start for static HTML sites), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
+        description = "Workspace control tool for runtime capabilities and loopback website preview lifecycle. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. action=pipeline for up to 12 coordinated steps, or preview_start/preview_status/preview_stop for a loopback-only static website preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip, embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git directly through action=run with command=git and subcommands in args; it is not a standalone executable for bash/sh scripts. Other runtimes include Android Node.js/npm, embedded PHP/Composer (PHP -S built-in web server is not supported; use preview_start for static HTML sites), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -122,7 +122,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
         val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
-        if (File(runtimeRoot, "composer/composer.phar").isFile) bundled += "Composer 2.11.3 · bundled"
+        if (File(runtimeRoot, "composer/bin/composer").isFile) bundled += "Composer 2.11.3 · extracted PHP source"
         if ("node" in available) bundled += "Node.js · bundled"
         if ("npm" in available) bundled += "npm/npx · bundled"
         if ("clang" in available && "clang++" in available) bundled += "Android/Bionic Clang 21.1.8 + LLVM tools · ARM64 · NDK r30 sysroot"
@@ -180,7 +180,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
-        "\nComposer: " + (if (File(runtimeRoot, "composer/composer.phar").isFile) "bundled Composer 2.11.3 PHAR" else "not bundled") +
+        "\nComposer: " + (if (File(runtimeRoot, "composer/bin/composer").isFile) "Composer 2.11.3 source entrypoint (no runtime PHAR extension required)" else "not bundled") +
         "\nNode.js/npm: " + (if (File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so").isFile) "Node.js 26.13.1 for Android ARM by Towartz (ARM64; APK-extracted)" else "not bundled for this ABI") +
         "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
         "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
@@ -205,6 +205,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val requestedAction = request.arguments["action"].orEmpty().trim().lowercase()
             val action = requestedAction.ifBlank {
                 when {
+                    request.arguments["steps"].orEmpty().trim().let { it.startsWith("[") && it != "[]" } -> "pipeline"
                     request.arguments["server_id"].orEmpty().isNotBlank() -> "preview_stop"
                     request.arguments["command"].orEmpty().isBlank() &&
                         (request.arguments["directory"].orEmpty().isNotBlank() ||
@@ -257,7 +258,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 } else {
                     return@withContext ToolResult(
                         false,
-                        "action=run requires a command. Include command as a separate field and args as an array of individual arguments. Example: command=jadx args=[\"-d\",\"decompiled\",\"app.apk\"]. Do not send the command name in directory or omit it. If you sent the command as args[0], resend it as command and keep only flags/paths in args.",
+                        "This direct command request is missing its command field. Use the dedicated workspace_command_run tool and provide BOTH command and args as separate fields. Example: workspace_command_run(command=rg, args=[\"-n\",\"shadow\",\"resources/views/home.blade.php\"], project=chat-app). Do not retry workspace_command with action=run; that tool is reserved for capabilities and preview controls.",
                         "missing_command"
                     )
                 }
@@ -885,8 +886,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                             val script: File
                             val scriptArgs: List<String>
                             if (command == "composer") {
-                                script = File(runtimeRoot, "composer/composer.phar")
-                                require(script.isFile) { "Bundled Composer PHAR is missing" }
+                                script = File(runtimeRoot, "composer/bin/composer")
+                                require(script.isFile) {
+                                    "Bundled Composer source entrypoint is missing. Reinstall the current Oreshnik APK."
+                                }
+                                if (args.firstOrNull()?.lowercase() in setOf("self-update", "selfupdate")) {
+                                    return@withLock ToolResult(
+                                        false,
+                                        "Composer self-update requires the PHP PHAR extension, which is not included in Oreshnik's embedded PHP runtime. Update Oreshnik to receive the bundled Composer version instead.",
+                                        "composer_self_update_unsupported"
+                                    )
+                                }
                                 scriptArgs = args
                             } else {
                                 require(args.isNotEmpty()) {
