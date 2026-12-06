@@ -34,9 +34,9 @@ class WorkspaceDnsResolverTest {
     }
 
     @Test
-    fun stripsAnInterfaceZoneSuffixFromIpv6Resolver() {
+    fun preservesAnInterfaceZoneOnLinkLocalIpv6Resolver() {
         assertEquals(
-            listOf("@fe80::1", "example.com"),
+            listOf("@fe80::1%wlan0", "example.com"),
             WorkspaceDnsResolver.withSystemResolver(listOf("example.com"), listOf("fe80::1%wlan0"))
         )
     }
