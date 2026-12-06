@@ -1471,6 +1471,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             return java.takeIf { toolReady && it.isFile && it.canExecute() }
         }
+        // Resolve Rizin command aliases through their symlink paths so argv[0] is
+        // rz-bin/rz-asm/etc., not the shared libexec_sec_rizin.so filename.
+        if (command in RIZIN_COMMAND_ALIASES) {
+            val aliasExecutable = File(nativeCommandPath(), command)
+            if (aliasExecutable.isFile && aliasExecutable.canExecute()) return aliasExecutable
+        }
         val nativeExecutableName = when {
             command == "r2" || command == "radare2" -> "libexec_r2.so"
             command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider") -> "libexec_sec_rizin.so"
@@ -1767,6 +1773,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
             "llvm-as", "llvm-dis", "llvm-link"
         )
+        private val RIZIN_COMMAND_ALIASES = setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax")
         private val EMBEDDED_PYTHON_COMMANDS = setOf("python", "python3", "pip", "pip3")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val JAVA_LAUNCHER_COMMANDS = setOf("java", "jadx", "apktool", "smali", "baksmali", "dexdump", "kotlinc", "kotlin", "apksigner", "d8", "r8")
