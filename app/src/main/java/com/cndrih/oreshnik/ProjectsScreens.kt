@@ -72,8 +72,6 @@ import com.google.android.material.appbar.MaterialToolbar
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.switchmaterial.SwitchMaterial
-import com.google.android.material.textfield.TextInputEditText
-import com.google.android.material.textfield.TextInputLayout
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Job
@@ -114,12 +112,44 @@ internal fun MainActivity.projects() {
             text = "Keep chats, files and instructions together."
             textSize = 15f; setTextColor(getColor(R.color.text_secondary)); setPadding(0, 0, 0, dp(14))
         })
-        val searchLayout = TextInputLayout(this).apply { hint = "Search projects"; boxBackgroundMode = TextInputLayout.BOX_BACKGROUND_OUTLINE
-            setBoxCornerRadii(dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat(), dp(24).toFloat())
-            endIconMode = TextInputLayout.END_ICON_CUSTOM; setEndIconDrawable(R.drawable.ic_search) }
-        val search = TextInputEditText(searchLayout.context).apply { setSingleLine(true) }
-        searchLayout.addView(search)
-        body.addView(searchLayout, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
+        // Use one shared 56dp input frame for both the text and the trailing search glyph.
+        // TextInputLayout's custom end-icon slot and the EditText's own font padding use
+        // different vertical insets on some Android versions, making the hint look lower
+        // than the icon. A single FrameLayout gives both controls the same center line.
+        val search = EditText(this).apply {
+            hint = "Search projects"
+            textSize = 16f
+            setTextColor(getColor(R.color.text_primary))
+            setHintTextColor(getColor(R.color.text_secondary))
+            setSingleLine(true)
+            includeFontPadding = false
+            gravity = android.view.Gravity.CENTER_VERTICAL or android.view.Gravity.START
+            minHeight = dp(56)
+            background = null
+            // Reserve the trailing icon's full touch-sized slot so typed text cannot overlap it.
+            setPaddingRelative(dp(18), 0, dp(56), 0)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+        }
+        val searchContainer = FrameLayout(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(getColor(R.color.button_surface))
+                cornerRadius = dp(28).toFloat()
+            }
+            clipToOutline = true
+            addView(search, FrameLayout.LayoutParams(-1, -1))
+            addView(ImageView(this@projects).apply {
+                setImageResource(R.drawable.ic_search)
+                setColorFilter(getColor(R.color.text_secondary))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                isClickable = false
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }, FrameLayout.LayoutParams(dp(48), dp(56),
+                android.view.Gravity.END or android.view.Gravity.CENTER_VERTICAL))
+        }
+        body.addView(searchContainer, LinearLayout.LayoutParams(-1, dp(56)).apply {
+            bottomMargin = dp(12)
+        })
         val listColumn = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         body.addView(listColumn, LinearLayout.LayoutParams(-1, 0, 1f))
         fun render(query: String) {
