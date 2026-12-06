@@ -978,9 +978,15 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 // Prefer the frame's actual measured dimensions. If the frame has not
                 // completed its own measure pass but its card has a real width, use that
                 // width and the browser's declared 420dp viewport height for one layout pass.
+                val displayWidth = resources.displayMetrics.widthPixels.takeIf { it > 0 } ?: dp(412)
+                val fallbackWidth = minOf(dp(412), (displayWidth - dp(24)).coerceAtLeast(dp(280)))
                 val availableWidth = frame.width.takeIf { it > 0 }
-                    ?: (width - paddingLeft - paddingRight - dp(20)).coerceAtLeast(0)
-                val availableHeight = frame.height.takeIf { it > 0 } ?: dp(420)
+                    ?: (width - paddingLeft - paddingRight - dp(20)).takeIf { it > 0 }
+                    ?: fallbackWidth
+                // A fixed fallback viewport is intentional: some WebView implementations
+                // report 0x0 from the view hierarchy even while the DOM has a live layout.
+                // Use a phone-sized 412x915dp viewport so screenshots remain possible.
+                val availableHeight = frame.height.takeIf { it > 0 } ?: dp(915)
                 if (availableWidth > 0 && availableHeight > 0) {
                     val widthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
                     val heightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
