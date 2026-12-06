@@ -268,11 +268,816 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         if (pid != null && pid > 1L) {
             val script = """
                 kill_tree() {
-                  parent="$1"
-                  for child in \$(ps -A -o PID,PPID 2>/dev/null | awk -v p="\$parent" 'NR > 1 && \$2 == p { print \$1 }'); do
-                    kill_tree "\$child"
+                  parent="${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}1"
+                  for child in ${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}(ps -A -o PID,PPID 2>/dev/null | awk -v p="${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}parent" 'NR > 1 && ${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}2 == p { print ${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}1 }'); do
+                    kill_tree "${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}child"
                   done
-                  kill -TERM "\$parent" 2>/dev/null || true
+                  kill -TERM "${'
+            runCatching {
+                val killer = ProcessBuilder("sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+
+        // ProcessHandle is an additional fast path on newer Android runtimes. It is deliberately
+        // optional: the PID/PPID walker above is the fallback for older Android libcore.
+        fun destroyDescendants(force: Boolean) {
+            runCatching {
+                val handle = Process::class.java.getMethod("toHandle").invoke(process)
+                val stream = handle.javaClass.getMethod("descendants").invoke(handle) as? java.util.stream.Stream<*>
+                    ?: return
+                try {
+                    val iterator = stream.iterator()
+                    val descendants = mutableListOf<Any>()
+                    while (iterator.hasNext()) iterator.next()?.let(descendants::add)
+                    descendants.asReversed().forEach { child ->
+                        child.javaClass.getMethod(if (force) "destroyForcibly" else "destroy").invoke(child)
+                    }
+                } finally {
+                    stream.close()
+                }
+            }
+        }
+        destroyDescendants(false)
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            destroyDescendants(true)
+            process.destroyForcibly()
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
+
+
+    private fun findAndroidSdk(requestedPath: String, project: File): File? {
+        AndroidSdkManager(appContext).status()
+        val candidates = buildList {
+            if (requestedPath.isNotBlank()) add(File(requestedPath))
+            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
+            add(File(appContext.filesDir, "android-sdk"))
+            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
+            add(File(root, ".android-sdk"))
+            add(File(project, ".android-sdk"))
+            add(File("/sdcard/Android", "Sdk"))
+            add(File("/storage/emulated/0/Android", "Sdk"))
+            add(File("/opt/android-sdk"))
+            add(File("/usr/local/lib/android/sdk"))
+        }
+        return candidates.asSequence().mapNotNull { candidate ->
+            runCatching { candidate.canonicalFile }.getOrNull()
+        }.distinctBy { it.path }.firstOrNull { sdk ->
+            AndroidSdkManager.isCompleteSdk(sdk)
+        }
+    }
+
+    private fun gradleBuildScripts(project: File): List<File> =
+        project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+            .toList()
+
+    private fun progressTitle(task: String): String = when {
+        task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
+        task.equals("build", true) -> "Building project"
+        task.startsWith("test", true) -> "Running project tests"
+        task.startsWith("lint", true) || task.equals("check", true) -> "Checking project"
+        task.equals("clean", true) -> "Cleaning build outputs"
+        task.equals("dependencies", true) -> "Resolving project dependencies"
+        else -> "Running Gradle task"
+    }
+
+    private fun usesNativeNdkBuild(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
+            }.getOrDefault(false)
+        }
+
+    private fun usesAndroidGradlePlugin(project: File): Boolean =
+        gradleBuildScripts(project).any { file ->
+            runCatching {
+                val text = file.readText()
+                text.contains("com.android.application") ||
+                    text.contains("com.android.library") ||
+                    text.contains("com.android.test") ||
+                    text.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
+        }
+
+    companion object {
+        private val ALLOWED_TASKS = setOf(
+            "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
+            "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
+            "bundleDebug", "bundleRelease", "dependencies",
+            "signingReport", "sourceSets"
+        )
+        private const val TIMEOUT_SECONDS = 600L
+        private const val POLL_INTERVAL_MS = 400L
+        private const val PROGRESS_CHARS = 4000
+        private const val MAX_OUTPUT_CHARS = 48_000
+        private const val MAX_LOG_BYTES = 12L * 1024L * 1024L
+        private const val LOG_READ_CHUNK_BYTES = 32 * 1024
+    }
+}
+}parent" 2>/dev/null || true
                 }
                 kill_tree $pid
                 sleep 0.2
