@@ -97,7 +97,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 command in PROCESS_INSPECTION_COMMANDS -> true
                 command == "remote-tool" -> isCategoryEnabled("network") && resolved["ssh"] != null
                 command == "git" -> true
-                command in EMBEDDED_PYTHON_COMMANDS -> true
+                command == "python" || command == "python3" -> true
+                command == "pip" || command == "pip3" -> isEmbeddedPipAvailable()
                 command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
                 command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
                 command == "grep" || command == "file" -> true
@@ -110,7 +111,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         appendLine("Commands callable through Oreshnik on this device (standalone, built-in and embedded adapters):")
         appendLine(availableCommands().joinToString(", ").ifBlank { "No external commands are currently available." })
         appendLine()
-        appendLine("Embedded Python: python/python3/pip/pip3 run through Chaquopy inside Oreshnik. They are not standalone shell/PATH executables; call them directly with workspace_command_run, not from bash/nohup child processes.")
+        appendLine("Embedded Python: python/python3 run through Chaquopy inside Oreshnik. They are not standalone shell/PATH executables; call them directly with workspace_command_run, not from bash/nohup child processes. pip/pip3 are exposed only when the bundled pip module is present; they are also direct-tool only.")
         append(runtimeDetails())
         appendLine()
         val headless = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "smali", "baksmali", "dexdump", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
@@ -122,7 +123,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun runtimeStatus(): String {
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
-        val bundled = mutableListOf("CPython 3.13 · embedded Chaquopy runner (not a standalone shell executable)", "pip · embedded Chaquopy adapter (direct tool only)", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
+        val bundled = mutableListOf("CPython 3.13 · embedded Chaquopy runner (not a standalone shell executable)", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
+        if (isEmbeddedPipAvailable()) bundled += "pip · embedded Chaquopy adapter (direct tool only)"
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
         if (File(runtimeRoot, "composer/bin/composer").isFile) bundled += "Composer 2.11.3 · extracted PHP source"
         if ("node" in available) bundled += "Node.js · bundled"
@@ -164,6 +166,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         entry.key + ": " + (entry.value?.absolutePath ?: "not a standalone executable")
     } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
         "\nPython: CPython 3.13 via embedded Chaquopy API; direct Oreshnik tool only, not available as child-shell python3" +
+        "\nPip: " + (if (isEmbeddedPipAvailable()) "25.3 bundled in the app-private Chaquopy package path; direct Oreshnik tool only" else "not bundled; python -m pip and pip/pip3 are unavailable") +
         "\nRadare2: " + (if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) "6.2.6 with r2ghidra/r2dec plugins" else "not installed") +
         "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
         "\nFrida: " + (if (isHeadlessToolAvailable("frida-server")) "Android ARM64 server bundled; root required; local Frida client not bundled" else "not installed") +
@@ -1108,7 +1111,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         try {
             if (!Python.isStarted()) Python.start(AndroidPlatform(app))
             val payload = Python.getInstance().getModule("oreshnik_python_runner")
-                .callAttr("run_command", command, project.absolutePath, JSONArray(args).toString(), timeout.toInt(), token).toString()
+                .callAttr(
+                    "run_command",
+                    command,
+                    project.absolutePath,
+                    JSONArray(args).toString(),
+                    timeout.toInt(),
+                    token,
+                    JSONArray(listOf(File(runtimeRoot, "security-tools/python/site-packages").absolutePath)).toString()
+                ).toString()
             val result = JSONObject(payload)
             val exitCode = result.optInt("exit_code", 1)
             val output = result.optString("output", "(no output)").takeLast(MAX_OUTPUT)
@@ -1442,6 +1453,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         }
         return directory
     }
+
+    private fun isEmbeddedPipAvailable(): Boolean =
+        File(runtimeRoot, "security-tools/python/site-packages/pip/__init__.py").isFile
 
     private fun resolve(command: String): File? {
         if (command in NDK_TOOLCHAIN_COMMANDS) {
