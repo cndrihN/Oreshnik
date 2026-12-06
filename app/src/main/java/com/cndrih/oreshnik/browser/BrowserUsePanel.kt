@@ -1015,8 +1015,8 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
 
     private suspend fun captureScreenshot(): BrowserActionResult {
         val web = current ?: return BrowserActionResult(false, "No active browser tab.")
-        if (!web.isAttachedToWindow || web.parent == null || !web.isShown) {
-            return BrowserActionResult(false, "The current browser WebView is detached or hidden. Reopen the browser panel and retry the screenshot.")
+        if (!web.isAttachedToWindow || web.parent == null) {
+            return BrowserActionResult(false, "The current browser WebView is detached. Reopen the browser panel and retry the screenshot.")
         }
         if (!awaitBrowserViewport(web) || !web.isAttachedToWindow || web.parent == null || !web.isShown) {
             val attached = web.isAttachedToWindow
