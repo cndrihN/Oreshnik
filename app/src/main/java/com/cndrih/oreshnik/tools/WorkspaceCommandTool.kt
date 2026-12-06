@@ -179,6 +179,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
         "\\nOptional ARM64 tools verified (cross-checked against current command resolution): " + verifiedOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
+        "\nOptional ARM64 tools listed but not currently executable: " + unavailableOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
@@ -197,23 +198,30 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nThird-party runtime credits: Towartz (GPL-3.0 with additional terms), OpenSSH (BSD-style), curl (curl license), libsmb2 (LGPL-2.1; smb2-cp GPL-3.0), npm CLI (Artistic-2.0), PHPAndro (BSD-2-Clause), Composer (MIT)" +
         "\nApp runtime folder: " + runtimeRoot.absolutePath
 
-    private fun verifiedOptionalArm64Tools(): List<String> {
+    private fun declaredOptionalArm64Tools(): List<String> {
         val manifest = File(runtimeRoot, "network/available-tools.txt")
         if (!manifest.isFile) return emptyList()
         return manifest.readText()
             .split(Regex("[,;\\s]+"))
             .map { it.trim() }
-            .filter { command ->
-                command.isNotBlank() &&
-                    command in COMMANDS &&
-                    isCommandCategoryEnabled(command) &&
-                    if (command in PYTHON_SECURITY_TOOLS) {
-                        isHeadlessToolAvailable(command)
-                    } else {
-                        resolve(command)?.let { it.isFile && it.canExecute() } == true
-                    }
-            }
+            .filter { it.isNotBlank() }
             .distinct()
+    }
+
+    private fun verifiedOptionalArm64Tools(): List<String> =
+        declaredOptionalArm64Tools().filter { command ->
+            command in COMMANDS &&
+                isCommandCategoryEnabled(command) &&
+                if (command in PYTHON_SECURITY_TOOLS) {
+                    isHeadlessToolAvailable(command)
+                } else {
+                    resolve(command)?.let { it.isFile && it.canExecute() } == true
+                }
+        }
+
+    private fun unavailableOptionalArm64Tools(): List<String> {
+        val verified = verifiedOptionalArm64Tools().toSet()
+        return declaredOptionalArm64Tools().filterNot { it in verified }
     }
 
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
