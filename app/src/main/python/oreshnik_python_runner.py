@@ -64,6 +64,8 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
     previous_path = list(sys.path)
     previous_stdout, previous_stderr = sys.stdout, sys.stderr
     previous_trace = sys.gettrace()
+    previous_sleep = time.sleep
+    previous_dont_write_bytecode = sys.dont_write_bytecode
     exit_code = 0
     deadline = time.monotonic() + max(1, int(timeout_seconds))
 
@@ -73,6 +75,22 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         if time.monotonic() > deadline:
             raise _ExecutionTimeout("Python execution exceeded the configured time limit")
         return time_limit
+
+    def interruptible_sleep(seconds=0):
+        duration = float(seconds)
+        if duration < 0:
+            raise ValueError("sleep length must be non-negative")
+        sleep_deadline = time.monotonic() + duration
+        while True:
+            if cancel_flag is not None and cancel_flag.get():
+                raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
+            if time.monotonic() > deadline:
+                raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
+            remaining = sleep_deadline - time.monotonic()
+            if remaining <= 0:
+                return
+            # Poll cancellation and timeout while Python is inside this native blocking call.
+            previous_sleep(min(remaining, 0.1))
 
     packages_dir = os.path.join(os.environ.get("HOME", project), "python-packages")
     os.makedirs(packages_dir, exist_ok=True)
@@ -89,6 +107,15 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         sys.stdout = output
         sys.stderr = output
         sys.settrace(time_limit)
+        time.sleep = interruptible_sleep
+
+        # Accept standard CPython interpreter switches before the program selector.
+        # -B is enforced; -u is naturally unbuffered into this in-memory capture stream.
+        if command not in ("pip", "pip3"):
+            while args and args[0] in ("-u", "-B"):
+                option = args.pop(0)
+                if option == "-B":
+                    sys.dont_write_bytecode = True
 
         if command in ("pip", "pip3") or (len(args) >= 2 and args[0] == "-m" and args[1] == "pip"):
             from pip._internal.cli.main import main as pip_main
@@ -115,6 +142,11 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
                 "  python -h | --help\n"
                 "Python runs inside Oreshnik through Chaquopy. Child-shell commands such as "
                 "nohup python3 are not standalone executables; invoke the Python tool directly.\n"
+            )
+        elif args[0] == "-":
+            raise ValueError(
+                "python - reads source code from standard input, but workspace_command does not provide stdin. "
+                "Use python -c <code> or write the code to a project script and run python <script.py>."
             )
         elif args[0] == "-c":
             if len(args) < 2:
@@ -153,6 +185,8 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         traceback.print_exc(file=output)
     finally:
         sys.settrace(previous_trace)
+        time.sleep = previous_sleep
+        sys.dont_write_bytecode = previous_dont_write_bytecode
         sys.stdout, sys.stderr = previous_stdout, previous_stderr
         sys.argv = previous_argv
         sys.path[:] = previous_path
