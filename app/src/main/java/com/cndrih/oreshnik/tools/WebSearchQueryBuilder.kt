@@ -70,7 +70,7 @@ internal object WebSearchQueryBuilder {
         if (before.matches(datePattern)) parts += "before:$before"
 
         excludeTerms.asSequence()
-            .flatMap { it.split(Regex("\s+")) }
+            .flatMap { it.split(Regex("\\s+")) }
             .map { it.trim().trim('"', '\'') }
             .filter { it.matches(Regex("^[A-Za-z0-9_.-]{1,48}$")) }
             .distinct()
@@ -78,7 +78,7 @@ internal object WebSearchQueryBuilder {
             .forEach { parts += "-$it" }
 
         parts += safeOperatorClauses(operators)
-        return parts.distinct().joinToString(" ").replace(Regex("\s+"), " ").take(1200)
+        return parts.distinct().joinToString(" ").replace(Regex("\\s+"), " ").take(1200)
     }
 
     fun buildVariants(
@@ -104,14 +104,14 @@ internal object WebSearchQueryBuilder {
         if ((normalizedMode == "advanced" || normalizedMode == "deep") && !hasInlineDorks) {
             val broad = buildQuery(query, site, fileType, "", excludeTerms, after, before, operators)
             if (broad.isNotBlank()) variants += broad
-            if (exactPhrase.isBlank() && query.trim().split(Regex("\s+")).size > 1) {
+            if (exactPhrase.isBlank() && query.trim().split(Regex("\\s+")).size > 1) {
                 val phrase = query.trim().replace("\"", "")
                 val exact = buildQuery("\"$phrase\"", site, fileType, "", excludeTerms, after, before, operators)
                 if (exact.isNotBlank()) variants += exact
             }
         }
         if (normalizedMode == "deep" && !hasInlineDorks) {
-            val titleTerms = query.trim().split(Regex("\s+")).take(3).joinToString(" ")
+            val titleTerms = query.trim().split(Regex("\\s+")).take(3).joinToString(" ")
             if (titleTerms.length >= 3) {
                 val titleOperator = "intitle:\"$titleTerms\""
                 val titleQuery = buildQuery(query, site, fileType, exactPhrase, excludeTerms, after, before,
