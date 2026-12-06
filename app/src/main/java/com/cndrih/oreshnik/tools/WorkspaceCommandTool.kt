@@ -138,7 +138,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (mediaFfmpeg.canExecute() && mediaFfprobe.canExecute()) {
             bundled += "FFmpeg 9.1 + FFprobe 9.1 · Android/Bionic · local video/audio conversion and probing"
         }
-        if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
+        if (isRadare2Available()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
         if (isHeadlessToolAvailable("rizin")) bundled += "Rizin · Android ARM64"
         if (isHeadlessToolAvailable("binsider")) bundled += "Binsider headless static-analysis bridge · Rizin"
         if (isHeadlessToolAvailable("frida-server")) bundled += "Frida server · Android ARM64 (root required)"
@@ -167,7 +167,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
         "\nPython: CPython 3.13 via embedded Chaquopy API; direct Oreshnik tool only, not available as child-shell python3" +
         "\nPip: " + (if (isEmbeddedPipAvailable()) "25.3 bundled in the app-private Chaquopy package path; direct Oreshnik tool only" else "not bundled; python -m pip and pip/pip3 are unavailable") +
-        "\nRadare2: " + (if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) "6.2.6 with r2ghidra/r2dec plugins" else "not installed") +
+        "\nRadare2: " + (if (isRadare2Available()) "6.2.6 with r2ghidra/r2dec plugins and libr_main.so verified" else "not installed or missing required libr_main.so runtime library") +
         "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
         "\nFrida: " + (if (isHeadlessToolAvailable("frida-server")) "Android ARM64 server bundled; root required; local Frida client not bundled" else "not installed") +
         "\nSmali/Baksmali: " + (if (isHeadlessToolAvailable("smali") && isHeadlessToolAvailable("baksmali")) "3.0.10 headless Java CLI" else "not installed") +
@@ -573,7 +573,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                 .redirectErrorStream(true)
                 .apply {
-                    environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2/bin").absolutePath else home.absolutePath
+                    environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2").absolutePath else home.absolutePath
                     environment()["TMPDIR"] = app.cacheDir.absolutePath
                     environment()["PATH"] = path
                     // Child commands launched from bash/npm/build scripts need the same verified
@@ -602,6 +602,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         javaHome.resolve("lib").path, javaHome.resolve("lib/server").path, javaHome.resolve("lib/jli").path,
                         File(runtimeRoot, "lib").path, File(runtimeRoot, "lib64").path, File(runtimeRoot, "network/lib").path, File(runtimeRoot, "security-tools/rizin/lib").path, File(runtimeRoot, "security-tools/rizin/lib64").path,
                         File(app.filesDir, "radare2/lib").path, File(app.filesDir, "libs").path,
+                        if (command == "r2" || command == "radare2") radare2LibraryDirectories().map { it.absolutePath }.joinToString(File.pathSeparator) else "",
                         System.getenv("LD_LIBRARY_PATH").orEmpty()
                     ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
                     environment()["COMPOSER_HOME"] = File(home, ".composer").apply { mkdirs() }.absolutePath
@@ -1255,7 +1256,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun isHeadlessToolAvailable(command: String): Boolean {
         if (command in PYTHON_SECURITY_TOOLS) {
             val dir = File(runtimeRoot, "security-tools/python")
-            val relative = when (command) {
+            if (command == "r2" || command == "radare2") {
+            val launcher = File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so")
+            return launcher.takeIf {
+                it.isFile && it.canExecute() && radare2MainLibraryDirectories().isNotEmpty()
+            }
+        }
+        val relative = when (command) {
                 "sqlmap" -> "sqlmap/sqlmap.py"
                 "dirsearch" -> "dirsearch/dirsearch.py"
                 "wafw00f" -> "wafw00f/main.py"
@@ -1491,7 +1498,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "php" -> listOf("php/bin/php", "php/php")
             "composer" -> listOf("composer/bin/composer", "composer/composer")
             "node", "npm", "npx" -> emptyList()
-            "r2", "radare2" -> listOf("radare2/bin/r2")
+            "r2", "radare2" -> emptyList()
             "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" -> listOf("security-tools/rizin/bin/rizin")
             "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf" -> listOf("security-tools/bin/$command")
             "ssh" -> listOf("network/bin/ssh")
@@ -1560,6 +1567,27 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         relative.map { File(runtimeRoot, it) }.firstOrNull { it.isFile && it.canExecute() }?.let { return it }
         return System.getenv("PATH").orEmpty().split(File.pathSeparator).filter { it.isNotBlank() }
             .asSequence().map { File(it, command) }.firstOrNull { it.isFile && it.canExecute() }
+    }
+
+    private fun radare2MainLibraryDirectories(): List<File> {
+        val base = File(app.filesDir, "radare2")
+        if (!base.isDirectory) return emptyList()
+        return base.walkTopDown().maxDepth(10).filter { directory ->
+            directory.isDirectory && directory.listFiles()?.any { it.isFile && it.name == "libr_main.so" } == true
+        }.toList()
+    }
+
+    private fun radare2LibraryDirectories(): List<File> {
+        val base = File(app.filesDir, "radare2")
+        if (!base.isDirectory) return emptyList()
+        return base.walkTopDown().maxDepth(10).filter { directory ->
+            directory.isDirectory && directory.listFiles()?.any { it.isFile && it.extension == "so" } == true
+        }.toList()
+    }
+
+    private fun isRadare2Available(): Boolean {
+        val launcher = File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so")
+        return launcher.isFile && launcher.canExecute() && radare2MainLibraryDirectories().isNotEmpty()
     }
 
     private fun androidClangArguments(command: String): List<String> {
