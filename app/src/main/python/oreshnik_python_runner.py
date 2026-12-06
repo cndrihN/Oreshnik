@@ -55,7 +55,7 @@ def _invalidate_project_modules(project_root):
     importlib.invalidate_caches()
 
 
-def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None):
+def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None, extra_package_dirs_json=None):
     args = json.loads(args_json)
     output = io.StringIO()
     root = os.path.realpath(project)
@@ -80,6 +80,11 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         _invalidate_project_modules(root)
         os.chdir(root)
         sys.path.insert(0, packages_dir)
+        # Bundled app-owned packages (including pip and the vendored scanner dependencies)
+        # are loaded from the extracted security-tools payload, not from the build host.
+        for package_dir in reversed(json.loads(extra_package_dirs_json or "[]")):
+            if os.path.isdir(package_dir) and package_dir not in sys.path:
+                sys.path.insert(0, package_dir)
         sys.path.insert(0, root)
         sys.stdout = output
         sys.stderr = output
