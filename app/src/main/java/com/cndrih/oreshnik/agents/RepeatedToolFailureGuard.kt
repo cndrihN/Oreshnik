@@ -33,7 +33,7 @@ internal class RepeatedToolFailureGuard(
             return 0
         }
 
-        val signature = "$normalizedTool\\u001f$normalizedOutput"
+        val signature = "$normalizedTool|$normalizedOutput"
         if (signature == lastSignature) {
             consecutiveFailures++
         } else {
