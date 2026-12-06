@@ -30,6 +30,8 @@ import android.content.Context
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.provider.Settings
+import com.cndrih.oreshnik.browser.BrowserActionResult
+import com.cndrih.oreshnik.browser.BrowserPanelOwner
 import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
 import com.cndrih.oreshnik.ui.RemotePreviewLoader
@@ -262,6 +264,7 @@ class MainActivity : AppCompatActivity() {
     private val audioModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
     internal val mcpToolBindings = mutableMapOf<String, McpToolBinding>()
     internal var browserPanel: BrowserUsePanel? = null
+    private var browserPanelOwner: BrowserPanelOwner? = null
     internal lateinit var rootAccessManager: RootAccessManager
     internal lateinit var trafficCaptureManager: TrafficCaptureManager
     internal val requestBrowserFile = 6103
@@ -857,6 +860,7 @@ class MainActivity : AppCompatActivity() {
         marketplaceSearchRunnable?.let(marketplaceSearchHandler::removeCallbacks)
         browserPanel?.dispose()
         browserPanel = null
+        browserPanelOwner = null
         voiceMode?.close()
         interviewAssistantOverlay?.close()
         interviewAssistantOverlay = null
@@ -2064,10 +2068,37 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun ensureBrowserPanel(): BrowserUsePanel {
+    private fun closeBrowserPanelForOwner(owner: BrowserPanelOwner? = null) {
+        val panel = browserPanel
+        if (panel == null) {
+            browserPanelOwner = null
+            return
+        }
+        if (owner != null && browserPanelOwner != owner) return
+        panel.stopAndClose()
+    }
+
+    private fun closeBrowserPanelIfConversationChanged() {
+        val owner = browserPanelOwner ?: run {
+            if (browserPanel != null) closeBrowserPanelForOwner()
+            return
+        }
+        val visibleTimestamps = if (incognito) messages.mapTo(hashSetOf()) { it.createdAt } else emptySet()
+        val activeSessionId = if (incognito) null else sessionStore.activeId()
+        if (!owner.belongsToVisibleConversation(activeSessionId, incognito, visibleTimestamps)) {
+            AppFileLogger.functionEvent("Browser", "conversationOwnership", "CLOSED")
+            closeBrowserPanelForOwner(owner)
+        }
+    }
+
+    internal fun ensureBrowserPanel(owner: BrowserPanelOwner): BrowserUsePanel {
         browserPanel?.let { existing ->
-            existing.expand()
-            return existing
+            if (browserPanelOwner == owner) {
+                existing.expand()
+                return existing
+            }
+            // Never reuse a WebView instance across conversations or AI task turns.
+            existing.stopAndClose()
         }
         val panel = BrowserUsePanel(this).apply {
             onChooseFile = browserFileChooser@{ chooser ->
@@ -2184,11 +2215,15 @@ class MainActivity : AppCompatActivity() {
             onClose = {
                 if (browserPanel === this) {
                     browserPanel = null
-                    if (!isFinishing && chatScreenActive) chat()
+                    browserPanelOwner = null
                 }
+                // Remove only the browser card. Rebuilding the whole chat here reset the scroll
+                // position and detached/re-attached the active WebView during navigation.
+                (parent as? ViewGroup)?.removeView(this)
             }
         }
         browserPanel = panel
+        browserPanelOwner = owner
         return panel
     }
 
@@ -2206,6 +2241,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun chat() {
         AppFileLogger.functionEvent("Navigation", "chat", "ENTER", "projectActive=" + (chatProjectId != null) + " incognito=" + incognito)
+        closeBrowserPanelIfConversationChanged()
         liveStepLabel = null
         liveAnswer = null
         resetBody(if (!incognito && projectStore.get(chatProjectId) != null) R.id.nav_projects else R.id.nav_chat)
@@ -3295,7 +3331,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(webPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         rowPanel("Open browser", null, R.drawable.ic_globe) {
-            ensureBrowserPanel()
+            // A manually opened browser is session-scoped and remains until the user exits it.
+            // AI-created browsers use a task-specific placeholder timestamp and auto-close.
+            ensureBrowserPanel(
+                BrowserPanelOwner(
+                    sessionId = if (incognito) null else sessionStore.activeId(),
+                    incognito = incognito,
+                    placeholderTimestamp = null
+                )
+            )
             chat()
         }
         rowPanel("Memory", "Saved notes and skills", R.drawable.ic_memory) { memories() }
@@ -3806,6 +3850,7 @@ class MainActivity : AppCompatActivity() {
             .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
         val taskProjectId = if (isIncognito) null else chatProjectId
+        val taskBrowserOwner = BrowserPanelOwner(taskSessionId, isIncognito, placeholder.createdAt)
         appTaskState.updateAgentProgress(placeholder.createdAt, "AI is working", "Reading your request…")
         liveSteps.clear()
         streamBuffer.setLength(0)
@@ -4485,10 +4530,26 @@ class MainActivity : AppCompatActivity() {
                                             "VISION_NOT_ENABLED"
                                         )
                                     localId == "browser_use" -> {
-                                        val browserResult = withContext(Dispatchers.Main) {
-                                            val panel = ensureBrowserPanel()
-                                            chat()
-                                            panel.performActionForAgent(argsMap)
+                                        val browserResult = withContext(Dispatchers.Main.immediate) {
+                                            val visibleTimestamps = if (incognito) messages.mapTo(hashSetOf()) { it.createdAt } else emptySet()
+                                            val belongsToVisibleChat = taskBrowserOwner.belongsToVisibleConversation(
+                                                activeSessionId = if (incognito) null else sessionStore.activeId(),
+                                                visibleIncognito = incognito,
+                                                visibleMessageTimestamps = visibleTimestamps
+                                            )
+                                            if (!chatScreenActive || !belongsToVisibleChat) {
+                                                BrowserActionResult(
+                                                    false,
+                                                    "The in-chat browser belongs to the conversation that started this task. Return to that same chat before continuing browser actions; Oreshnik will not open the old task's browser inside a different session or screen."
+                                                )
+                                            } else {
+                                                val panel = ensureBrowserPanel(taskBrowserOwner)
+                                                // Attach once when the card is first created or has been detached.
+                                                // Do not rebuild the chat for every scroll/navigation call: that
+                                                // detached and reattached the WebView, resetting layout position.
+                                                if (panel.parent == null) chat()
+                                                panel.performActionForAgent(argsMap)
+                                            }
                                         }
                                         com.cndrih.oreshnik.tools.ToolResult(
                                             success = browserResult.success,
@@ -4637,6 +4698,11 @@ class MainActivity : AppCompatActivity() {
                     finishRun("failed", e.message ?: "Unknown error")
                 }
             } finally {
+                // An AI-created browser is scoped to this task and is always torn down on
+                // completion, failure or cancellation. A newer task's panel is never closed.
+                withContext(NonCancellable + Dispatchers.Main.immediate) {
+                    closeBrowserPanelForOwner(taskBrowserOwner)
+                }
                 val taskState = application as OreshnikApplication
                 val currentJob = currentCoroutineContext()[Job]
                 if (taskState.activeAgentTask === currentJob) {
@@ -7824,6 +7890,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun startNewSession(projectId: String? = null) {
         lifecycleScope.launch {
+            closeBrowserPanelForOwner()
             incognito = false
             extrasStore.clearMemory()
             pendingAttachments.clear()
@@ -7848,6 +7915,7 @@ class MainActivity : AppCompatActivity() {
                 toast(activation.exceptionOrNull()?.message ?: "Unable to activate conversation")
                 return@launch
             }
+            closeBrowserPanelForOwner()
             incognito = false
             extrasStore.clearMemory()
             pendingAttachments.clear()
