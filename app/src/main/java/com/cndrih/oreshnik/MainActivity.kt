@@ -4551,6 +4551,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         var completedImageDataUrl: String? = null
                         var completedRichResults: List<RichResult> = emptyList()
+                        var completedFailureCode: String? = null
                         val completedText = if (binding == null && localId != null) {
                             if (localId == "root_shell") {
                                 if (approveRootCommand(argsMap)) {
@@ -4559,6 +4560,7 @@ class MainActivity : AppCompatActivity() {
                                         localId,
                                         ToolRequest(arguments = argsMap, onProgress = reportToolProgress)
                                     )
+                                    completedFailureCode = result.errorCode
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
                             } else if (approveLocalTool(localId, argsMap)) {
@@ -4638,6 +4640,7 @@ class MainActivity : AppCompatActivity() {
                                 }
                                 completedImageDataUrl = result.imageDataUrl
                                 completedRichResults = result.richResults
+                                completedFailureCode = result.errorCode
                                 if (result.success) result.output else {
                                     AppFileLogger.warn("LocalTool", "Local tool $localId returned failure (${result.errorCode ?: "no error code"}).")
                                     "Tool error: ${result.output}"
@@ -4688,7 +4691,7 @@ class MainActivity : AppCompatActivity() {
                             .put("tool_call_id", callId).put("content", boundedToolOutput))
                         runtimeHistoryTimestamps.add(null)
                         val identicalFailureCount = if (eventKind == "error") {
-                            repeatedToolFailureGuard.recordFailure(exposedName, completedText)
+                            repeatedToolFailureGuard.recordFailure(exposedName, completedText, completedFailureCode)
                         } else {
                             repeatedToolFailureGuard.reset()
                             0
