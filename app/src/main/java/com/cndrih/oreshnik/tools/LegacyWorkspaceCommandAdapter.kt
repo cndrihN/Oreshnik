@@ -21,6 +21,10 @@ internal object LegacyWorkspaceCommandAdapter {
         "-c", "--count"
     )
 
+    /** ripgrep uses exit code 1 for a successful search with no matches. */
+    fun isSuccessfulExit(command: String, exitCode: Int): Boolean =
+        exitCode == 0 || (command == "rg" && exitCode == 1)
+
     fun inferReadOnlySearchCommand(
         args: List<String>,
         availableCommands: Set<String>
