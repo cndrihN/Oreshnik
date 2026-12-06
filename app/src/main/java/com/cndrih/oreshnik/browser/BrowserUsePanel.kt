@@ -959,7 +959,20 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
 
     private fun captureScreenshot(): BrowserActionResult {
         val web = current ?: return BrowserActionResult(false, "No active browser tab.")
-        if (web.width <= 0 || web.height <= 0) return BrowserActionResult(false, "The browser viewport is not laid out yet.")
+        // The automation panel can be created while its parent sheet is detached or minimized.
+        // Give the WebView a deterministic capture viewport if its parent has not laid it out yet.
+        if (web.width <= 0 || web.height <= 0) {
+            val width = frame.width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels
+            val height = frame.height.takeIf { it > 0 } ?: dp(420)
+            web.measure(
+                View.MeasureSpec.makeMeasureSpec(width.coerceAtLeast(1), View.MeasureSpec.EXACTLY),
+                View.MeasureSpec.makeMeasureSpec(height.coerceAtLeast(1), View.MeasureSpec.EXACTLY)
+            )
+            web.layout(0, 0, web.measuredWidth, web.measuredHeight)
+        }
+        if (web.width <= 0 || web.height <= 0) {
+            return BrowserActionResult(false, "Browser screenshot is unavailable because Android could not establish a non-zero viewport. Reopen or expand the browser panel and retry.")
+        }
         return runCatching {
             val factor = minOf(1f, 1280f / web.width.toFloat())
             val outWidth = (web.width * factor).toInt().coerceAtLeast(1)
