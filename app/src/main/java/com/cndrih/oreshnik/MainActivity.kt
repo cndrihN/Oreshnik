@@ -3331,7 +3331,15 @@ class MainActivity : AppCompatActivity() {
         root.addView(webPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
         rowPanel("Open browser", null, R.drawable.ic_globe) {
-            ensureBrowserPanel()
+            // A manually opened browser is session-scoped and remains until the user exits it.
+            // AI-created browsers use a task-specific placeholder timestamp and auto-close.
+            ensureBrowserPanel(
+                BrowserPanelOwner(
+                    sessionId = if (incognito) null else sessionStore.activeId(),
+                    incognito = incognito,
+                    placeholderTimestamp = null
+                )
+            )
             chat()
         }
         rowPanel("Memory", "Saved notes and skills", R.drawable.ic_memory) { memories() }
