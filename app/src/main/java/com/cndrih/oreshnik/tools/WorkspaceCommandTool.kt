@@ -898,7 +898,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                                 val updated = if (timeoutRegex.containsMatchIn(original)) {
                                     original.replace(timeoutRegex, timeoutConfig)
                                 } else {
-                                    original.trimEnd() + "\\n" + timeoutConfig + "\\n"
+                                    original.trimEnd() + "\n" + timeoutConfig + "\n"
                                 }
                                 it.writeText(updated)
                                 temporaryIni = it
