@@ -729,43 +729,44 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "preview_entry_missing"
                 )
 
-                localPreviewServers.entries.toList().forEach { entry ->
-                    if (!entry.value.isRunning) {
-                        localPreviewServers.remove(entry.key, entry.value)
-                        entry.value.close()
+                synchronized(PREVIEW_SERVER_LOCK) {
+                    localPreviewServers.entries.toList().forEach { entry ->
+                        if (!entry.value.isRunning) {
+                            localPreviewServers.remove(entry.key, entry.value)
+                            entry.value.close()
+                        }
+                    }
+                    val port = request.arguments["port"]?.toIntOrNull() ?: 0
+                    val existing = localPreviewServers.entries.firstOrNull { (_, activeServer) ->
+                        activeServer.isRunning &&
+                            activeServer.documentRootPath == documentRoot.canonicalPath &&
+                            (port == 0 || activeServer.port == port)
+                    }
+                    if (existing != null) {
+                        val (id, server) = existing
+                        ToolResult(
+                            true,
+                            "Local website preview is already running for this project.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}\nReusing the existing loopback server; no second listener was created."
+                        )
+                    } else {
+                        val server = LocalWebPreviewServer(documentRoot, port)
+                        val actualPort = server.start()
+                        val id = UUID.randomUUID().toString().replace("-", "").take(10)
+                        localPreviewServers[id] = server
+                        AppFileLogger.info(
+                            "WebPreview",
+                            "Started loopback website preview · id=$id · port=$actualPort · root=${documentRoot.name}" +
+                                if (server.didFallbackToEphemeralPort) " · requested port $port busy; using an available port" else ""
+                        )
+                        val portNotice = if (server.didFallbackToEphemeralPort) {
+                            "\nRequested port $port was already occupied; using available port $actualPort instead."
+                        } else ""
+                        ToolResult(
+                            true,
+                            "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}$$portNotice\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
+                        )
                     }
                 }
-                val port = request.arguments["port"]?.toIntOrNull() ?: 0
-                val existing = localPreviewServers.entries.firstOrNull { (_, activeServer) ->
-                    activeServer.isRunning &&
-                        activeServer.documentRootPath == documentRoot.canonicalPath &&
-                        (port == 0 || activeServer.port == port)
-                }
-                if (existing != null) {
-                    val (id, server) = existing
-                    return ToolResult(
-                        true,
-                        "Local website preview is already running for this project.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}\nReusing the existing loopback server; no second listener was created."
-                    )
-                }
-
-                val server = LocalWebPreviewServer(documentRoot, port)
-                val actualPort = server.start()
-                val id = UUID.randomUUID().toString().replace("-", "").take(10)
-                localPreviewServers[id] = server
-                AppFileLogger.info(
-                    "WebPreview",
-                    "Started loopback website preview · id=$id · port=$actualPort · root=${documentRoot.name}" +
-                        if (server.didFallbackToEphemeralPort) " · requested port $port busy; using an available port" else ""
-                )
-                val portNotice = if (server.didFallbackToEphemeralPort) {
-                    "\nRequested port $port was already occupied; using available port $actualPort instead."
-                } else ""
-                ToolResult(
-                    true,
-                    "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}$portNotice\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
-                )
-            }
             "preview_status" -> {
                 localPreviewServers.entries.toList().forEach { entry ->
                     if (!entry.value.isRunning) {
@@ -1664,6 +1665,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         private val EMBEDDED_RUNTIME_MUTEX = Mutex()
         /** Shared across tool instances so preview status/stop and duplicate starts see one registry. */
         private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
+        private val PREVIEW_SERVER_LOCK = Any()
 
         private const val SDK_ROOT_CACHE_TTL_MS = 2500L
         private const val RUNTIME_COMMAND_CACHE_TTL_MS = 1500L
