@@ -424,7 +424,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (command == "php" || command == "composer") {
                 workspaceAccess.markLocalChangesPending()
-                val result = runEmbeddedPhp(command, project, args)
+                val result = runEmbeddedPhp(command, project, args, timeout)
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
@@ -859,13 +859,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         }
 
-    private suspend fun runEmbeddedPhp(command: String, project: File, args: List<String>): ToolResult =
-        EMBEDDED_RUNTIME_MUTEX.withLock {
+    private suspend fun runEmbeddedPhp(
+        command: String,
+        project: File,
+        args: List<String>,
+        timeoutSeconds: Long
+    ): ToolResult = EMBEDDED_RUNTIME_MUTEX.withLock {
             val token = AtomicBoolean(false)
             val thread = Thread.currentThread()
             activeCancellation.set(token)
             activeEmbeddedThread.set(thread)
             var temporaryScript: File? = null
+            var temporaryIni: File? = null
             try {
                 if (Build.VERSION.SDK_INT < 28) {
                     ToolResult(
@@ -883,6 +888,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         )
                     } else {
                         try {
+                            val phpTimeout = timeoutSeconds.coerceIn(1, 600)
+                            // Keep the temporary INI beside php.ini so extension_dir and
+                            // other relative paths continue resolving from the runtime folder.
+                            val effectiveIni = File.createTempFile("oreshnik-php-run-", ".ini", ini.parentFile).also {
+                                val original = ini.readText()
+                                val timeoutRegex = Regex("(?m)^\\s*max_execution_time\\s*=.*$")
+                                val timeoutConfig = "max_execution_time=$phpTimeout"
+                                val updated = if (timeoutRegex.containsMatchIn(original)) {
+                                    original.replace(timeoutRegex, timeoutConfig)
+                                } else {
+                                    original.trimEnd() + "\\n" + timeoutConfig + "\\n"
+                                }
+                                it.writeText(updated)
+                                temporaryIni = it
+                            }
                             val script: File
                             val scriptArgs: List<String>
                             if (command == "composer") {
@@ -956,7 +976,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                             // preempt Zend execution; Stop is acknowledged when the JNI call returns.
                             val raw = PhpRunner().runPhpFile(
                                 script.absolutePath,
-                                ini.absolutePath,
+                                effectiveIni.absolutePath,
                                 project.absolutePath,
                                 phpHome.absolutePath,
                                 scriptArgs.toTypedArray()
@@ -1000,6 +1020,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             } finally {
                 temporaryScript?.delete()
+                temporaryIni?.delete()
                 activeCancellation.compareAndSet(token, null)
                 activeEmbeddedThread.compareAndSet(thread, null)
                 Thread.interrupted()
