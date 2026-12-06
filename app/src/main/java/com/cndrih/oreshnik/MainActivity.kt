@@ -7191,7 +7191,7 @@ class MainActivity : AppCompatActivity() {
                     properties.put("path", JSONObject().put("type", "string")
                         .put("description", "Optional workspace-relative path. Omit or leave empty to list the workspace root. Never use an absolute Android path or ../ traversal. Example: app/src/main/AndroidManifest.xml."))
                     properties.put("content", JSONObject().put("type", "string")
-                        .put("description", "UTF-8 file contents for write or stage_write; maximum 1 MB."))
+                        .put("description", "REQUIRED whenever action is write or stage_write, including an intentionally empty file (send content as an empty string). Include content in the same tool call as action and path. UTF-8 file contents; maximum 1 MB. Do not call write/stage_write without content."))
                 }
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
