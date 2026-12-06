@@ -764,10 +764,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         } else ""
                         ToolResult(
                             true,
-                            "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}$$portNotice\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
+                            "Local website preview started.\nURL: ${server.url}\nserver_id: $id\nFolder: ${documentRoot.name}$portNotice\nBound to 127.0.0.1 only; this preview is not exposed to the LAN. Open the URL with browser_use, then use inspect and screenshot to review the rendered site. Stop it later with action=preview_stop and this server_id."
                         )
                     }
                 }
+            }
             "preview_status" -> {
                 localPreviewServers.entries.toList().forEach { entry ->
                     if (!entry.value.isRunning) {
