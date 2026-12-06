@@ -420,9 +420,6 @@ object WebSearch {
         if (reason != null) throw SearchProviderChallengeException(reason)
     }
 
-    private class SearchProviderChallengeException(
-        val reason: String
-    ) : IOException(reason)
 
     private fun jsonStringArray(array: JSONArray?): List<String> {
         if (array == null) return emptyList()
