@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class PreviewByteRange(val start: Long, val endInclusive: Long)
 
-internal object PreviewByteRange {
+internal object PreviewByteRangeParser {
     fun parse(header: String, fileLength: Long): PreviewByteRange? {
         if (fileLength <= 0L || !header.startsWith("bytes=", ignoreCase = true)) return null
         val value = header.substringAfter('=').trim()
@@ -45,8 +45,9 @@ internal object PreviewByteRange {
  * Small read-only static preview server for a generated website.
  *
  * It binds exclusively to IPv4 loopback; it cannot expose project files to the LAN.
- * Only GET/HEAD are served. Hidden files, dependency directories and common secret
- * files are never exposed, even when a project root is used as the document root.
+ * Only GET/HEAD are served. Hidden files, node_modules, private/secrets directories and common
+ * secret files are never exposed, even when a project root is used as the document root. Standard
+ * application vendor assets remain available so deployed PHP/JS/CSS bundles can preview correctly.
  */
 class LocalWebPreviewServer(
     private val documentRoot: File,
@@ -213,7 +214,7 @@ class LocalWebPreviewServer(
                 val mime = mimeType(target.extension)
                 val length = target.length()
                 val rangeHeader = requestHeaders["range"]
-                val byteRange = if (rangeHeader.isNullOrBlank()) null else PreviewByteRange.parse(rangeHeader, length)
+                val byteRange = if (rangeHeader.isNullOrBlank()) null else PreviewByteRangeParser.parse(rangeHeader, length)
                 if (!rangeHeader.isNullOrBlank() && byteRange == null) {
                     respond(
                         output, 416, "Range Not Satisfiable",
