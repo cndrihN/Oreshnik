@@ -64,10 +64,15 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             require(wrapper.path.startsWith(base.path + File.separator) || wrapper.parentFile == base) {
                 "Gradle wrapper resolves outside the workspace"
             }
-            require(wrapper.isFile) { "No gradlew wrapper found in this project. Add a Gradle wrapper before running tasks." }
-            require(File(project, "settings.gradle").exists() || File(project, "settings.gradle.kts").exists() ||
-                File(project, "build.gradle").exists() || File(project, "build.gradle.kts").exists()) {
-                "No Gradle project settings or build file found"
+            val hasGradleDefinition = listOf(
+                "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"
+            ).any { File(project, it).isFile }
+            WorkspaceBuildValidation.missingPrerequisiteMessage(
+                projectPath.ifBlank { "The selected workspace folder" },
+                hasGradleDefinition,
+                wrapper.isFile
+            )?.let { message ->
+                return@withContext ToolResult(false, message, "not_a_gradle_project_or_wrapper_missing")
             }
             val androidSdk = findAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
             if (androidSdk == null && usesAndroidGradlePlugin(project)) {
