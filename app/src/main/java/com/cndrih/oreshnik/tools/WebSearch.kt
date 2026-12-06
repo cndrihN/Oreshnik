@@ -718,20 +718,54 @@ object WebSearch {
 
     private suspend fun duckDuckGoSearch(query: String): List<SearchHit> {
         val encoded = URLEncoder.encode(query, "UTF-8")
-        val htmlEndpoint = attempt { get("https://html.duckduckgo.com/html/?q=$encoded") }.orEmpty()
-        requireUnchallengedSearchPage(htmlEndpoint, "DuckDuckGo")
-        val htmlHits = WebSearchHtmlParser.parseDuckDuckGoResults(htmlEndpoint)
-        if (htmlHits.isNotEmpty()) {
-            return htmlHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo") }
+        var lastEndpointFailure: Exception? = null
+
+        suspend fun fetchEndpoint(url: String, endpoint: String): String? = try {
+            get(url)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (error: Exception) {
+            val status = Regex("""HTTP\\s+(403|429)""")
+                .find(error.message.orEmpty())?.groupValues?.getOrNull(1)
+            if (status != null) {
+                throw SearchProviderChallengeException(
+                    "DuckDuckGo throttled or refused the $endpoint endpoint (HTTP $status)"
+                )
+            }
+            lastEndpointFailure = error
+            null
+        }
+
+        val htmlEndpoint = fetchEndpoint(
+            "https://html.duckduckgo.com/html/?q=$encoded",
+            "HTML search"
+        )
+        if (htmlEndpoint != null) {
+            requireUnchallengedSearchPage(htmlEndpoint, "DuckDuckGo")
+            val htmlHits = WebSearchHtmlParser.parseDuckDuckGoResults(htmlEndpoint)
+            if (htmlHits.isNotEmpty()) {
+                return htmlHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo") }
+            }
         }
 
         // DuckDuckGo changes its full HTML markup periodically; the lightweight endpoint has a
         // different and often more stable result-link layout, so try it before declaring no data.
-        val liteHtml = attempt { get("https://lite.duckduckgo.com/lite/?q=$encoded") }.orEmpty()
-        requireUnchallengedSearchPage(liteHtml, "DuckDuckGo Lite")
-        return WebSearchHtmlParser.parseDuckDuckGoLiteResults(liteHtml).map {
-            SearchHit(it.title, it.url, it.snippet, "DuckDuckGo Lite")
+        val liteHtml = fetchEndpoint(
+            "https://lite.duckduckgo.com/lite/?q=$encoded",
+            "lightweight HTML search"
+        )
+        if (liteHtml != null) {
+            requireUnchallengedSearchPage(liteHtml, "DuckDuckGo Lite")
+            val liteHits = WebSearchHtmlParser.parseDuckDuckGoLiteResults(liteHtml)
+            if (liteHits.isNotEmpty()) {
+                return liteHits.map { SearchHit(it.title, it.url, it.snippet, "DuckDuckGo Lite") }
+            }
         }
+
+        if (htmlEndpoint == null && liteHtml == null && lastEndpointFailure != null) {
+            throw IOException("Both DuckDuckGo search endpoints failed.", lastEndpointFailure)
+        }
+        return emptyList()
     }
 
     private fun unwrapSearchUrl(raw: String, engine: String): String {
