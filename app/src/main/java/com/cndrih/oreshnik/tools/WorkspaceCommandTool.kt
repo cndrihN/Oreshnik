@@ -122,7 +122,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun runtimeStatus(): String {
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
-        val bundled = mutableListOf("Python 3.13 · bundled", "pip · bundled", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
+        val bundled = mutableListOf("CPython 3.13 · embedded Chaquopy runner (not a standalone shell executable)", "pip · embedded Chaquopy adapter (direct tool only)", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
         if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
         if (File(runtimeRoot, "composer/bin/composer").isFile) bundled += "Composer 2.11.3 · extracted PHP source"
         if ("node" in available) bundled += "Node.js · bundled"
@@ -163,7 +163,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun runtimeDetails(): String = runtimeCommands().entries.joinToString("\n") { entry ->
         entry.key + ": " + (entry.value?.absolutePath ?: "not a standalone executable")
     } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
-        "\nPython: bundled CPython 3.13 (Chaquopy)" +
+        "\nPython: CPython 3.13 via embedded Chaquopy API; direct Oreshnik tool only, not available as child-shell python3" +
         "\nRadare2: " + (if (File(app.applicationInfo.nativeLibraryDir, "libexec_r2.so").canExecute()) "6.2.6 with r2ghidra/r2dec plugins" else "not installed") +
         "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
         "\nFrida: " + (if (isHeadlessToolAvailable("frida-server")) "Android ARM64 server bundled; root required; local Frida client not bundled" else "not installed") +
