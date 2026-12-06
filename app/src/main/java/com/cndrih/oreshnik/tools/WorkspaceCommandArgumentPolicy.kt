@@ -24,7 +24,7 @@ internal object WorkspaceCommandArgumentPolicy {
         return when {
             first == "-V" || first.equals("--version", ignoreCase = true) ->
                 "Oreshnik built-in grep version 1.0 (project-confined text search)"
-            first.equals("-h", ignoreCase = true) || first.equals("--help", ignoreCase = true) ->
+            first == "-h" || first.equals("--help", ignoreCase = true) ->
                 "Usage: grep [-invrRlFE] PATTERN [FILE or DIRECTORY...]\nSupported options: -i ignore case, -n line numbers, -v invert, -r/-R recursive, -l list files, -F fixed string, -E extended regex."
             else -> null
         }
