@@ -87,7 +87,7 @@ jobs:
           docker system prune --all --force || true
           echo "Disk after cleanup:"
           df -h /
-          AVAILABLE_KB="$(df -Pk / | awk 'NR==2 {print $4}')"
+          AVAILABLE_KB="$(df -Pk --output=avail / | tail -n 1 | tr -d '[:space:]')"
           if [ "$AVAILABLE_KB" -lt 6291456 ]; then
             echo "At least 6 GiB free disk space is required; only $((AVAILABLE_KB / 1024)) MiB remain."
             exit 1
