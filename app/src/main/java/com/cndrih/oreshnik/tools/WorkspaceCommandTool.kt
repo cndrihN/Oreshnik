@@ -539,6 +539,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 "binsider" -> listOf("-q", "-c", "iI; iS; iE; izz") + args
                 else -> args
             }
+            if (WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args)) {
+                commandArgs = WorkspaceCommandArgumentPolicy.htopBatchArguments(args)
+            }
             if (command == "dig") {
                 commandArgs = WorkspaceDnsResolver.withSystemResolver(commandArgs, activeNetworkDnsServers())
             }
