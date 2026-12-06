@@ -570,7 +570,9 @@ class DeviceUseTool(
             val xml = root.executeCancellable(
                 "uiautomator dump ${shellQuote(file.absolutePath)} >/dev/null 2>&1 && chmod 644 ${shellQuote(file.absolutePath)} && cat ${shellQuote(file.absolutePath)}; rm -f ${shellQuote(file.absolutePath)}"
             ).take(24000)
-            require(xml.contains("<hierarchy")) { "uiautomator could not return the active window hierarchy." }
+            require(xml.contains("<hierarchy")) {
+                "Android did not return an active window hierarchy. Check that the target app is in the foreground, unlock the device, and enable Oreshnik's Accessibility service in Android Settings > Accessibility. If Accessibility is unavailable, enable root access and use the supported root read_tree fallback."
+            }
             val selector = args["selector"].orEmpty()
             if (args["action"] == "find_node" && selector.isNotBlank()) {
                 return xml.lineSequence().firstOrNull { it.contains(selector, true) }?.let(::redactUiTree)
