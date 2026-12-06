@@ -87,7 +87,7 @@ jobs:
           docker system prune --all --force || true
           echo "Disk after cleanup:"
           df -h /
-          AVAILABLE_KB="$(df -Pk --output=avail / | tail -n 1 | tr -d '[:space:]')"
+          AVAILABLE_KB="$(df --output=avail / | tail -n 1 | tr -d '[:space:]')"
           if [ "$AVAILABLE_KB" -lt 6291456 ]; then
             echo "At least 6 GiB free disk space is required; only $((AVAILABLE_KB / 1024)) MiB remain."
             exit 1
@@ -123,6 +123,7 @@ jobs:
           COMPOSER_SOURCE=/tmp/oreshnik-composer-source
           rm -rf "$COMPOSER_SOURCE"
           mkdir -p "$COMPOSER_SOURCE"
+          # shellcheck disable=SC2016 # Keep PHP variables literal; Bash must not expand $archive or $argv.
           php -r 'if (!class_exists("Phar")) { fwrite(STDERR, "Build-host PHP must provide the Phar extension.\\n"); exit(1); } $archive = new Phar($argv[1]); $archive->extractTo($argv[2], null, true);' /tmp/composer.phar "$COMPOSER_SOURCE"
           test -s "$COMPOSER_SOURCE/bin/composer"
           test -s "$COMPOSER_SOURCE/src/bootstrap.php"
