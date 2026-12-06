@@ -374,8 +374,20 @@ jobs:
           test -s "$XZ_BIN"
           file "$XZ_BIN" | grep 'ELF 64-bit LSB.*ARM aarch64' >/dev/null
           readelf -h "$XZ_BIN" | grep 'AArch64' >/dev/null
-          NEEDED="$(readelf -d "$XZ_BIN" | sed -n 's/.*Shared library: \\[\\(.*\\)\\].*/\\1/p' || true)"
-          if printf '%s\\n' "$NEEDED" | grep -E '^(libpthread[.]so|libc[.]so[.]6)
+          NEEDED="$(readelf -d "$XZ_BIN" | awk -F'[][]' '/Shared library:/ {print $2}' || true)"
+          if printf '%s\\n' "$NEEDED" | grep -E 'libpthread|libc[.]so[.]6' >/dev/null; then
+            echo "::error::Android XZ binary unexpectedly depends on a glibc-only library: $NEEDED"
+            exit 1
+          fi
+          mkdir -p "$DEST" "$ROOT/licenses"
+          install -m 755 "$XZ_BIN" "$DEST/xz"
+          cp "$SOURCE/COPYING" "$ROOT/licenses/XZ-COPYING" 2>/dev/null || true
+          printf 'XZ Utils=%s\\nRuntime=Android/Bionic ARM64 (Android NDK r30)\\nSource=https://github.com/tukaani-project/xz/releases/tag/v%s\\n' "$VERSION" "$VERSION" > "$ROOT/xz-build-info.txt"
+          echo "xz" >> "$ROOT/available-tools.txt"
+          sort -u "$ROOT/available-tools.txt" -o "$ROOT/available-tools.txt"
+          echo "Verified XZ Utils $VERSION Android/Bionic executable:"
+          readelf -d "$DEST/xz" | grep NEEDED || true
+          ls -lh "$DEST/xz"
 
       - name: Bundle JADX and Apktool archives for first-run extraction
         run: |
