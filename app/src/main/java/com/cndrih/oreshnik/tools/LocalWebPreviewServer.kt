@@ -4,6 +4,7 @@ import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.InputStreamReader
+import java.io.RandomAccessFile
 import java.net.BindException
 import java.net.InetAddress
 import java.net.ServerSocket
@@ -16,12 +17,37 @@ import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
+internal data class PreviewByteRange(val start: Long, val endInclusive: Long)
+
+internal object PreviewByteRangeParser {
+    fun parse(header: String, fileLength: Long): PreviewByteRange? {
+        if (fileLength <= 0L || !header.startsWith("bytes=", ignoreCase = true)) return null
+        val value = header.substringAfter('=').trim()
+        if (value.isEmpty() || value.contains(',')) return null // multipart ranges are not supported
+        val bounds = value.split('-', limit = 2)
+        if (bounds.size != 2) return null
+        val first = bounds[0].trim()
+        val last = bounds[1].trim()
+        return if (first.isEmpty()) {
+            val suffixLength = last.toLongOrNull()?.takeIf { it > 0L } ?: return null
+            val start = (fileLength - suffixLength).coerceAtLeast(0L)
+            PreviewByteRange(start, fileLength - 1L)
+        } else {
+            val start = first.toLongOrNull()?.takeIf { it >= 0L && it < fileLength } ?: return null
+            val requestedEnd = if (last.isEmpty()) fileLength - 1L else last.toLongOrNull() ?: return null
+            if (requestedEnd < start) return null
+            PreviewByteRange(start, requestedEnd.coerceAtMost(fileLength - 1L))
+        }
+    }
+}
+
 /**
  * Small read-only static preview server for a generated website.
  *
  * It binds exclusively to IPv4 loopback; it cannot expose project files to the LAN.
- * Only GET/HEAD are served. Hidden files, dependency directories and common secret
- * files are never exposed, even when a project root is used as the document root.
+ * Only GET/HEAD are served. Hidden files, node_modules, private/secrets directories and common
+ * secret files are never exposed, even when a project root is used as the document root. Standard
+ * application vendor assets remain available so deployed PHP/JS/CSS bundles can preview correctly.
  */
 class LocalWebPreviewServer(
     private val documentRoot: File,
@@ -34,6 +60,7 @@ class LocalWebPreviewServer(
     private val running = AtomicBoolean(false)
     @Volatile private var workers: ExecutorService? = null
     @Volatile private var accessToken: String = ""
+    @Volatile private var previewCookieName: String = ""
     @Volatile private var listener: ServerSocket? = null
     @Volatile private var acceptThread: Thread? = null
     val port: Int
@@ -75,6 +102,10 @@ class LocalWebPreviewServer(
         val token = UUID.randomUUID().toString().replace("-", "") +
             UUID.randomUUID().toString().replace("-", "")
         accessToken = token
+        // Cookie names are unique per running preview (including its port). Cookies are not
+        // port-scoped by browsers, so a shared constant lets simultaneous previews overwrite
+        // each other's capability cookie in the WebView cookie jar.
+        previewCookieName = "OreshnikPreview_" + socket.localPort + "_" + token.take(10)
         workers = workerPool
         listener = socket
         running.set(true)
@@ -137,7 +168,7 @@ class LocalWebPreviewServer(
                 val cookieAuthorized = requestHeaders["cookie"].orEmpty()
                     .split(';')
                     .map { it.trim() }
-                    .any { it == PREVIEW_COOKIE_NAME + "=" + accessToken }
+                    .any { it == previewCookieName + "=" + accessToken }
                 if (!pathAuthorized && !cookieAuthorized) {
                     respond(output, 404, "Not Found", "Not found.".toByteArray(), "text/plain; charset=utf-8", method == "HEAD")
                     return@runCatching
@@ -182,23 +213,46 @@ class LocalWebPreviewServer(
                 }
                 val mime = mimeType(target.extension)
                 val length = target.length()
+                val rangeHeader = requestHeaders["range"]
+                val byteRange = if (rangeHeader.isNullOrBlank()) null else PreviewByteRangeParser.parse(rangeHeader, length)
+                if (!rangeHeader.isNullOrBlank() && byteRange == null) {
+                    respond(
+                        output, 416, "Range Not Satisfiable",
+                        "Requested byte range is not satisfiable.".toByteArray(),
+                        "text/plain; charset=utf-8", method == "HEAD",
+                        extraHeaders = "Accept-Ranges: bytes\r\nContent-Range: bytes */$length\r\n"
+                    )
+                    return@runCatching
+                }
+                val firstByte = byteRange?.start ?: 0L
+                val lastByte = byteRange?.endInclusive ?: (length - 1L)
+                val responseLength = if (length == 0L) 0L else (lastByte - firstByte + 1L).coerceAtLeast(0L)
+                val status = if (byteRange == null) "200 OK" else "206 Partial Content"
+                val rangeHeaders = buildString {
+                    append("Accept-Ranges: bytes\r\n")
+                    if (byteRange != null) append("Content-Range: bytes $firstByte-$lastByte/$length\r\n")
+                }
                 output.write(
-                    ("HTTP/1.1 200 OK\r\n" +
+                    ("HTTP/1.1 $status\r\n" +
                         "Content-Type: $mime\r\n" +
-                        "Content-Length: $length\r\n" +
+                        "Content-Length: $responseLength\r\n" +
                         "Cache-Control: no-store\r\n" +
                         "X-Content-Type-Options: nosniff\r\n" +
                         "Referrer-Policy: no-referrer\r\n" +
-                        "Set-Cookie: " + PREVIEW_COOKIE_NAME + "=" + accessToken + "; Path=/; HttpOnly; SameSite=Strict\r\n" +
+                        "Set-Cookie: " + previewCookieName + "=" + accessToken + "; Path=/; HttpOnly; SameSite=Strict\r\n" +
+                        rangeHeaders +
                         "Connection: close\r\n\r\n").toByteArray(StandardCharsets.ISO_8859_1)
                 )
-                if (method == "GET") {
-                    target.inputStream().buffered().use { fileInput ->
+                if (method == "GET" && responseLength > 0L) {
+                    RandomAccessFile(target, "r").use { fileInput ->
+                        fileInput.seek(firstByte)
+                        var remaining = responseLength
                         val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (true) {
-                            val count = fileInput.read(buffer)
+                        while (remaining > 0L) {
+                            val count = fileInput.read(buffer, 0, minOf(buffer.size.toLong(), remaining).toInt())
                             if (count < 0) break
                             output.write(buffer, 0, count)
+                            remaining -= count
                         }
                     }
                 }
@@ -272,7 +326,7 @@ class LocalWebPreviewServer(
     private fun isBlockedSegment(segment: String): Boolean {
         val value = segment.lowercase()
         return value.startsWith(".") ||
-            value in setOf("node_modules", "vendor", "secrets", "private", "credentials")
+            value in setOf("node_modules", "secrets", "private", "credentials")
     }
 
     private fun blockedFile(file: File): Boolean {
@@ -295,6 +349,9 @@ class LocalWebPreviewServer(
         "jpg", "jpeg" -> "image/jpeg"
         "gif" -> "image/gif"
         "webp" -> "image/webp"
+        "avif" -> "image/avif"
+        "mp4", "m4v" -> "video/mp4"
+        "webm" -> "video/webm"
         "ico" -> "image/x-icon"
         "woff" -> "font/woff"
         "woff2" -> "font/woff2"
@@ -313,12 +370,13 @@ class LocalWebPreviewServer(
         workers?.shutdownNow()
         workers = null
         accessToken = ""
+        previewCookieName = ""
         runCatching { acceptThread?.join(1000) }
         acceptThread = null
     }
 
     companion object {
         private const val DEFAULT_BUFFER_SIZE = 32 * 1024
-        private const val PREVIEW_COOKIE_NAME = "OreshnikPreview"
+
     }
 }

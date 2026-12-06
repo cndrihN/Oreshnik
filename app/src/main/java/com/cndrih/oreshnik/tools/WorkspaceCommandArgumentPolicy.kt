@@ -19,12 +19,16 @@ internal object WorkspaceCommandArgumentPolicy {
         return "$executable requires the '$required' subcommand before its options. Usage: $executable $required [options] <input>. For version information, use $executable --version."
     }
 
-    fun grepInformationalOutput(args: List<String>): String? = when (args.firstOrNull()?.trim()?.lowercase()) {
-        "-v", "--version" -> "Oreshnik built-in grep version 1.0 (project-confined text search)"
-        "-h", "--help" -> "Usage: grep [-invrRlFE] PATTERN [FILE or DIRECTORY...]\nSupported options: -i ignore case, -n line numbers, -v invert, -r/-R recursive, -l list files, -F fixed string, -E extended regex."
-        else -> null
+    fun grepInformationalOutput(args: List<String>): String? {
+        val first = args.firstOrNull()?.trim().orEmpty()
+        return when {
+            first == "-V" || first.equals("--version", ignoreCase = true) ->
+                "Oreshnik built-in grep version 1.0 (project-confined text search)"
+            first == "-h" || first.equals("--help", ignoreCase = true) ->
+                "Usage: grep [-invrRlFE] PATTERN [FILE or DIRECTORY...]\nSupported options: -i ignore case, -n line numbers, -v invert, -r/-R recursive, -l list files, -F fixed string, -E extended regex."
+            else -> null
+        }
     }
-
     fun shouldUseHtopForBatchTop(command: String, args: List<String>): Boolean =
         command.equals("top", true) && args.any { it == "-b" || it == "--batch" }
 

@@ -55,24 +55,57 @@ def _invalidate_project_modules(project_root):
     importlib.invalidate_caches()
 
 
-def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None, extra_package_dirs_json=None):
+def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=None, extra_package_dirs_json=None, stdin_text=None):
     args = json.loads(args_json)
     output = io.StringIO()
     root = os.path.realpath(project)
     previous_cwd = os.getcwd()
     previous_argv = list(sys.argv)
     previous_path = list(sys.path)
-    previous_stdout, previous_stderr = sys.stdout, sys.stderr
+    previous_stdout, previous_stderr, previous_stdin = sys.stdout, sys.stderr, sys.stdin
     previous_trace = sys.gettrace()
+    previous_sleep = time.sleep
+    previous_dont_write_bytecode = sys.dont_write_bytecode
     exit_code = 0
     deadline = time.monotonic() + max(1, int(timeout_seconds))
+    sleep_active = False
 
     def time_limit(frame, event, arg):
         if cancel_flag is not None and cancel_flag.get():
-            raise _ExecutionCancelled("Python execution was cancelled")
+            suffix = " during time.sleep" if sleep_active else ""
+            raise _ExecutionCancelled("Python execution was cancelled" + suffix)
         if time.monotonic() > deadline:
-            raise _ExecutionTimeout("Python execution exceeded the configured time limit")
+            suffix = " during time.sleep" if sleep_active else ""
+            raise _ExecutionTimeout("Python execution exceeded the configured time limit" + suffix)
         return time_limit
+
+    def interruptible_sleep(seconds=0):
+        nonlocal sleep_active
+        duration = float(seconds)
+        if duration < 0:
+            raise ValueError("sleep length must be non-negative")
+        sleep_deadline = time.monotonic() + duration
+        sleep_active = True
+        try:
+            while True:
+                if cancel_flag is not None and cancel_flag.get():
+                    raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
+                if time.monotonic() > deadline:
+                    raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
+                remaining = sleep_deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                # Poll cancellation and timeout while Python is inside this native blocking call.
+                try:
+                    previous_sleep(min(remaining, 0.1))
+                except (InterruptedError, OSError):
+                    if cancel_flag is not None and cancel_flag.get():
+                        raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
+                    if time.monotonic() > deadline:
+                        raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
+                    raise
+        finally:
+            sleep_active = False
 
     packages_dir = os.path.join(os.environ.get("HOME", project), "python-packages")
     os.makedirs(packages_dir, exist_ok=True)
@@ -88,7 +121,17 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         sys.path.insert(0, root)
         sys.stdout = output
         sys.stderr = output
+        sys.stdin = io.StringIO(stdin_text or "")
         sys.settrace(time_limit)
+        time.sleep = interruptible_sleep
+
+        # Accept standard CPython interpreter switches before the program selector.
+        # -B is enforced; -u is naturally unbuffered into this in-memory capture stream.
+        if command not in ("pip", "pip3"):
+            while args and args[0] in ("-u", "-B"):
+                option = args.pop(0)
+                if option == "-B":
+                    sys.dont_write_bytecode = True
 
         if command in ("pip", "pip3") or (len(args) >= 2 and args[0] == "-m" and args[1] == "pip"):
             from pip._internal.cli.main import main as pip_main
@@ -115,6 +158,15 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
                 "  python -h | --help\n"
                 "Python runs inside Oreshnik through Chaquopy. Child-shell commands such as "
                 "nohup python3 are not standalone executables; invoke the Python tool directly.\n"
+            )
+        elif args[0] == "-":
+            # Standard Python CLI behavior: execute source supplied through the explicit
+            # workspace_command_run stdin field; an absent value behaves like EOF.
+            sys.argv = ["-"] + args[1:]
+            source = sys.stdin.read()
+            exec(
+                compile(source, "<stdin>", "exec"),
+                {"__name__": "__main__", "__file__": "<stdin>"},
             )
         elif args[0] == "-c":
             if len(args) < 2:
@@ -153,7 +205,9 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
         traceback.print_exc(file=output)
     finally:
         sys.settrace(previous_trace)
-        sys.stdout, sys.stderr = previous_stdout, previous_stderr
+        time.sleep = previous_sleep
+        sys.dont_write_bytecode = previous_dont_write_bytecode
+        sys.stdout, sys.stderr, sys.stdin = previous_stdout, previous_stderr, previous_stdin
         sys.argv = previous_argv
         sys.path[:] = previous_path
         os.chdir(previous_cwd)

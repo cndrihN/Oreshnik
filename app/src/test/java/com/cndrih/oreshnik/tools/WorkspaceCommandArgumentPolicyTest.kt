@@ -25,6 +25,10 @@ class WorkspaceCommandArgumentPolicyTest {
     fun builtinGrepHasUsefulVersionAndHelpOutput() {
         assertTrue(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("-V"))!!.contains("version"))
         assertTrue(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("--help"))!!.startsWith("Usage: grep"))
+        assertNull(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("-v", "PATTERN", "file.txt")))
+        assertNull(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("-iv", "PATTERN", "file.txt")))
+        assertNull(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("-H", "PATTERN", "file.txt")))
+        assertTrue(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("--version"))!!.contains("version"))
         assertNull(WorkspaceCommandArgumentPolicy.grepInformationalOutput(listOf("-n", "pattern")))
     }
 

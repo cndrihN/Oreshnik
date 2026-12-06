@@ -432,11 +432,14 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
             }
 
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
-                oreshnikAlertDialogBuilder(context)
+                val dialog = oreshnikAlertDialogBuilder(context)
                     .setMessage(message.orEmpty())
                     .setPositiveButton("OK") { _, _ -> result?.confirm() }
                     .setNegativeButton("Cancel") { _, _ -> result?.cancel() }
-                    .show()
+                    .create()
+                dialog.setOnCancelListener { result?.cancel() }
+                dialog.setCanceledOnTouchOutside(true)
+                dialog.show()
                 return true
             }
 
@@ -448,10 +451,13 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                 result: JsPromptResult?
             ): Boolean {
                 val input = EditText(context).apply { setText(defaultValue.orEmpty()) }
-                oreshnikAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
+                val dialog = oreshnikAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
                     .setPositiveButton("OK") { _, _ -> result?.confirm(input.text.toString()) }
                     .setNegativeButton("Cancel") { _, _ -> result?.cancel() }
-                    .show()
+                    .create()
+                dialog.setOnCancelListener { result?.cancel() }
+                dialog.setCanceledOnTouchOutside(true)
+                dialog.show()
                 return true
             }
         }
@@ -552,13 +558,15 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
         runCatching { org.json.JSONTokener(encoded ?: "null").nextValue() as? String }.getOrNull()
 
     private suspend fun evaluateJavascriptString(script: String): String =
-        suspendCancellableCoroutine { continuation ->
-            val web = current
-            if (web == null) {
-                continuation.resume("")
-            } else {
-                web.evaluateJavascript(script) { encoded ->
-                    if (continuation.isActive) continuation.resume(decodeJavascriptResult(encoded).orEmpty())
+        kotlinx.coroutines.withTimeout(BROWSER_JS_EVALUATION_TIMEOUT_MS) {
+            suspendCancellableCoroutine { continuation ->
+                val web = current
+                if (web == null || destroyed || !web.isAttachedToWindow) {
+                    continuation.resume("")
+                } else {
+                    web.evaluateJavascript(script) { encoded ->
+                        if (continuation.isActive) continuation.resume(decodeJavascriptResult(encoded).orEmpty())
+                    }
                 }
             }
         }
@@ -1007,7 +1015,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
 
     private suspend fun captureScreenshot(): BrowserActionResult {
         val web = current ?: return BrowserActionResult(false, "No active browser tab.")
-        if (!awaitBrowserViewport(web)) {
+        if (!web.isAttachedToWindow || web.parent == null) {
+            return BrowserActionResult(false, "The current browser WebView is detached. Reopen the browser panel and retry the screenshot.")
+        }
+        if (!awaitBrowserViewport(web) || !web.isAttachedToWindow || web.parent == null || !web.isShown) {
             val attached = web.isAttachedToWindow
             return BrowserActionResult(
                 false,
@@ -1218,12 +1229,17 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     awaitFileChooserIfRequested()?.let { return it }
                 }
                 if (action in setOf("open", "navigate", "new_tab", "back", "forward", "reload", "click", "tap")) {
-                    val completed = awaitPageLoad()
-                    BrowserActionResult(true, if (completed) output else output + " Page is still loading; inspect again shortly.")
-                } else BrowserActionResult(
-                    !output.startsWith("Unsupported browser action") && !output.startsWith("No active browser tab"),
-                    output
-                )
+                    val succeeded = BrowserActionResultPolicy.isSuccessful(action, output)
+                    if (!succeeded) {
+                        BrowserActionResult(false, output)
+                    } else {
+                        val completed = awaitPageLoad()
+                        BrowserActionResult(true, if (completed) output else output + " Page is still loading; inspect again shortly.")
+                    }
+                } else {
+                    val succeeded = BrowserActionResultPolicy.isSuccessful(action, output)
+                    BrowserActionResult(succeeded, output)
+                }
             }
         }
     }
@@ -1291,7 +1307,7 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
     companion object {
         private const val BROWSER_VIEWPORT_LAYOUT_TIMEOUT_MS = 3_000L
         private const val BROWSER_VIEWPORT_POLL_INTERVAL_MS = 50L
-
+        private const val BROWSER_JS_EVALUATION_TIMEOUT_MS = 12_000L
         private const val FILE_CHOOSER_TIMEOUT_MS = 180_000L
     }
 

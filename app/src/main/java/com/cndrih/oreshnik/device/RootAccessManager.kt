@@ -28,17 +28,21 @@ class RootAccessManager(context: Context) {
     suspend fun executeCancellable(
         command: String,
         timeoutMs: Long = 30000,
-        sensitiveOutput: Boolean = false
+        sensitiveOutput: Boolean = false,
+        maxOutputChars: Int = DEFAULT_MAX_OUTPUT_CHARS
     ): String = withContext(Dispatchers.IO) {
         require(enabled) { "Enable Device Root (SU) in Oreshnik settings first." }
         require(command.isNotBlank()) { "Command is empty." }
         require(command.length <= 8000) { "Command is too long (8,000 character safety limit)." }
+        require(maxOutputChars in 1024..MAX_CAPTURE_OUTPUT_CHARS) {
+            "Root output capture limit must be between 1 KiB and 2 MiB."
+        }
 
         val process = startRootShell()
         val stopping = AtomicBoolean(false)
         val shellPid = AtomicReference<Int?>(null)
         val output = StringBuilder()
-        val reader = startOutputReader(process, output, shellPid, stopping, "root command")
+        val reader = startOutputReader(process, output, shellPid, stopping, "root command", maxOutputChars)
         val job = currentCoroutineContext()[Job]
         val cancellation = job?.invokeOnCompletion { cause ->
             if (cause is CancellationException) {
@@ -200,25 +204,45 @@ class RootAccessManager(context: Context) {
         output: StringBuilder,
         shellPid: AtomicReference<Int?>,
         stopping: AtomicBoolean,
-        label: String
+        label: String,
+        maxOutputChars: Int = DEFAULT_MAX_OUTPUT_CHARS
     ): Thread = Thread {
+        val truncationReported = AtomicBoolean(false)
+        fun appendBounded(chars: CharArray, count: Int) {
+            synchronized(output) {
+                val remaining = (maxOutputChars - output.length).coerceAtLeast(0)
+                if (remaining > 0) output.append(chars, 0, minOf(remaining, count))
+                if (count > remaining && truncationReported.compareAndSet(false, true)) {
+                    output.append("\n[ROOT OUTPUT TRUNCATED at ")
+                        .append(maxOutputChars).append(" characters]\n")
+                }
+            }
+        }
         runCatching {
-            process.inputStream.bufferedReader().useLines { lines ->
-                // Keep draining even after the capture limit is reached so a noisy command
-                // cannot block on a full pipe.
-                lines.forEach { line ->
-                    if (line.startsWith(ROOT_PID_PREFIX)) {
-                        line.removePrefix(ROOT_PID_PREFIX).toIntOrNull()?.takeIf { it > 1 }?.let(shellPid::set)
+            // writeRootScript always emits the PID marker as the first short line. After it,
+            // stream raw character chunks rather than readLine(): uiautomator emits one very
+            // long XML line, and readLine would allocate the entire hierarchy before capping it.
+            process.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val firstLine = reader.readLine()
+                if (firstLine != null) {
+                    if (firstLine.startsWith(ROOT_PID_PREFIX)) {
+                        firstLine.removePrefix(ROOT_PID_PREFIX).toIntOrNull()
+                            ?.takeIf { it > 1 }?.let(shellPid::set)
                     } else {
-                        synchronized(output) {
-                            if (output.length < 32000) output.append(line).append('\n')
-                        }
+                        appendBounded((firstLine + "\n").toCharArray(), firstLine.length + 1)
                     }
+                }
+                val buffer = CharArray(8192)
+                while (true) {
+                    val count = reader.read(buffer, 0, buffer.size)
+                    if (count < 0) break
+                    if (count > 0) appendBounded(buffer, count)
                 }
             }
         }.onFailure {
             if (!stopping.get()) AppFileLogger.warn("RootAccess", "Could not read " + label + " output.", it)
         }
+
     }.apply { isDaemon = true; name = "oreshnik-root-output"; start() }
 
     /**
@@ -256,5 +280,7 @@ class RootAccessManager(context: Context) {
 
     private companion object {
         const val ROOT_PID_PREFIX = "__ORESHNIK_ROOT_PID__="
+        const val DEFAULT_MAX_OUTPUT_CHARS = 32_000
+        const val MAX_CAPTURE_OUTPUT_CHARS = 2 * 1024 * 1024
     }
 }

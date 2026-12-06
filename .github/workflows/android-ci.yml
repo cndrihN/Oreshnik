@@ -36,6 +36,11 @@ jobs:
         with:
           python-version: '3.13'
 
+      - name: Validate embedded Python runner and cancellation behavior
+        run: |
+          python -m py_compile app/src/main/python/oreshnik_python_runner.py
+          python -m unittest discover -s app/src/test/python -p 'test_*.py' -v
+
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:

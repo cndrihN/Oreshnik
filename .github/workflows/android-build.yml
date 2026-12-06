@@ -207,19 +207,31 @@ jobs:
             chmod 755 "$DEST/$tool"
           done
           find "$OPENSSH_ROOT" -type f -name '*.so*' -exec cp -n {} "$ROOT/lib/" \; || true
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 https://raw.githubusercontent.com/openssh/openssh-portable/master/LICENCE -o "$LICENSES/OPENSSH-LICENCE"
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 https://raw.githubusercontent.com/openssh/openssh-portable/2593769fb291fe6c542173927698c69e9f9a08b9/LICENCE -o "$LICENSES/OPENSSH-LICENCE"
           printf 'OpenSSH 10.0p2 Android ARM64 bundle from bnsmb/binaries-for-Android (pinned snapshot).\n' > "$LICENSES/OPENSSH-SOURCE.txt"
 
           # curl provides FTP and FTPS protocol support through ftp:// and ftps:// URLs.
-          git clone --depth 1 https://github.com/bnsmb/binaries-for-Android.git /tmp/oreshnik-android-binaries
+          # Pin the exact Android binary snapshot; do not follow the repository's moving default branch.
+          BNSMB_COMMIT=2257ccfe5e0de14f74f1a10527226b15f2b27fe4
+          git init /tmp/oreshnik-android-binaries
+          git -C /tmp/oreshnik-android-binaries remote add origin https://github.com/bnsmb/binaries-for-Android.git
+          git -C /tmp/oreshnik-android-binaries fetch --depth 1 origin "$BNSMB_COMMIT"
+          git -C /tmp/oreshnik-android-binaries checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/oreshnik-android-binaries rev-parse HEAD)" = "$BNSMB_COMMIT"
           test -s /tmp/oreshnik-android-binaries/binaries/curl-8.23
           cp /tmp/oreshnik-android-binaries/binaries/curl-8.23 "$DEST/curl"
           chmod 755 "$DEST/curl"
-          cp /tmp/oreshnik-android-binaries/LICENSE "$LICENSES/BNSMB-BINARIES-LICENSE" 2>/dev/null || true
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 https://raw.githubusercontent.com/curl/curl/master/COPYING -o "$LICENSES/CURL-COPYING"
+          cp /tmp/oreshnik-android-binaries/LICENSE "$LICENSES/BNSMB-BINARIES-LICENSE"
+          # Match the upstream curl COPYING to the 8.23.0 release commit.
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 2 --connect-timeout 20 --max-time 180 https://raw.githubusercontent.com/curl/curl/3163ec065643ba20709f190111f42c3e1fe95273/COPYING -o "$LICENSES/CURL-COPYING"
 
-          # Native SMB2/SMB3 client utilities; built as static ARM64 Android executables.
-          git clone --depth 1 https://github.com/sahlberg/libsmb2.git /tmp/oreshnik-libsmb2
+          # Native SMB2/SMB3 client utilities; build from the verified libsmb2 7.0.0 commit.
+          LIBSMB2_COMMIT=e839cf013fdb4ddd592cb6f911ed088029bd66bb
+          git init /tmp/oreshnik-libsmb2
+          git -C /tmp/oreshnik-libsmb2 remote add origin https://github.com/sahlberg/libsmb2.git
+          git -C /tmp/oreshnik-libsmb2 fetch --depth 1 origin "$LIBSMB2_COMMIT"
+          git -C /tmp/oreshnik-libsmb2 checkout --detach FETCH_HEAD
+          test "$(git -C /tmp/oreshnik-libsmb2 rev-parse HEAD)" = "$LIBSMB2_COMMIT"
           NDK="$ANDROID_HOME/ndk/30.0.16248370"
           cmake -S /tmp/oreshnik-libsmb2 -B /tmp/oreshnik-libsmb2-build \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \

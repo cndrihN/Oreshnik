@@ -9,6 +9,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.RandomAccessFile
+import java.nio.charset.StandardCharsets
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -38,10 +40,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     )
 
     fun cancel() {
-        activeProcess.get()?.let { process ->
-            process.destroy()
-            if (process.isAlive) process.destroyForcibly()
-        }
+        activeProcess.get()?.let(::terminateProcessTree)
     }
 
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
@@ -100,7 +99,8 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 )
             }
             log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
-            val gradleCommand = mutableListOf("sh", wrapper.absolutePath)
+            // Always disable the daemon so cancellation and timeout bound the actual build process.
+            val gradleCommand = mutableListOf("sh", wrapper.absolutePath, "--no-daemon")
             if (androidSdk != null) {
                 val javacLauncher = File(appContext.applicationInfo.nativeLibraryDir, "libexec_android_javac.so")
                 require(javacLauncher.isFile && javacLauncher.canExecute()) {
@@ -119,7 +119,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                             "}\n"
                     )
                 }
-                gradleCommand += listOf("--no-daemon", "--init-script", gradleInitScript!!.absolutePath)
+                gradleCommand += listOf("--init-script", gradleInitScript!!.absolutePath)
             }
             gradleCommand += task
             val builder = ProcessBuilder(gradleCommand)
@@ -162,43 +162,48 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Gradle is preparing project tasks…"))
             activeProcess.set(process)
             var reportedLength = 0L
+            var outputLimitExceeded = false
             val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 900) ?: TIMEOUT_SECONDS
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
             while (process.isAlive && System.nanoTime() < deadline) {
                 delay(POLL_INTERVAL_MS)
-                val currentLength = log.length()
-                if (currentLength > reportedLength) {
-                    val text = log.readText(Charsets.UTF_8)
-                    val delta = text.drop(reportedLength.coerceAtMost(text.length.toLong()).toInt())
-                    if (delta.isNotBlank()) {
-                        onProgress?.invoke(delta.takeLast(PROGRESS_CHARS))
-                        val taskLine = Regex("""(?m)^> Task (:[^\s]+).*?$""")
-                            .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)
-                        val percent = Regex("""(?i)(\d{1,3})%\s+(?:EXECUTING|CONFIGURING|COMPILING|RUNNING)""")
-                            .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)?.toLongOrNull()
-                            ?.takeIf { it in 0L..100L }
-                        request.onProgress?.invoke(
-                            ToolProgressUpdate(
-                                title = progressTitle(task),
-                                detail = taskLine?.let { "Gradle task " + it } ?: "Gradle is processing project tasks…",
-                                completedUnits = percent,
-                                totalUnits = percent?.let { 100L }
-                            )
-                        )
-                    }
-                    reportedLength = currentLength
+                if (WorkspaceBuildOutputPolicy.exceedsOutputLimit(log.length())) {
+                    outputLimitExceeded = true
+                    terminateProcessTree(process)
+                    break
                 }
+                val (delta, nextOffset) = readLogDelta(log, reportedLength)
+                if (delta.isNotBlank()) {
+                    onProgress?.invoke(delta.takeLast(PROGRESS_CHARS))
+                    val taskLine = Regex("""(?m)^> Task (:[^\s]+).*?$""")
+                        .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)
+                    val percent = Regex("""(?i)(\d{1,3})%\s+(?:EXECUTING|CONFIGURING|COMPILING|RUNNING)""")
+                        .findAll(delta).lastOrNull()?.groupValues?.getOrNull(1)?.toLongOrNull()
+                        ?.takeIf { it in 0L..100L }
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(
+                            title = progressTitle(task),
+                            detail = taskLine?.let { "Gradle task " + it } ?: "Gradle is processing project tasks…",
+                            completedUnits = percent,
+                            totalUnits = percent?.let { 100L }
+                        )
+                    )
+                }
+                reportedLength = nextOffset
             }
             val timedOut = process.isAlive
-            if (timedOut) cancel()
-            val output = if (log.exists()) log.readText(Charsets.UTF_8).takeLast(MAX_OUTPUT_CHARS) else "(no output)"
+            if (timedOut) terminateProcessTree(process)
+            val output = readLogTail(log, MAX_OUTPUT_CHARS)
             workspaceAccess.syncToSelected()
             val environment = "Android build environment: Java=" + (if (jdkReady) javaHome.absolutePath else "bundled Java 21 runtime not installed/complete") +
                 "; Android SDK=" + (androidSdk?.absolutePath ?: "not detected (Android Gradle Plugin builds will fail until an SDK is installed or configured)") +
                 "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.isFile == true) "available" else "not detected")
-            if (timedOut) {
-                request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Build timed out and was stopped."))
-                ToolResult(false, "Gradle task timed out after $timeoutSeconds seconds and was stopped.\n$environment\n\n$output", "build_timeout")
+            if (outputLimitExceeded) {
+                request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Build stopped after exceeding the 12 MiB output safety limit."))
+                ToolResult(false, "Gradle produced more than 12 MiB of output. Its process tree was stopped to protect app storage.\n$environment\n\n$output", "build_output_limit")
+            } else if (timedOut) {
+                request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Build timed out and its process tree was stopped."))
+                ToolResult(false, "Gradle task timed out after $timeoutSeconds seconds and its process tree was stopped.\n$environment\n\n$output", "build_timeout")
             } else {
                 val code = process.exitValue()
                 request.onProgress?.invoke(
@@ -213,7 +218,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                     if (code == 0) null else "build_failed")
             }
         } catch (cancelled: CancellationException) {
-            cancel()
+            activeProcess.get()?.let(::terminateProcessTree)
             throw cancelled
         } catch (error: Exception) {
             ToolResult(false, error.message ?: "Build runner failed", "build_runner_error")
@@ -224,6 +229,71 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         }
     }
 
+    /** Read only newly appended bytes; never reload the complete Gradle log during polling. */
+    private fun readLogDelta(file: File, offset: Long): Pair<String, Long> = runCatching {
+        RandomAccessFile(file, "r").use { reader ->
+            val end = reader.length()
+            if (end <= offset) return@use "" to offset
+            val count = WorkspaceBuildOutputPolicy.nextChunkByteCount(end - offset)
+            val bytes = ByteArray(count)
+            reader.seek(offset)
+            reader.readFully(bytes)
+            String(bytes, StandardCharsets.UTF_8) to (offset + count)
+        }
+    }.getOrDefault("" to offset)
+
+    private fun readLogTail(file: File, maxChars: Int): String {
+        if (!file.isFile) return "(no output)"
+        return runCatching {
+            RandomAccessFile(file, "r").use { reader ->
+                val length = reader.length()
+                val start = WorkspaceBuildOutputPolicy.tailStart(length, maxChars)
+                reader.seek(start)
+                val size = (length - start).toInt()
+                val bytes = ByteArray(size)
+                reader.readFully(bytes)
+                String(bytes, StandardCharsets.UTF_8).takeLast(maxChars)
+            }
+        }.getOrElse { "(unable to read Gradle output: " + (it.message ?: "unknown error") + ")" }
+    }
+
+    /** Descendant cleanup uses app-UID-visible PID/PPID pairs; it does not require root. */
+    private fun terminateProcessTree(process: Process) {
+        if (!process.isAlive) return
+        val pid = processPid(process)
+        if (pid != null && pid > 1L) {
+            val script = listOf(
+                "kill_tree() {",
+                "  parent=\"\$1\"",
+                "  for child in \$(ps -A -o PID,PPID 2>/dev/null | awk -v p=\"\$parent\" 'NR > 1 && \$2 == p { print \$1 }'); do",
+                "    kill_tree \"\$child\"",
+                "  done",
+                "  kill -TERM \"\$parent\" 2>/dev/null || true",
+                "}",
+                "kill_tree $pid",
+                "sleep 0.2",
+                "kill -KILL $pid 2>/dev/null || true"
+            ).joinToString("\n")
+            runCatching {
+                val killer = ProcessBuilder("/system/bin/sh", "-c", script).redirectErrorStream(true).start()
+                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
+            }
+        }
+        process.destroy()
+        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        if (process.isAlive) {
+            runCatching { process.destroyForcibly() }
+            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
+        }
+    }
+
+    private fun processPid(process: Process): Long? = runCatching {
+        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
+    }.recoverCatching {
+        val field = process.javaClass.getDeclaredField("pid")
+        field.isAccessible = true
+        (field.get(process) as Number).toLong()
+    }.getOrNull()
     private fun findAndroidSdk(requestedPath: String, project: File): File? {
         AndroidSdkManager(appContext).status()
         val candidates = buildList {
