@@ -200,11 +200,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun verifiedOptionalArm64Tools(): List<String> {
         val manifest = File(runtimeRoot, "network/available-tools.txt")
         if (!manifest.isFile) return emptyList()
-        val resolvable = availableCommands().toSet()
         return manifest.readText()
-            .split(Regex("[,;\\\\s]+"))
+            .split(Regex("[,;\\s]+"))
             .map { it.trim() }
-            .filter { it.isNotBlank() && it in resolvable }
+            .filter { command ->
+                command.isNotBlank() &&
+                    command in COMMANDS &&
+                    isCommandCategoryEnabled(command) &&
+                    resolve(command)?.let { it.isFile && it.canExecute() } == true
+            }
             .distinct()
     }
 
