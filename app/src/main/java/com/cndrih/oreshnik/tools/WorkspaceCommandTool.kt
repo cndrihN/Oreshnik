@@ -44,8 +44,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val kotlinHome = File(runtimeRoot, "kotlin/kotlinc")
     private val home = File(app.filesDir, "runtime-home").apply { mkdirs() }
     private val active = AtomicReference<Process?>(null)
-    private val activeCancellation = AtomicReference<AtomicBoolean?>(null)
-    private val activeEmbeddedThread = AtomicReference<Thread?>(null)
+    private val activeCancellations = ConcurrentHashMap.newKeySet<AtomicBoolean>()
+    private val activeEmbeddedThreads = ConcurrentHashMap.newKeySet<Thread>()
     @Volatile private var sdkRootCache: File? = null
     @Volatile private var sdkRootCacheExpiresAt = 0L
     private val sdkRootCacheLock = Any()
@@ -63,8 +63,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     )
 
     fun cancel() {
-        activeCancellation.get()?.set(true)
-        activeEmbeddedThread.get()?.interrupt()
+        activeCancellations.forEach { it.set(true) }
+        activeEmbeddedThreads.forEach { it.interrupt() }
         active.get()?.let { process ->
             process.destroy()
             if (process.isAlive) process.destroyForcibly()
@@ -181,7 +181,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nAndroid ARM64 C/C++: " + (if ("clang" in availableCommands()) "Clang 21.1.8 + LLVM binutils with NDK r30 sysroot (direct compiler tools); Gradle externalNativeBuild/CMake integration remains CI-only." else "Clang toolchain not installed for this ABI; use desktop CI.") +
         "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
-        "\\nOptional ARM64 tools verified (cross-checked against current command resolution): " + verifiedOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
+        "\nOptional ARM64 tools verified (cross-checked against current command resolution): " + verifiedOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
         "\nOptional ARM64 tools listed but not currently executable: " + unavailableOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
@@ -552,7 +552,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             log = File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log")
             val path = listOf(
                 nativeCommandPath().path,
-                File(runtimeRoot, "python/bin").path, File(runtimeRoot, "php/bin").path,
+                // Python is embedded in Chaquopy and deliberately not exposed to child shells.
+                File(runtimeRoot, "php/bin").path,
                 javaHome.resolve("bin").path, File(runtimeRoot, "node/bin").path,
                 File(app.applicationInfo.nativeLibraryDir).path,
                 File(runtimeRoot, "composer/bin").path, File(runtimeRoot, "network/bin").path,
@@ -735,7 +736,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ?.takeIf { command == "pmap" && code != 0 }
                     ?.let { diagnostic ->
                         return@withContext ToolResult(false, "Command: pmap " + args.joinToString(" ") +
-                            "\\nExit code: $code\\n\\n$diagnostic", "pmap_no_diagnostic")
+                            "\nExit code: $code\n\n$diagnostic", "pmap_no_diagnostic")
                     }
                 val noSearchMatches = command == "rg" && code == 1
                 val commandSucceeded = LegacyWorkspaceCommandAdapter.isSuccessfulExit(command, code)
@@ -892,7 +893,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (unsupported.isNotEmpty()) {
             return ToolResult(
                 false,
-                "file: unsupported option(s): " + unsupported.joinToString(", ") + "\\n" +
+                "file: unsupported option(s): " + unsupported.joinToString(", ") + "\n" +
                     FileInspectionArguments.USAGE,
                 "unsupported_option"
             )
@@ -928,11 +929,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private suspend fun runEmbeddedGit(project: File, args: List<String>): ToolResult =
-        EMBEDDED_RUNTIME_MUTEX.withLock {
+        GIT_RUNTIME_MUTEX.withLock {
             val token = AtomicBoolean(false)
             val thread = Thread.currentThread()
-            activeCancellation.set(token)
-            activeEmbeddedThread.set(thread)
+            activeCancellations.add(token)
+            activeEmbeddedThreads.add(thread)
             try {
                 workspaceAccess.markLocalChangesPending()
                 val result = EmbeddedGitRunner(project, token).execute(args)
@@ -943,8 +944,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     result
                 }
             } finally {
-                activeCancellation.compareAndSet(token, null)
-                activeEmbeddedThread.compareAndSet(thread, null)
+                activeCancellations.remove(token)
+                activeEmbeddedThreads.remove(thread)
                 Thread.interrupted()
             }
         }
@@ -954,11 +955,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         project: File,
         args: List<String>,
         timeoutSeconds: Long
-    ): ToolResult = EMBEDDED_RUNTIME_MUTEX.withLock {
+    ): ToolResult = PHP_RUNTIME_MUTEX.withLock {
             val token = AtomicBoolean(false)
             val thread = Thread.currentThread()
-            activeCancellation.set(token)
-            activeEmbeddedThread.set(thread)
+            activeCancellations.add(token)
+            activeEmbeddedThreads.add(thread)
             var temporaryScript: File? = null
             var temporaryIni: File? = null
             try {
@@ -1111,18 +1112,18 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             } finally {
                 temporaryScript?.delete()
                 temporaryIni?.delete()
-                activeCancellation.compareAndSet(token, null)
-                activeEmbeddedThread.compareAndSet(thread, null)
+                activeCancellations.remove(token)
+                activeEmbeddedThreads.remove(thread)
                 Thread.interrupted()
             }
         }
 
     private suspend fun runEmbeddedPython(command: String, project: File, args: List<String>, timeout: Long): ToolResult =
-        EMBEDDED_RUNTIME_MUTEX.withLock {
+        PYTHON_RUNTIME_MUTEX.withLock {
         val token = AtomicBoolean(false)
         val thread = Thread.currentThread()
-        activeCancellation.set(token)
-        activeEmbeddedThread.set(thread)
+        activeCancellations.add(token)
+        activeEmbeddedThreads.add(thread)
         try {
             if (!Python.isStarted()) Python.start(AndroidPlatform(app))
             val payload = Python.getInstance().getModule("oreshnik_python_runner")
@@ -1156,8 +1157,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 ToolResult(false, "Embedded Python error: " + (error.message ?: error.javaClass.simpleName), "python_runtime_error")
             }
         } finally {
-            activeCancellation.compareAndSet(token, null)
-            activeEmbeddedThread.compareAndSet(thread, null)
+            activeCancellations.remove(token)
+            activeEmbeddedThreads.remove(thread)
             Thread.interrupted()
         }
     }
@@ -1758,7 +1759,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 val bytes = ByteArray((length - start).toInt())
                 reader.readFully(bytes)
                 val text = String(bytes, StandardCharsets.UTF_8).takeLast(maxChars)
-                if (start > 0) "[Earlier output truncated; showing the final $maxChars characters.]\\n$text" else text
+                if (start > 0) "[Earlier output truncated; showing the final $maxChars characters.]\n$text" else text
             }
         }.getOrElse { "(unable to read command output: ${it.message})" }
     }
@@ -1840,7 +1841,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val EMBEDDED_RUNTIME_MUTEX = Mutex()
+        private val GIT_RUNTIME_MUTEX = Mutex()
+        private val PHP_RUNTIME_MUTEX = Mutex()
+        // Python and pip share Chaquopy's process-global interpreter state and must serialize.
+        private val PYTHON_RUNTIME_MUTEX = Mutex()
         /** Shared across tool instances so preview status/stop and duplicate starts see one registry. */
         private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
         private val PREVIEW_SERVER_LOCK = Any()
