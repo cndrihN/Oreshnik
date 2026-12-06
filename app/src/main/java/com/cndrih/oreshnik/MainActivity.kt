@@ -7551,7 +7551,7 @@ class MainActivity : AppCompatActivity() {
         }
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
+            setPadding(dp(24), dp(8), dp(24), 0)
             addView(name); addView(description); addView(prompt); addView(model)
             addView(TextView(this@MainActivity).apply { text = "Reasoning effort" })
             addView(effort); addView(skills); addView(tools)
@@ -7685,17 +7685,19 @@ class MainActivity : AppCompatActivity() {
             mine.row(skill.name, skill.category.ifBlank { "Custom" } + if (skill.description.isBlank()) "" else " · " + skill.description,
                 trailing = listOf(
                     skillSwitch,
-                    iconButton(R.drawable.ic_edit, "Edit skill") { editSkill(skill) },
-                    iconButton(R.drawable.ic_delete, "Delete skill") {
-                        confirm("Delete skill '${skill.name}'?", "Delete") {
-                            skillStore.delete(skill.id)
-                            val active = agentProfileStore.active()
-                            if (skill.id in active.skillIds) {
-                                agentProfileStore.save(active.copy(skillIds = active.skillIds - skill.id))
+                    overflowButton(listOf(
+                        "Edit" to { editSkill(skill) },
+                        "Delete" to {
+                            confirm("Delete skill '${skill.name}'?", "Delete") {
+                                skillStore.delete(skill.id)
+                                val active = agentProfileStore.active()
+                                if (skill.id in active.skillIds) {
+                                    agentProfileStore.save(active.copy(skillIds = active.skillIds - skill.id))
+                                }
+                                skills()
                             }
-                            skills()
                         }
-                    }
+                    ))
                 ))
         }
         skillsPager(mine, skillSavedOffset, page.size, savedMatches.size,
@@ -7776,7 +7778,7 @@ class MainActivity : AppCompatActivity() {
         val name = dialogField("Skill name", existing?.name.orEmpty())
         val description = dialogField("Description", existing?.description.orEmpty())
         val instructions = dialogField("Instructions", existing?.instructions.orEmpty(), multiline = true)
-        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0); addView(name); addView(description); addView(instructions) }
+        val layout = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0); addView(name); addView(description); addView(instructions) }
         oreshnikAlertDialogBuilder(this).setTitle(if (existing == null) "New skill" else "Edit skill")
             .setView(layout).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
                 val label = name.editableText?.toString()?.trim().orEmpty()
@@ -7931,7 +7933,7 @@ class MainActivity : AppCompatActivity() {
     internal fun renameSession(session: ConversationSession) {
         val title = dialogField("Conversation title", session.title)
         oreshnikAlertDialogBuilder(this).setTitle("Rename conversation")
-            .setView(title).setNegativeButton("Cancel", null)
+            .setView(dialogFieldContainer(title)).setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 val value = title.text?.toString().orEmpty()
                 lifecycleScope.launch {
@@ -12111,7 +12113,7 @@ class MainActivity : AppCompatActivity() {
         key.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(8), dp(20), 0)
+            setPadding(dp(24), dp(8), dp(24), 0)
             addView(name); addView(url); addView(model); addView(fallback); addView(key)
         }
         oreshnikAlertDialogBuilder(this)
@@ -12142,8 +12144,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun dialogField(label: String, value: String, multiline: Boolean = false): TextInputEditText {
-        val edit = TextInputEditText(this).apply { hint = label; setText(value); if (multiline) { minLines = 3; maxLines = 7 } }
+        val edit = TextInputEditText(this).apply {
+            hint = label
+            setText(value)
+            includeFontPadding = false
+            minHeight = dp(if (multiline) 88 else 56)
+            if (multiline) {
+                minLines = 3
+                maxLines = 7
+                gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            } else {
+                setSingleLine(true)
+                gravity = android.view.Gravity.CENTER_VERTICAL
+            }
+        }
         return edit
+    }
+
+    /** Aligns a dialog field with the standard alert-dialog title/content inset. */
+    internal fun dialogFieldContainer(edit: View): FrameLayout = FrameLayout(this).apply {
+        setPadding(dp(24), dp(8), dp(24), 0)
+        addView(edit, FrameLayout.LayoutParams(-1, -2))
     }
 
     internal fun field(title: String, value: String, secret: Boolean = false): TextInputEditText {
@@ -12160,7 +12181,10 @@ class MainActivity : AppCompatActivity() {
         setScreenTitle(title)
         val titleRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = android.view.Gravity.CENTER_VERTICAL }
         if (back != null) titleRow.addView(iconButton(R.drawable.ic_arrow_back, "Back") { performScreenBack("heading", back) },
-            LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginStart = -dp(10) })
+            LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+                marginStart = 0
+                marginEnd = dp(8)
+            })
         titleRow.addView(TextView(this).apply {
             text = title
             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
@@ -13369,10 +13393,21 @@ class MainActivity : AppCompatActivity() {
 
         val screenWidth = resources.displayMetrics.widthPixels
         val screenHeight = resources.displayMetrics.heightPixels
-        val menuWidth = minOf(
-            dp(280),
-            (screenWidth - dp(32)).coerceAtLeast(dp(160))
-        )
+        val anyIcon = items.any { menuIconFor(it.first) != null }
+        val textPaint = android.text.TextPaint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 15f * resources.displayMetrics.scaledDensity
+            typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+        }
+        val longestItemPx = items.maxOfOrNull { textPaint.measureText(it.first) } ?: 0f
+        val titlePx = if (title.isNullOrBlank()) 0f else {
+            textPaint.textSize = 14f * resources.displayMetrics.scaledDensity
+            textPaint.measureText(title)
+        }
+        val iconSlotWidthDp = if (anyIcon) 34 else 0
+        val contentWidthDp = kotlin.math.ceil(maxOf(longestItemPx, titlePx).toDouble() /
+            resources.displayMetrics.density).toInt() + iconSlotWidthDp + 40
+        val maxMenuWidth = minOf(dp(280), (screenWidth - dp(32)).coerceAtLeast(dp(160)))
+        val menuWidth = contentWidthDp.coerceAtLeast(176).let { dp(it) }.coerceAtMost(maxMenuWidth)
         val rowHeight = dp(48)
         // Keep the popup inside the usable display area on small phones and with large font scales.
         val maxRowsHeight = (screenHeight - dp(176)).coerceAtLeast(dp(160))
@@ -13418,7 +13453,6 @@ class MainActivity : AppCompatActivity() {
             }, LinearLayout.LayoutParams(-1, -2))
         }
 
-        val anyIcon = items.any { menuIconFor(it.first) != null }
         val list = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         items.forEach { (label, action) ->
             val normalized = label.trim().lowercase()
@@ -13778,7 +13812,12 @@ class MainActivity : AppCompatActivity() {
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(0, -2, 1f))
-            actions.forEach { header.addView(it) }
+            actions.forEach { action ->
+                val params = (action.layoutParams as? LinearLayout.LayoutParams)
+                    ?: LinearLayout.LayoutParams(-2, -2)
+                params.marginStart = dp(4)
+                header.addView(action, params)
+            }
             column.addView(header, LinearLayout.LayoutParams(-1, if (actions.isEmpty()) -2 else dp(44)).apply {
                 if (actions.isNotEmpty()) marginEnd = -dp(8)
             })
@@ -13840,25 +13879,60 @@ class MainActivity : AppCompatActivity() {
         if (leading != null) {
             row.addView(leading, LinearLayout.LayoutParams(dp(40), dp(40)).apply { marginEnd = dp(12) })
         }
-        val texts = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(0, dp(8), dp(8), dp(8)) }
+        val texts = LinearLayout(this@MainActivity).apply {
+            orientation = LinearLayout.VERTICAL
+            minimumWidth = 0
+            setPadding(0, dp(6), dp(4), dp(6))
+        }
         texts.addView(TextView(this@MainActivity).apply {
             text = title
             textSize = titleSize
             maxLines = 2
+            minWidth = 0
+            includeFontPadding = false
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_primary))
         })
         if (!sub.isNullOrBlank()) texts.addView(TextView(this@MainActivity).apply {
             text = sub
-            textSize = 12f
+            textSize = subSize
             maxLines = 2
+            minWidth = 0
+            includeFontPadding = false
             ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(getColor(R.color.text_secondary))
             setPadding(0, dp(2), 0, 0)
         })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        if (chip != null) row.addView(chipView(chip), LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(4) })
-        trailing.forEach { row.addView(it) }
+        if (chip != null) {
+            val status = chipView(chip).apply { maxWidth = dp(88); ellipsize = android.text.TextUtils.TruncateAt.END }
+            row.addView(status, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(4); marginEnd = dp(4) })
+        }
+        if (trailing.isNotEmpty()) {
+            val actions = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                clipChildren = false
+                clipToPadding = false
+            }
+            trailing.forEach { action ->
+                if (action is TextView) {
+                    action.maxLines = 1
+                    action.minWidth = 0
+                    action.maxWidth = dp(104)
+                    action.includeFontPadding = false
+                    action.ellipsize = android.text.TextUtils.TruncateAt.END
+                    action.gravity = android.view.Gravity.CENTER_VERTICAL
+                }
+                val params = (action.layoutParams as? LinearLayout.LayoutParams)
+                    ?: LinearLayout.LayoutParams(-2, -2)
+                params.marginStart = dp(4)
+                if (action is ImageView && params.width == -2) params.width = dp(40)
+                if (action is ImageView && params.height == -2) params.height = dp(40)
+                actions.addView(action, params)
+            }
+            row.addView(actions, LinearLayout.LayoutParams(-2, -2))
+        }
         addView(row, LinearLayout.LayoutParams(-1, -2))
         return row
     }

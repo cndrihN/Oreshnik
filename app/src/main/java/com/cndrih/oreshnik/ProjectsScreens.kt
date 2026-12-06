@@ -701,14 +701,22 @@ internal fun MainActivity.handleProjectFileResult(resultCode: Int, data: Intent?
     /** Creates (file == null) or edits a text context document. */
 
 internal fun MainActivity.editProjectFile(id: String, file: ProjectFile?) {
-        val nameEdit = EditText(this).apply { setText(file?.name.orEmpty()); hint = "Document name (e.g. notes.md)"; setSingleLine(true); setTextColor(getColor(R.color.text_primary)) }
+        val nameEdit = EditText(this).apply {
+            setText(file?.name.orEmpty())
+            hint = "Document name (e.g. notes.md)"
+            setSingleLine(true)
+            minHeight = dp(56)
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            setTextColor(getColor(R.color.text_primary))
+        }
         val contentEdit = EditText(this).apply {
             setText(file?.content.orEmpty()); hint = "Text, code or notes Oreshnik should know"
             minLines = 8; maxLines = 14; gravity = android.view.Gravity.TOP or android.view.Gravity.START
             typeface = Typeface.MONOSPACE; textSize = 13f; setTextColor(getColor(R.color.text_primary))
             inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE or android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS
         }
-        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(8), dp(20), 0) }
+        val column = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
         column.addView(nameEdit); column.addView(contentEdit)
         oreshnikAlertDialogBuilder(this).setTitle(if (file == null) "Create new document" else "Edit document").setView(ScrollView(this).apply { addView(column) })
             .setNegativeButton("Cancel", null)
@@ -935,7 +943,7 @@ internal fun MainActivity.projectChatMenu(projectId: String): List<Pair<String, 
 internal fun MainActivity.renameProjectChat(session: ConversationSession, after: () -> Unit) {
         val title = dialogField("Conversation title", session.title)
         oreshnikAlertDialogBuilder(this).setTitle("Rename chat")
-            .setView(FrameLayout(this).apply { setPadding(dp(20), dp(8), dp(20), 0); addView(title) })
+            .setView(dialogFieldContainer(title))
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 lifecycleScope.launch {
