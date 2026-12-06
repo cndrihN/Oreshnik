@@ -107,4 +107,19 @@ class WebSearchQueryBuilderTest {
         assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("public records", operators = "inurl:download"))
         assertFalse(WebSearchQueryBuilder.allowsWikipediaFallback("public records", after = "2026-01-01"))
     }
+
+    @Test
+    fun acceptsWildcardSubdomainsInSiteOperators() {
+        val query = WebSearchQueryBuilder.buildQuery(
+            query = "public records",
+            operators = "site:*.example.gov"
+        )
+        assertTrue(query.contains("site:*.example.gov"))
+
+        val variants = WebSearchQueryBuilder.buildVariants(
+            query = "site:*.example.gov public records",
+            mode = "deep"
+        )
+        assertEquals(listOf("site:*.example.gov public records"), variants)
+    }
 }
