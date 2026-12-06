@@ -692,7 +692,7 @@ object WebSearch {
             )
             SearchEngineOutcome(emptyList(), blockedReason = blocked.reason)
         } catch (error: IOException) {
-            val status = Regex("""HTTP\\s+(403|429)""")
+            val status = Regex("""HTTP\s+(403|429)""")
                 .find(error.message.orEmpty())?.groupValues?.getOrNull(1)
             if (status != null) {
                 val reason = "HTTP $status from search provider (access denied or throttled)"
