@@ -50,8 +50,15 @@ internal object RootUiHierarchyParser {
         .replace("&amp;", "&")
 
     private fun describe(values: Map<String, String>): String {
-        fun item(key: String, label: String): String =
-            values[key].orEmpty().takeIf { it.isNotBlank() }?.let { "$label=$it" }.orEmpty()
+        val passwordField = values["password"].equals("true", ignoreCase = true) ||
+            values["content-desc"].orEmpty().contains(Regex("(?i)password|passcode|one[- ]time code|otp"))
+        fun item(key: String, label: String): String {
+            val raw = values[key].orEmpty()
+            val safe = if (passwordField && key in setOf("text", "content-desc")) {
+                "[REDACTED_SENSITIVE_FIELD]"
+            } else raw
+            return safe.takeIf { it.isNotBlank() }?.let { "$label=$it" }.orEmpty()
+        }
         return listOf(
             item("text", "text"),
             item("content-desc", "contentDescription"),
