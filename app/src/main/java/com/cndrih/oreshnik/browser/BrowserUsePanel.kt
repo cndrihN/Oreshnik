@@ -982,14 +982,10 @@ class BrowserUsePanel(context: Context) : MaterialCardView(context) {
                     ?: (width - paddingLeft - paddingRight - dp(20)).coerceAtLeast(0)
                 val availableHeight = frame.height.takeIf { it > 0 } ?: dp(420)
                 if (availableWidth > 0 && availableHeight > 0) {
-                    if (frame.width <= 0 || frame.height <= 0) {
-                        val frameWidthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
-                        val frameHeightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
-                        frame.measure(frameWidthSpec, frameHeightSpec)
-                        frame.layout(0, 0, availableWidth, availableHeight)
-                    }
                     val widthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
                     val heightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
+                    // Measure only the WebView child. Do not reposition its parent frame;
+                    // Android owns the frame's position below the browser controls.
                     web.measure(widthSpec, heightSpec)
                     web.layout(0, 0, availableWidth, availableHeight)
                     if (web.width > 0 && web.height > 0) return@withTimeoutOrNull true
