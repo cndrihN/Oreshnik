@@ -47,14 +47,15 @@ data class BrowserActionResult(
 internal data class BrowserPanelOwner(
     val sessionId: String?,
     val incognito: Boolean,
-    val placeholderTimestamp: Long
+    /** Non-null for a task-owned panel; null for a user-opened, session-scoped panel. */
+    val placeholderTimestamp: Long?
 ) {
     fun belongsToVisibleConversation(
         activeSessionId: String?,
         visibleIncognito: Boolean,
         visibleMessageTimestamps: Set<Long>
     ): Boolean = if (incognito) {
-        visibleIncognito && placeholderTimestamp in visibleMessageTimestamps
+        visibleIncognito && (placeholderTimestamp == null || placeholderTimestamp in visibleMessageTimestamps)
     } else {
         !visibleIncognito && !sessionId.isNullOrBlank() && sessionId == activeSessionId
     }
