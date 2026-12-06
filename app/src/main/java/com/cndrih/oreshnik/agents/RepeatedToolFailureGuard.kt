@@ -1,10 +1,11 @@
 package com.cndrih.oreshnik.agents
 
 /**
- * Stops an agent task from burning model rounds by repeating the exact same failed tool call.
+ * Stops an agent task from burning model rounds by repeating the same deterministic tool failure.
  *
- * The signature uses the tool name and a bounded, whitespace-normalized prefix of the tool
- * failure. Successful or non-error calls reset the counter from the caller.
+ * Structured domain errors use their stable error code, so changing paths or diagnostic detail
+ * does not reset the guard. Generic process failures still include the normalized first output
+ * line so unrelated command errors are not treated as identical.
  */
 internal class RepeatedToolFailureGuard(
     val maxConsecutiveIdenticalFailures: Int = DEFAULT_MAX_CONSECUTIVE_IDENTICAL_FAILURES
@@ -18,22 +19,32 @@ internal class RepeatedToolFailureGuard(
         }
     }
 
-    fun recordFailure(toolName: String, failureOutput: String): Int {
+    fun recordFailure(
+        toolName: String,
+        failureOutput: String,
+        failureCode: String? = null
+    ): Int {
         val normalizedTool = toolName.trim().lowercase()
+        val normalizedCode = failureCode.orEmpty().trim().lowercase()
         val normalizedOutput = failureOutput
             .lineSequence()
-            .take(4)
-            .joinToString(" ")
+            .firstOrNull()
+            .orEmpty()
             .replace(Regex("\\s+"), " ")
             .trim()
             .take(MAX_SIGNATURE_OUTPUT_CHARS)
 
-        if (normalizedTool.isBlank() || normalizedOutput.isBlank()) {
+        if (normalizedTool.isBlank() || (normalizedCode.isBlank() && normalizedOutput.isBlank())) {
             reset()
             return 0
         }
 
-        val signature = "$normalizedTool|$normalizedOutput"
+        val signatureDetail = if (normalizedCode.isNotBlank() && normalizedCode !in GENERIC_FAILURE_CODES) {
+            "code=$normalizedCode"
+        } else {
+            "code=$normalizedCode|message=$normalizedOutput"
+        }
+        val signature = "$normalizedTool|$signatureDetail"
         if (signature == lastSignature) {
             consecutiveFailures++
         } else {
@@ -51,5 +62,6 @@ internal class RepeatedToolFailureGuard(
     companion object {
         const val DEFAULT_MAX_CONSECUTIVE_IDENTICAL_FAILURES = 3
         private const val MAX_SIGNATURE_OUTPUT_CHARS = 500
+        private val GENERIC_FAILURE_CODES = setOf("command_failed", "execution_failed")
     }
 }
