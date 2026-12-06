@@ -478,7 +478,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             if (command in EMBEDDED_PYTHON_COMMANDS) {
                 workspaceAccess.markLocalChangesPending()
-                val result = runEmbeddedPython(command, project, args, timeout)
+                val result = runEmbeddedPython(command, project, args, timeout, request.arguments["stdin"].orEmpty())
                 workspaceAccess.syncToSelected()
                 return@withContext result
             }
@@ -1126,7 +1126,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         }
 
-    private suspend fun runEmbeddedPython(command: String, project: File, args: List<String>, timeout: Long): ToolResult =
+    private suspend fun runEmbeddedPython(
+        command: String,
+        project: File,
+        args: List<String>,
+        timeout: Long,
+        stdin: String = ""
+    ): ToolResult =
         PYTHON_RUNTIME_MUTEX.withLock {
         val token = AtomicBoolean(false)
         val thread = Thread.currentThread()
@@ -1142,7 +1148,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     JSONArray(args).toString(),
                     timeout.toInt(),
                     token,
-                    JSONArray(listOf(File(runtimeRoot, "security-tools/python/site-packages").absolutePath)).toString()
+                    JSONArray(listOf(File(runtimeRoot, "security-tools/python/site-packages").absolutePath)).toString(),
+                    stdin
                 ).toString()
             val result = JSONObject(payload)
             val exitCode = result.optInt("exit_code", 1)
@@ -1488,6 +1495,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         File(runtimeRoot, "security-tools/python/site-packages/pip/__init__.py").isFile
 
     private fun resolve(command: String): File? {
+        // These are embedded or built-in dispatch adapters, not shell binaries.
+        if (command in EMBEDDED_PYTHON_COMMANDS || command in setOf("git", "grep", "file")) return null
         if (command in NDK_TOOLCHAIN_COMMANDS) {
             if (Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a") return null
             val ndkRoot = File(runtimeRoot, "ndk")
