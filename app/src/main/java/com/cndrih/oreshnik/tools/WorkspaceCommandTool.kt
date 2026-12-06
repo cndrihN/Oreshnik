@@ -107,9 +107,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     fun capabilityReport(): String = buildString {
-        appendLine("Available commands on this device:")
+        appendLine("Commands callable through Oreshnik on this device (standalone, built-in and embedded adapters):")
         appendLine(availableCommands().joinToString(", ").ifBlank { "No external commands are currently available." })
         appendLine()
+        appendLine("Embedded Python: python/python3/pip/pip3 run through Chaquopy inside Oreshnik. They are not standalone shell/PATH executables; call them directly with workspace_command_run, not from bash/nohup child processes.")
         append(runtimeDetails())
         appendLine()
         val headless = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "smali", "baksmali", "dexdump", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
@@ -177,7 +178,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nAndroid ARM64 C/C++: " + (if ("clang" in availableCommands()) "Clang 21.1.8 + LLVM binutils with NDK r30 sysroot (direct compiler tools); Gradle externalNativeBuild/CMake integration remains CI-only." else "Clang toolchain not installed for this ABI; use desktop CI.") +
         "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
         "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
-        "\nOptional ARM64 tools verified: " + File(runtimeRoot, "network/available-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
+        "\\nOptional ARM64 tools verified (cross-checked against current command resolution): " + verifiedOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
         "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
@@ -195,6 +196,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nAdditional Bionic utilities: " + listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { File(app.applicationInfo.nativeLibraryDir, "libexec_net_" + it + ".so").canExecute() }.joinToString(", ") +
         "\nThird-party runtime credits: Towartz (GPL-3.0 with additional terms), OpenSSH (BSD-style), curl (curl license), libsmb2 (LGPL-2.1; smb2-cp GPL-3.0), npm CLI (Artistic-2.0), PHPAndro (BSD-2-Clause), Composer (MIT)" +
         "\nApp runtime folder: " + runtimeRoot.absolutePath
+
+    private fun verifiedOptionalArm64Tools(): List<String> {
+        val manifest = File(runtimeRoot, "network/available-tools.txt")
+        if (!manifest.isFile) return emptyList()
+        val resolvable = availableCommands().toSet()
+        return manifest.readText()
+            .split(Regex("[,;\\\\s]+"))
+            .map { it.trim() }
+            .filter { it.isNotBlank() && it in resolvable }
+            .distinct()
+    }
 
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
