@@ -133,7 +133,7 @@ internal fun MainActivity.workspaceFiles() {
         heading("Code", if (workspaceFolderAccess.isExternalSelected) "Working directly with ${workspaceFolderAccess.selectedName}. Changes sync to the selected original folder." else "Browse and edit files in Oreshnik's private workspace, or connect an existing project folder.",
             back = null)
         val entries = directory.listFiles()?.sortedWith(compareBy<File> { !it.isDirectory }.thenBy { it.name.lowercase() }).orEmpty()
-        val actions = buildList<View> {
+        val actionButtons = buildList<View> {
             if (workspaceDirectory.isNotBlank()) add(iconButton(R.drawable.ic_up, "Up one folder") {
                 workspaceDirectory = workspaceDirectory.substringBeforeLast('/', "")
                 workspaceFiles()
@@ -151,10 +151,33 @@ internal fun MainActivity.workspaceFiles() {
             add(iconButton(R.drawable.ic_review, "Review staged changes") { reviewWorkspaceChanges() })
             add(iconButton(R.drawable.ic_play, "Build or test project") { showWorkspaceBuildDialog() })
         }
+        // Keep the workspace shortcuts visually grouped: one shared surface behind every action,
+        // rather than four (or more) separate filled icon circles.
+        val actionRipple = android.util.TypedValue()
+        theme.resolveAttribute(android.R.attr.selectableItemBackgroundBorderless, actionRipple, true)
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            actionButtons.forEach { action ->
+                action.setBackgroundResource(actionRipple.resourceId)
+                action.layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
+                addView(action)
+            }
+        }
+        val actionGroup = MaterialCardView(this).apply {
+            radius = dp(20).toFloat()
+            cardElevation = 0f
+            maxCardElevation = 0f
+            strokeWidth = 0
+            setCardBackgroundColor(getColor(R.color.modal_icon_background))
+            setContentPadding(dp(4), dp(2), dp(4), dp(2))
+            addView(actionRow, LinearLayout.LayoutParams(-2, dp(40)))
+            layoutParams = LinearLayout.LayoutParams(-2, dp(44))
+        }
         val column = panel(
             if (workspaceDirectory.isBlank()) "Files" else "Files / $workspaceDirectory",
             chips = listOf(if (workspaceFolderAccess.isExternalSelected) "Direct folder" else "Sandbox", "${entries.size} items"),
-            actions = actions
+            actions = listOf(actionGroup)
         )
         lateinit var search: TextInputEditText
         search = column.input("Search files and code", "", endIcon = R.drawable.ic_search,
