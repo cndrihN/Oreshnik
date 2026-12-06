@@ -46,6 +46,7 @@ import com.cndrih.oreshnik.network.TrafficCaptureManager
 import com.cndrih.oreshnik.tools.BrowserUseTool
 import com.cndrih.oreshnik.tools.RootShellTool
 import com.cndrih.oreshnik.tools.WorkspaceFileTool
+import com.cndrih.oreshnik.tools.WorkspaceFileArgumentPolicy
 import com.cndrih.oreshnik.tools.ChatAttachmentTool
 import com.cndrih.oreshnik.projects.Project
 import com.cndrih.oreshnik.projects.ProjectFile
