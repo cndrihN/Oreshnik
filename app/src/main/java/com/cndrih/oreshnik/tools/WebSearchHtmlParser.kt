@@ -41,6 +41,38 @@ internal object WebSearchHtmlParser {
         "duckduckgo.com", "www.duckduckgo.com", "html.duckduckgo.com",
         "search.brave.com"
     )
+    /**
+     * Distinguishes a provider's anti-automation/interstitial response from a real search
+     * page with zero parsed results. These markers are intentionally specific to avoid
+     * treating ordinary result-page references to CAPTCHA as a block.
+     */
+    fun detectSearchChallengeReason(html: String, engine: String): String? {
+        if (html.isBlank()) return null
+        val normalized = html.lowercase()
+        val reason = when {
+            normalized.contains("our systems have detected unusual traffic") ||
+                normalized.contains("unusual traffic from your computer network") ||
+                normalized.contains("automated requests from your computer network") ||
+                normalized.contains("before you continue to google") ->
+                "Google returned an unusual-traffic verification page"
+            normalized.contains("duckduckgo.com/anomaly.js") ||
+                normalized.contains("anomaly.js?") ||
+                (normalized.contains("duckduckgo") && normalized.contains("automated requests") &&
+                    normalized.contains("captcha")) ->
+                "DuckDuckGo returned an automated-access challenge"
+            normalized.contains("please solve the puzzle") ||
+                normalized.contains("verify that you are a human") ||
+                normalized.contains("verify you're human") ||
+                normalized.contains("complete the security check") ||
+                normalized.contains("challenge-form") ->
+                engine.replaceFirstChar { it.uppercase() } + " returned a human-verification challenge"
+            normalized.contains("g-recaptcha") && normalized.contains("unusual traffic") ->
+                engine.replaceFirstChar { it.uppercase() } + " returned a CAPTCHA verification page"
+            else -> null
+        }
+        return reason
+    }
+
 
     fun parseGoogleResults(html: String): List<ParsedWebSearchHit> {
         val anchors = anchors(html)
