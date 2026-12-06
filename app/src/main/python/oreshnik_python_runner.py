@@ -68,36 +68,44 @@ def run_command(command, project, args_json, timeout_seconds=300, cancel_flag=No
     previous_dont_write_bytecode = sys.dont_write_bytecode
     exit_code = 0
     deadline = time.monotonic() + max(1, int(timeout_seconds))
+    sleep_active = False
 
     def time_limit(frame, event, arg):
         if cancel_flag is not None and cancel_flag.get():
-            raise _ExecutionCancelled("Python execution was cancelled")
+            suffix = " during time.sleep" if sleep_active else ""
+            raise _ExecutionCancelled("Python execution was cancelled" + suffix)
         if time.monotonic() > deadline:
-            raise _ExecutionTimeout("Python execution exceeded the configured time limit")
+            suffix = " during time.sleep" if sleep_active else ""
+            raise _ExecutionTimeout("Python execution exceeded the configured time limit" + suffix)
         return time_limit
 
     def interruptible_sleep(seconds=0):
+        nonlocal sleep_active
         duration = float(seconds)
         if duration < 0:
             raise ValueError("sleep length must be non-negative")
         sleep_deadline = time.monotonic() + duration
-        while True:
-            if cancel_flag is not None and cancel_flag.get():
-                raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
-            if time.monotonic() > deadline:
-                raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
-            remaining = sleep_deadline - time.monotonic()
-            if remaining <= 0:
-                return
-            # Poll cancellation and timeout while Python is inside this native blocking call.
-            try:
-                previous_sleep(min(remaining, 0.1))
-            except (InterruptedError, OSError):
+        sleep_active = True
+        try:
+            while True:
                 if cancel_flag is not None and cancel_flag.get():
                     raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
                 if time.monotonic() > deadline:
                     raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
-                raise
+                remaining = sleep_deadline - time.monotonic()
+                if remaining <= 0:
+                    return
+                # Poll cancellation and timeout while Python is inside this native blocking call.
+                try:
+                    previous_sleep(min(remaining, 0.1))
+                except (InterruptedError, OSError):
+                    if cancel_flag is not None and cancel_flag.get():
+                        raise _ExecutionCancelled("Python execution was cancelled during time.sleep")
+                    if time.monotonic() > deadline:
+                        raise _ExecutionTimeout("Python execution exceeded the configured time limit during time.sleep")
+                    raise
+        finally:
+            sleep_active = False
 
     packages_dir = os.path.join(os.environ.get("HOME", project), "python-packages")
     os.makedirs(packages_dir, exist_ok=True)
