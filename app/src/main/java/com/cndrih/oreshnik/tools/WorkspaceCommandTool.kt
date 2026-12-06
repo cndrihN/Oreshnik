@@ -501,12 +501,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 )
             }
             var commandArgs = when (command) {
-                "kotlinc" -> listOf("-Djava.awt.headless=true", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
+                "kotlinc" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
                     "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler") + args
-                "kotlin" -> listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
+                "kotlin" -> listOf("-Djava.awt.headless=true", "-Dkotlin.home=${kotlinHome.absolutePath}", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
                     "org.jetbrains.kotlin.runner.Main") + args
+                "java" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}") + args
                 "npm" -> listOf(File(runtimeRoot, "node/lib/node_modules/npm/bin/npm-cli.js").absolutePath) + args
                 "npx" -> listOf(File(runtimeRoot, "node/lib/node_modules/npm/bin/npx-cli.js").absolutePath) + args
                 "jadx" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
@@ -592,7 +593,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         environment()["JAVA_HOME"] = javaHome.absolutePath
                         if (command == "javac") environment()["ANDROID_HOME"] =
                             findAndroidSdkRoot()?.absolutePath.orEmpty()
-                        environment()["JAVA_TOOL_OPTIONS"] = "-Djava.awt.headless=true -Duser.home=${home.absolutePath} -Djava.io.tmpdir=${app.cacheDir.absolutePath}"
                     }
                     if (command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider")) {
                         environment()["RZ_PREFIX"] = File(runtimeRoot, "security-tools/rizin").absolutePath
