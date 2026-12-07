@@ -59,6 +59,7 @@ class WorkspaceFileTool(
                 val content = request.arguments["content"] ?: return ToolResult(
                     false, WorkspaceFileArgumentPolicy.missingContentMessage(action), "missing_content"
                 )
+                require(!isGitMetadataTarget(target)) { "Staging writes inside .git metadata is blocked" }
                 ToolResult(true, changeSet.stageWrite(path, content))
             }
             "stage_delete" -> ToolResult(true, changeSet.stageDelete(path))
