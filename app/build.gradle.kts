@@ -64,6 +64,8 @@ ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 dependencies {
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.core:core-ktx:1.17.0")
+    // Native vector animation for the Oreshnik brand mark across splash, chat and About.
+    implementation("com.airbnb.android:lottie:6.7.1")
     implementation("androidx.browser:browser:1.8.0")
     // ProfileStore provides isolated cookies, storage and cache for private in-chat browsing.
     implementation("androidx.webkit:webkit:1.18.0")
