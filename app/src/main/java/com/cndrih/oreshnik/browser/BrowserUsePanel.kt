@@ -170,7 +170,16 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         column.addView(status)
         foldableViews.add(status)
         addView(column)
-        newTab("https://www.google.com")
+        if (incognito) {
+            CookieManager.getInstance().setAcceptCookie(false)
+            CookieManager.getInstance().removeAllCookies {
+                WebStorage.getInstance().deleteAllData()
+                post { if (!destroyed) newTab("https://www.google.com") }
+            }
+        } else {
+            CookieManager.getInstance().setAcceptCookie(true)
+            newTab("https://www.google.com")
+        }
     }
 
     fun minimize() = setMinimized(true)
