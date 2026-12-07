@@ -358,13 +358,16 @@ class MainActivity : AppCompatActivity() {
             gravity = android.view.Gravity.CENTER
             setPadding(dp(28), dp(20), dp(28), dp(20))
         }
-        content.addView(ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Oreshnik"
-        }, LinearLayout.LayoutParams(dp(56), dp(56)).apply {
-            bottomMargin = dp(14)
-        })
+        content.addView(
+            OreshnikAnimatedLogo.create(
+                context = this,
+                repeat = true,
+                contentDescription = "Oreshnik startup animation"
+            ),
+            LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                bottomMargin = dp(14)
+            }
+        )
         content.addView(TextView(this).apply {
             text = getString(R.string.app_name)
             textSize = 27f
