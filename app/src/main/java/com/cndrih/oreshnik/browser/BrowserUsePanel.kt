@@ -16,6 +16,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Base64
 import android.webkit.*
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import androidx.webkit.ProfileStore
 import android.widget.*
 import androidx.core.view.setPadding
 import com.google.android.material.card.MaterialCardView
@@ -74,6 +77,14 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
     )
     private val tabs = mutableListOf<Tab>()
     private val popupViews = linkedSetOf<WebView>()
+    // One ephemeral, non-default WebView profile per incognito panel. All tabs/popups in this
+    // panel share it; other panels and the regular browser use separate profiles.
+    private val incognitoProfileName: String? = if (
+        incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+    ) {
+        "oreshnik-private-" + UUID.randomUUID().toString().replace("-", "")
+    } else null
+    private var incognitoProfileFailure: String? = null
     private var selected = 0
     private var chooser: ValueCallback<Array<Uri>>? = null
     private var chooserWaiter: CompletableDeferred<Array<Uri>?>? = null
@@ -192,14 +203,12 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         column.addView(status)
         foldableViews.add(status)
         addView(column)
-        if (incognito) {
-            CookieManager.getInstance().setAcceptCookie(false)
-            CookieManager.getInstance().removeAllCookies {
-                WebStorage.getInstance().deleteAllData()
-                post { if (!destroyed) newTab("https://www.google.com") }
-            }
+        if (incognito && incognitoProfileName == null) {
+            incognitoProfileFailure =
+                "This Android System WebView does not support isolated browsing profiles. Update Android System WebView to use private browsing."
+            status.text = incognitoProfileFailure
+            address.isEnabled = false
         } else {
-            CookieManager.getInstance().setAcceptCookie(true)
             newTab("https://www.google.com")
         }
     }
@@ -280,16 +289,23 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
     }
 
     private fun clearIncognitoStorage() {
-        if (!incognito) return
+        val profileName = incognitoProfileName ?: return
+        // All WebViews (including popups) are destroyed before this call. Do not fetch a Profile
+        // object with ProfileStore.getProfile/getOrCreateProfile: AndroidX keeps loaded Profile
+        // objects alive and deleteProfile rejects deletion while one is loaded.
         runCatching {
-            CookieManager.getInstance().removeAllCookies {
-                WebStorage.getInstance().deleteAllData()
-                CookieManager.getInstance().flush()
-                CookieManager.getInstance().setAcceptCookie(true)
-            }
+            val deleted = ProfileStore.getInstance().deleteProfile(profileName)
+            AppFileLogger.info(
+                "Browser",
+                "Deleted isolated private browser profile name=" + profileName.take(36) +
+                    " profileFound=" + deleted
+            )
         }.onFailure {
-            CookieManager.getInstance().setAcceptCookie(true)
-            AppFileLogger.warn("Browser", "Could not completely clear incognito browser storage", it)
+            AppFileLogger.error(
+                "Browser",
+                "Could not delete the isolated private browser profile name=" + profileName.take(36),
+                it
+            )
         }
     }
 
@@ -308,6 +324,9 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
             return handled
         }
     }.apply {
+        // Must be the first WebView API call: it selects the isolated profile before any page
+        // load, storage access or default-profile CookieManager lookup can occur.
+        incognitoProfileName?.let { WebViewCompat.setProfile(this, it) }
         isFocusable = true
         isFocusableInTouchMode = true
         settings.javaScriptEnabled = true
@@ -322,10 +341,12 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         settings.loadsImagesAutomatically = true
         if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        CookieManager.getInstance().setAcceptCookie(!incognito)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, !incognito)
-        if (incognito) {
-            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+        if (!incognito) {
+            CookieManager.getInstance().setAcceptCookie(true)
+            CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        } else {
+            // Persistent state (cookies, DOM storage, service workers and HTTP cache) belongs to
+            // the dedicated profile and is discarded when ProfileStore.deleteProfile runs.
             settings.saveFormData = false
         }
 
@@ -1144,6 +1165,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
     suspend fun performActionForAgent(args: Map<String, String>): BrowserActionResult {
         if (destroyed) return BrowserActionResult(false, "Browser is closed. Open it again from Add to chat.")
+        incognitoProfileFailure?.let { return BrowserActionResult(false, it) }
         val action = args["action"]?.lowercase().orEmpty()
         return when (action) {
             "search" -> {
@@ -1328,7 +1350,24 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
 
     private fun newTab(url: String) {
-        val web = createWebView()
+        if (incognito && incognitoProfileName == null) {
+            status.text = incognitoProfileFailure
+                ?: "Private browsing is unavailable because isolated WebView profiles are not supported."
+            return
+        }
+        val web = try {
+            createWebView()
+        } catch (error: Exception) {
+            incognitoProfileFailure = if (incognito) {
+                "Could not start an isolated private browser profile: " +
+                    (error.message ?: error.javaClass.simpleName).take(160)
+            } else {
+                "Could not create browser tab: " + (error.message ?: error.javaClass.simpleName).take(160)
+            }
+            status.text = incognitoProfileFailure
+            AppFileLogger.error("Browser", "Unable to create an in-chat browser tab.", error)
+            return
+        }
         tabs.add(Tab(web, "New tab")); selected = tabs.lastIndex
         renderCurrentWeb()
         renderTabs()
@@ -1421,6 +1460,9 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
     fun performAction(args: Map<String, String>): String {
         if (destroyed) return "Browser is closed. Open it again from Add to chat."
+        incognitoProfileFailure?.let { failure ->
+            if (args["action"]?.lowercase() !in setOf("exit", "close", "stop_browser")) return failure
+        }
         val action = args["action"]?.lowercase().orEmpty()
         if (action == "exit" || action == "close" || action == "stop_browser") {
             stopAndClose()

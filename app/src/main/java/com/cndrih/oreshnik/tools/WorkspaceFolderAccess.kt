@@ -726,9 +726,6 @@ class WorkspaceFolderAccess(context: Context) {
     private fun listChildrenChecked(directory: DocumentFile): List<SafEntry> {
         // All callers supply a tree root or a directory whose MIME type was already checked.
         // Query child metadata together rather than issuing per-entry DocumentFile property queries.
-        if (!directory.canRead()) {
-            throw IOException("Unable to read a directory in the selected project folder")
-        }
         val documentId = try {
             DocumentsContract.getDocumentId(directory.uri)
         } catch (error: Exception) {
@@ -762,6 +759,7 @@ class WorkspaceFolderAccess(context: Context) {
                 val name = result.getString(nameColumn)
                     ?: throw IOException("The selected folder contains an unnamed document")
                 val mimeType = result.getString(mimeColumn)
+                    ?: throw IOException("The storage provider returned a document without a MIME type: " + name)
                 val flags = if (flagsColumn >= 0 && !result.isNull(flagsColumn)) result.getLong(flagsColumn) else 0L
                 val size = if (sizeColumn >= 0 && !result.isNull(sizeColumn)) result.getLong(sizeColumn) else -1L
                 val modified = if (modifiedColumn >= 0 && !result.isNull(modifiedColumn)) result.getLong(modifiedColumn) else -1L
