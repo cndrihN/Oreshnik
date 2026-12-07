@@ -111,11 +111,26 @@ object AppFileLogger {
             runCatching {
                 dir.mkdirs()
                 val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                var file = File(dir, "oreshnik-$day.txt")
-                if (file.exists() && file.length() >= MAX_FILE_BYTES) file = File(dir, "oreshnik-$day-${System.currentTimeMillis()}.txt")
-                val safeMessage = redact(message)
-                val detail = error?.let { "\n" + Log.getStackTraceString(it) }?.let(::redact).orEmpty()
-                val line = "${stamp.get().format(Date())} [${level}] [${component.take(80)}] [${Thread.currentThread().name}] ${safeMessage}${detail}"
+                val prefix = "oreshnik-$day"
+                val latestDayFile = dir.listFiles { f ->
+                    f.isFile && f.name.startsWith(prefix) && f.name.endsWith(".txt")
+                }?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
+                val file = if (latestDayFile != null && latestDayFile.length() < MAX_FILE_BYTES) {
+                    latestDayFile
+                } else {
+                    var suffix = System.currentTimeMillis()
+                    var candidate = File(dir, "$prefix-$suffix.txt")
+                    while (candidate.exists()) {
+                        suffix++
+                        candidate = File(dir, "$prefix-$suffix.txt")
+                    }
+                    candidate
+                }
+                val safeMessage = escapeLogField(redact(message))
+                val detail = error?.let { " | stack=" + escapeLogField(redact(Log.getStackTraceString(it))) }.orEmpty()
+                val safeComponent = escapeLogField(redact(component).take(80))
+                val safeThread = escapeLogField(Thread.currentThread().name)
+                val line = "${stamp.get().format(Date())} [${level}] [$safeComponent] [$safeThread] $safeMessage$detail"
                 val priority = when (level) {
                     "ERROR" -> Log.ERROR
                     "WARN" -> Log.WARN
