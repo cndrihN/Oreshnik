@@ -414,6 +414,9 @@ class DeviceUseAccessibilityService : AccessibilityService() {
     }
 
     companion object {
+        private val screenshotExecutor: Executor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "Oreshnik-ScreenshotEncoder").apply { isDaemon = true }
+        }
         @Volatile var current: DeviceUseAccessibilityService? = null
             private set
     }
