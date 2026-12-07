@@ -223,14 +223,41 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
     fun dispose() {
         if (destroyed) return
         destroyed = true
-        finishPageLoad()
+        finishAllPageLoads()
         handleFileResult(null)
-        tabs.toList().forEach { tab ->
-            runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
-        }
-        tabs.clear()
         frame.removeAllViews()
+        tabs.toList().forEach { tab -> runCatching { destroyWebView(tab.web) } }
+        tabs.clear()
+        popupViews.toList().forEach(::destroyPopupWebView)
+        clearIncognitoStorage()
         onClose = null
+    }
+
+    private fun destroyWebView(web: WebView) {
+        (web.parent as? ViewGroup)?.removeView(web)
+        runCatching { web.stopLoading() }
+        runCatching { web.loadUrl("about:blank") }
+        web.destroy()
+    }
+
+    private fun destroyPopupWebView(web: WebView) {
+        popupViews.remove(web)
+        runCatching { destroyWebView(web) }
+            .onFailure { AppFileLogger.warn("Browser", "Popup WebView cleanup failed (${it.javaClass.simpleName}).") }
+    }
+
+    private fun clearIncognitoStorage() {
+        if (!incognito) return
+        runCatching {
+            CookieManager.getInstance().removeAllCookies {
+                WebStorage.getInstance().deleteAllData()
+                CookieManager.getInstance().flush()
+                CookieManager.getInstance().setAcceptCookie(true)
+            }
+        }.onFailure {
+            CookieManager.getInstance().setAcceptCookie(true)
+            AppFileLogger.warn("Browser", "Could not completely clear incognito browser storage", it)
+        }
     }
 
     private fun createWebView(): WebView = object : WebView(context) {
