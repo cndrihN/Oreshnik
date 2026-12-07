@@ -16,6 +16,8 @@ import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.MainActivity
 import com.cndrih.oreshnik.R
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.OreshnikApplication
+import kotlinx.coroutines.CancellationException
 
 /**
  * Keeps the process important while an AI task is running after the Activity is backgrounded
