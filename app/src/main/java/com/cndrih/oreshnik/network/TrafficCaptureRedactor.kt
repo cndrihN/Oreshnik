@@ -10,7 +10,7 @@ internal object TrafficCaptureRedactor {
         require(maxChars > 0) { "maxChars must be positive" }
         var safe = raw
             .replace(
-                Regex("""(?im)^\s*(Authorization|Proxy-Authorization|Cookie|Set-Cookie|Api-Key|X-Api-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Amz-Security-Token|X-Csrf-Token)\s*:\s*[^\r\n]*"""),
+                Regex("""(?im)^\s*(Authorization|Proxy-Authorization|Cookie|Set-Cookie|Api-Key|X-Api-Key|X-Goog-Api-Key|X-Auth-Token|X-Access-Token|X-Session-Token|X-Amz-Security-Token|X-Csrf-Token)\s*:\s*[^\r\n]*"""),
                 "$1: [REDACTED]"
             )
             .replace(
