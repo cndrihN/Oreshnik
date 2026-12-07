@@ -303,7 +303,7 @@ class OreshnikVpnService : VpnService() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.drawable.ic_remix_logo)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle(if (connecting) "Oreshnik VPN connecting" else "Oreshnik VPN connected")
             .setContentText(
                 if (connecting) "Preparing the selected SOCKS5 tunnel…"
