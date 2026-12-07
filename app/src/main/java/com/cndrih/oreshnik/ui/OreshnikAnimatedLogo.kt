@@ -2,7 +2,6 @@ package com.cndrih.oreshnik.ui
 
 import android.content.Context
 import android.widget.ImageView
-import androidx.core.view.isVisible
 import com.airbnb.lottie.LottieAnimationView
 import com.airbnb.lottie.LottieDrawable
 import com.cndrih.oreshnik.AppFileLogger
