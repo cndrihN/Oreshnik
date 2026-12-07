@@ -305,11 +305,98 @@ internal object WebSearchHtmlParser {
             .orEmpty()
             .trim()
 
-    private fun clean(value: String): String = decodeEntities(
-        value.replace(Regex("""(?is)<script\b[^>]*>.*?</script>"""), " ")
-            .replace(Regex("""(?is)<style\b[^>]*>.*?</style>"""), " ")
-            .replace(Regex("""(?is)<[^>]+>"""), " ")
-    ).replace(Regex("\\s+"), " ").trim()
+    /**
+     * Converts untrusted HTML to readable text without backtracking HTML regexes or
+     * recursive framework HTML parsing. Suppressed elements are skipped with a forward
+     * scan; an unclosed script/style-like element causes the remaining tail to be ignored.
+     */
+    fun cleanHtmlToText(value: String, maxChars: Int = 12_000): String {
+        if (value.isEmpty() || maxChars <= 0) return ""
+        val output = StringBuilder(minOf(value.length, maxChars))
+        val suppressedTags = setOf("script", "style", "noscript", "svg", "nav", "footer", "header")
+        var index = 0
+
+        while (index < value.length && output.length < maxChars) {
+            if (value[index] != '<') {
+                output.append(value[index])
+                index++
+                continue
+            }
+
+            if (value.startsWith("<!--", index)) {
+                val commentEnd = value.indexOf("-->", index + 4)
+                if (commentEnd < 0) break
+                output.append(' ')
+                index = commentEnd + 3
+                continue
+            }
+
+            var cursor = index + 1
+            while (cursor < value.length && value[cursor].isWhitespace()) cursor++
+            val closing = cursor < value.length && value[cursor] == '/'
+            if (closing) cursor++
+            while (cursor < value.length && value[cursor].isWhitespace()) cursor++
+            if (cursor >= value.length || !value[cursor].isLetter()) {
+                output.append('<')
+                index++
+                continue
+            }
+
+            val nameStart = cursor
+            while (cursor < value.length &&
+                (value[cursor].isLetterOrDigit() || value[cursor] == '-' || value[cursor] == ':')
+            ) cursor++
+            val tagName = value.substring(nameStart, cursor).lowercase()
+            val tagEnd = value.indexOf('>', cursor)
+            if (tagEnd < 0) {
+                output.append(' ')
+                break
+            }
+
+            if (!closing && tagName in suppressedTags) {
+                val closeStart = findClosingTag(value, tagName, tagEnd + 1)
+                if (closeStart < 0) break
+                val closeEnd = value.indexOf('>', closeStart + tagName.length + 2)
+                if (closeEnd < 0) break
+                output.append(' ')
+                index = closeEnd + 1
+            } else {
+                output.append(' ')
+                index = tagEnd + 1
+            }
+        }
+
+        return decodeEntities(output.toString()).replace(Regex("\\s+"), " ").trim().take(maxChars)
+    }
+
+    private fun findClosingTag(source: String, name: String, fromIndex: Int): Int {
+        var cursor = fromIndex
+        val prefix = "</$name"
+        while (cursor < source.length) {
+            val candidate = source.indexOf(prefix, cursor, ignoreCase = true)
+            if (candidate < 0) return -1
+            val afterName = candidate + prefix.length
+            if (afterName >= source.length ||
+                source[afterName].isWhitespace() || source[afterName] == '>' || source[afterName] == '/'
+            ) return candidate
+            cursor = afterName
+        }
+        return -1
+    }
+
+    private fun clean(value: String): String = cleanHtmlToText(value)
+
+    /** Binary and archive responses are not text pages; do not decode them as UTF-8. */
+    fun isTextualContentType(value: String?): Boolean {
+        if (value.isNullOrBlank()) return true // Some legacy search endpoints omit this header.
+        val mime = value.substringBefore(';').trim().lowercase()
+        if (mime.startsWith("text/")) return true
+        return mime in setOf(
+            "application/json", "application/xhtml+xml", "application/xml",
+            "application/javascript", "application/x-javascript", "application/ecmascript",
+            "application/rss+xml", "application/atom+xml"
+        ) || mime.endsWith("+json") || mime.endsWith("+xml")
+    }
 
     private fun decodeEntities(value: String): String {
         var decoded = value
