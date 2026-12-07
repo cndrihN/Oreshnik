@@ -151,7 +151,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             File(app.filesDir, "r2work/radare2/plugins").isDirectory)
         if (marker.isFile && marker.readText() == installManifest &&
             phpIni.isFile && phpIni.canRead() &&
-            composerEntryPoint.isFile && composerEntryPoint.canRead() && composerEntryPoint.canExecute() &&
+            composerEntryPoint.isFile && composerEntryPoint.canRead() &&
             composerAutoloader.isFile && composerAutoloader.canRead() &&
             nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
@@ -239,11 +239,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 "Bundled Composer source files are incomplete. Reinstall the current Oreshnik APK."
             }
             require(composerEntryPoint.setReadable(true, false) && composerEntryPoint.canRead()) {
-                "Bundled Composer source entrypoint could not be made readable."
+                "Bundled Composer source entrypoint could not be made readable by the embedded PHP runtime."
             }
-            require(composerEntryPoint.setExecutable(true, false) && composerEntryPoint.canExecute()) {
-                "Bundled Composer entrypoint could not be made executable."
-            }
+            // Composer is evaluated with php_execute_script() by the embedded PHP engine. It is
+            // PHP source, not a process executable, so an execute bit is neither required nor used.
             val temp = File(root, "php/tmp").apply { mkdirs() }
             val modifiedIni = phpIni.readText()
                 .replace(Regex("(?m)^date\\.timezone\\s*=.*$"), "date.timezone=UTC")
