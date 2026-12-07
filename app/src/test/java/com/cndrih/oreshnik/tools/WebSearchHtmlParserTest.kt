@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.tools
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -117,5 +118,36 @@ class WebSearchHtmlParserTest {
         assertTrue(WebSearchHtmlParser.detectSearchChallengeReason(duckDuckGo, "DuckDuckGo").orEmpty().contains("automated-access"))
         assertTrue(WebSearchHtmlParser.detectSearchChallengeReason(bing, "Bing").orEmpty().contains("human-verification"))
         assertEquals(null, WebSearchHtmlParser.detectSearchChallengeReason(ordinaryEmptyPage, "Google"))
+    }
+
+    @Test
+    fun htmlTextCleanerSkipsUnclosedExecutableContentWithoutRecursiveParsing() {
+        val html = "<main><p>Visible article text</p><script>" + "hostile-content;".repeat(40_000)
+        val cleaned = WebSearchHtmlParser.cleanHtmlToText(html)
+
+        assertTrue(cleaned.contains("Visible article text"))
+        assertFalse(cleaned.contains("hostile-content"))
+    }
+
+    @Test
+    fun htmlTextCleanerHandlesDeeplyNestedMarkupAndSuppressesHiddenElements() {
+        val nested = "<div>".repeat(8_000) + "Visible" + "</div>".repeat(8_000)
+        val html = "<html><body>$nested<style>hidden style text</style><p>Tail</p></body></html>"
+        val cleaned = WebSearchHtmlParser.cleanHtmlToText(html)
+
+        assertTrue(cleaned.contains("Visible"))
+        assertTrue(cleaned.contains("Tail"))
+        assertFalse(cleaned.contains("hidden style text"))
+    }
+
+    @Test
+    fun contentTypePolicyAcceptsTextAndJsonButRejectsBinaryArchivesAndDocuments() {
+        assertTrue(WebSearchHtmlParser.isTextualContentType("text/html; charset=UTF-8"))
+        assertTrue(WebSearchHtmlParser.isTextualContentType("application/json"))
+        assertTrue(WebSearchHtmlParser.isTextualContentType("application/problem+json"))
+        assertTrue(WebSearchHtmlParser.isTextualContentType(null))
+        assertFalse(WebSearchHtmlParser.isTextualContentType("application/pdf"))
+        assertFalse(WebSearchHtmlParser.isTextualContentType("application/zip"))
+        assertFalse(WebSearchHtmlParser.isTextualContentType("application/octet-stream"))
     }
 }
