@@ -35,6 +35,7 @@ import com.cndrih.oreshnik.browser.BrowserPanelOwner
 import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
 import com.cndrih.oreshnik.ui.OreshnikAnimatedLogo
+import com.cndrih.oreshnik.ui.ChatBubbleWidthPolicy
 import com.cndrih.oreshnik.ui.RemotePreviewLoader
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
 import com.cndrih.oreshnik.device.RootAccessManager
@@ -13089,31 +13090,39 @@ class MainActivity : AppCompatActivity() {
         foreground: Int,
         serif: Boolean = false,
         markdown: Boolean = serif,
-        artifactKeyPrefix: String? = null
+        artifactKeyPrefix: String? = null,
+        compactUserContent: Boolean = false
     ) {
         val content = if (markdown) com.cndrih.oreshnik.ui.MarkdownRenderer.tablesToFences(rawContent) else rawContent
         val pattern = Regex("""(?s)\[\[ORESHNIK_ANDROID_LAYOUT_PREVIEW:([0-9a-fA-F-]{36})\]\]|```([A-Za-z0-9_+.-]*)[ \t]*\n(.*?)```""")
         var cursor = 0
+
+        fun addProseBlock(value: String, bottomMarginPx: Int = 0) {
+            val width = if (compactUserContent) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+            parent.addView(proseView(value, foreground, serif, markdown), LinearLayout.LayoutParams(
+                width,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                bottomMargin = bottomMarginPx
+            })
+        }
+
         val matches = pattern.findAll(content).toList()
         if (matches.isEmpty()) {
-            parent.addView(proseView(content, foreground, serif, markdown))
+            addProseBlock(content)
             return
         }
         matches.forEach { match ->
             val before = content.substring(cursor, match.range.first).trimEnd()
-            if (before.isNotBlank()) {
-                parent.addView(
-                    proseView(before, foreground, serif, markdown),
-                    LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(8) }
-                )
-            }
+            if (before.isNotBlank()) addProseBlock(before, dp(8))
             val previewId = match.groupValues[1]
             if (previewId.isNotBlank()) {
                 val preview = androidLayoutPreviewCard(previewId)
                 if (preview != null) {
-                    parent.addView(preview, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(10) })
+                    val width = if (compactUserContent) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+                    parent.addView(preview, LinearLayout.LayoutParams(width, -2).apply { bottomMargin = dp(10) })
                 } else {
-                    parent.addView(proseView("This Android layout preview is no longer available. Generate it again from the current project files.", foreground, false, false))
+                    addProseBlock("This Android layout preview is no longer available. Generate it again from the current project files.")
                 }
                 cursor = match.range.last + 1
                 return@forEach
@@ -13175,13 +13184,14 @@ class MainActivity : AppCompatActivity() {
                 addView(codeText, android.widget.FrameLayout.LayoutParams(-2, -2))
             })
             codeCard.addView(codeColumn)
-            parent.addView(codeCard, LinearLayout.LayoutParams(-1, -2).apply {
+            val codeCardWidth = if (compactUserContent) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+            parent.addView(codeCard, LinearLayout.LayoutParams(codeCardWidth, -2).apply {
                 bottomMargin = dp(10)
             })
             cursor = match.range.last + 1
         }
         val after = content.substring(cursor).trim()
-        if (after.isNotBlank()) parent.addView(proseView(after, foreground, serif, markdown))
+        if (after.isNotBlank()) addProseBlock(after)
     }
 
     internal fun highlightCode(source: String): android.text.SpannableString {
@@ -13225,6 +13235,28 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(4)
         })
         addView(content, LinearLayout.LayoutParams(0, -2, 1f))
+    }
+
+    /**
+     * User bubbles measure to their content first, but may never exceed 82% of the
+     * actual width offered by the chat row. The row's width spec already accounts
+     * for the ScrollView/body insets, unlike displayMetrics.widthPixels.
+     */
+    private inner class CompactUserMessageCard : MaterialCardView(this@MainActivity) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val mode = View.MeasureSpec.getMode(widthMeasureSpec)
+            val availableWidth = if (mode == View.MeasureSpec.UNSPECIFIED) {
+                (resources.displayMetrics.widthPixels - body.paddingLeft - body.paddingRight).coerceAtLeast(1)
+            } else {
+                View.MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1)
+            }
+            val maxBubbleWidth = ChatBubbleWidthPolicy.maxWidthPx(availableWidth).coerceAtLeast(1)
+            val compactWidthSpec = View.MeasureSpec.makeMeasureSpec(
+                maxBubbleWidth,
+                View.MeasureSpec.AT_MOST
+            )
+            super.onMeasure(compactWidthSpec, heightMeasureSpec)
+        }
     }
 
     internal fun bubble(m: ChatMessage, isLast: Boolean = false) {
@@ -13288,7 +13320,7 @@ class MainActivity : AppCompatActivity() {
         }
         val namesOnly = isUser && extras.attachments.isNotEmpty() && m.content == extras.attachments.joinToString { it.name }
         if (!live && !namesOnly) {
-            val messageCard = MaterialCardView(this).apply {
+            val messageCard = (if (isUser) CompactUserMessageCard() else MaterialCardView(this)).apply {
                 radius = dp(if (isUser) 26 else 22).toFloat()
                 cardElevation = 0f
                 strokeWidth = 0
@@ -13302,14 +13334,16 @@ class MainActivity : AppCompatActivity() {
                     m.content.ifBlank { if (isUser) "" else "No response." },
                     getColor(if (isUser) R.color.user_message_text else R.color.text_primary),
                     serif = !isUser,
-                    artifactKeyPrefix = if (isUser) null else "${if (incognito) "incognito" else sessionStore.activeId()}:${m.createdAt}"
+                    artifactKeyPrefix = if (isUser) null else "${if (incognito) "incognito" else sessionStore.activeId()}:${m.createdAt}",
+                    compactUserContent = isUser
                 )
                 if (!isUser && extras.richResults.isNotEmpty()) addRichResults(column, extras.richResults)
-                addView(column, FrameLayout.LayoutParams(-1, -2))
+                val columnWidth = if (isUser) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
+                addView(column, FrameLayout.LayoutParams(columnWidth, -2))
             }
             if (isUser) {
-                val width = (resources.displayMetrics.widthPixels * .82f).toInt()
-                wrap.addView(messageCard, LinearLayout.LayoutParams(width, -2))
+                // The full-width row remains for right alignment; only the bubble itself wraps.
+                wrap.addView(messageCard, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, -2))
             } else {
                 wrap.addView(assistantReplyRow(messageCard), LinearLayout.LayoutParams(-1, -2))
             }
