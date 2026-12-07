@@ -55,12 +55,12 @@
         <!-- Rotation / resize / font-scale changes are handled in MainActivity.onConfigurationChanged so a running agent task survives.
              uiMode is deliberately NOT listed: a light/dark switch still recreates the activity so every color is re-resolved. -->
         <!-- Android 12+ displays the native system splash automatically from the app theme/icon. -->
-        <activity android:name=".SplashActivity" android:exported="false" android:theme="@style/Theme.AICN"/>
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
-            android:windowSoftInputMode="adjustResize"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|layoutDirection">
+        <activity android:name=".SplashActivity" android:exported="true" android:theme="@style/Theme.AICN">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|layoutDirection"/>
         <activity android:name=".mcp.McpOAuthCallbackActivity" android:exported="true" android:launchMode="singleTop" android:noHistory="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
