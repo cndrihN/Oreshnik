@@ -14,7 +14,7 @@ android {
         externalNativeBuild {
             cmake {
                 arguments += "-DANDROID_STL=c++_shared"
-                arguments += "-DANDROID_PLATFORM=android-28"
+                arguments += "-DANDROID_PLATFORM=android-26"
             }
         }
     }
