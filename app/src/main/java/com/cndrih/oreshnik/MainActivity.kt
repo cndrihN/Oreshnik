@@ -7563,13 +7563,13 @@ class MainActivity : AppCompatActivity() {
                 toolId == "device_use" ->
                     "Requested Android action: ${args["action"].orEmpty()} · selector: ${args["selector"].orEmpty()}"
                 toolId == "workspace_command" ->
-                    "Run a project command. Action: ${args["action"].orEmpty()}\nCommand: ${args["command"].orEmpty()}\nArguments: ${args["args"].orEmpty().take(1800)}\nThis can execute project code and change files in the selected workspace."
+                    "Run a project command. Action: ${args["action"].orEmpty()}\nProject: ${args["project"].orEmpty()}\nCommand: ${args["command"].orEmpty()}\nArguments: ${args["args"].orEmpty().take(1800)}\nPipeline steps: ${args["steps"].orEmpty().take(2600)}\nStandard input: ${args["stdin"].orEmpty().take(600)}\nThis can execute project code and change files in the selected workspace."
                 toolId == "workspace_build" ->
-                    "Run project build task: ${args["task"].orEmpty()}\nThis executes project build scripts and may run arbitrary project-defined code."
+                    "Run project build task: ${args["task"].orEmpty()}\nProject: ${args["project"].orEmpty()}\nTimeout: ${args["timeout_seconds"].orEmpty()} seconds\nThis executes project build scripts and may run arbitrary project-defined code."
                 toolId == "workspace_files" ->
-                    "Modify the selected project workspace. Action: ${args["action"].orEmpty()}\nPath: ${args["path"].orEmpty()}\nDestination: ${args["destination"].orEmpty()}\nThis action can create, replace, move or delete project files."
+                    "Modify the selected project workspace. Action: ${args["action"].orEmpty()}\nPath: ${args["path"].orEmpty()}\nDestination: ${args["destination"].orEmpty()}\nContent preview: ${args["content"].orEmpty().take(1200)}\nThis action can create, replace, move or delete project files."
                 toolId == "browser_use" ->
-                    "Browser action: ${args["action"].orEmpty()}\nCurrent/requested URL: ${args["url"].orEmpty()}\nField: ${args["field"].orEmpty()}\nThis action may change a website, activate a page control or save a download."
+                    "Browser action: ${args["action"].orEmpty()}\nCurrent/requested URL: ${args["url"].orEmpty()}\nField: ${args["field"].orEmpty()}\nValue/text preview: ${(args["value"] ?: args["text"]).orEmpty().take(1000)}\nCoordinates/index: ${args["x"].orEmpty()}, ${args["y"].orEmpty()} / ${args["index"].orEmpty()}\nThis action may change a website, activate a page control or save a download."
                 else -> "The requested action is already enabled."
             }
             val message = "The model wants to use ${descriptor.name}.\n\n$actionDetail\n\nContinue?"
