@@ -282,9 +282,17 @@ class PublicProxyRepository(context: Context) {
     fun lastRefreshMillis(): Long = prefs.getLong("last_refresh", 0L)
 
     private fun credentialsFor(serverUrl: String): Pair<String, String> {
-        val custom = prefs.getString("custom_url", "").orEmpty()
-        return if (serverUrl == custom && selectedUrl() == custom && custom.isNotBlank()) credentials()
-        else "" to ""
+        val customUrls = prefs.getStringSet(KEY_CUSTOM_URLS, emptySet()).orEmpty()
+        val legacyCustom = prefs.getString("custom_url", "").orEmpty()
+        if (serverUrl.isBlank() || (serverUrl !in customUrls && serverUrl != legacyCustom)) return "" to ""
+        val profile = proxyCredentialProfile(serverUrl)
+        val username = runCatching { credentialVault.read("${profile}_username") }.getOrDefault("")
+        val password = runCatching { credentialVault.read("${profile}_password") }.getOrDefault("")
+        if (username.isNotBlank() || password.isNotBlank()) return username to password
+        return if (serverUrl == legacyCustom) {
+            runCatching { credentialVault.read(PROXY_USERNAME_KEY) }.getOrDefault("") to
+                runCatching { credentialVault.read(PROXY_PASSWORD_KEY) }.getOrDefault("")
+        } else "" to ""
     }
 
     private fun testSocks5(server: PublicProxyServer, username: String, password: String): String {
