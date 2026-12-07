@@ -573,7 +573,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         runCatching { org.json.JSONTokener(encoded ?: "null").nextValue() as? String }.getOrNull()
 
     private suspend fun evaluateJavascriptString(script: String): String =
-        kotlinx.coroutines.withTimeout(BROWSER_JS_EVALUATION_TIMEOUT_MS) {
+        withTimeoutOrNull(BROWSER_JS_EVALUATION_TIMEOUT_MS) {
             suspendCancellableCoroutine { continuation ->
                 val web = current
                 if (web == null || destroyed || !web.isAttachedToWindow) {
@@ -584,7 +584,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                     }
                 }
             }
-        }
+        } ?: throw java.io.IOException("Browser JavaScript evaluation timed out; the agent task remains active.")
 
     private fun enqueueDownload(
         rawUrl: String,
