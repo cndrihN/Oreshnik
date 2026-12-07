@@ -23,6 +23,7 @@ import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.data.RichResult
 import com.cndrih.oreshnik.tools.WebSearchQueryBuilder
 import com.cndrih.oreshnik.tools.normalizeBrowserSearchQuery
+import com.cndrih.oreshnik.network.isLocalProxyDestinationHost
 import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -1577,13 +1578,13 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         if (destroyed) return
         val value = raw.trim()
         if (value.isBlank()) return
-        val localHostOrAddress = value.startsWith("localhost", true) ||
-            value.startsWith("127.") || value.startsWith("10.") ||
-            value.startsWith("192.168.") || value.startsWith("172.16.") ||
-            value.startsWith("172.17.") || value.startsWith("172.18.") ||
-            value.startsWith("172.19.") || value.startsWith("172.2") ||
-            value.startsWith("[::1]") || value.startsWith("::1") ||
-            value.endsWith(".localhost", true) || value.endsWith(".local", true)
+        val addressPart = value.substringBefore('/').substringBefore('?')
+        val hostCandidate = if (addressPart.startsWith("[")) {
+            addressPart.substringAfter('[').substringBefore(']')
+        } else {
+            addressPart.substringBefore(':')
+        }
+        val localHostOrAddress = isLocalProxyDestinationHost(hostCandidate)
         val hostWithPort = Regex("""^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|\[[0-9a-fA-F:]+\]|[0-9a-fA-F:]+):\d+(?:/.*)?$""")
             .matches(value)
         val url = when {
