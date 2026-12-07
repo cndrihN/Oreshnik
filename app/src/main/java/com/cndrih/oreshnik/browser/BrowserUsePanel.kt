@@ -362,7 +362,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 recordDiagnostic("WebView renderer exited · crashed=" + detail?.didCrash())
                 AppFileLogger.error("Browser", "WebView renderer exited (crashed=" +
                     detail?.didCrash() + ", priority=" + detail?.rendererPriorityAtExit() + ").")
-                finishPageLoad()
+                finishPageLoad(view)
                 val index = tabs.indexOfFirst { it.web === view }
                 if (index >= 0) {
                     tabs.removeAt(index)
