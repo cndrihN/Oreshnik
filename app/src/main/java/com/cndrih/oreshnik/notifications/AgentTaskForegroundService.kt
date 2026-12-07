@@ -100,6 +100,19 @@ class AgentTaskForegroundService : Service() {
         taskWakeLock = null
     }
 
+    /** Android 15+ dataSync timeouts require the service to stop within the system grace period. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error(
+            "AgentTaskService",
+            "Android dataSync foreground-service time budget expired; cancelling the active task"
+        )
+        (application as? OreshnikApplication)?.activeAgentTask?.cancel(
+            CancellationException("Android dataSync foreground-service time budget expired")
+        )
+        releaseTaskWakeLock()
+        stopSelf(startId)
+    }
+
     override fun onDestroy() {
         AppFileLogger.functionEvent("AgentTaskService", "onDestroy", "STOPPED")
         releaseTaskWakeLock()
