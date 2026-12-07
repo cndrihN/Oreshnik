@@ -9,10 +9,11 @@ package com.cndrih.oreshnik.tools
  */
 internal object LocalToolApprovalPolicy {
     private val mutatingWorkspaceFileActions = setOf(
-        "write", "mkdir", "delete", "remove", "rename", "move", "copy", "restore", "extract"
+        "write", "mkdir", "delete", "remove", "rename", "move", "copy", "restore", "extract",
+        "stage_write", "stage_delete", "discard_changes"
     )
     private val mutatingBrowserActions = setOf(
-        "click", "tap", "fill_field", "select_option", "toggle_field", "type_text",
+        "click", "tap", "click_link", "fill_field", "select_option", "toggle_checkbox", "type_text",
         "download", "download_link"
     )
 
@@ -20,7 +21,7 @@ internal object LocalToolApprovalPolicy {
         val action = arguments["action"].orEmpty().trim().lowercase()
         return when (toolId) {
             "workspace_command" -> action in setOf("run", "pipeline")
-            "workspace_build" -> arguments["task"].orEmpty().isNotBlank()
+            "workspace_build" -> true
             "workspace_files" -> action in mutatingWorkspaceFileActions
             "browser_use" -> action in mutatingBrowserActions
             else -> false
