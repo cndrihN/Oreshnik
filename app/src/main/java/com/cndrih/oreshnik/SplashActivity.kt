@@ -61,7 +61,7 @@ class SplashActivity : AppCompatActivity() {
                 launchMainOnce()
             }
         })
-        brand.addView(logo, LinearLayout.LayoutParams(dp(68), dp(68)).apply {
+        brand.addView(logo, LinearLayout.LayoutParams(dp(70), dp(70)).apply {
             marginEnd = dp(10)
         })
 
