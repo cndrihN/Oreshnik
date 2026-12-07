@@ -1942,6 +1942,14 @@ class MainActivity : AppCompatActivity() {
                     if (selectedRecentChatIds.isEmpty()) selectingRecentChats = false
                     updateRecentSelectionControls()
                     recentChats.removeAllViews()
+                    if (recent.isEmpty()) {
+                        recentChats.addView(TextView(this@MainActivity).apply {
+                            text = "No recent chats yet. Start a conversation to see it here."
+                            textSize = 13f
+                            setTextColor(getColor(R.color.text_secondary))
+                            setPadding(dp(12), dp(12), dp(12), dp(12))
+                        }, LinearLayout.LayoutParams(-1, -2))
+                    }
                     recent.take(10).forEach { session ->
                         val item = LinearLayout(this@MainActivity).apply {
                             orientation = LinearLayout.HORIZONTAL
