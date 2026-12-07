@@ -150,4 +150,13 @@ class WebSearchHtmlParserTest {
         assertFalse(WebSearchHtmlParser.isTextualContentType("application/zip"))
         assertFalse(WebSearchHtmlParser.isTextualContentType("application/octet-stream"))
     }
+
+    @Test
+    fun binarySignatureSniffRejectsFilesEvenWithoutContentType() {
+        assertTrue(WebSearchHtmlParser.isLikelyBinaryPayload("%PDF-1.7".toByteArray()))
+        assertTrue(WebSearchHtmlParser.isLikelyBinaryPayload(byteArrayOf(0x50, 0x4b, 0x03, 0x04)))
+        assertTrue(WebSearchHtmlParser.isLikelyBinaryPayload(byteArrayOf(0x1f, 0x8b.toByte())))
+        assertFalse(WebSearchHtmlParser.isLikelyBinaryPayload("<html>Readable page</html>".toByteArray()))
+        assertFalse(WebSearchHtmlParser.isLikelyBinaryPayload("{\"ok\":true}".toByteArray()))
+    }
 }
