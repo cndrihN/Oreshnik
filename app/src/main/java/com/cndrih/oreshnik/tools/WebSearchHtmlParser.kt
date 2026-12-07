@@ -314,11 +314,19 @@ internal object WebSearchHtmlParser {
         if (value.isEmpty() || maxChars <= 0) return ""
         val output = StringBuilder(minOf(value.length, maxChars))
         val suppressedTags = setOf("script", "style", "noscript", "svg", "nav", "footer", "header")
-        var index = 0
+        fun appendSpace() {
+            // Markup separators and source whitespace must not consume the text budget.
+            if ((output.isEmpty() || output.last() != ' ') && output.length < maxChars) output.append(' ')
+        }
+        fun appendTextCharacter(character: Char) {
+            if (character.isWhitespace()) appendSpace()
+            else if (output.length < maxChars) output.append(character)
+        }
 
-        while (index < value.length && output.length < maxChars) {
+        var index = 0
+        while (index < value.length) {
             if (value[index] != '<') {
-                output.append(value[index])
+                appendTextCharacter(value[index])
                 index++
                 continue
             }
@@ -326,7 +334,7 @@ internal object WebSearchHtmlParser {
             if (value.startsWith("<!--", index)) {
                 val commentEnd = value.indexOf("-->", index + 4)
                 if (commentEnd < 0) break
-                output.append(' ')
+                appendSpace()
                 index = commentEnd + 3
                 continue
             }
@@ -337,7 +345,7 @@ internal object WebSearchHtmlParser {
             if (closing) cursor++
             while (cursor < value.length && value[cursor].isWhitespace()) cursor++
             if (cursor >= value.length || !value[cursor].isLetter()) {
-                output.append('<')
+                appendTextCharacter('<')
                 index++
                 continue
             }
@@ -349,7 +357,7 @@ internal object WebSearchHtmlParser {
             val tagName = value.substring(nameStart, cursor).lowercase()
             val tagEnd = value.indexOf('>', cursor)
             if (tagEnd < 0) {
-                output.append(' ')
+                appendSpace()
                 break
             }
 
@@ -358,10 +366,10 @@ internal object WebSearchHtmlParser {
                 if (closeStart < 0) break
                 val closeEnd = value.indexOf('>', closeStart + tagName.length + 2)
                 if (closeEnd < 0) break
-                output.append(' ')
+                appendSpace()
                 index = closeEnd + 1
             } else {
-                output.append(' ')
+                appendSpace()
                 index = tagEnd + 1
             }
         }
