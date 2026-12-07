@@ -266,6 +266,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
     }
 
     private fun destroyWebView(web: WebView) {
+        popupViews.remove(web)
         (web.parent as? ViewGroup)?.removeView(web)
         runCatching { web.stopLoading() }
         runCatching { web.loadUrl("about:blank") }
@@ -480,20 +481,15 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 val transport = result?.obj as? WebView.WebViewTransport ?: return false
                 val popup = createWebView()
                 popupViews.add(popup)
-                popup.webViewClient = object : WebViewClient() {
-                    override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
-                        val url = request?.url?.toString().orEmpty()
-                        if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
-                            newTab(url)
-                        }
-                        // Keep popups out of the active panel; they are converted to normal tabs or discarded.
-                        destroyPopupWebView(popup)
-                        return true
-                    }
-                }
+                // A popup is a real, visible tab rather than an untracked hidden WebView.
+                // It inherits this panel's WebView clients, navigation tracking and incognito mode.
+                tabs.add(Tab(popup, "New tab"))
+                selected = tabs.lastIndex
+                renderCurrentWeb()
+                renderTabs()
                 popup.webChromeClient = object : WebChromeClient() {
                     override fun onCloseWindow(window: WebView?) {
-                        window?.let(::destroyPopupWebView)
+                        window?.let(::closePopupTab)
                     }
                 }
                 transport.webView = popup
@@ -1355,6 +1351,30 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
             })
         }
     }
+    private fun closePopupTab(web: WebView) {
+        val index = tabs.indexOfFirst { it.web === web }
+        if (index < 0) {
+            destroyPopupWebView(web)
+            return
+        }
+        val wasSelected = index == selected
+        val closing = tabs.removeAt(index)
+        finishPageLoad(closing.web)
+        destroyPopupWebView(web)
+        if (tabs.isEmpty()) {
+            selected = 0
+            newTab("https://www.google.com")
+            return
+        }
+        selected = when {
+            index < selected -> selected - 1
+            wasSelected -> index.coerceAtMost(tabs.lastIndex)
+            else -> selected.coerceAtMost(tabs.lastIndex)
+        }
+        renderCurrentWeb()
+        renderTabs()
+    }
+
     private fun closeTab() {
         if (tabs.size <= 1) { navigate("https://www.google.com"); return }
         val closing = tabs.removeAt(selected)
