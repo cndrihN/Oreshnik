@@ -51,6 +51,7 @@ class WorkspaceFileTool(
                 )
                 val bytes = content.toByteArray(Charsets.UTF_8)
                 require(bytes.size <= MAX_BYTES) { "Content exceeds 1 MB write limit" }
+                require(!isGitMetadataTarget(target)) { "Writes inside .git metadata are blocked to protect repository integrity" }
                 workspaceAccess.mutateLocalAndSync { writeLocalAtomically(target, content) }
                 ToolResult(true, "Wrote " + bytes.size + " bytes to " + relative(target))
             }
