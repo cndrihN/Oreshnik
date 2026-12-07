@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik
 
 import android.content.Intent
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.content.res.Configuration
 import android.graphics.Typeface
 import android.os.Bundle
@@ -9,15 +11,17 @@ import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.cndrih.oreshnik.data.AgentPreferences
+import com.cndrih.oreshnik.ui.OreshnikAnimatedLogo
 
 /** Full-screen, minimal wordmark splash inspired by the supplied reference. */
 class SplashActivity : AppCompatActivity() {
     private val launchHandler = Handler(Looper.getMainLooper())
+    private var launchStarted = false
+    private var splashLogo: com.airbnb.lottie.LottieAnimationView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -44,14 +48,21 @@ class SplashActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        // Use the exact app mark without a tile, alongside the app name.
-        brand.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_remix_logo)
-            imageTintList = android.content.res.ColorStateList.valueOf(foreground)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = getString(R.string.app_name) + " logo"
-        }, LinearLayout.LayoutParams(dp(48), dp(48)).apply {
-            marginEnd = dp(8)
+        // Play the full entrance, double-blink and ear-wink sequence before entering the app.
+        val logo = OreshnikAnimatedLogo.create(
+            context = this,
+            repeat = false,
+            contentDescription = getString(R.string.app_name) + " animated logo",
+            autoPlay = false
+        )
+        splashLogo = logo
+        logo.addAnimatorListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                launchMainOnce()
+            }
+        })
+        brand.addView(logo, LinearLayout.LayoutParams(dp(70), dp(70)).apply {
+            marginEnd = dp(10)
         })
 
         brand.addView(TextView(this).apply {
@@ -92,17 +103,24 @@ class SplashActivity : AppCompatActivity() {
 
         setContentView(root)
         AppFileLogger.info("Splash", "Displayed ${if (dark) "dark" else "light"} launch screen")
-        launchHandler.postDelayed({
-            if (!isFinishing) {
-                startActivity(Intent(this, MainActivity::class.java))
-                finish()
-                overridePendingTransition(0, 0)
-            }
-        }, 720L)
+        logo.playAnimation()
+        // Safety timeout: the app still opens if an OEM animation engine fails to dispatch its end callback.
+        launchHandler.postDelayed({ launchMainOnce() }, 3_800L)
+    }
+
+    private fun launchMainOnce() {
+        if (launchStarted || isFinishing || isDestroyed) return
+        launchStarted = true
+        launchHandler.removeCallbacksAndMessages(null)
+        startActivity(Intent(this, MainActivity::class.java))
+        finish()
+        overridePendingTransition(0, 0)
     }
 
     override fun onDestroy() {
         launchHandler.removeCallbacksAndMessages(null)
+        splashLogo?.cancelAnimation()
+        splashLogo = null
         super.onDestroy()
     }
 

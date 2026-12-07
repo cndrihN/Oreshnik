@@ -34,6 +34,7 @@ import com.cndrih.oreshnik.browser.BrowserActionResult
 import com.cndrih.oreshnik.browser.BrowserPanelOwner
 import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
+import com.cndrih.oreshnik.ui.OreshnikAnimatedLogo
 import com.cndrih.oreshnik.ui.RemotePreviewLoader
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
 import com.cndrih.oreshnik.device.RootAccessManager
@@ -357,13 +358,16 @@ class MainActivity : AppCompatActivity() {
             gravity = android.view.Gravity.CENTER
             setPadding(dp(28), dp(20), dp(28), dp(20))
         }
-        content.addView(ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            scaleType = ImageView.ScaleType.FIT_CENTER
-            contentDescription = "Oreshnik"
-        }, LinearLayout.LayoutParams(dp(56), dp(56)).apply {
-            bottomMargin = dp(14)
-        })
+        content.addView(
+            OreshnikAnimatedLogo.create(
+                context = this,
+                repeat = true,
+                contentDescription = "Oreshnik startup animation"
+            ),
+            LinearLayout.LayoutParams(dp(76), dp(76)).apply {
+                bottomMargin = dp(14)
+            }
+        )
         content.addView(TextView(this).apply {
             text = getString(R.string.app_name)
             textSize = 27f
@@ -2382,11 +2386,14 @@ class MainActivity : AppCompatActivity() {
                 gravity = android.view.Gravity.CENTER
                 setPadding(dp(8), dp(24), dp(8), dp(24))
             }
-            welcome.addView(ImageView(this).apply {
-                setImageResource(R.mipmap.ic_launcher)
-                scaleType = ImageView.ScaleType.FIT_CENTER
-                contentDescription = "Oreshnik app icon"
-            }, LinearLayout.LayoutParams(dp(48), dp(48)))
+            welcome.addView(
+                OreshnikAnimatedLogo.create(
+                    context = this,
+                    repeat = true,
+                    contentDescription = "Oreshnik animated chat logo"
+                ),
+                LinearLayout.LayoutParams(dp(78), dp(78))
+            )
             welcome.addView(TextView(this).apply {
                 val chatProject = projectStore.get(chatProjectId)
                 text = if (chatProject != null) android.text.SpannableString("How can I help with ${chatProject.name}?").apply {
@@ -6038,8 +6045,7 @@ class MainActivity : AppCompatActivity() {
             val seeMore = MaterialCardView(this).apply {
                 radius = dp(14).toFloat()
                 cardElevation = 0f
-                strokeWidth = dp(1)
-                strokeColor = getColor(R.color.assistant_message_stroke)
+                strokeWidth = 0
                 setCardBackgroundColor(getColor(R.color.sheet_card_background))
                 setContentPadding(dp(14), dp(12), dp(14), dp(12))
                 isClickable = true
@@ -6087,8 +6093,8 @@ class MainActivity : AppCompatActivity() {
     private fun richCardBackground(): MaterialCardView = MaterialCardView(this).apply {
         radius = dp(14).toFloat()
         cardElevation = 0f
-        strokeWidth = dp(1)
-        strokeColor = getColor(R.color.assistant_message_stroke)
+        // Image, video and file results keep their rounded surfaces without a visible border.
+        strokeWidth = 0
         setCardBackgroundColor(getColor(R.color.sheet_card_background))
         setContentPadding(dp(9), dp(9), dp(9), dp(9))
     }
@@ -6484,7 +6490,8 @@ class MainActivity : AppCompatActivity() {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.OVAL
                     setColor(getColor(R.color.chat_stop_button_background))
-                    setStroke(dp(1), getColor(R.color.chat_stop_button_border))
+                    // The stop control keeps its circular fill without a visible outline.
+                    setStroke(0, android.graphics.Color.TRANSPARENT)
                 }
                 contentDescription = "Stop agent task"
                 isClickable = true
@@ -12179,11 +12186,14 @@ class MainActivity : AppCompatActivity() {
             gravity = android.view.Gravity.CENTER_HORIZONTAL
         }
 
-        content.addView(ImageView(this).apply {
-            setImageResource(R.mipmap.ic_launcher)
-            contentDescription = "Oreshnik app logo"
-            scaleType = ImageView.ScaleType.FIT_CENTER
-        }, LinearLayout.LayoutParams(dp(56), dp(56)).apply { bottomMargin = dp(10) })
+        content.addView(
+            OreshnikAnimatedLogo.create(
+                context = this,
+                repeat = true,
+                contentDescription = "Oreshnik animated app logo"
+            ),
+            LinearLayout.LayoutParams(dp(76), dp(76)).apply { bottomMargin = dp(10) }
+        )
 
         content.addView(TextView(this).apply {
             text = getString(R.string.app_name)
@@ -12304,7 +12314,6 @@ class MainActivity : AppCompatActivity() {
         detailRow("Version", "${packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"} ($versionCode)")
         detailRow("Package", packageName, selectable = true)
         detailRow("Android", "${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}")
-        detailRow("License", "Apache License 2.0")
         detailRow("License", "Apache License 2.0 · Open-source project")
 
         content.addView(TextView(this).apply {
@@ -13048,8 +13057,7 @@ class MainActivity : AppCompatActivity() {
         val card = MaterialCardView(this).apply {
             radius = dp(14).toFloat()
             cardElevation = 0f
-            strokeWidth = dp(1)
-            strokeColor = getColor(R.color.assistant_message_stroke)
+            strokeWidth = 0
             setCardBackgroundColor(getColor(R.color.code_background))
             setContentPadding(dp(10), dp(8), dp(10), dp(10))
         }
@@ -13199,19 +13207,20 @@ class MainActivity : AppCompatActivity() {
         return result
     }
 
-    private fun assistantAvatarView(): ImageView = ImageView(this).apply {
-        setImageResource(R.drawable.ic_oreshnik_assistant_avatar)
-        scaleType = ImageView.ScaleType.CENTER_INSIDE
-        contentDescription = "Oreshnik AI assistant"
-    }
+    private fun assistantAvatarView(): View = OreshnikAnimatedLogo.create(
+        context = this,
+        // Keep the small logo animated while the assistant reply is visible.
+        repeat = true,
+        contentDescription = "Animated Oreshnik assistant logo"
+    )
 
-    /** A consistent assistant row: sparkle avatar first, then the reply content. */
+    /** A consistent assistant row: animated Oreshnik logo first, then the reply content. */
     private fun assistantReplyRow(content: View): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = android.view.Gravity.TOP
         clipChildren = false
         clipToPadding = false
-        addView(assistantAvatarView(), LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+        addView(assistantAvatarView(), LinearLayout.LayoutParams(dp(42), dp(42)).apply {
             marginEnd = dp(10)
             topMargin = dp(4)
         })
