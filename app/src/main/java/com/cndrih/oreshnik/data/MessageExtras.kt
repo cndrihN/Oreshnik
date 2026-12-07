@@ -148,10 +148,15 @@ class MessageExtrasStore(context: Context) {
             "session_${INCOGNITO_SESSION_ID}_",
             "session_${UNASSIGNED_SESSION_ID}_"
         )
-        fun shouldRemove(key: String): Boolean =
-            key.startsWith("session_") &&
+        fun shouldRemove(key: String): Boolean {
+            val staleConversationKey = key.startsWith("session_") &&
                 key !in keepKeys &&
                 transientPrefixes.none { prefix -> key.startsWith(prefix) }
+            // Remove the pre-session-key migration format too; it cannot be associated safely
+            // with the imported set of conversations and otherwise keeps stale file references alive.
+            val staleLegacyKey = Regex("^(user|assistant)_[0-9]+$").matches(key)
+            return staleConversationKey || staleLegacyKey
+        }
 
         memory.keys.filter(::shouldRemove).forEach(memory::remove)
         val editor = prefs.edit()
