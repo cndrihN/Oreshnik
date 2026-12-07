@@ -321,7 +321,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 }
                 if (mainFrame) {
                     status.text = "Page load failed · " + (error?.errorCode ?: "unknown")
-                    finishPageLoad()
+                    finishPageLoad(view)
                 }
             }
 
