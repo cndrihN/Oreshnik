@@ -319,7 +319,10 @@ class WorkspaceFolderAccess(context: Context) {
 
         localChildren.forEach { child ->
             if (java.nio.file.Files.isSymbolicLink(child.toPath())) {
-                throw IOException("Refusing to synchronize symbolic link: " + child.name)
+                // SAF cannot faithfully represent POSIX links such as npm's node_modules/.bin.
+                // Keep the link in the local mirror but omit it from the linked-folder copy.
+                AppFileLogger.warn("WorkspaceFolderAccess", "Skipped symbolic link during linked-folder sync: " + child.name)
+                return@forEach
             }
             val name = child.name
             if (isInternalSyncArtifact(name)) return@forEach
