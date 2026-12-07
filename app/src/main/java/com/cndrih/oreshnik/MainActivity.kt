@@ -2392,7 +2392,7 @@ class MainActivity : AppCompatActivity() {
                     repeat = true,
                     contentDescription = "Oreshnik animated chat logo"
                 ),
-                LinearLayout.LayoutParams(dp(76), dp(76))
+                LinearLayout.LayoutParams(dp(78), dp(78))
             )
             welcome.addView(TextView(this).apply {
                 val chatProject = projectStore.get(chatProjectId)
@@ -12314,7 +12314,6 @@ class MainActivity : AppCompatActivity() {
         detailRow("Version", "${packageManager.getPackageInfo(packageName, 0).versionName ?: "unknown"} ($versionCode)")
         detailRow("Package", packageName, selectable = true)
         detailRow("Android", "${Build.VERSION.RELEASE} · API ${Build.VERSION.SDK_INT}")
-        detailRow("License", "Apache License 2.0")
         detailRow("License", "Apache License 2.0 · Open-source project")
 
         content.addView(TextView(this).apply {
@@ -13221,7 +13220,7 @@ class MainActivity : AppCompatActivity() {
         gravity = android.view.Gravity.TOP
         clipChildren = false
         clipToPadding = false
-        addView(assistantAvatarView(), LinearLayout.LayoutParams(dp(40), dp(40)).apply {
+        addView(assistantAvatarView(), LinearLayout.LayoutParams(dp(42), dp(42)).apply {
             marginEnd = dp(10)
             topMargin = dp(4)
         })
