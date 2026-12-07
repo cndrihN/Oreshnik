@@ -8078,21 +8078,24 @@ class MainActivity : AppCompatActivity() {
         sessionId: String,
         deleted: List<ChatMessage>,
         discardPendingAttachments: Boolean = false
-    ) = withContext(Dispatchers.IO) {
+    ) {
+        // Capture UI-owned composer state on the main dispatcher before switching to IO.
+        val pendingPathSnapshot = pendingAttachments
+            .flatMap { listOf(it.path, it.thumb) }
+            .filter { it.isNotBlank() }
+        withContext(Dispatchers.IO) {
         // Migrate old unscoped records for messages still in the snapshot before collecting session-owned keys.
         deleted.forEach { extrasStore.get(sessionId, it.role, it.createdAt) }
         val all = extrasStore.allPersisted()
         val sessionPrefix = "session_${sessionId}_"
         // Do not rely only on the current message list: older clears/imports may already have orphaned extras.
         val doomedKeys = all.keys.filter { it.startsWith(sessionPrefix) }.toSet()
-        val pendingPaths = if (discardPendingAttachments) {
-            pendingAttachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
-        } else emptyList()
+        val pendingPaths = if (discardPendingAttachments) pendingPathSnapshot else emptyList()
+        val protectedPendingPaths = if (discardPendingAttachments) emptyList() else pendingPathSnapshot
         val doomedFiles = doomedKeys.flatMap { key -> all[key]?.let(extrasStore::filesIn).orEmpty() } +
             extrasStore.inMemoryFilesFor(sessionId) + pendingPaths
         val stillUsed = all.filterKeys { it !in doomedKeys }.values.flatMap(extrasStore::filesIn) +
-            extrasStore.inMemoryFilesExcluding(sessionId) +
-            if (discardPendingAttachments) emptyList() else pendingAttachments.flatMap { listOf(it.path, it.thumb) }
+            extrasStore.inMemoryFilesExcluding(sessionId) + protectedPendingPaths
         val filesToDelete = AttachmentCleanupPolicy.unreferencedFiles(
             attachmentDirectory = AttachmentUtils.dir(this@MainActivity),
             candidatePaths = doomedFiles,
@@ -8108,6 +8111,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
         extrasStore.removeSession(sessionId)
+        }
     }
 
     internal fun startNewSession(projectId: String? = null) {
