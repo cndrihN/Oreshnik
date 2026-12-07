@@ -6045,8 +6045,7 @@ class MainActivity : AppCompatActivity() {
             val seeMore = MaterialCardView(this).apply {
                 radius = dp(14).toFloat()
                 cardElevation = 0f
-                strokeWidth = dp(1)
-                strokeColor = getColor(R.color.assistant_message_stroke)
+                strokeWidth = 0
                 setCardBackgroundColor(getColor(R.color.sheet_card_background))
                 setContentPadding(dp(14), dp(12), dp(14), dp(12))
                 isClickable = true
@@ -6094,8 +6093,8 @@ class MainActivity : AppCompatActivity() {
     private fun richCardBackground(): MaterialCardView = MaterialCardView(this).apply {
         radius = dp(14).toFloat()
         cardElevation = 0f
-        strokeWidth = dp(1)
-        strokeColor = getColor(R.color.assistant_message_stroke)
+        // Image, video and file results keep their rounded surfaces without a visible border.
+        strokeWidth = 0
         setCardBackgroundColor(getColor(R.color.sheet_card_background))
         setContentPadding(dp(9), dp(9), dp(9), dp(9))
     }
@@ -6491,7 +6490,8 @@ class MainActivity : AppCompatActivity() {
                 background = android.graphics.drawable.GradientDrawable().apply {
                     shape = android.graphics.drawable.GradientDrawable.OVAL
                     setColor(getColor(R.color.chat_stop_button_background))
-                    setStroke(dp(1), getColor(R.color.chat_stop_button_border))
+                    // The stop control keeps its circular fill without a visible outline.
+                    setStroke(0, android.graphics.Color.TRANSPARENT)
                 }
                 contentDescription = "Stop agent task"
                 isClickable = true
@@ -13058,8 +13058,7 @@ class MainActivity : AppCompatActivity() {
         val card = MaterialCardView(this).apply {
             radius = dp(14).toFloat()
             cardElevation = 0f
-            strokeWidth = dp(1)
-            strokeColor = getColor(R.color.assistant_message_stroke)
+            strokeWidth = 0
             setCardBackgroundColor(getColor(R.color.code_background))
             setContentPadding(dp(10), dp(8), dp(10), dp(10))
         }
