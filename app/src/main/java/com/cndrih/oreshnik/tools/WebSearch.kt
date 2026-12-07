@@ -1064,7 +1064,8 @@ object WebSearch {
         } else buildString {
             appendLine("File search results for \"$query\":")
             results.forEachIndexed { index, item ->
-                appendLine("${index + 1}. ${item.title} (${item.extension.uppercase()})")
+                val formatLabel = item.extension.takeIf { it.isNotBlank() }?.uppercase() ?: "format unconfirmed"
+                appendLine("${index + 1}. ${item.title} ($formatLabel)")
                 appendLine("   ${item.url}")
                 if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
