@@ -142,6 +142,14 @@ object AppFileLogger {
         }
     }
 
+    private fun escapeLogField(value: String): String = value
+        .replace("\\", "\\\\")
+        .replace("\r", "\\r")
+        .replace("\n", "\\n")
+        .replace(Regex("[\\u0000-\\u001f\\u007f]")) { match ->
+            "\\u%04x".format(match.value[0].code)
+        }
+
     private fun redact(value: String): String = value
         .replace(
             Regex("""(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"""),
