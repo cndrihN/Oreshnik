@@ -63,9 +63,15 @@ internal data class BrowserPanelOwner(
 }
 
 @SuppressLint("SetJavaScriptEnabled")
-class BrowserUsePanel(context: Context) : MaterialCardView(context) {
-    private data class Tab(val web: WebView, var title: String)
+class BrowserUsePanel(context: Context, private val incognito: Boolean = false) : MaterialCardView(context) {
+    private data class Tab(
+        val web: WebView,
+        var title: String,
+        var isLoading: Boolean = false,
+        val loadWaiters: MutableList<CancellableContinuation<Unit>> = mutableListOf()
+    )
     private val tabs = mutableListOf<Tab>()
+    private val popupViews = linkedSetOf<WebView>()
     private var selected = 0
     private var chooser: ValueCallback<Array<Uri>>? = null
     private var chooserWaiter: CompletableDeferred<Array<Uri>?>? = null
