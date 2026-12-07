@@ -470,21 +470,8 @@ object OreshnikProxySelector : ProxySelector() {
         }
     }
 
-    private fun isLocalDestination(host: String): Boolean {
-        val value = host.removePrefix("[").removeSuffix("]").trimEnd(46.toChar())
-        if (value.isBlank() || value == "localhost" || value.endsWith(".localhost") || value.endsWith(".local")) return true
-        if (value == "::1" || value == "0.0.0.0" || value.startsWith("::ffff:127.")) return true
-        val parts = value.split(46.toChar())
-        if (parts.size == 4) {
-            val octets = parts.map { it.toIntOrNull() ?: return false }
-            if (octets.any { it !in 0..255 }) return false
-            val a = octets[0]
-            val b = octets[1]
-            return a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) ||
-                (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 100 && b in 64..127)
-        }
-        return value.startsWith("fc", true) || value.startsWith("fd", true) || value.startsWith("fe80:", true)
-    }
+    private fun isLocalDestination(host: String): Boolean =
+        isLocalProxyDestinationHost(host)
 
     /** One unreachable proxy prevents OkHttp from interpreting an empty list as DIRECT. */
     private fun failClosedProxy(): Proxy =
