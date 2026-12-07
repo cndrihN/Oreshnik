@@ -23,7 +23,6 @@ internal fun isInfrastructureToolFailure(errorCode: String?): Boolean {
     val code = errorCode.orEmpty().trim().lowercase()
     if (code.isBlank()) return false
     return code in setOf(
-        "execution_failed",
         "tool_not_found",
         "tool_internal_error",
         "runtime_unavailable",

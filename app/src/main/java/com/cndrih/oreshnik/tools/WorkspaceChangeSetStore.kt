@@ -16,6 +16,7 @@ class WorkspaceChangeSetStore(context: Context) {
     private val root = File(context.getExternalFilesDir("workspace") ?: File(context.filesDir, "workspace"), "projects")
         .apply { mkdirs() }
     private val manifest = File(context.filesDir, "workspace-change-set.json")
+    private val workspaceAccess = WorkspaceFolderAccess(context)
 
     @Synchronized
     fun list(): List<Change> = readManifest().let { json ->
@@ -99,8 +100,11 @@ class WorkspaceChangeSetStore(context: Context) {
         return "Discarded staged change for $path"
     }
 
-    @Synchronized
-    fun apply(): String {
+    fun apply(): String = workspaceAccess.mutateLocalAndSync {
+        synchronized(this) { applyChanges() }
+    }
+
+    private fun applyChanges(): String {
         val json = readManifest()
         val entries = json.optJSONArray("changes") ?: JSONArray()
         require(entries.length() in 1..MAX_CHANGES) { "There are no staged changes to apply" }

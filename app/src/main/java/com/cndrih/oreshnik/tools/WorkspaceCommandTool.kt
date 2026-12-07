@@ -504,7 +504,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 AppFileLogger.warn("WorkspaceCommand", "Requested runtime command is unavailable: command=$command action=$action appAbi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
                 return@withContext ToolResult(
                     false,
-                    command + " is not bundled for this device or is unavailable.\n\n" + runtimeDetails(),
+                    command + " is not installed or unavailable on this device. Call workspace_preview_control with action=capabilities to inspect installed runtimes and setup options.",
                     "runtime_missing"
                 )
             }
@@ -781,6 +781,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             AppFileLogger.error("WorkspaceCommand", "Command execution failed", error)
             ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
         } finally {
+            process?.let { running ->
+                if (running.isAlive) {
+                    runCatching { running.destroy() }
+                    runCatching { if (running.isAlive) running.destroyForcibly() }
+                    runCatching { running.waitFor(2, TimeUnit.SECONDS) }
+                }
+            }
+            if (workspaceAccess.hasPendingLocalChanges) {
+                runCatching { workspaceAccess.syncToSelected() }
+                    .onFailure { AppFileLogger.error("WorkspaceCommand", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }
+            }
             active.compareAndSet(process, null)
             log?.delete()
         }

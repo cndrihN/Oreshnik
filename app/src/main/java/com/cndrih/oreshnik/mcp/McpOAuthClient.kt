@@ -66,6 +66,11 @@ internal fun selectAutomaticMcpOAuthRegistration(
     else -> McpConnectorManifest.Registration.PRE_REGISTERED
 }
 
+internal fun selectMcpOAuthScopes(requestedScopes: List<String>, requiredScopes: List<String>): List<String> =
+    requestedScopes.filter { it.isNotBlank() }.distinct().ifEmpty {
+        requiredScopes.filter { it.isNotBlank() }.distinct()
+    }
+
 /**
  * Extract a human-readable provider identity without treating an unverified email address
  * as an account name. This is stored as display metadata only, never as an authentication claim.
@@ -121,11 +126,9 @@ class McpOAuthClient(
         require(metadata.codeChallengeMethods.contains("S256")) {
             "The authorization server does not advertise PKCE S256; refusing an insecure OAuth flow."
         }
-        // Explicit user selection wins. Otherwise use resource-challenge scopes, then the
-        // authorization server's supported scopes as a provider-compatible fallback.
-        val selectedScopes = requestedScopes.filter { it.isNotBlank() }.distinct().ifEmpty {
-            metadata.requiredScopes.ifEmpty { metadata.scopesSupported }
-        }
+        // Request only scopes explicitly chosen by the user or required by the protected
+        // resource challenge. scopes_supported is a catalogue, not a request for every scope.
+        val selectedScopes = selectMcpOAuthScopes(requestedScopes, metadata.requiredScopes)
         val clientId = when (registration) {
             McpConnectorManifest.Registration.AUTO -> when (selectAutomaticMcpOAuthRegistration(metadata)) {
                 McpConnectorManifest.Registration.CIMD -> ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL
@@ -209,7 +212,14 @@ class McpOAuthClient(
             "resource" to pending.resource
         )
         pending.clientSecret?.let { form["client_secret"] = it }
-        val json = postForm(pending.metadata.tokenEndpoint, form)
+        val json = try {
+            postForm(pending.metadata.tokenEndpoint, form)
+        } catch (error: Exception) {
+            if (error.message.orEmpty().contains("invalid_client", ignoreCase = true)) {
+                invalidateDynamicClient(pending.metadata, pending.redirectUri, pending.clientId)
+            }
+            throw error
+        }
         val tokens = tokensFrom(json, pending.scopes).copy(resource = pending.resource)
         val identity = pending.metadata.userInfoEndpoint?.let { endpoint ->
             runCatching { fetchIdentity(endpoint, tokens.accessToken) }.getOrNull()
@@ -485,6 +495,21 @@ class McpOAuthClient(
             }
         }
     }
+    private fun invalidateDynamicClient(metadata: McpOAuthMetadata, redirectUri: String, clientId: String) {
+        val endpoint = metadata.registrationEndpoint ?: return
+        val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri
+        val storageKey = "client_" + MessageDigest.getInstance("SHA-256")
+            .digest(cacheKey.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        synchronized(dynamicClientIds) {
+            if (dynamicClientIds[cacheKey] == clientId) dynamicClientIds.remove(cacheKey)
+            val preferences = context?.getSharedPreferences("mcp_oauth_registration_v1", Context.MODE_PRIVATE)
+            if (preferences?.getString(storageKey, null) == clientId) {
+                preferences.edit().remove(storageKey).commit()
+            }
+        }
+    }
+
     private fun fetchIdentity(url: String, accessToken: String): String? {
         val request = Request.Builder().url(url)
             .header("Accept", "application/json")
@@ -519,9 +544,12 @@ class McpOAuthClient(
         http.newCall(request).execute().use { response ->
             val responseText = McpHttpResponseReader.read(response, MAX_AUTH_RESPONSE_BYTES, "OAuth token response")
             if (!response.isSuccessful) {
-                val description = runCatching { JSONObject(responseText).optString("error_description") }.getOrNull().orEmpty()
+                val errorBody = runCatching { JSONObject(responseText) }.getOrNull()
+                val errorCode = errorBody?.optString("error").orEmpty()
+                val description = errorBody?.optString("error_description").orEmpty()
+                val detail = listOf(errorCode, description).filter { it.isNotBlank() }.joinToString(": ").take(180)
                 throw IllegalStateException("OAuth token exchange failed (HTTP " + response.code + ")" +
-                    if (description.isNotBlank()) ": " + description.take(180) else ".")
+                    if (detail.isNotBlank()) ": " + detail else ".")
             }
             return JSONObject(responseText)
         }

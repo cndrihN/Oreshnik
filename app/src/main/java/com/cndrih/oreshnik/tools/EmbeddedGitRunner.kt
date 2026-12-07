@@ -179,16 +179,28 @@ class EmbeddedGitRunner(
     }
 
     private fun commit(git: Git, args: List<String>): ToolResult {
-        val messageIndex = args.indexOfFirst { it == "-m" || it == "--message" }
-        if (messageIndex < 0 || messageIndex + 1 >= args.size) {
-            return ToolResult(false, "Usage: git commit -m \"commit message\". Configure user.name and user.email first with git config.", "git_invalid_arguments")
+        val messageIndex = args.indexOfFirst {
+            it == "-m" || it == "--message" ||
+                (it.startsWith("-") && !it.startsWith("--") && it.length > 2 && it.drop(1).contains('m'))
         }
-        val message = args[messageIndex + 1]
+        if (messageIndex < 0) {
+            return ToolResult(false, "Usage: git commit -m \"commit message\" or git commit -am \"commit message\". Configure user.name and user.email first with git config.", "git_invalid_arguments")
+        }
+        val messageFlag = args[messageIndex]
+        val hasInlineMessage = messageFlag.startsWith("-") && !messageFlag.startsWith("--") &&
+            messageFlag.length > 2 && messageFlag.drop(1).contains('m')
+        val inlineMessage = if (hasInlineMessage) messageFlag.substring(messageFlag.indexOf('m') + 1).takeIf { it.isNotBlank() } else null
+        val message = inlineMessage ?: args.getOrNull(messageIndex + 1)
+            ?: return ToolResult(false, "A commit message is required after -m/-am.", "git_invalid_arguments")
+        val includeTrackedChanges = args.any {
+            it == "-a" || it == "--all" ||
+                (it.startsWith("-") && !it.startsWith("--") && it.length > 2 && it.drop(1).contains('a'))
+        }
         val commit = git.commit()
             .setMessage(message)
-            .setAll(args.contains("-a") || args.contains("--all"))
+            .setAll(includeTrackedChanges)
             .call()
-        return ToolResult(true, "Committed ${commit.id.abbreviate(12).name()}: ${commit.shortMessage}")
+        return ToolResult(true, "Committed " + commit.id.abbreviate(12).name() + ": " + commit.shortMessage)
     }
 
     private fun log(git: Git, args: List<String>): ToolResult {
@@ -226,13 +238,22 @@ class EmbeddedGitRunner(
     }
 
     private fun checkout(git: Git, args: List<String>, isSwitch: Boolean): ToolResult {
-        if (args.isEmpty()) return ToolResult(false, "Usage: git checkout <branch> | git checkout -b <new-branch>", "git_invalid_arguments")
+        if (args.isEmpty()) return ToolResult(false, "Usage: git checkout <branch> | git checkout -b <new-branch> | git checkout -- <path>", "git_invalid_arguments")
+        if (!isSwitch && args.first() == "--") {
+            val paths = args.drop(1)
+            if (paths.isEmpty()) return ToolResult(false, "Usage: git checkout -- <path> [more paths]", "git_invalid_arguments")
+            val restore = git.checkout().setStartPoint(Constants.HEAD)
+            paths.forEach(restore::addPath)
+            restore.call()
+            return ToolResult(true, "Restored working-tree paths from HEAD: " + paths.joinToString(", "))
+        }
         val create = args.first() == "-b" || (isSwitch && args.first() == "-c")
         val name = if (create) args.getOrNull(1) else args.first()
         if (name.isNullOrBlank()) return ToolResult(false, "A branch name is required.", "git_invalid_arguments")
         val command = git.checkout().setName(name).setCreateBranch(create)
+        if (create) args.getOrNull(2)?.takeIf { it.isNotBlank() }?.let(command::setStartPoint)
         command.call()
-        return ToolResult(true, if (create) "Switched to a new branch '$name'" else "Switched to branch '$name'")
+        return ToolResult(true, if (create) "Switched to a new branch '" + name + "'" else "Switched to branch '" + name + "'")
     }
 
     private fun diff(git: Git, args: List<String>): ToolResult {
@@ -329,9 +350,19 @@ class EmbeddedGitRunner(
             args.contains("--soft") -> ResetCommand.ResetType.SOFT
             else -> ResetCommand.ResetType.MIXED
         }
-        val ref = args.firstOrNull { !it.startsWith("-") } ?: Constants.HEAD
+        val separator = args.indexOf("--")
+        val positional = args.filterNot { it.startsWith("-") }
+        val ref = positional.firstOrNull() ?: Constants.HEAD
+        val paths = if (separator >= 0) args.drop(separator + 1) else positional.drop(1)
+        if (paths.isNotEmpty()) {
+            require(mode == ResetCommand.ResetType.MIXED) { "Path-limited git reset supports the default mixed mode only." }
+            val resetPaths = git.reset().setRef(ref)
+            paths.forEach(resetPaths::addPath)
+            resetPaths.call()
+            return ToolResult(true, "Reset index entries to " + ref + ": " + paths.joinToString(", "))
+        }
         git.reset().setMode(mode).setRef(ref).call()
-        return ToolResult(true, "Reset to $ref (${mode.name.lowercase()}).")
+        return ToolResult(true, "Reset to " + ref + " (" + mode.name.lowercase() + ").")
     }
 
     private fun remove(git: Git, args: List<String>): ToolResult {
@@ -362,9 +393,21 @@ class EmbeddedGitRunner(
         val value = when (args.firstOrNull()) {
             "--show-toplevel" -> repo.workTree?.absolutePath ?: project.absolutePath
             "--show-prefix" -> ""
+            "--abbrev-ref" -> {
+                val target = args.getOrNull(1) ?: Constants.HEAD
+                val full = repo.fullBranch
+                if (target == Constants.HEAD && full != null && full.startsWith(Constants.R_HEADS)) {
+                    full.removePrefix(Constants.R_HEADS)
+                } else if (target == Constants.HEAD) {
+                    "HEAD"
+                } else {
+                    repo.resolve(target)?.let { Repository.shortenRefName(target) }
+                        ?: return ToolResult(false, "Unknown Git revision: " + target, "git_revision_missing")
+                }
+            }
             else -> {
                 val ref = args.firstOrNull() ?: Constants.HEAD
-                repo.resolve(ref)?.name ?: return ToolResult(false, "Unknown Git revision: $ref", "git_revision_missing")
+                repo.resolve(ref)?.name ?: return ToolResult(false, "Unknown Git revision: " + ref, "git_revision_missing")
             }
         }
         return ToolResult(true, value)

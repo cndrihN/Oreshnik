@@ -68,6 +68,22 @@ class McpOAuthClientTest {
     }
 
     @Test
+    fun defaultScopesDoNotRequestEveryAdvertisedScope() {
+        assertEquals(
+            listOf("resource.read"),
+            selectMcpOAuthScopes(emptyList(), listOf("resource.read", "resource.write"))
+        )
+        assertEquals(
+            listOf("custom.scope"),
+            selectMcpOAuthScopes(listOf("custom.scope", "custom.scope"), listOf("resource.read"))
+        )
+        assertEquals(
+            emptyList<String>(),
+            selectMcpOAuthScopes(emptyList(), emptyList())
+        )
+    }
+
+    @Test
     fun pendingAuthorizationRoundTripsWithoutLosingPkceOrResourceState() {
         val client = McpOAuthClient()
         val restored = client.deserializePending(client.serializePending(pending))

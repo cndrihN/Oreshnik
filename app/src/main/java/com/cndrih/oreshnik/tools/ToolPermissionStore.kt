@@ -8,13 +8,20 @@ import android.content.Context
  * until the user explicitly enables them.
  */
 class ToolPermissionStore(context: Context) {
-    private val prefs = context.applicationContext.getSharedPreferences("tool_permissions", Context.MODE_PRIVATE)
+    private val appContext = context.applicationContext
+    private val prefs = appContext.getSharedPreferences("tool_permissions", Context.MODE_PRIVATE)
     private val lock = Any()
 
     fun migrateRegisteredTools(registeredIds: Collection<String>) = synchronized(lock) {
         if (prefs.getBoolean(KEY_ALLOWLIST_MIGRATED, false)) return@synchronized
         val legacyRevoked = prefs.getStringSet(KEY_REVOKED, emptySet()).orEmpty()
-        val enabled = registeredIds.filterNot { it in legacyRevoked }.toSet()
+        val hasLegacyInstallData = appContext.getDatabasePath("ai_cn_agent.db").isFile
+        val enabled = when {
+            prefs.contains(KEY_ENABLED) -> prefs.getStringSet(KEY_ENABLED, emptySet()).orEmpty().intersect(registeredIds.toSet())
+            prefs.contains(KEY_REVOKED) -> registeredIds.filterNot { it in legacyRevoked }.toSet()
+            hasLegacyInstallData -> registeredIds.toSet()
+            else -> emptySet()
+        }
         check(prefs.edit()
             .putStringSet(KEY_ENABLED, enabled)
             .putBoolean(KEY_ALLOWLIST_MIGRATED, true)
