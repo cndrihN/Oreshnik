@@ -287,9 +287,17 @@ object WebSearch {
                 val result = runCatching {
                     response.use { r ->
                         if (!r.isSuccessful) error("HTTP ${r.code}")
-                        val source = r.body?.source() ?: return@use ""
+                        val body = r.body ?: return@use ""
+                        val mediaType = body.contentType()
+                        val contentType = mediaType?.toString().orEmpty()
+                        if (!WebSearchHtmlParser.isTextualContentType(contentType)) {
+                            throw IOException("The requested URL returned non-text content ($contentType). Use web_file_search or the browser download action for binary files.")
+                        }
+                        val source = body.source()
                         source.request(MAX_BYTES)
-                        String(source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES)), Charsets.UTF_8)
+                        val bytes = source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES))
+                        val charset = mediaType?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                        String(bytes, charset)
                     }
                 }
                 if (cont.isActive) cont.resumeWith(result)
@@ -400,7 +408,7 @@ object WebSearch {
         try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (ignored: Exception) { null }
 
     private fun clean(html: String): String =
-        android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim()
+        WebSearchHtmlParser.cleanHtmlToText(html, maxChars = 12_000)
 
     private data class SearchHit(
         val title: String,
@@ -853,7 +861,7 @@ object WebSearch {
         if (query.isBlank()) return WebToolResponse("Tool error: empty image query")
 
         val encoded = URLEncoder.encode(query, "UTF-8")
-        var activeSearchUrl = "https://www.bing.com/images/search?q=$encoded&form=HDRSC3"
+        var activeSearchUrl = "https://www.bing.com/images/search?q=$encoded&form=HDRSC3&adlt=strict"
         var source = "bing-images"
         var hits = emptyList<ParsedWebImageHit>()
 
@@ -871,7 +879,7 @@ object WebSearch {
 
         // Google Images exposes a second thumbnail layout when Bing changes its markup.
         if (hits.isEmpty()) {
-            activeSearchUrl = "https://www.google.com/search?tbm=isch&q=$encoded"
+            activeSearchUrl = "https://www.google.com/search?tbm=isch&q=$encoded&safe=active"
             source = "google-images"
             val googleHtml = attempt { get(activeSearchUrl) }.orEmpty()
             hits = WebSearchHtmlParser.parseGoogleImageResults(googleHtml)
@@ -992,7 +1000,8 @@ object WebSearch {
             if (ext !in allowed && ext !in setOf("doc", "xls", "ppt", "odt", "ods", "odp", "7z", "rar", "tar", "gz") && type == null) {
                 return@mapNotNull null
             }
-            val detectedType = ext.ifBlank { type.orEmpty() }
+            // file_type narrows the search query; it does not prove that an extensionless URL is that format.
+            val detectedType = ext
             RichResult.remote(
                 title,
                 description,
@@ -1033,7 +1042,7 @@ object WebSearch {
     private fun attribute(tag: String, name: String): String =
         Regex("""(?is)\b${Regex.escape(name)}\s*=\s*(["'])(.*?)\1""")
             .find(tag)?.groupValues?.getOrNull(2)
-            ?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim() }
+            ?.let { WebSearchHtmlParser.cleanHtmlToText(it, maxChars = 2_000) }
             .orEmpty()
 
     private fun hostOf(url: String): String =
@@ -1067,8 +1076,7 @@ object WebSearch {
         } catch (e: Exception) {
             return if (e.message.orEmpty().startsWith("Blocked")) "Tool error: this address is not allowed" else "Tool error: ${e.message}"
         }
-        val stripped = html.replace(Regex("(?is)<(script|style|noscript|svg|nav|footer|header)[^>]*>.*?</\\1>"), " ")
-        val text = clean(stripped)
+        val text = WebSearchHtmlParser.cleanHtmlToText(html, maxChars = 12_000)
         return if (text.length > 12_000) text.take(12_000) + "\n[truncated]" else text.ifBlank { "The page has no readable text." }
     }
 }
