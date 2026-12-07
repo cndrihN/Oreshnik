@@ -1315,7 +1315,9 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
     }
     private fun closeTab() {
         if (tabs.size <= 1) { navigate("https://www.google.com"); return }
-        tabs.removeAt(selected).web.apply { stopLoading(); destroy() }
+        val closing = tabs.removeAt(selected)
+        finishPageLoad(closing.web)
+        destroyWebView(closing.web)
         selected = (selected - 1).coerceAtLeast(0)
         renderCurrentWeb()
         renderTabs()
