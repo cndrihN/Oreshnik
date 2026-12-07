@@ -321,26 +321,54 @@ class DeviceUseAccessibilityService : AccessibilityService() {
     private fun findMatching(root: AccessibilityNodeInfo, selector: String): AccessibilityNodeInfo? {
         val query = selector.trim()
         if (query.isBlank()) return null
-        var match: AccessibilityNodeInfo? = null
-        fun visit(node: AccessibilityNodeInfo, depth: Int) {
-            if (match != null || depth > 12) return
-            val values = listOf(
-                node.text?.toString().orEmpty(),
-                node.contentDescription?.toString().orEmpty(),
-                node.viewIdResourceName.orEmpty()
-            )
-            if (values.any { it.equals(query, true) || it.contains(query, true) }) {
-                match = AccessibilityNodeInfo.obtain(node)
-                return
+        fun collect(exactOnly: Boolean): List<AccessibilityNodeInfo> {
+            val matches = mutableListOf<AccessibilityNodeInfo>()
+            fun visit(node: AccessibilityNodeInfo, depth: Int) {
+                if (depth > 12 || !node.isVisibleToUser) return
+                val bounds = Rect()
+                node.getBoundsInScreen(bounds)
+                if (!bounds.isEmpty) {
+                    val values = listOf(
+                        node.text?.toString().orEmpty(),
+                        node.contentDescription?.toString().orEmpty(),
+                        node.viewIdResourceName.orEmpty()
+                    )
+                    if (values.any { value ->
+                            if (exactOnly) value.equals(query, true) else value.contains(query, true)
+                        }) {
+                        matches += AccessibilityNodeInfo.obtain(node)
+                    }
+                }
+                for (index in 0 until node.childCount) {
+                    val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
+                    try { visit(child, depth + 1) } finally { child.recycle() }
+                }
             }
-            for (index in 0 until node.childCount) {
-                if (match != null) break
-                val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
-                try { visit(child, depth + 1) } finally { child.recycle() }
-            }
+            visit(root, 0)
+            return matches
         }
-        visit(root, 0)
-        return match
+        val exact = collect(exactOnly = true)
+        if (exact.isNotEmpty()) {
+            exact.drop(1).forEach { it.recycle() }
+            return exact.first()
+        }
+        val partial = collect(exactOnly = false)
+        if (partial.size != 1) {
+            partial.forEach { it.recycle() }
+            return null
+        }
+        return partial.single()
+    }
+
+    private fun validateScreenPoint(x: Float, y: Float): String? {
+        val width = resources.displayMetrics.widthPixels
+        val height = resources.displayMetrics.heightPixels
+        if (!x.isFinite() || !y.isFinite() || x < 0f || y < 0f ||
+            x >= width.toFloat() || y >= height.toFloat()
+        ) {
+            return "Coordinates must be finite screen pixels inside the current display bounds ($width x $height)."
+        }
+        return null
     }
 
     private fun findScrollable(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
