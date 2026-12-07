@@ -93,6 +93,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.CompletableDeferred
 import java.util.UUID
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import android.Manifest
 import android.content.pm.PackageManager
 import android.provider.MediaStore
@@ -371,26 +375,38 @@ internal fun MainActivity.openWorkspaceEditor(relativePath: String, initialConte
                 showWorkspaceDiff(relativePath, original, updated) {
                     runCatching {
                         val safeTarget = workspaceFile(relativePath)
-                        safeTarget.parentFile?.mkdirs()
-                        val temp = File(safeTarget.parentFile, safeTarget.name + ".aicn-tmp")
-                        temp.writeText(updated, Charsets.UTF_8)
+                        val parent = safeTarget.parentFile
+                            ?: throw IllegalArgumentException("Workspace file has no parent directory")
+                        require(parent.mkdirs() || parent.isDirectory) { "Unable to create parent directory" }
                         if (initialContent == null) {
-                            require(safeTarget.exists() && safeTarget.readText(Charsets.UTF_8) == original) {
+                            require(safeTarget.isFile && safeTarget.readText(Charsets.UTF_8) == original) {
                                 "File changed on disk while you were editing. Reopen it to avoid overwriting newer work."
                             }
                         } else {
                             require(!safeTarget.exists()) { "A file was created at this path while you were editing." }
                         }
-                        val backup = File(safeTarget.parentFile, safeTarget.name + ".aicn-backup")
-                        val hadOriginal = safeTarget.exists()
-                        if (hadOriginal) safeTarget.copyTo(backup, overwrite = true)
-                        val replaced = if (hadOriginal) safeTarget.delete() && temp.renameTo(safeTarget) else temp.renameTo(safeTarget)
-                        if (!replaced) {
-                            temp.delete()
-                            if (hadOriginal && backup.exists()) backup.copyTo(safeTarget, overwrite = true)
-                            error("Unable to finalize file write; original content was preserved")
+                        val temp = File(parent, safeTarget.name + ".oreshnik-tmp-" + UUID.randomUUID())
+                        try {
+                            FileOutputStream(temp).use { output ->
+                                output.write(updated.toByteArray(Charsets.UTF_8))
+                                output.fd.sync()
+                            }
+                            try {
+                                Files.move(
+                                    temp.toPath(),
+                                    safeTarget.toPath(),
+                                    StandardCopyOption.ATOMIC_MOVE,
+                                    StandardCopyOption.REPLACE_EXISTING
+                                )
+                            } catch (unsupported: AtomicMoveNotSupportedException) {
+                                throw IllegalStateException(
+                                    "This storage cannot atomically replace the file; the original was left unchanged.",
+                                    unsupported
+                                )
+                            }
+                        } finally {
+                            if (temp.exists()) temp.delete()
                         }
-                        backup.delete()
                     }.onSuccess {
                         runCatching { workspaceFolderAccess.syncToSelected() }
                             .onFailure { toast("Folder sync failed: ${it.message}") }
