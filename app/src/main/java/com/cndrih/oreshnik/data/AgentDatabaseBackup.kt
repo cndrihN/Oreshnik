@@ -49,7 +49,7 @@ class AgentDatabaseBackup(
         require(messages.all { it.content.length <= MAX_MESSAGE_CHARS }) {
             "A conversation message exceeds the " + MAX_MESSAGE_CHARS + "-character backup limit"
         }
-        require(messages.all { it.role in SUPPORTED_MESSAGE_ROLES }) {
+        require(messages.all { BackupMessageRolePolicy.isAllowed(it.role) }) {
             "Database contains a message role that this backup version cannot restore"
         }
         require(messages.groupingBy { it.sessionId }.eachCount().values.all {
