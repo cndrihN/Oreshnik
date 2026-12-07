@@ -378,21 +378,44 @@ class PublicProxyRepository(context: Context) {
 
 /** Dynamic process-wide selector used by Oreshnik's OpenAI-compatible HTTP client. */
 object OreshnikProxyAuthenticator : okhttp3.Authenticator {
+    private val credentialCache = ConcurrentHashMap<String, Pair<String, String>>()
+
+    fun cacheCredentials(endpoint: String, credentials: Pair<String, String>) {
+        credentialCache[endpoint] = credentials
+    }
+
+    fun clearCredentials(endpoint: String) {
+        credentialCache.remove(endpoint)
+    }
+
     override fun authenticate(route: okhttp3.Route?, response: okhttp3.Response): okhttp3.Request? {
         val context = OreshnikProxySelector.context() ?: return null
         val prefs = context.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
         val selected = prefs.getString("selected_url", "").orEmpty()
-        val custom = prefs.getString("custom_url", "").orEmpty()
-        if (selected.isBlank() || selected != custom) return null
-        val endpoint = runCatching { URI(custom) }.getOrNull() ?: return null
+        val customUrls = prefs.getStringSet("custom_urls", emptySet()).orEmpty()
+        val legacyCustom = prefs.getString("custom_url", "").orEmpty()
+        if (selected.isBlank() || (selected !in customUrls && selected != legacyCustom)) return null
+        val endpoint = runCatching { URI(selected) }.getOrNull() ?: return null
         val address = route?.socketAddress as? InetSocketAddress ?: return null
         if (route.proxy.type() != Proxy.Type.HTTP ||
             !address.hostString.equals(endpoint.host, ignoreCase = true) ||
-            address.port != endpoint.port) return null
-        val vault = ApiKeyVault(context)
-        val username = vault.read("proxy_username")
-        val password = vault.read("proxy_password")
-        if (username.isBlank() || response.request.header("Proxy-Authorization") != null) return null
+            address.port != endpoint.port ||
+            response.request.header("Proxy-Authorization") != null) return null
+        val credentials = credentialCache[selected] ?: run {
+            val vault = ApiKeyVault(context)
+            val profile = proxyCredentialProfile(selected)
+            val scoped = runCatching {
+                vault.read("${profile}_username") to vault.read("${profile}_password")
+            }.getOrDefault("" to "")
+            val value = if (scoped.first.isBlank() && scoped.second.isBlank() && selected == legacyCustom) {
+                runCatching { vault.read("proxy_username") to vault.read("proxy_password") }
+                    .getOrDefault("" to "")
+            } else scoped
+            credentialCache[selected] = value
+            value
+        }
+        val (username, password) = credentials
+        if (username.isBlank()) return null
         return response.request.newBuilder()
             .header("Proxy-Authorization", Credentials.basic(username, password))
             .build()
