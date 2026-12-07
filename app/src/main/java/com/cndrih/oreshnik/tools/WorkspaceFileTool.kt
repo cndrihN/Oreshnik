@@ -28,7 +28,8 @@ class WorkspaceFileTool(
         // Never replace local files automatically after a previous failed push-back.
         val action = request.arguments["action"].orEmpty().lowercase()
         val path = request.arguments["path"].orEmpty()
-        val target = if (path.isBlank() && action in setOf("list", "changes", "apply_changes", "discard_changes")) root else resolve(path)
+        val target = if ((path.isBlank() || (action == "list" && path.trim() == ".")) &&
+            action in setOf("list", "changes", "apply_changes", "discard_changes")) root else resolve(path)
         when (action) {
             "list" -> {
                 val directory = if (path.isBlank()) root else target
