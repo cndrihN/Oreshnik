@@ -102,6 +102,16 @@ class MessageExtrasStore(context: Context) {
     fun allPersisted(): Map<String, String> =
         prefs.all.entries.mapNotNull { (k, v) -> (v as? String)?.let { k to it } }.toMap()
 
+    /** Files referenced by transient in-memory extras owned by the session being deleted. */
+    @Synchronized
+    fun inMemoryFilesFor(sessionId: String): List<String> {
+        val prefix = "session_${sessionId}_"
+        return memory.filterKeys { it.startsWith(prefix) }.values.flatMap { extras ->
+            extras.attachments.flatMap { listOf(it.path, it.thumb) } +
+                extras.richResults.map { it.localPath }
+        }.filter { it.isNotBlank() }
+    }
+
     /** Files referenced by transient in-memory extras, excluding the session being deleted. */
     @Synchronized
     fun inMemoryFilesExcluding(sessionId: String): List<String> {
