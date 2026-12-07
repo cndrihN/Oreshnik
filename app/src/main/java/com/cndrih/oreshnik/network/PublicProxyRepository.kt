@@ -64,9 +64,10 @@ class PublicProxyRepository(context: Context) {
         prefs.edit().putString("routing_mode", mode).apply()
     }
     fun select(url: String) {
+        // A newly selected endpoint is untrusted until it has been tested on this device.
         // Keep encrypted custom credentials when switching to public endpoints.
         // Authentication is scoped to the exact saved custom endpoint.
-        prefs.edit().putString("selected_url", url).apply()
+        prefs.edit().putString("selected_url", url).putBoolean("enabled", false).apply()
     }
 
     /** Adds a user-managed HTTP or SOCKS5 endpoint; it must still pass the on-device HTTPS test. */
@@ -329,6 +330,11 @@ object OreshnikProxySelector : ProxySelector() {
 
     override fun select(uri: URI): List<Proxy> {
         val context = appContext ?: return listOf(Proxy.NO_PROXY)
+        val schemeForTarget = uri.scheme?.lowercase()
+        val targetHost = uri.host?.lowercase().orEmpty()
+        if (schemeForTarget in setOf("http", "https") && isLocalDestination(targetHost)) {
+            return listOf(Proxy.NO_PROXY)
+        }
         val prefs = context.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
         if (!prefs.getBoolean("enabled", false)) return listOf(Proxy.NO_PROXY)
         val raw = prefs.getString("selected_url", "").orEmpty()
@@ -352,6 +358,22 @@ object OreshnikProxySelector : ProxySelector() {
             AppFileLogger.warn("Proxy", "Proxy is enabled but its selected endpoint is invalid; direct routing is blocked", error)
             listOf(failClosedProxy())
         }
+    }
+
+    private fun isLocalDestination(host: String): Boolean {
+        val value = host.removePrefix("[").removeSuffix("]").trimEnd(46.toChar())
+        if (value.isBlank() || value == "localhost" || value.endsWith(".localhost") || value.endsWith(".local")) return true
+        if (value == "::1" || value == "0.0.0.0" || value.startsWith("::ffff:127.")) return true
+        val parts = value.split(46.toChar())
+        if (parts.size == 4) {
+            val octets = parts.map { it.toIntOrNull() ?: return false }
+            if (octets.any { it !in 0..255 }) return false
+            val a = octets[0]
+            val b = octets[1]
+            return a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) ||
+                (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 100 && b in 64..127)
+        }
+        return value.startsWith("fc", true) || value.startsWith("fd", true) || value.startsWith("fe80:", true)
     }
 
     /** One unreachable proxy prevents OkHttp from interpreting an empty list as DIRECT. */

@@ -223,6 +223,13 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         } catch (error: Exception) {
             ToolResult(false, error.message ?: "Build runner failed", "build_runner_error")
         } finally {
+            process?.let { running ->
+                if (running.isAlive) runCatching { terminateProcessTree(running) }
+            }
+            if (workspaceAccess.hasPendingLocalChanges) {
+                runCatching { workspaceAccess.syncToSelected() }
+                    .onFailure { com.cndrih.oreshnik.AppFileLogger.error("WorkspaceBuild", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }
+            }
             activeProcess.compareAndSet(process, null)
             log?.delete()
             gradleInitScript?.delete()

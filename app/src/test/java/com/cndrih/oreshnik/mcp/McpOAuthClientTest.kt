@@ -68,6 +68,33 @@ class McpOAuthClientTest {
     }
 
     @Test
+    fun defaultScopesUseChallengeRequirementsNotAdvertisedCatalog() {
+        val serverMetadata = metadata.copy(
+            scopesSupported = listOf("resource.read", "resource.write"),
+            requiredScopes = listOf("resource.read")
+        )
+        assertEquals(
+            listOf("resource.read"),
+            selectMcpOAuthScopes(emptyList(), serverMetadata)
+        )
+        assertEquals(
+            listOf("resource.read", "resource.write"),
+            selectMcpOAuthScopes(
+                emptyList(),
+                serverMetadata.copy(requiredScopes = listOf("resource.read", "resource.write"))
+            )
+        )
+        assertEquals(
+            listOf("custom.scope"),
+            selectMcpOAuthScopes(listOf("custom.scope", "custom.scope"), serverMetadata)
+        )
+        assertEquals(
+            emptyList<String>(),
+            selectMcpOAuthScopes(emptyList(), serverMetadata.copy(requiredScopes = emptyList()))
+        )
+    }
+
+    @Test
     fun pendingAuthorizationRoundTripsWithoutLosingPkceOrResourceState() {
         val client = McpOAuthClient()
         val restored = client.deserializePending(client.serializePending(pending))

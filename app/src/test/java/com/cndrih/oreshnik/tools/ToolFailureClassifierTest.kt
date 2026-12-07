@@ -15,7 +15,7 @@ class ToolFailureClassifierTest {
 
     @Test
     fun recognizesExplicitToolAndRuntimeInfrastructureFailures() {
-        assertTrue(isInfrastructureToolFailure("execution_failed"))
+        assertFalse(isInfrastructureToolFailure("execution_failed"))
         assertTrue(isInfrastructureToolFailure("registry_inconsistent"))
         assertTrue(isInfrastructureToolFailure("runtime_unavailable"))
         assertTrue(isInfrastructureToolFailure("tool_exception"))
@@ -40,7 +40,7 @@ class ToolFailureClassifierTest {
     @Test
     fun keepsRecoveryForOtherInfrastructureFailures() {
         assertTrue(shouldAttemptRegistryRecovery("workspace_command", "runtime_unavailable"))
-        assertTrue(shouldAttemptRegistryRecovery("device_use", "execution_failed"))
+        assertFalse(shouldAttemptRegistryRecovery("device_use", "execution_failed"))
         assertFalse(shouldAttemptRegistryRecovery("workspace_files", "invalid_arguments"))
     }
 }

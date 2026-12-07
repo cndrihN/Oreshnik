@@ -215,7 +215,8 @@ class WorkspaceFolderAccess(context: Context) {
         }
     }
 
-    private fun copySelectedTreeToMirror(source: DocumentFile, destination: File) {
+    private fun copySelectedTreeToMirror(source: DocumentFile, destination: File, depth: Int = 0) {
+        if (depth > MAX_SYNC_DEPTH) throw IOException("Selected folder exceeds the safe nesting depth")
         require(source.isDirectory && source.canRead()) { "The selected folder cannot be read" }
         require(destination.mkdirs() || destination.isDirectory) { "Unable to create a temporary workspace snapshot" }
         val children = listChildrenChecked(source)
@@ -224,10 +225,10 @@ class WorkspaceFolderAccess(context: Context) {
             val name = child.name ?: throw IOException("The selected folder contains an unnamed document")
             validateDocumentName(name)
             if (!seenNames.add(name)) throw IOException("The selected folder contains duplicate document names")
-            if (name == ".git" || isInternalSyncArtifact(name)) continue
+            if (isInternalSyncArtifact(name)) continue
             val target = File(destination, name)
             when {
-                child.isDirectory -> copySelectedTreeToMirror(child, target)
+                child.isDirectory -> copySelectedTreeToMirror(child, target, depth + 1)
                 child.isFile -> {
                     val input = app.contentResolver.openInputStream(child.uri)
                         ?: throw IOException("Unable to read selected file: " + name)
@@ -280,8 +281,10 @@ class WorkspaceFolderAccess(context: Context) {
     private fun snapshotSelectedTree(
         directory: DocumentFile,
         relativePath: String,
-        snapshot: MutableMap<String, List<DocumentFile>>
+        snapshot: MutableMap<String, List<DocumentFile>>,
+        depth: Int = 0
     ) {
+        if (depth > MAX_SYNC_DEPTH) throw IOException("Selected folder exceeds the safe nesting depth")
         val children = listChildrenChecked(directory)
         val names = HashSet<String>()
         children.forEach { child ->
@@ -290,8 +293,8 @@ class WorkspaceFolderAccess(context: Context) {
             if (!names.add(name)) throw IOException("The selected folder contains duplicate document names")
         }
         snapshot[relativePath] = children
-        children.filter { it.isDirectory && it.name != ".git" && !isInternalSyncArtifact(it.name.orEmpty()) }
-            .forEach { child -> snapshotSelectedTree(child, joinPath(relativePath, child.name!!), snapshot) }
+        children.filter { it.isDirectory && !isInternalSyncArtifact(it.name.orEmpty()) }
+            .forEach { child -> snapshotSelectedTree(child, joinPath(relativePath, child.name!!), snapshot, depth + 1) }
     }
 
     private fun copyMirrorToTree(
@@ -308,7 +311,7 @@ class WorkspaceFolderAccess(context: Context) {
 
         remoteChildren.filter { child ->
             val name = child.name ?: throw IOException("The selected folder contains an unnamed document")
-            name != ".git" && !isInternalSyncArtifact(name) && name !in localNames
+            !isInternalSyncArtifact(name) && name !in localNames
         }.forEach { stale ->
             val name = stale.name ?: throw IOException("The selected folder contains an unnamed document")
             if (stale.isDirectory && directoryContainsGit(stale, snapshot, joinPath(relativePath, name))) {
@@ -318,8 +321,11 @@ class WorkspaceFolderAccess(context: Context) {
         }
 
         localChildren.forEach { child ->
+            if (java.nio.file.Files.isSymbolicLink(child.toPath())) {
+                throw IOException("Refusing to synchronize symbolic link: " + child.name)
+            }
             val name = child.name
-            if (name == ".git" || isInternalSyncArtifact(name)) return@forEach
+            if (isInternalSyncArtifact(name)) return@forEach
             validateDocumentName(name)
             val remotePath = joinPath(relativePath, name)
             val existing = remoteByName[name]
@@ -456,20 +462,24 @@ class WorkspaceFolderAccess(context: Context) {
         }
     }
 
-    private fun directoryContainsGit(directory: DocumentFile): Boolean =
-        listChildrenChecked(directory).any { child ->
-            child.name == ".git" || (child.isDirectory && directoryContainsGit(child))
+    private fun directoryContainsGit(directory: DocumentFile, depth: Int = 0): Boolean {
+        if (depth > MAX_SYNC_DEPTH) throw IOException("Selected folder exceeds the safe nesting depth")
+        return listChildrenChecked(directory).any { child ->
+            child.name == ".git" || (child.isDirectory && directoryContainsGit(child, depth + 1))
         }
+    }
 
     private fun directoryContainsGit(
         directory: DocumentFile,
         snapshot: Map<String, List<DocumentFile>>,
-        relativePath: String
+        relativePath: String,
+        depth: Int = 0
     ): Boolean {
+        if (depth > MAX_SYNC_DEPTH) throw IOException("Selected folder exceeds the safe nesting depth")
         val children = snapshot[relativePath] ?: listChildrenChecked(directory)
         return children.any { child ->
             child.name == ".git" ||
-                (child.isDirectory && directoryContainsGit(child, snapshot, joinPath(relativePath, child.name.orEmpty())))
+                (child.isDirectory && directoryContainsGit(child, snapshot, joinPath(relativePath, child.name.orEmpty()), depth + 1))
         }
     }
 
@@ -519,5 +529,6 @@ class WorkspaceFolderAccess(context: Context) {
         private const val KEY_PENDING_LOCAL_CHANGES = "pending_local_changes"
         private const val KEY_SANDBOX_BACKUP_NAME = "sandbox_backup_name"
         private const val LEGACY_SANDBOX_BACKUP = "projects-sandbox-backup"
+        private const val MAX_SYNC_DEPTH = 128
     }
 }

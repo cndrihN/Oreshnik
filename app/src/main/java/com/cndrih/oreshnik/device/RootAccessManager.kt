@@ -254,7 +254,7 @@ class RootAccessManager(context: Context) {
             val killTreeScript = listOf(
                 "kill_tree() {",
                 "  parent=\"\$1\"",
-                "  for child in \$(/system/bin/ps -A -o PID,PPID 2>/dev/null | /system/bin/awk -v p=\"\$parent\" 'NR > 1 && \$2 == p { print \$1 }'); do",
+                "  for child in \$(/system/bin/ps -A -o PID,PPID 2>/dev/null | while read pid ppid rest; do [ \"\$ppid\" = \"\$parent\" ] && echo \"\$pid\"; done); do",
                 "    kill_tree \"\$child\"",
                 "  done",
                 "  /system/bin/kill -TERM \"\$parent\" 2>/dev/null || true",

@@ -147,13 +147,13 @@ class AndroidSdkManager(context: Context) {
                             ?: throw IOException(packagePath + " archive does not contain android.jar.")
                         val target = File(stage, "sdk/platforms/android-" + api)
                         target.parentFile?.mkdirs()
-                        source.copyRecursively(target, overwrite = true)
+                        moveDirectory(source, target)
                     } else {
                         val source = findDir(extracted, "source.properties", "lib/apksigner.jar")
                             ?: throw IOException("Build Tools archive is missing source.properties or apksigner.jar.")
                         val target = File(stage, "sdk/build-tools/" + buildToolsVersion)
                         target.parentFile?.mkdirs()
-                        source.copyRecursively(target, overwrite = true)
+                        moveDirectory(source, target)
                     }
                     extracted.deleteRecursively()
                 }
@@ -217,10 +217,9 @@ class AndroidSdkManager(context: Context) {
                     }
                     changed += Triple(target, old, hadOld)
                     target.parentFile?.mkdirs()
-                    require(source.renameTo(target) || runCatching {
-                        source.copyRecursively(target, overwrite = true)
-                        source.deleteRecursively()
-                    }.isSuccess) { "Unable to install SDK folder " + target.name }
+                    runCatching { moveDirectory(source, target) }.getOrElse {
+                        throw IOException("Unable to install SDK folder " + target.name, it)
+                    }
                 }
 
                 configureGradleAapt2()
@@ -266,6 +265,13 @@ class AndroidSdkManager(context: Context) {
                 }
             }
         }
+    }
+
+    private fun moveDirectory(source: File, target: File) {
+        target.parentFile?.let { require(it.exists() || it.mkdirs()) { "Unable to create SDK destination parent" } }
+        if (source.renameTo(target)) return
+        source.copyRecursively(target, overwrite = true)
+        require(source.deleteRecursively()) { "SDK staging directory could not be removed after copy" }
     }
 
     /** Execute each APK-extracted Bionic SDK tool once before trusting the SDK bundle. */
@@ -322,7 +328,7 @@ class AndroidSdkManager(context: Context) {
                     !lower.contains("permission denied")) {
                     "Android/Bionic " + name + " failed its runtime linker check: " + log.take(1200)
                 }
-                require(process.exitValue() in 0..2 || log.isNotBlank()) {
+                require(process.exitValue() in 0..2) {
                     "Android/Bionic " + name + " failed to start (exit " + process.exitValue() + "): " + log.take(1200)
                 }
                 require(log.isNotBlank()) {
