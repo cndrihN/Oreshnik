@@ -350,8 +350,40 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 app.contentResolver.openInputStream(archiveUri)
                     ?: throw IOException("Android could not read the selected decompiler ZIP")
             }
+            var importedArchiveDigest: ByteArray? = null
             archiveInput.use { input ->
-                archive.outputStream().buffered().use { output -> input.copyTo(output) }
+                val digest = MessageDigest.getInstance("SHA-256")
+                var copiedBytes = 0L
+                archive.outputStream().buffered().use { output ->
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        copiedBytes += count
+                        if (copiedBytes > 1024L * 1024L * 1024L) {
+                            throw IOException("Decompiler ZIP exceeds the 1024 MiB compressed archive limit")
+                        }
+                        digest.update(buffer, 0, count)
+                        output.write(buffer, 0, count)
+                    }
+                }
+                importedArchiveDigest = digest.digest()
+            }
+            if (archiveUri != null) {
+                val bundledDigest = app.assets.open("decompilers/decompilers.zip").use { input ->
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(32 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        digest.update(buffer, 0, count)
+                    }
+                    digest.digest()
+                }
+                require(importedArchiveDigest?.let { MessageDigest.isEqual(it, bundledDigest) } == true) {
+                    "The selected decompiler ZIP does not match the OpenJDK/JADX/Apktool bundle shipped in this APK. " +
+                        "No files were installed; export a fresh archive from this Oreshnik version and retry."
+                }
             }
             ZipFile(archive).use { zip ->
                 val entries = mutableListOf<ZipEntry>()
