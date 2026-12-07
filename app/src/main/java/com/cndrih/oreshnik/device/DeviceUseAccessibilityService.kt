@@ -321,43 +321,34 @@ class DeviceUseAccessibilityService : AccessibilityService() {
     private fun findMatching(root: AccessibilityNodeInfo, selector: String): AccessibilityNodeInfo? {
         val query = selector.trim()
         if (query.isBlank()) return null
-        fun collect(exactOnly: Boolean): List<AccessibilityNodeInfo> {
-            val matches = mutableListOf<AccessibilityNodeInfo>()
-            fun visit(node: AccessibilityNodeInfo, depth: Int) {
-                if (depth > 12 || !node.isVisibleToUser) return
-                val bounds = Rect()
-                node.getBoundsInScreen(bounds)
-                if (!bounds.isEmpty) {
-                    val values = listOf(
-                        node.text?.toString().orEmpty(),
-                        node.contentDescription?.toString().orEmpty(),
-                        node.viewIdResourceName.orEmpty()
-                    )
-                    if (values.any { value ->
-                            if (exactOnly) value.equals(query, true) else value.contains(query, true)
-                        }) {
-                        matches += AccessibilityNodeInfo.obtain(node)
-                    }
-                }
-                for (index in 0 until node.childCount) {
-                    val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
-                    try { visit(child, depth + 1) } finally { child.recycle() }
+        val matches = mutableListOf<AccessibilityNodeInfo>()
+        fun visit(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > 12 || !node.isVisibleToUser) return
+            val bounds = Rect()
+            node.getBoundsInScreen(bounds)
+            if (!bounds.isEmpty) {
+                val values = listOf(
+                    node.text?.toString().orEmpty(),
+                    node.contentDescription?.toString().orEmpty(),
+                    node.viewIdResourceName.orEmpty()
+                )
+                // Exact labels/resource IDs only: a short substring like "Delete" must not
+                // activate a longer control such as "Delete conversation".
+                if (values.any { it.equals(query, ignoreCase = true) }) {
+                    matches += AccessibilityNodeInfo.obtain(node)
                 }
             }
-            visit(root, 0)
-            return matches
+            for (index in 0 until node.childCount) {
+                val child = runCatching { node.getChild(index) }.getOrNull() ?: continue
+                try { visit(child, depth + 1) } finally { child.recycle() }
+            }
         }
-        val exact = collect(exactOnly = true)
-        if (exact.isNotEmpty()) {
-            exact.drop(1).forEach { it.recycle() }
-            return exact.first()
-        }
-        val partial = collect(exactOnly = false)
-        if (partial.size != 1) {
-            partial.forEach { it.recycle() }
+        visit(root, 0)
+        if (matches.size != 1) {
+            matches.forEach { it.recycle() }
             return null
         }
-        return partial.single()
+        return matches.single()
     }
 
     private fun validateScreenPoint(x: Float, y: Float): String? {
