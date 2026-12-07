@@ -681,7 +681,7 @@ class WorkspaceFolderAccess(context: Context) {
 
             if (!temp.renameTo(finalName)) {
                 val backup = listChildrenChecked(parent).firstOrNull { it.name == backupName }
-                if (backup == null || !backup.renameTo(finalName)) {
+                if (backup == null || !backup.document.renameTo(finalName)) {
                     throw IOException("Replacement failed; previous file remains preserved as " + backupName)
                 }
                 throw IOException("The selected storage provider could not publish staged file " + finalName +
@@ -692,7 +692,7 @@ class WorkspaceFolderAccess(context: Context) {
             // the backup still exists. Cleanup failure leaves a recoverable previous copy.
             runCatching {
                 val backup = listChildrenChecked(parent).firstOrNull { it.name == backupName }
-                if (backup != null && !backup.delete()) {
+                if (backup != null && !backup.document.delete()) {
                     throw IOException("Unable to remove SAF backup " + backupName)
                 }
             }.onFailure {
