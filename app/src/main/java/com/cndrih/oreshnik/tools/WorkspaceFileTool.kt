@@ -32,7 +32,7 @@ class WorkspaceFileTool(
             action in setOf("list", "changes", "apply_changes", "discard_changes")) root else resolve(path)
         when (action) {
             "list" -> {
-                val directory = if (path.isBlank()) root else target
+                val directory = if (path.isBlank() || path.trim() == ".") root else target
                 require(directory.exists() && directory.isDirectory) { "Directory does not exist" }
                 val entries = directory.listFiles()?.sortedBy { it.name.lowercase() }.orEmpty()
                 ToolResult(true, if (entries.isEmpty()) "(empty directory)" else entries.joinToString("\n") {
