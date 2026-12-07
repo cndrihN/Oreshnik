@@ -149,7 +149,11 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val radare2Ready = !hasRadare2Assets || (radare2Marker.isFile && radare2Marker.readText() == radare2Manifest &&
             r2Binary.isFile && r2Binary.canExecute() && File(app.filesDir, "libs/libc++_shared.so").isFile &&
             File(app.filesDir, "r2work/radare2/plugins").isDirectory)
-        if (marker.isFile && marker.readText() == installManifest && phpIni.isFile && composerEntryPoint.isFile && composerAutoloader.isFile && nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
+        if (marker.isFile && marker.readText() == installManifest &&
+            phpIni.isFile && phpIni.canRead() &&
+            composerEntryPoint.isFile && composerEntryPoint.canRead() && composerEntryPoint.canExecute() &&
+            composerAutoloader.isFile && composerAutoloader.canRead() &&
+            nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
             AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
             return "Bundled runtimes already installed for $abi: $manifest"
@@ -230,11 +234,13 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 AppFileLogger.functionEvent("NdkToolchain", "install", "SUCCESS",
                     "abi=$abi manifest=${ndkManifest.take(220)}")
             }
-            require(phpIni.isFile) { "Bundled PHP configuration is missing" }
-            require(composerEntryPoint.isFile && composerAutoloader.isFile) {
+            require(phpIni.isFile && phpIni.canRead()) { "Bundled PHP configuration is missing or unreadable." }
+            require(composerEntryPoint.isFile && composerAutoloader.isFile && composerAutoloader.canRead()) {
                 "Bundled Composer source files are incomplete. Reinstall the current Oreshnik APK."
             }
-            composerEntryPoint.setReadable(true, false)
+            require(composerEntryPoint.setReadable(true, false) && composerEntryPoint.canRead()) {
+                "Bundled Composer source entrypoint could not be made readable."
+            }
             require(composerEntryPoint.setExecutable(true, false) && composerEntryPoint.canExecute()) {
                 "Bundled Composer entrypoint could not be made executable."
             }
