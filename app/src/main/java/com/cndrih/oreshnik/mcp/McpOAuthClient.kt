@@ -473,7 +473,8 @@ class McpOAuthClient(
             .digest(cacheKey.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
         val preferences = context?.getSharedPreferences("mcp_oauth_registration_v1", Context.MODE_PRIVATE)
-        synchronized(dynamicClientIds) {
+        val registrationLock = dynamicClientRegistrationLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(registrationLock) {
             dynamicClientIds[cacheKey]?.let { return it }
             preferences?.getString(storageKey, null)?.takeIf { it.isNotBlank() }?.let { cached ->
                 dynamicClientIds[cacheKey] = cached
