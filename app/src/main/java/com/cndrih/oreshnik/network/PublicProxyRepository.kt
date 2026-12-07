@@ -166,40 +166,52 @@ class PublicProxyRepository(context: Context) {
     }
 
     fun refresh(): List<PublicProxyServer> {
+        val previous = cached()
         val collected = linkedMapOf<String, PublicProxyServer>()
+        val successfulProtocols = mutableSetOf<String>()
         listOf("http", "socks5").forEach { protocol ->
-            val url = "https://proxycheck.app/api/v1/public-proxies?protocol=$protocol&fresh_minutes=30&quality=full&sort=latency_asc&limit=100"
-            val request = Request.Builder().url(url).header("Accept", "application/json").build()
-            directClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) error("Proxy directory returned HTTP ${response.code}")
-                val root = JSONObject(response.body?.string().orEmpty())
-                val items = root.optJSONArray("items") ?: JSONArray()
-                for (i in 0 until items.length()) {
-                    val item = items.optJSONObject(i) ?: continue
-                    if (!item.optString("status").equals("live", true)) continue
-                    val raw = item.optString("proxy_norm")
-                    val parsed = runCatching { URI(raw) }.getOrNull() ?: continue
-                    val host = parsed.host ?: continue
-                    val port = parsed.port
-                    if (port !in 1..65535 || host.isBlank()) continue
-                    val scheme = parsed.scheme?.lowercase() ?: protocol
-                    if (scheme !in setOf("http", "https", "socks5")) continue
-                    val normalized = "${if (scheme == "https") "http" else scheme}://$host:$port"
-                    collected.putIfAbsent(normalized, PublicProxyServer(
-                        url = normalized,
-                        protocol = if (scheme == "socks5") "SOCKS5" else "HTTP",
-                        country = item.optString("country", "—"),
-                        latencyMs = item.optInt("ttfb_ms", item.optInt("connect_ms", -1)),
-                        anonymity = item.optString("anonymity", "unknown"),
-                        checkedAt = item.optString("checked_at"),
-                        status = "listed-live"
-                    ))
+            try {
+                val url = "https://proxycheck.app/api/v1/public-proxies?protocol=$protocol&fresh_minutes=30&quality=full&sort=latency_asc&limit=100"
+                val request = Request.Builder().url(url).header("Accept", "application/json").build()
+                directClient.newCall(request).execute().use { response ->
+                    if (!response.isSuccessful) error("Proxy directory returned HTTP ${response.code}")
+                    val root = JSONObject(response.body?.string().orEmpty())
+                    val items = root.optJSONArray("items") ?: JSONArray()
+                    for (i in 0 until items.length()) {
+                        val item = items.optJSONObject(i) ?: continue
+                        if (!item.optString("status").equals("live", true)) continue
+                        val raw = item.optString("proxy_norm")
+                        val parsed = runCatching { URI(raw) }.getOrNull() ?: continue
+                        val host = parsed.host ?: continue
+                        val port = parsed.port
+                        if (port !in 1..65535 || host.isBlank()) continue
+                        val scheme = parsed.scheme?.lowercase() ?: protocol
+                        if (scheme !in setOf("http", "https", "socks5")) continue
+                        val normalized = "${if (scheme == "https") "http" else scheme}://$host:$port"
+                        collected.putIfAbsent(normalized, PublicProxyServer(
+                            url = normalized,
+                            protocol = if (scheme == "socks5") "SOCKS5" else "HTTP",
+                            country = item.optString("country", "—"),
+                            latencyMs = item.optInt("ttfb_ms", item.optInt("connect_ms", -1)),
+                            anonymity = item.optString("anonymity", "unknown"),
+                            checkedAt = item.optString("checked_at"),
+                            status = "listed-live"
+                        ))
+                    }
                 }
+                successfulProtocols += protocol
+            } catch (error: Exception) {
+                AppFileLogger.warn("Proxy", "Could not refresh $protocol proxy directory; cached entries are retained", error)
             }
         }
-        // Keep user-managed endpoints across directory refreshes; the public feed does not know about them.
-        cached().filter { it.country == "Custom" }.forEach { custom ->
-            collected.putIfAbsent(custom.url, custom)
+        previous.filter { server ->
+            val protocol = if (server.protocol.equals("SOCKS5", true)) "socks5" else "http"
+            protocol !in successfulProtocols
+        }.forEach { collected.putIfAbsent(it.url, it) }
+        previous.filter { it.country == "Custom" }.forEach { collected.putIfAbsent(it.url, it) }
+        if (successfulProtocols.isEmpty()) {
+            AppFileLogger.warn("Proxy", "Both public proxy directory requests failed; returning cached candidates")
+            return previous
         }
         val result = collected.values.sortedWith(compareBy<PublicProxyServer> { if (it.country == "Custom") -1 else if (it.latencyMs < 0) Int.MAX_VALUE else it.latencyMs })
             .take(150)
@@ -209,7 +221,8 @@ class PublicProxyRepository(context: Context) {
                 .put("latencyMs", p.latencyMs).put("anonymity", p.anonymity).put("checkedAt", p.checkedAt)
                 .put("status", p.status).put("exitIp", p.exitIp))
         }
-        prefs.edit().putString("servers_json", json.toString()).putLong("last_refresh", System.currentTimeMillis()).apply()
+        prefs.edit().putString("servers_json", json.toString())
+            .putLong("last_refresh", System.currentTimeMillis()).apply()
         AppFileLogger.info("Proxy", "Refreshed public proxy directory: ${result.size} candidates")
         return result
     }
