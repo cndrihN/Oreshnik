@@ -25,6 +25,10 @@ internal object TrafficCaptureRedactor {
                 Regex("""(?i)(["']?(?:password|passwd|passcode|pin|otp|token|access_token|refresh_token|id_token|api[_-]?key|client[_-]?secret|secret|session|session_token)["']?\s*[:=]\s*["']?)[^"'&,}\s]+"""),
                 "$1[REDACTED]"
             )
+        safe = safe.replace(
+            Regex("""(?i)(https?://)[^/@:\\s]+:[^/@\\s]+@"""),
+            "$1[REDACTED]@"
+        )
         if (safe.length > maxChars) {
             safe = safe.take(maxChars) + "\n[Capture output truncated at the safe model-context limit.]"
         }
