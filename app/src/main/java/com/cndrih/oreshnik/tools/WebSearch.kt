@@ -88,7 +88,9 @@ object WebSearch {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS)
         .dns(publicOnlyDns)
         .addNetworkInterceptor(connectionGuard)
-.followRedirects(true).build()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     /** Candidate image downloads never follow redirects; DNS and connected-socket guards are inherited. */
     private val imageFetchHttp = http.newBuilder()
@@ -276,33 +278,79 @@ object WebSearch {
      * immediately instead of running to its timeout. The body is read inside the callback so no blocking read is left
      * on the caller's thread.
      */
-    private suspend fun get(url: String): String = suspendCancellableCoroutine { cont ->
-        val call = http.newCall(Request.Builder().url(url).header("User-Agent", UA).header("Accept-Language", "en").build())
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
+    /**
+     * Validates literals before opening a socket and follows redirects manually so OkHttp
+     * cannot connect to a private IP literal before the interceptor gets a chance to reject it.
+     */
+    internal fun validatePublicWebTarget(url: okhttp3.HttpUrl) {
+        if (url.scheme != "https" && url.scheme != "http") {
+            throw IOException("Blocked: only HTTP(S) destinations are allowed")
+        }
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) {
+            throw IOException("Blocked: URL user-info is not allowed")
+        }
+        val host = url.host
+        if (ipv4Literal.matches(host) || host.contains(':')) {
+            val literal = runCatching { InetAddress.getByName(host) }.getOrNull()
+            if (literal == null || isBlockedAddress(literal)) {
+                throw IOException("Blocked: this IP address is private, local or reserved")
             }
-            override fun onResponse(call: Call, response: Response) {
-                val result = runCatching {
-                    response.use { r ->
-                        if (!r.isSuccessful) error("HTTP ${r.code}")
-                        val body = r.body ?: return@use ""
-                        val mediaType = body.contentType()
-                        val contentType = mediaType?.toString().orEmpty()
-                        if (!WebSearchHtmlParser.isTextualContentType(contentType)) {
-                            throw IOException("The requested URL returned non-text content ($contentType). Use web_file_search or the browser download action for binary files.")
-                        }
-                        val source = body.source()
-                        source.request(MAX_BYTES)
-                        val bytes = source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES))
-                        val charset = mediaType?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
-                        String(bytes, charset)
-                    }
+        }
+    }
+
+    private suspend fun executeWithoutRedirects(url: okhttp3.HttpUrl): Response =
+        suspendCancellableCoroutine { cont ->
+            val request = Request.Builder().url(url)
+                .header("User-Agent", UA)
+                .header("Accept-Language", "en")
+                .build()
+            val call = http.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    if (cont.isActive) cont.resumeWithException(error)
                 }
-                if (cont.isActive) cont.resumeWith(result)
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) cont.resumeWith(Result.success(response))
+                    else response.close()
+                }
+            })
+        }
+
+    private suspend fun get(url: String): String {
+        var current = url.toHttpUrlOrNull() ?: throw IOException("Invalid URL")
+        var redirects = 0
+        while (true) {
+            validatePublicWebTarget(current)
+            val outcome = executeWithoutRedirects(current).use { response ->
+                if (response.code in setOf(300, 301, 302, 303, 307, 308)) {
+                    if (redirects >= 5) throw IOException("Too many redirects")
+                    redirects++
+                    val location = response.header("Location")
+                        ?: throw IOException("HTTP ${response.code} redirect omitted Location")
+                    val target = response.request.url.resolve(location)
+                        ?: throw IOException("Invalid redirect destination")
+                    validatePublicWebTarget(target)
+                    target to null
+                } else {
+                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                    val body = response.body ?: return@use null to ""
+                    val mediaType = body.contentType()
+                    val contentType = mediaType?.toString().orEmpty()
+                    if (!WebSearchHtmlParser.isTextualContentType(contentType)) {
+                        throw IOException("The requested URL returned non-text content ($contentType). Use web_file_search or the browser download action for binary files.")
+                    }
+                    val source = body.source()
+                    source.request(MAX_BYTES)
+                    val bytes = source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES))
+                    val charset = mediaType?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    null to String(bytes, charset)
+                }
             }
-        })
+            val redirect = outcome.first
+            if (redirect != null) current = redirect else return outcome.second.orEmpty()
+        }
     }
 
     /**
