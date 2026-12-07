@@ -203,10 +203,20 @@ class EmbeddedGitRunner(
             it == "-a" || it == "--all" ||
                 (it.startsWith("-") && !it.startsWith("--") && it.length > 2 && it.drop(1).contains('a'))
         }
-        val commit = git.commit()
+        val localConfig = git.repository.config
+        val globalConfig = loadGlobalConfig()
+        val authorName = localConfig.getString("user", null, "name")
+            ?: globalConfig.getString("user", null, "name")
+        val authorEmail = localConfig.getString("user", null, "email")
+            ?: globalConfig.getString("user", null, "email")
+        val command = git.commit()
             .setMessage(message)
             .setAll(includeTrackedChanges)
-            .call()
+        if (!authorName.isNullOrBlank() && !authorEmail.isNullOrBlank()) {
+            command.setAuthor(authorName, authorEmail)
+            command.setCommitter(authorName, authorEmail)
+        }
+        val commit = command.call()
         return ToolResult(true, "Committed " + commit.id.abbreviate(12).name() + ": " + commit.shortMessage)
     }
 
@@ -325,16 +335,15 @@ class EmbeddedGitRunner(
         }
     }
 
+    private fun loadGlobalConfig(): StoredConfig =
+        FileBasedConfig(null, globalConfigFile, FS.DETECTED).apply {
+            if (globalConfigFile.isFile) load()
+        }
+
     private fun config(git: Git, args: List<String>): ToolResult {
         val global = args.contains("--global")
         val values = args.filterNot { it == "--local" || it == "--global" }
-        val config: StoredConfig = if (global) {
-            FileBasedConfig(null, globalConfigFile, FS.DETECTED).apply {
-                if (globalConfigFile.isFile) load()
-            }
-        } else {
-            git.repository.config
-        }
+        val config: StoredConfig = if (global) loadGlobalConfig() else git.repository.config
         if (values.isEmpty() || values.first() == "--list" || values.first() == "-l") {
             val lines = config.sections.flatMap { section ->
                 config.getNames(section).map { key -> "$section.$key=${config.getString(section, null, key).orEmpty()}" }

@@ -69,6 +69,12 @@ class EmbeddedGitRunnerTest {
         assertTrue(get.success)
         assertEquals("Oreshnik Global", get.output)
         assertTrue(globalConfig.readText().contains("Oreshnik Global"))
+
+        val tracked = project.resolve("global-user.txt")
+        tracked.writeText("global identity")
+        assertTrue(runner.execute(listOf("add", "global-user.txt")).success)
+        val commit = runner.execute(listOf("commit", "-m", "use global identity"))
+        assertTrue(commit.output, commit.success)
     }
 
     @Test
