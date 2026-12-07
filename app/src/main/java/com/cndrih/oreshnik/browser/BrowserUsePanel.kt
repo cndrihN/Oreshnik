@@ -135,9 +135,30 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         foldableViews.add(addressRow)
 
         val controls = LinearLayout(context).apply { orientation = LinearLayout.HORIZONTAL }
-        controls.addView(button("‹") { current?.let { if (it.canGoBack()) it.goBack() }; moveCursor(dp(30).toFloat(), dp(18).toFloat(), true) })
-        controls.addView(button("›") { current?.let { if (it.canGoForward()) it.goForward() }; moveCursor(dp(72).toFloat(), dp(18).toFloat(), true) })
-        controls.addView(button("↻") { current?.reload(); moveCursor(dp(112).toFloat(), dp(18).toFloat(), true) })
+        controls.addView(button("‹") {
+            current?.takeIf { it.canGoBack() }?.let {
+                currentTab?.isLoading = true
+                pageLoading = true
+                it.goBack()
+            }
+            moveCursor(dp(30).toFloat(), dp(18).toFloat(), true)
+        })
+        controls.addView(button("›") {
+            current?.takeIf { it.canGoForward() }?.let {
+                currentTab?.isLoading = true
+                pageLoading = true
+                it.goForward()
+            }
+            moveCursor(dp(72).toFloat(), dp(18).toFloat(), true)
+        })
+        controls.addView(button("↻") {
+            current?.let {
+                currentTab?.isLoading = true
+                pageLoading = true
+                it.reload()
+            }
+            moveCursor(dp(112).toFloat(), dp(18).toFloat(), true)
+        })
         controls.addView(button("⌂") { navigate("https://www.google.com"); moveCursor(dp(150).toFloat(), dp(18).toFloat(), true) })
         controls.addView(button("−") { current?.zoomOut() })
         controls.addView(button("+") { current?.zoomIn() })
@@ -1281,6 +1302,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 val index = args["index"]?.toIntOrNull()?.coerceIn(0, 20) ?: 0
                 if (!confirmFormSubmission(index)) BrowserActionResult(false, "Form submission cancelled by the user.")
                 else {
+                    currentTab?.isLoading = true
                     pageLoading = true
                     val output = submitForm(index)
                     awaitPageLoad(12000L)
@@ -1430,18 +1452,21 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 }
             }
             "back" -> if (web.canGoBack()) {
+                currentTab?.isLoading = true
                 pageLoading = true
                 moveCursor(dp(28).toFloat(), dp(18).toFloat(), true)
                 web.goBack()
                 "Back"
             } else "No previous page"
             "forward" -> if (web.canGoForward()) {
+                currentTab?.isLoading = true
                 pageLoading = true
                 moveCursor(dp(70).toFloat(), dp(18).toFloat(), true)
                 web.goForward()
                 "Forward"
             } else "No next page"
             "reload" -> {
+                currentTab?.isLoading = true
                 pageLoading = true
                 moveCursor(dp(112).toFloat(), dp(18).toFloat(), true)
                 web.reload()
