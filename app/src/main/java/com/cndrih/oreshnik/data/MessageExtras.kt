@@ -132,6 +132,38 @@ class MessageExtrasStore(context: Context) {
         editor.apply()
     }
 
+    /** Every app-private file currently referenced by persisted or transient message extras. */
+    @Synchronized
+    fun allFileReferences(): List<String> =
+        prefs.all.values.filterIsInstance<String>().flatMap(::filesIn) +
+            memory.values.flatMap(::fileReferences).filter { it.isNotBlank() }
+
+    /**
+     * Remove stale conversation-owned records after a full database restore. Incognito and
+     * unassigned composer records are transient and are deliberately preserved.
+     */
+    @Synchronized
+    fun retainSessionRecords(keepKeys: Set<String>) {
+        val transientPrefixes = listOf(
+            "session_${INCOGNITO_SESSION_ID}_",
+            "session_${UNASSIGNED_SESSION_ID}_"
+        )
+        fun shouldRemove(key: String): Boolean {
+            val staleConversationKey = key.startsWith("session_") &&
+                key !in keepKeys &&
+                transientPrefixes.none { prefix -> key.startsWith(prefix) }
+            // Remove the pre-session-key migration format too; it cannot be associated safely
+            // with the imported set of conversations and otherwise keeps stale file references alive.
+            val staleLegacyKey = Regex("^(user|assistant)_[0-9]+$").matches(key)
+            return staleConversationKey || staleLegacyKey
+        }
+
+        memory.keys.filter(::shouldRemove).forEach(memory::remove)
+        val editor = prefs.edit()
+        prefs.all.keys.filter(::shouldRemove).forEach(editor::remove)
+        editor.apply()
+    }
+
     /** Attachment files (and video thumbnails) referenced by a raw persisted record. */
     fun filesIn(raw: String): List<String> = runCatching {
         parse(JSONObject(raw)).let { extras ->
@@ -139,6 +171,10 @@ class MessageExtrasStore(context: Context) {
                 extras.richResults.map { it.localPath }
         }.filter { it.isNotBlank() }
     }.getOrDefault(emptyList())
+
+    private fun fileReferences(extras: MessageExtras): List<String> =
+        extras.attachments.flatMap { listOf(it.path, it.thumb) } +
+            extras.richResults.map { it.localPath }
 
     private fun toJson(e: MessageExtras) = JSONObject()
         .put("steps", JSONArray(e.steps.takeLast(120)))

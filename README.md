@@ -152,7 +152,7 @@ Some optional runtime features have higher Android-version or architecture requi
 
 - Android Studio with Android SDK Platform 36.
 - JDK 17.
-- Android NDK `27.0.12077973`.
+- Android NDK `30.0.16248370` (the version pinned in `app/build.gradle.kts`).
 - Gradle and Android Gradle Plugin versions configured by the project.
 - Internet access to resolve Gradle and Maven dependencies on the first build.
 
@@ -219,7 +219,7 @@ A simplified view of the source tree:
 .
 ├── app/
 │   └── src/main/
-│       ├── java/com/aicn/agent/
+│       ├── java/com/cndrih/oreshnik/
 │       │   ├── data/        # Persistence and application data
 │       │   ├── tools/       # Agent tools and tool registry
 │       │   ├── network/     # Provider and network integrations

@@ -28,7 +28,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
         "java-21-openjdk"
     }
 
-    fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
+    fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String =
+        RuntimeInstallLock.withLock { installBundledLocked(onProgress) }
+
+    private fun installBundledLocked(onProgress: ((String, Int, Int, Long) -> Unit)?): String {
         AppFileLogger.info("RuntimeInstaller", "Starting bundled runtime validation and extraction")
         val abi = Build.SUPPORTED_ABIS.firstOrNull { candidate ->
             runCatching { app.assets.list("runtimes/$candidate")?.isNotEmpty() == true }.getOrDefault(false)
@@ -305,12 +308,13 @@ class WorkspaceRuntimeInstaller(context: Context) {
     }
 
     /** Import a previously saved decompiler ZIP and install it using the same safe extractor. */
-    fun importDecompilerArchive(source: Uri, onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
-        val manifest = app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
-        require(manifest.isNotBlank()) { "Bundled decompiler manifest is missing or empty" }
-        installDecompilerBundle(manifest, onProgress, source)
-        return "Imported and verified OpenJDK 21, JADX and Apktool into " + File(root, "decompilers").absolutePath
-    }
+    fun importDecompilerArchive(source: Uri, onProgress: ((String, Int, Int, Long) -> Unit)? = null): String =
+        RuntimeInstallLock.withLock {
+            val manifest = app.assets.open("decompilers/manifest.txt").bufferedReader().use { it.readText().trim() }
+            require(manifest.isNotBlank()) { "Bundled decompiler manifest is missing or empty" }
+            installDecompilerBundle(manifest, onProgress, source)
+            "Imported and verified OpenJDK 21, JADX and Apktool into " + File(root, "decompilers").absolutePath
+        }
 
     /**
      * Extracts runtime data into app-private storage. The executable Java launcher is packaged

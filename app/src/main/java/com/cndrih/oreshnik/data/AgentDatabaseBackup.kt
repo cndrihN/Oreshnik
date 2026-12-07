@@ -19,7 +19,8 @@ class AgentDatabaseBackup(
     private val database: AgentDatabase,
     private val mirror: RoomStoreMirror,
     private val context: Context? = null,
-    private val extras: MessageExtrasStore? = null
+    private val extras: MessageExtrasStore? = null,
+    private val protectedAttachmentPaths: Collection<String> = emptyList()
 ) {
     companion object {
         const val FORMAT = "aicn.database-backup"
@@ -263,6 +264,10 @@ class AgentDatabaseBackup(
             }
         }
 
+        val previousAttachmentPaths = if (context != null && extras != null) {
+            extras.allFileReferences()
+        } else emptyList()
+
         database.withTransaction {
             val dao = database.dataDao()
             dao.deleteAllSessions()
@@ -279,17 +284,35 @@ class AgentDatabaseBackup(
         var restoredExtras = 0
         val restoreContext = context
         val restoreExtras = extras
-        if (extrasArray != null && restoreContext != null && restoreExtras != null) {
-            for (i in 0 until extrasArray.length()) {
-                val item = extrasArray.optJSONObject(i) ?: continue
-                val role = item.optString("role")
-                val createdAt = item.optLong("createdAt", Long.MIN_VALUE)
-                val ownerSessionId = item.optString("sessionId").takeIf { it in sessionIds }
-                    ?: legacyExtraOwners[role to createdAt]
-                    ?: continue
-                if (runCatching {
-                    ExtrasPortability.import(restoreContext, restoreExtras, item, sessionIdOverride = ownerSessionId)
-                }.isSuccess) restoredExtras++
+        if (restoreContext != null && restoreExtras != null) {
+            val retainedKeys = linkedSetOf<String>()
+            if (extrasArray != null) {
+                for (i in 0 until extrasArray.length()) {
+                    val item = extrasArray.optJSONObject(i) ?: continue
+                    val role = item.optString("role")
+                    val createdAt = item.optLong("createdAt", Long.MIN_VALUE)
+                    val ownerSessionId = item.optString("sessionId").takeIf { it in sessionIds }
+                        ?: legacyExtraOwners[role to createdAt]
+                        ?: continue
+                    if (runCatching {
+                        ExtrasPortability.import(restoreContext, restoreExtras, item, sessionIdOverride = ownerSessionId)
+                    }.isSuccess) {
+                        retainedKeys += restoreExtras.storageKey(ownerSessionId, role, createdAt)
+                        restoredExtras++
+                    }
+                }
+            }
+
+            // The DB now contains only imported conversations. Retire their stale extras and
+            // delete only attachment/result files that no retained message or pending composer uses.
+            restoreExtras.retainSessionRecords(retainedKeys)
+            val stillReferenced = restoreExtras.allFileReferences() + protectedAttachmentPaths
+            AttachmentCleanupPolicy.unreferencedFiles(
+                attachmentDirectory = AttachmentUtils.dir(restoreContext),
+                candidatePaths = previousAttachmentPaths,
+                referencedPaths = stillReferenced
+            ).forEach { file ->
+                runCatching { file.delete() }
             }
         }
         return RestoreReport(sessions.size, tasks.size, messages.size, root.optLong("createdAt"), restoredExtras,
