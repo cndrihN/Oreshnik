@@ -18,7 +18,7 @@ internal object TrafficCaptureRedactor {
                 "$1[REDACTED]"
             )
             .replace(
-                Regex("""(?i)([?&](?:access_token|refresh_token|id_token|token|api[_-]?key|client[_-]?secret|password|passwd|secret|session|session_token)=)[^&\s]+"""),
+                Regex("""(?i)([?&](?:access_token|refresh_token|id_token|token|api[_-]?key|x-goog-api-key|key|client[_-]?secret|password|passwd|secret|session|session_token)=)[^&\s]+"""),
                 "$1[REDACTED]"
             )
             .replace(
