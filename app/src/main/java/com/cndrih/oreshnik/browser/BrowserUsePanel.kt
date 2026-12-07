@@ -37,6 +37,7 @@ import java.io.File
 import kotlin.coroutines.resume
 import com.cndrih.oreshnik.R
 import java.net.URLEncoder
+import java.util.UUID
 
 data class BrowserActionResult(
     val success: Boolean,
@@ -1165,8 +1166,10 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
     suspend fun performActionForAgent(args: Map<String, String>): BrowserActionResult {
         if (destroyed) return BrowserActionResult(false, "Browser is closed. Open it again from Add to chat.")
-        incognitoProfileFailure?.let { return BrowserActionResult(false, it) }
         val action = args["action"]?.lowercase().orEmpty()
+        if (action !in setOf("exit", "close", "stop_browser")) {
+            incognitoProfileFailure?.let { return BrowserActionResult(false, it) }
+        }
         return when (action) {
             "search" -> {
                 val startedAt = android.os.SystemClock.elapsedRealtime()

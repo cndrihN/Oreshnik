@@ -51,6 +51,7 @@ class WorkspaceFileTool(
                 )
                 val bytes = content.toByteArray(Charsets.UTF_8)
                 require(bytes.size <= MAX_BYTES) { "Content exceeds 1 MB write limit" }
+                requireNoSymbolicLinkSegments(path)
                 require(!isGitMetadataTarget(target)) { "Writes inside .git metadata are blocked to protect repository integrity" }
                 workspaceAccess.mutatePathAndSync(path) { writeLocalAtomically(target, content) }
                 ToolResult(true, "Wrote " + bytes.size + " bytes to " + relative(target))
@@ -59,10 +60,12 @@ class WorkspaceFileTool(
                 val content = request.arguments["content"] ?: return ToolResult(
                     false, WorkspaceFileArgumentPolicy.missingContentMessage(action), "missing_content"
                 )
+                requireNoSymbolicLinkSegments(path)
                 require(!isGitMetadataTarget(target)) { "Staging writes inside .git metadata is blocked" }
                 ToolResult(true, changeSet.stageWrite(path, content))
             }
             "stage_delete" -> {
+                requireNoSymbolicLinkSegments(path)
                 require(!isGitMetadataTarget(target)) { "Staging deletes inside .git metadata is blocked" }
                 ToolResult(true, changeSet.stageDelete(path))
             }
@@ -78,6 +81,7 @@ class WorkspaceFileTool(
                 "user_confirmation_required")
             "discard_changes" -> ToolResult(true, changeSet.discard(path.takeIf { it.isNotBlank() }))
             "mkdir" -> {
+                requireNoSymbolicLinkSegments(path)
                 require(!isGitMetadataTarget(target)) { "Creating directories inside .git metadata is blocked" }
                 workspaceAccess.mutatePathAndSync(path) {
                     require(target.mkdirs() || target.isDirectory) { "Unable to create directory" }
@@ -86,6 +90,7 @@ class WorkspaceFileTool(
             }
             "delete" -> {
                 require(target != root) { "Workspace root cannot be deleted" }
+                requireNoSymbolicLinkSegments(path)
                 require(!isGitMetadataTarget(target)) { "Mutations inside .git metadata are blocked to protect repository integrity" }
                 workspaceAccess.mutatePathAndSync(path) {
                     require(target.exists()) { "Path does not exist" }
@@ -137,6 +142,16 @@ class WorkspaceFileTool(
             }
         } finally {
             if (temp.exists()) temp.delete()
+        }
+    }
+
+    private fun requireNoSymbolicLinkSegments(path: String) {
+        var current = root.toPath()
+        path.split('/').filter { it.isNotBlank() }.forEach { segment ->
+            current = current.resolve(segment)
+            require(!Files.isSymbolicLink(current)) {
+                "Workspace mutations do not follow symbolic links: " + path
+            }
         }
     }
 

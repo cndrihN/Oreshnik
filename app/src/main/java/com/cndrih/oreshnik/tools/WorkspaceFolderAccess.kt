@@ -442,8 +442,19 @@ class WorkspaceFolderAccess(context: Context) {
     }
 
     private fun resolveLocalWorkspacePath(relativePath: String): File {
+        val segments = validateRelativePath(relativePath)
+        require(segments.none(::isInternalSyncArtifact)) {
+            "Internal workspace synchronization paths are protected"
+        }
+        var path = root.toPath()
+        segments.forEach { segment ->
+            path = path.resolve(segment)
+            require(!java.nio.file.Files.isSymbolicLink(path)) {
+                "Workspace mutations do not follow symbolic links: " + relativePath
+            }
+        }
         val base = root.canonicalFile
-        val candidate = File(base, relativePath).canonicalFile
+        val candidate = path.toFile().canonicalFile
         require(candidate.toPath().startsWith(base.toPath()) && candidate != base) {
             "Workspace path escapes the selected project folder"
         }
@@ -493,7 +504,8 @@ class WorkspaceFolderAccess(context: Context) {
 
     private fun copySelectedTreeToMirror(source: DocumentFile, destination: File, depth: Int = 0) {
         if (depth > MAX_SYNC_DEPTH) throw IOException("Selected folder exceeds the safe nesting depth")
-        require(source.canRead()) { "The selected folder cannot be read" }
+        // The checked child cursor below is the authoritative access check; avoid a separate
+        // provider metadata query for every nested directory.
         require(destination.mkdirs() || destination.isDirectory) { "Unable to create a temporary workspace snapshot" }
         val children = listChildrenChecked(source)
         val seenNames = HashSet<String>()
