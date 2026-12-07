@@ -110,8 +110,9 @@ class WorkspaceFolderAccess(context: Context) {
     }
 
     /**
-     * Serialize a local workspace mutation and its SAF push. The pending marker is committed
-     * before the local change, and remains set if either the mutation or remote sync fails.
+     * Pull a current snapshot, perform the local operation, then push it.
+     * The durable pending marker is owned by syncToSelectedLocked(), so a rejected
+     * validation does not strand the workspace in a permanently dirty state.
      */
     fun <T> mutateLocalAndSync(block: () -> T): T = synchronized(PROCESS_LOCK) {
         if (selectedUri != null) {
@@ -121,11 +122,7 @@ class WorkspaceFolderAccess(context: Context) {
                         "Push pending changes from Tools before making another change."
                 )
             }
-            // Mutations get a fresh remote snapshot; read/list operations do not trigger SAF pulls.
             syncFromSelectedLocked()
-            check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
-                "Unable to record the pending workspace change safely"
-            }
         }
         val result = block()
         syncToSelectedLocked()
