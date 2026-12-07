@@ -502,7 +502,12 @@ class McpOAuthClient(
             }
         }
     }
-    private fun invalidateDynamicClient(metadata: McpOAuthMetadata, redirectUri: String, clientId: String) {
+    private fun invalidateDynamicClient(
+        metadata: McpOAuthMetadata,
+        redirectUri: String,
+        clientId: String,
+        scopes: List<String>
+    ) {
         val endpoint = metadata.registrationEndpoint ?: return
         val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri
         val storageKey = "client_" + MessageDigest.getInstance("SHA-256")
