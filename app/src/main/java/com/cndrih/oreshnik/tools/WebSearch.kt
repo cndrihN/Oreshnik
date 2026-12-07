@@ -861,7 +861,7 @@ object WebSearch {
     }
 
     private fun unwrapSearchUrl(raw: String, engine: String): String {
-        var value = android.text.Html.fromHtml(raw.replace("&amp;", "&"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+        var value = WebSearchHtmlParser.cleanHtmlToText(raw, maxChars = 4_000)
         if (value.startsWith("//")) value = "https:$value"
         if (value.startsWith("/url?") || value.startsWith("/l/?")) {
             val prefix = if (engine == "bing") "https://www.bing.com" else if (engine == "duckduckgo") "https://duckduckgo.com" else "https://www.google.com"
