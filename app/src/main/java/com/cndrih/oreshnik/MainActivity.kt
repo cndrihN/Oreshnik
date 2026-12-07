@@ -1187,7 +1187,13 @@ class MainActivity : AppCompatActivity() {
                 return
             } else if (requestCode == requestExportDatabase) {
                 lifecycleScope.launch {
-                    runCatching { withContext(Dispatchers.IO) { AgentDatabaseBackup(agentDatabase, roomStoreMirror, applicationContext, extrasStore).exportJson() } }
+                    runCatching { withContext(Dispatchers.IO) { AgentDatabaseBackup(
+                                    agentDatabase,
+                                    roomStoreMirror,
+                                    applicationContext,
+                                    extrasStore,
+                                    pendingAttachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
+                                ).exportJson() } }
                         .onSuccess { backup ->
                             runCatching {
                                 contentResolver.openOutputStream(uri)?.use { it.write(backup.toByteArray(Charsets.UTF_8)) }
@@ -1214,7 +1220,13 @@ class MainActivity : AppCompatActivity() {
                         .setNegativeButton("Cancel", null)
                         .setPositiveButton("Restore") { _, _ ->
                             lifecycleScope.launch {
-                                val backupStore = AgentDatabaseBackup(agentDatabase, roomStoreMirror, applicationContext, extrasStore)
+                                val backupStore = AgentDatabaseBackup(
+                                    agentDatabase,
+                                    roomStoreMirror,
+                                    applicationContext,
+                                    extrasStore,
+                                    pendingAttachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
+                                )
                                 val result: Result<RestoreReport> = try {
                                     Result.success(withContext(Dispatchers.IO) { backupStore.restoreJson(raw) })
                                 } catch (confirmation: BackupProfileEndpointChangesRequireConfirmation) {
@@ -8121,39 +8133,16 @@ class MainActivity : AppCompatActivity() {
         deleted: List<ChatMessage>,
         discardPendingAttachments: Boolean = false
     ) {
-        // Capture UI-owned composer state on the main dispatcher before switching to IO.
         val pendingPathSnapshot = pendingAttachments
             .flatMap { listOf(it.path, it.thumb) }
             .filter { it.isNotBlank() }
-        withContext(Dispatchers.IO) {
-        // Migrate old unscoped records for messages still in the snapshot before collecting session-owned keys.
-        deleted.forEach { extrasStore.get(sessionId, it.role, it.createdAt) }
-        val all = extrasStore.allPersisted()
-        val sessionPrefix = "session_${sessionId}_"
-        // Do not rely only on the current message list: older clears/imports may already have orphaned extras.
-        val doomedKeys = all.keys.filter { it.startsWith(sessionPrefix) }.toSet()
-        val pendingPaths = if (discardPendingAttachments) pendingPathSnapshot else emptyList()
-        val protectedPendingPaths = if (discardPendingAttachments) emptyList() else pendingPathSnapshot
-        val doomedFiles = doomedKeys.flatMap { key -> all[key]?.let(extrasStore::filesIn).orEmpty() } +
-            extrasStore.inMemoryFilesFor(sessionId) + pendingPaths
-        val stillUsed = all.filterKeys { it !in doomedKeys }.values.flatMap(extrasStore::filesIn) +
-            extrasStore.inMemoryFilesExcluding(sessionId) + protectedPendingPaths
-        val filesToDelete = AttachmentCleanupPolicy.unreferencedFiles(
-            attachmentDirectory = AttachmentUtils.dir(this@MainActivity),
-            candidatePaths = doomedFiles,
-            referencedPaths = stillUsed
-        )
-        filesToDelete.forEach { file ->
-            runCatching {
-                if (file.exists() && !file.delete()) {
-                    AppFileLogger.warn("AttachmentCleanup", "Could not delete unreferenced attachment: " + file.name)
-                }
-            }.onFailure {
-                AppFileLogger.warn("AttachmentCleanup", "Attachment deletion failed: " + file.name, it)
-            }
-        }
-        extrasStore.removeSession(sessionId)
-        }
+        com.cndrih.oreshnik.data.MessageExtrasCleanup(applicationContext, extrasStore)
+            .purgeSession(
+                sessionId = sessionId,
+                deletedMessageKeys = deleted.map { it.role to it.createdAt },
+                pendingPaths = pendingPathSnapshot,
+                discardPendingAttachments = discardPendingAttachments
+            )
     }
 
     internal fun startNewSession(projectId: String? = null) {
