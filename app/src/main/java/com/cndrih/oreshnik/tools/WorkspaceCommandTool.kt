@@ -65,10 +65,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun cancel() {
         activeCancellations.forEach { it.set(true) }
         activeEmbeddedThreads.forEach { it.interrupt() }
-        active.get()?.let { process ->
-            process.destroy()
-            if (process.isAlive) process.destroyForcibly()
-        }
+        active.get()?.let(WorkspaceProcessTreeTerminator::terminate)
     }
 
     /** Commands the agent may safely advertise: built-ins/embedded runtimes plus executables verified on this device. */
@@ -709,9 +706,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val timedOut = runningProcess.isAlive && !outputLimitExceeded.get()
             if (timedOut || outputLimitExceeded.get()) {
-                runningProcess.destroy()
-                if (!runningProcess.waitFor(2, TimeUnit.SECONDS)) runningProcess.destroyForcibly()
-                runningProcess.waitFor(2, TimeUnit.SECONDS)
+                WorkspaceProcessTreeTerminator.terminate(runningProcess)
             }
             outputThread.join(2000)
             outputCaptureError.get()?.let { captureError ->
@@ -788,13 +783,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             AppFileLogger.error("WorkspaceCommand", "Command execution failed", error)
             ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
         } finally {
-            process?.let { running ->
-                if (running.isAlive) {
-                    runCatching { running.destroy() }
-                    runCatching { if (running.isAlive) running.destroyForcibly() }
-                    runCatching { running.waitFor(2, TimeUnit.SECONDS) }
-                }
-            }
+            process?.let(WorkspaceProcessTreeTerminator::terminate)
             if (workspaceAccess.hasPendingLocalChanges) {
                 runCatching { workspaceAccess.syncToSelected() }
                     .onFailure { AppFileLogger.error("WorkspaceCommand", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }

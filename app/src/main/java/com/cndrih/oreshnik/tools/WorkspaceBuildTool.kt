@@ -267,42 +267,9 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     }
 
     /** Descendant cleanup uses app-UID-visible PID/PPID pairs; it does not require root. */
-    private fun terminateProcessTree(process: Process) {
-        if (!process.isAlive) return
-        val pid = processPid(process)
-        if (pid != null && pid > 1L) {
-            val script = listOf(
-                "kill_tree() {",
-                "  parent=\"\$1\"",
-                "  for child in \$(ps -A -o PID,PPID 2>/dev/null | awk -v p=\"\$parent\" 'NR > 1 && \$2 == p { print \$1 }'); do",
-                "    kill_tree \"\$child\"",
-                "  done",
-                "  kill -TERM \"\$parent\" 2>/dev/null || true",
-                "}",
-                "kill_tree $pid",
-                "sleep 0.2",
-                "kill -KILL $pid 2>/dev/null || true"
-            ).joinToString("\n")
-            runCatching {
-                val killer = ProcessBuilder("/system/bin/sh", "-c", script).redirectErrorStream(true).start()
-                if (!killer.waitFor(2, TimeUnit.SECONDS)) killer.destroyForcibly()
-            }
-        }
-        process.destroy()
-        runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
-        if (process.isAlive) {
-            runCatching { process.destroyForcibly() }
-            runCatching { process.waitFor(750, TimeUnit.MILLISECONDS) }
-        }
-    }
+    private fun terminateProcessTree(process: Process) =
+        WorkspaceProcessTreeTerminator.terminate(process)
 
-    private fun processPid(process: Process): Long? = runCatching {
-        (Process::class.java.getMethod("pid").invoke(process) as Number).toLong()
-    }.recoverCatching {
-        val field = process.javaClass.getDeclaredField("pid")
-        field.isAccessible = true
-        (field.get(process) as Number).toLong()
-    }.getOrNull()
     private fun findAndroidSdk(requestedPath: String, project: File): File? {
         AndroidSdkManager(appContext).status()
         val candidates = buildList {
