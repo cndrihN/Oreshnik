@@ -1192,7 +1192,6 @@ class MainActivity : AppCompatActivity() {
                                     roomStoreMirror,
                                     applicationContext,
                                     extrasStore,
-                                    pendingAttachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
                                 ).exportJson() } }
                         .onSuccess { backup ->
                             runCatching {

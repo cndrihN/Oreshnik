@@ -65,7 +65,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun cancel() {
         activeCancellations.forEach { it.set(true) }
         activeEmbeddedThreads.forEach { it.interrupt() }
-        active.get()?.let(WorkspaceProcessTreeTerminator::terminate)
+        active.get()?.let(WorkspaceProcessTreeTerminator::requestTermination)
     }
 
     /** Commands the agent may safely advertise: built-ins/embedded runtimes plus executables verified on this device. */

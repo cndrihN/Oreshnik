@@ -24,6 +24,15 @@ internal object WorkspaceProcessTreeTerminator {
         """.trimIndent()
     }
 
+    /** Request cancellation without blocking an Activity/UI callback. Worker cleanup calls terminate() synchronously. */
+    fun requestTermination(process: Process) {
+        if (!process.isAlive) return
+        Thread({ terminate(process) }, "oreshnik-process-tree-cancel").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     fun terminate(process: Process) {
         val pid = processPid(process)
         val script = pid?.let(::killTreeScript)

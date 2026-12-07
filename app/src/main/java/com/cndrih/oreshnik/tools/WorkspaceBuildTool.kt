@@ -40,7 +40,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     )
 
     fun cancel() {
-        activeProcess.get()?.let(::terminateProcessTree)
+        activeProcess.get()?.let(WorkspaceProcessTreeTerminator::requestTermination)
     }
 
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
