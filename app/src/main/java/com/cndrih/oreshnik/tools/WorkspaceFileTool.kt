@@ -87,6 +87,7 @@ class WorkspaceFileTool(
             "delete" -> {
                 require(target != root) { "Workspace root cannot be deleted" }
                 require(target.exists()) { "Path does not exist" }
+                require(!isGitMetadataTarget(target)) { "Mutations inside .git metadata are blocked to protect repository integrity" }
                 workspaceAccess.mutateLocalAndSync {
                     if (target.isDirectory) {
                         require(!workspaceAccess.selectedPathContainsGitMetadata(path)) {
