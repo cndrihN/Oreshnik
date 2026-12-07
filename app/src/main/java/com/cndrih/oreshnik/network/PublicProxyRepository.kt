@@ -13,7 +13,44 @@ import java.net.Proxy
 import java.net.ProxySelector
 import java.net.SocketAddress
 import java.net.URI
+import java.net.InetAddress
+import java.net.Inet6Address
+import java.net.Socket
+import java.security.MessageDigest
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+private fun proxyCredentialProfile(endpoint: String): String =
+    "proxy_" + MessageDigest.getInstance("SHA-256")
+        .digest(endpoint.toByteArray(Charsets.UTF_8))
+        .take(12).joinToString("") { "%02x".format(it) }
+
+private fun proxyAuthPreferenceKey(endpoint: String): String = "proxy_auth_" + proxyCredentialProfile(endpoint)
+
+/** Never classify hostnames by IPv6 prefix; only literal private/loopback addresses bypass the proxy. */
+internal fun isLocalProxyDestinationHost(rawHost: String): Boolean {
+    val host = rawHost.removePrefix("[").removeSuffix("]").trimEnd('.').lowercase()
+    if (host.isBlank() || host == "localhost" || host.endsWith(".localhost") || host.endsWith(".local")) return true
+    fun isLocalIpv4(value: String): Boolean {
+        val parts = value.split('.')
+        if (parts.size != 4) return false
+        val octets = parts.map { it.toIntOrNull() ?: return false }
+        if (octets.any { it !in 0..255 }) return false
+        val a = octets[0]
+        val b = octets[1]
+        return a == 0 || a == 10 || a == 127 || (a == 169 && b == 254) ||
+            (a == 172 && b in 16..31) || (a == 192 && b == 168) || (a == 100 && b in 64..127)
+    }
+    if (!host.contains(':')) return isLocalIpv4(host)
+    if (host.startsWith("::ffff:127.")) return true
+    val address = runCatching { InetAddress.getByName(host) }.getOrNull() ?: return false
+    if (address.isAnyLocalAddress || address.isLoopbackAddress || address.isLinkLocalAddress) return true
+    if (address is Inet6Address) {
+        val first = address.address.firstOrNull()?.toInt()?.and(0xff) ?: return false
+        return (first and 0xfe) == 0xfc
+    }
+    return address.isSiteLocalAddress
+}
 
 data class PublicProxyServer(
     val url: String,
