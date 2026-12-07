@@ -94,10 +94,11 @@ object AppFileLogger {
 
     fun latestText(maxLines: Int = 600): String = synchronized(lock) {
         val dir = directory ?: return@synchronized "Diagnostic logging is not initialized."
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }?.sortedBy { it.name }.orEmpty()
+        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
+            ?.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name }).orEmpty()
         if (files.isEmpty()) return@synchronized "No diagnostic entries yet."
         files.flatMap { file -> runCatching { file.readLines() }.getOrDefault(emptyList()) }
-            .takeLast(maxLines).joinToString("\n")
+            .takeLast(maxLines.coerceAtLeast(0)).joinToString("\n")
     }
 
     fun latestFile(): File? = synchronized(lock) {
