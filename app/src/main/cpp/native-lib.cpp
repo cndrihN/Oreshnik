@@ -85,6 +85,21 @@ static size_t oreshnik_ub_write(const char *, size_t length) {
     return length;
 }
 
+static bool install_cli_compatibility() {
+    // php_embed_init() normally exposes PHP_SAPI="embed". Composer and Laravel's
+    // Symfony Console integration expect CLI semantics and the STDIN/STDOUT/STDERR
+    // stream constants. Route console output through php://output so JNI captures it.
+    static constexpr char bootstrap[] =
+        "if (!defined('STDIN')) define('STDIN', fopen('php://memory', 'r'));"
+        "if (!defined('STDOUT')) define('STDOUT', fopen('php://output', 'w'));"
+        "if (!defined('STDERR')) define('STDERR', fopen('php://output', 'w'));"
+        "$_SERVER['SCRIPT_FILENAME'] = $_SERVER['argv'][0] ?? '';"
+        "$_SERVER['SCRIPT_NAME'] = $_SERVER['SCRIPT_FILENAME'];"
+        "$_SERVER['PWD'] = getcwd() ?: '';"
+        "$_SERVER['DOCUMENT_ROOT'] = $_SERVER['PWD'];";
+    return zend_eval_string(bootstrap, nullptr, "Oreshnik CLI compatibility bootstrap") == SUCCESS;
+}
+
 static void set_cli_arguments(const char *scriptPath, const std::vector<std::string> &arguments) {
     zval argvValue;
     array_init(&argvValue);
@@ -192,6 +207,10 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
         env->DeleteLocalRef(value);
     }
 
+    // Keep the embed SAPI implementation but advertise CLI semantics to PHP packages
+    // that gate console behavior on PHP_SAPI.
+    php_embed_module.name = "cli";
+    php_embed_module.pretty_name = "Oreshnik embedded PHP CLI";
     php_embed_module.php_ini_path_override = const_cast<char *>(iniPath.c_str());
     php_embed_module.ub_write = oreshnik_ub_write;
     if (php_embed_init(0, nullptr) == FAILURE) {
@@ -202,13 +221,20 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
     }
 
     set_cli_arguments(path.c_str(), arguments);
+    php_output_start_user(nullptr, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
+    if (!install_cli_compatibility()) {
+        php_output_discard();
+        php_output_end_all();
+        php_embed_shutdown();
+        chdir(previousDirectory);
+        return env->NewStringUTF("EXIT:1\\nUnable to initialize PHP CLI-compatible streams");
+    }
 
     zend_file_handle fileHandle;
     std::memset(&fileHandle, 0, sizeof(fileHandle));
     fileHandle.filename = zend_string_init(path.c_str(), path.size(), 0);
     fileHandle.type = ZEND_HANDLE_FILENAME;
 
-    php_output_start_user(nullptr, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
     const bool executionSucceeded = php_execute_script(&fileHandle);
     const int exitCode = executionSucceeded ? EG(exit_status) : 1;
 
