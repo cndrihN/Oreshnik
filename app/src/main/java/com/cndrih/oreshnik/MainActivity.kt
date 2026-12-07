@@ -13211,11 +13211,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun assistantAvatarView(): View = OreshnikAnimatedLogo.create(
         context = this,
-        repeat = false,
-        contentDescription = "Oreshnik AI assistant"
+        // Keep the small logo animated while the assistant reply is visible.
+        repeat = true,
+        contentDescription = "Animated Oreshnik assistant logo"
     )
 
-    /** A consistent assistant row: sparkle avatar first, then the reply content. */
+    /** A consistent assistant row: animated Oreshnik logo first, then the reply content. */
     private fun assistantReplyRow(content: View): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
         gravity = android.view.Gravity.TOP
