@@ -206,14 +206,16 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
     fun stopAndClose() {
         if (destroyed) return
         destroyed = true
-        finishPageLoad()
+        finishAllPageLoads()
         handleFileResult(null)
+        frame.removeAllViews()
         tabs.toList().forEach { tab ->
-            runCatching { tab.web.stopLoading(); tab.web.loadUrl("about:blank"); tab.web.destroy() }
+            runCatching { destroyWebView(tab.web) }
                 .onFailure { AppFileLogger.warn("Browser", "WebView cleanup failed (${it.javaClass.simpleName}).") }
         }
         tabs.clear()
-        frame.removeAllViews()
+        popupViews.toList().forEach(::destroyPopupWebView)
+        clearIncognitoStorage()
         onClose?.invoke()
         onClose = null
     }
