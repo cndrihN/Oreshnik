@@ -15,6 +15,7 @@ import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.IOException
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 /** Installs runtimes shipped inside the APK. No file picker, network download, or Termux setup is required. */
