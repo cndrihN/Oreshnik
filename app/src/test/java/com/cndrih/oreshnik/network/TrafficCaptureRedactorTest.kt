@@ -31,6 +31,17 @@ class TrafficCaptureRedactorTest {
     }
 
     @Test
+    fun redactsGoogleApiKeyHeaderGenericKeyQueryAndUrlUserInfo() {
+        val safe = TrafficCaptureRedactor.redact(
+            "X-Goog-Api-Key: header-secret\\nhttps://user:pass@example.test/path?key=query-secret"
+        )
+        assertFalse(safe.contains("header-secret"))
+        assertFalse(safe.contains("query-secret"))
+        assertFalse(safe.contains("user:pass"))
+        assertTrue(safe.contains("[REDACTED]"))
+    }
+
+    @Test
     fun retainsUsefulNetworkMetadataAndAppliesOutputLimit() {
         val safe = TrafficCaptureRedactor.redact(
             "TCP 192.0.2.10:51822 -> 198.51.100.20:443 SNI=example.test",
