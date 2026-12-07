@@ -62,7 +62,10 @@ class WorkspaceFileTool(
                 require(!isGitMetadataTarget(target)) { "Staging writes inside .git metadata is blocked" }
                 ToolResult(true, changeSet.stageWrite(path, content))
             }
-            "stage_delete" -> ToolResult(true, changeSet.stageDelete(path))
+            "stage_delete" -> {
+                require(!isGitMetadataTarget(target)) { "Staging deletes inside .git metadata is blocked" }
+                ToolResult(true, changeSet.stageDelete(path))
+            }
             "changes" -> {
                 val changes = changeSet.list()
                 ToolResult(true, if (changes.isEmpty()) "No staged changes" else changes.joinToString("\n") {
