@@ -16,7 +16,7 @@ internal object AttachmentCleanupPolicy {
     ): List<File> {
         val root = runCatching { attachmentDirectory.canonicalFile }.getOrNull() ?: return emptyList()
         val rootPrefix = root.path.trimEnd(File.separatorChar) + File.separator
-        val referenced = referencedPaths.mapNotNull(::canonicalPath).toSet()
+        val referenced = referencedPaths.mapNotNull(::canonicalPath).map { it.path }.toSet()
 
         return candidatePaths.mapNotNull { path ->
             val original = File(path)
