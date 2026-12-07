@@ -22,6 +22,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.MainActivity
+import com.cndrih.oreshnik.R
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -219,7 +220,7 @@ class ScreenRecordingService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.presence_video_online)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle("Oreshnik screen recording is active")
             .setContentText("Android screen capture is active. Tap Stop to finish and save the MP4.")
             .setContentIntent(openPending)
