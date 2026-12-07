@@ -2,30 +2,26 @@ package com.cndrih.oreshnik.tools
 
 import java.util.concurrent.TimeUnit
 
-/**
- * Stops a child process and the descendants visible to this app UID.
- * The shell-based PID/PPID walk works on supported Android releases without root.
- */
 internal object WorkspaceProcessTreeTerminator {
     internal fun killTreeScript(pid: Long): String? {
         if (pid <= 1L) return null
-        return listOf(
-            "collect_tree() {",
-            "  parent=\"\$1\"",
-            "  for child in \$(ps -A -o PID,PPID 2>/dev/null | awk -v p=\"\$parent\" 'NR > 1 && \$2 == p { print \$1 }'); do",
-            "    collect_tree \"\$child\"",
-            "  done",
-            "  printf '%s\\\\n' \"\$parent\"",
-            "}",
-            "targets=\"\$(collect_tree $pid)\"",
-            "for target in \$targets; do",
-            "  kill -TERM \"\$target\" 2>/dev/null || true",
-            "done",
-            "sleep 0.2",
-            "for target in \$targets; do",
-            "  kill -KILL \"\$target\" 2>/dev/null || true",
-            "done"
-        ).joinToString("\\n")
+        return """
+            collect_tree() {
+                parent="${'$'}1"
+                for child in ${'$'}(ps -A -o PID,PPID 2>/dev/null | awk -v p="${'$'}parent" 'NR > 1 && ${'$'}2 == p { print ${'$'}1 }'); do
+                    collect_tree "${'$'}child"
+                done
+                printf '%s\n' "${'$'}parent"
+            }
+            targets="${'$'}(collect_tree $pid)"
+            for target in ${'$'}targets; do
+                kill -TERM "${'$'}target" 2>/dev/null || true
+            done
+            sleep 0.2
+            for target in ${'$'}targets; do
+                kill -KILL "${'$'}target" 2>/dev/null || true
+            done
+        """.trimIndent()
     }
 
     fun terminate(process: Process) {
