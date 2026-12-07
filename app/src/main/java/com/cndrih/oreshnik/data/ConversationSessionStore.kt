@@ -268,12 +268,18 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         persistRoom(items.map { if (it.id == id) updated else it }, changedSession = updated)
     }
 
-    suspend fun clearActiveInRoom() = mutationMutex.withLock {
-        val id = activeId() ?: return@withLock
+    suspend fun clearActiveInRoom() {
+        val id = activeId() ?: return
+        clearInRoom(id)
+    }
+
+    /** Clear a specific conversation and return its previous message snapshot for attachment cleanup. */
+    suspend fun clearInRoom(id: String): ConversationSession? = mutationMutex.withLock {
         val items = listFromRoom()
-        val current = items.firstOrNull { it.id == id } ?: return@withLock
+        val current = items.firstOrNull { it.id == id } ?: return@withLock null
         val cleared = current.copy(messages = emptyList(), title = "New conversation", updatedAt = System.currentTimeMillis())
         persistRoom(items.map { if (it.id == id) cleared else it }, changedSession = cleared)
+        current
     }
 
     suspend fun deleteInRoom(id: String, fallbackAgentId: String): ConversationSession? = mutationMutex.withLock {
