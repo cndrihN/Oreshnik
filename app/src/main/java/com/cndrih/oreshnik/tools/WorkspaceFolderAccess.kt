@@ -291,11 +291,15 @@ class WorkspaceFolderAccess(context: Context) {
         require(tree.isDirectory && tree.canRead()) { "Read access to the selected project folder was revoked" }
 
         var remoteParent = tree
-        for (segment in segments.dropLast(1)) {
+        for ((index, segment) in segments.dropLast(1).withIndex()) {
             val entry = listChildrenChecked(remoteParent).firstOrNull { it.name == segment }
-            if (entry == null || !entry.isDirectory) {
-                removeLocalPath(resolveLocalWorkspacePath(relativePath))
+            if (entry == null) {
+                val stalePath = segments.take(index + 1).joinToString("/")
+                removeLocalPath(resolveLocalWorkspacePath(stalePath))
                 return
+            }
+            if (!entry.isDirectory) {
+                throw IOException("A file blocks the selected-folder parent directory: " + segment)
             }
             remoteParent = entry.document
         }
@@ -346,28 +350,54 @@ class WorkspaceFolderAccess(context: Context) {
             ?: throw IOException("Workspace target has no parent directory")
         require(localParent.isDirectory) { "Workspace parent directory does not exist" }
 
-        check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
-            "Unable to record the pending workspace change"
-        }
-
         var remoteParent = tree
         var localParentPath = root
+        var missingRemoteParent = false
+        val parentsToCreate = mutableListOf<String>()
         for (segment in segments.dropLast(1)) {
             val localDirectory = File(localParentPath, segment)
             require(localDirectory.isDirectory && !java.nio.file.Files.isSymbolicLink(localDirectory.toPath())) {
                 "Workspace parent directory is missing or is not a regular directory"
             }
-            val existing = listChildrenChecked(remoteParent).firstOrNull { it.name == segment }
-            remoteParent = when {
-                existing == null -> remoteParent.createDirectory(segment)
-                    ?: throw IOException("Unable to create selected-folder directory: " + segment)
-                existing.isDirectory -> existing.document
+            val existingParent = if (missingRemoteParent) null else {
+                listChildrenChecked(remoteParent).firstOrNull { it.name == segment }
+            }
+            when {
+                existingParent == null -> {
+                    missingRemoteParent = true
+                    parentsToCreate += segment
+                }
+                existingParent.isDirectory -> remoteParent = existingParent.document
                 else -> throw IOException("A file blocks the selected-folder parent directory: " + segment)
             }
             localParentPath = localDirectory
         }
 
         val finalName = segments.last()
+        val existingBeforeWrite = if (missingRemoteParent) null else {
+            listChildrenChecked(remoteParent).firstOrNull { it.name == finalName }
+        }
+        when {
+            !localTarget.exists() && existingBeforeWrite != null -> {
+                require(existingBeforeWrite.name != ".git" &&
+                    !(existingBeforeWrite.isDirectory && directoryContainsGit(existingBeforeWrite.document))) {
+                    "Refusing to delete selected-folder data containing Git metadata"
+                }
+            }
+            localTarget.isFile && existingBeforeWrite?.isDirectory == true -> {
+                require(!directoryContainsGit(existingBeforeWrite.document)) {
+                    "Refusing to replace a selected-folder directory containing Git metadata: " + finalName
+                }
+            }
+        }
+
+        check(preferences.edit().putBoolean(KEY_PENDING_LOCAL_CHANGES, true).commit()) {
+            "Unable to record the pending workspace change"
+        }
+        parentsToCreate.forEach { segment ->
+            remoteParent = remoteParent.createDirectory(segment)
+                ?: throw IOException("Unable to create selected-folder directory: " + segment)
+        }
         val existing = listChildrenChecked(remoteParent).firstOrNull { it.name == finalName }
         when {
             !localTarget.exists() -> {
@@ -398,9 +428,9 @@ class WorkspaceFolderAccess(context: Context) {
                     }
                     require(existing.document.delete()) { "Unable to replace selected-folder directory with file: " + finalName }
                 }
-                val remoteFile = existing?.takeIf { it.isFile }?.document
-                if (remoteFile == null || !sameContent(localTarget, remoteFile)) {
-                    writeSafFileAtomically(remoteParent, remoteFile, localTarget, mimeType(localTarget.extension))
+                val remoteFileEntry = existing?.takeIf { it.isFile }
+                if (remoteFileEntry == null || !sameContent(localTarget, remoteFileEntry)) {
+                    writeSafFileAtomically(remoteParent, remoteFileEntry?.document, localTarget, mimeType(localTarget.extension))
                 }
             }
             else -> throw IOException("Workspace target is not a regular file or directory")
@@ -463,7 +493,7 @@ class WorkspaceFolderAccess(context: Context) {
 
     private fun copySelectedTreeToMirror(source: DocumentFile, destination: File, depth: Int = 0) {
         if (depth > MAX_SYNC_DEPTH) throw IOException("Selected folder exceeds the safe nesting depth")
-        require(source.isDirectory && source.canRead()) { "The selected folder cannot be read" }
+        require(source.canRead()) { "The selected folder cannot be read" }
         require(destination.mkdirs() || destination.isDirectory) { "Unable to create a temporary workspace snapshot" }
         val children = listChildrenChecked(source)
         val seenNames = HashSet<String>()
@@ -595,9 +625,9 @@ class WorkspaceFolderAccess(context: Context) {
                     }
                     require(existing.document.delete()) { "Unable to replace folder with file: " + name }
                 }
-                val file = existing?.takeIf { it.isFile }?.document
-                if (file == null || !sameContent(child, file)) {
-                    writeSafFileAtomically(destination, file, child, mimeType(child.extension))
+                val fileEntry = existing?.takeIf { it.isFile }
+                if (fileEntry == null || !sameContent(child, fileEntry)) {
+                    writeSafFileAtomically(destination, fileEntry?.document, child, mimeType(child.extension))
                 }
             }
         }
@@ -659,6 +689,16 @@ class WorkspaceFolderAccess(context: Context) {
         } finally {
             if (!tempPublished) runCatching { temp.delete() }
         }
+    }
+
+    private fun sameContent(local: File, remote: SafEntry): Boolean {
+        if (!local.isFile || !remote.isFile) return false
+        if (remote.size >= 0L && local.length() != remote.size) return false
+        val remoteInput = app.contentResolver.openInputStream(remote.uri)
+            ?: throw IOException("Unable to verify selected file: " + remote.name)
+        val localDigest = digest(local.inputStream())
+        val remoteDigest = remoteInput.use { digest(it) }
+        return MessageDigest.isEqual(localDigest, remoteDigest)
     }
 
     private fun sameContent(local: File, remote: DocumentFile): Boolean {
@@ -772,7 +812,11 @@ class WorkspaceFolderAccess(context: Context) {
     }
 
     private fun isInternalSyncArtifact(name: String): Boolean =
-        name.startsWith(".oreshnik-tmp-") || name.startsWith(".oreshnik-backup-")
+        name.startsWith(".oreshnik-tmp-") ||
+            name.startsWith(".oreshnik-backup-") ||
+            name.startsWith(".oreshnik-stage-") ||
+            name.contains(".oreshnik-tmp-") ||
+            (name.contains(".oreshnik-") && name.endsWith(".tmp"))
 
     private fun joinPath(parent: String, child: String): String =
         if (parent.isBlank()) child else parent + "/" + child
