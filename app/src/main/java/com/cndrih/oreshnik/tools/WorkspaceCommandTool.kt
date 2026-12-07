@@ -626,7 +626,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
                     environment()["COMPOSER_HOME"] = File(home, ".composer").apply { mkdirs() }.absolutePath
                     environment()["npm_config_cache"] = File(home, ".npm").apply { mkdirs() }.absolutePath
-                    environment()["npm_config_nodedir"] = File(runtimeRoot, "node").absolutePath
+                    environment()["npm_package_config_node_gyp_nodedir"] = File(runtimeRoot, "node").absolutePath
                     if (command == "r2" || command == "radare2") {
                         environment()["R2_PREFIX"] = File(app.filesDir, "radare2").absolutePath
                         environment()["R2_LIBR_PLUGINS"] = File(app.filesDir, "r2work/radare2/plugins").absolutePath
