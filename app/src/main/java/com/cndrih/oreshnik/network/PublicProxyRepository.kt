@@ -300,10 +300,9 @@ class PublicProxyRepository(context: Context) {
         val host = parsed.host ?: error("SOCKS5 host is missing")
         val port = parsed.port.takeIf { it in 1..65535 } ?: error("SOCKS5 port is invalid")
         require(username.isBlank() == password.isBlank()) { "SOCKS5 authentication requires both username and password." }
-        val socket = java.net.Socket()
-        socket.connect(InetSocketAddress(host, port), 8000)
-        socket.soTimeout = 12000
-        socket.use { raw ->
+        Socket().use { raw ->
+            raw.connect(InetSocketAddress(host, port), 8000)
+            raw.soTimeout = 12000
             val input = java.io.DataInputStream(raw.getInputStream())
             val output = java.io.DataOutputStream(raw.getOutputStream())
             output.write(byteArrayOf(5, 1, if (username.isBlank()) 0 else 2))
