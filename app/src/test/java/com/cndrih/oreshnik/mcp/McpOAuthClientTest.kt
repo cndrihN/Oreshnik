@@ -68,18 +68,29 @@ class McpOAuthClientTest {
     }
 
     @Test
-    fun defaultScopesDoNotRequestEveryAdvertisedScope() {
+    fun defaultScopesUseChallengeRequirementsNotAdvertisedCatalog() {
+        val serverMetadata = metadata.copy(
+            scopesSupported = listOf("resource.read", "resource.write"),
+            requiredScopes = listOf("resource.read")
+        )
         assertEquals(
             listOf("resource.read"),
-            selectMcpOAuthScopes(emptyList(), listOf("resource.read", "resource.write"))
+            selectMcpOAuthScopes(emptyList(), serverMetadata)
+        )
+        assertEquals(
+            listOf("resource.read", "resource.write"),
+            selectMcpOAuthScopes(
+                emptyList(),
+                serverMetadata.copy(requiredScopes = listOf("resource.read", "resource.write"))
+            )
         )
         assertEquals(
             listOf("custom.scope"),
-            selectMcpOAuthScopes(listOf("custom.scope", "custom.scope"), listOf("resource.read"))
+            selectMcpOAuthScopes(listOf("custom.scope", "custom.scope"), serverMetadata)
         )
         assertEquals(
             emptyList<String>(),
-            selectMcpOAuthScopes(emptyList(), emptyList())
+            selectMcpOAuthScopes(emptyList(), serverMetadata.copy(requiredScopes = emptyList()))
         )
     }
 
