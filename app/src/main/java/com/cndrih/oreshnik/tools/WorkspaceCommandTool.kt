@@ -57,7 +57,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip; Python 3.13 is an embedded Chaquopy adapter, not a standalone shell executable. Invoke python/python3/pip/pip3 directly through workspace_command_run; do not try to launch it from bash, nohup or another child process. Embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm and embedded PHP/Composer. For Laravel, call workspace_command_run directly with command=composer and args=[\"install\",\"--no-scripts\"] (or [\"update\",\"--no-scripts\"]); then run Artisan directly with command=php and args=[\"artisan\",\"package:discover\"] or the required Artisan task. Composer lifecycle scripts that spawn a standalone php child process are not supported by the embedded adapter, so suppress those hooks during Composer and invoke Artisan separately. For new projects use composer args=[\"create-project\",\"laravel/laravel\",\"project-name\",\"--no-scripts\"], then run the needed Artisan commands. PHP and Composer are in-process adapters, not standalone shell/PATH executables: do not invoke them through bash/sh, nohup or Gradle. Run workspace_preview_control with action=capabilities to extract or repair the bundled runtime. PHP -S is not exposed; preview_start serves static files only, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
+        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip; Python 3.13 is an embedded Chaquopy adapter, not a standalone shell executable. Invoke python/python3/pip/pip3 directly through workspace_command_run; do not try to launch it from bash, nohup or another child process. Embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm and embedded PHP/Composer. For Laravel, call workspace_command_run directly with command=composer and args=[\"install\",\"--no-scripts\"] (or [\"update\",\"--no-scripts\"]); then run Artisan directly with command=php and args=[\"artisan\",\"package:discover\"] or the required Artisan task. Composer lifecycle scripts that spawn a standalone php child process are not supported by the embedded adapter, so suppress those hooks during Composer and invoke Artisan separately. For new projects use composer args=[\"create-project\",\"laravel/laravel\",\"project-name\",\"--no-scripts\"], then run the needed Artisan commands. PHP supports script.php, -f, -r, -v, -m, -i and no-op -e/-q flags; the bundled php.ini is fixed, so -c/-d/-n overrides are rejected explicitly. PHP and Composer are in-process adapters, not standalone shell/PATH executables: do not invoke them through bash/sh, nohup or Gradle. Run workspace_preview_control with action=capabilities to extract or repair the bundled runtime. PHP -S is not exposed; preview_start serves static files only, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -626,7 +626,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
                     environment()["COMPOSER_HOME"] = File(home, ".composer").apply { mkdirs() }.absolutePath
                     environment()["npm_config_cache"] = File(home, ".npm").apply { mkdirs() }.absolutePath
-                    environment()["npm_config_nodedir"] = File(runtimeRoot, "node").absolutePath
+                    environment()["npm_package_config_node_gyp_nodedir"] = File(runtimeRoot, "node").absolutePath
                     if (command == "r2" || command == "radare2") {
                         environment()["R2_PREFIX"] = File(app.filesDir, "radare2").absolutePath
                         environment()["R2_LIBR_PLUGINS"] = File(app.filesDir, "r2work/radare2/plugins").absolutePath
@@ -1039,52 +1039,42 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                                 }
                                 scriptArgs = args
                             } else {
-                                require(args.isNotEmpty()) {
-                                    "Usage: php <script.php> [arguments], php -r <code>, php -v, php -m or php -i"
+                                val plan = when (val parsed = EmbeddedPhpCommandParser.parse(args)) {
+                                    is EmbeddedPhpCommandParseResult.Ready -> parsed.plan
+                                    is EmbeddedPhpCommandParseResult.Rejected -> {
+                                        return@withLock ToolResult(false, parsed.message, parsed.errorCode)
+                                    }
                                 }
-                                val firstArgument = args.first().trim()
-                                if (firstArgument == "-S" || firstArgument.startsWith("-S") || firstArgument == "--server") {
-                                    return@withLock ToolResult(
-                                        false,
-                                        "The bundled PHP runtime uses the in-process embed SAPI and does not support the PHP CLI development server (php -S). For static HTML/CSS/JS projects, use workspace_command action=preview_start with a folder containing index.html. PHP-backed dynamic web serving is not available in this embedded runtime.",
-                                        "php_server_mode_unsupported"
-                                    )
-                                }
-                                when (args.first()) {
-                                    "-v", "--version" -> {
+                                scriptArgs = plan.scriptArguments
+                                when (plan.mode) {
+                                    EmbeddedPhpCommandPlan.Mode.VERSION -> {
                                         temporaryScript = File.createTempFile("oreshnik-php-version-", ".php", app.cacheDir)
                                         temporaryScript!!.writeText("<?php echo 'PHP ' . PHP_VERSION . PHP_EOL;")
                                         script = temporaryScript!!
-                                        scriptArgs = emptyList()
                                     }
-                                    "-m" -> {
+                                    EmbeddedPhpCommandPlan.Mode.MODULES -> {
                                         temporaryScript = File.createTempFile("oreshnik-php-modules-", ".php", app.cacheDir)
                                         temporaryScript!!.writeText("<?php echo implode(PHP_EOL, get_loaded_extensions()) . PHP_EOL;")
                                         script = temporaryScript!!
-                                        scriptArgs = emptyList()
                                     }
-                                    "-i" -> {
+                                    EmbeddedPhpCommandPlan.Mode.INFO -> {
                                         temporaryScript = File.createTempFile("oreshnik-php-info-", ".php", app.cacheDir)
                                         temporaryScript!!.writeText("<?php phpinfo();")
                                         script = temporaryScript!!
-                                        scriptArgs = emptyList()
                                     }
-                                    "-r" -> {
-                                        require(args.size >= 2) { "Usage: php -r <code>" }
-                                        val code = args[1].removePrefix("<?php").removeSuffix("?>")
+                                    EmbeddedPhpCommandPlan.Mode.INLINE -> {
                                         temporaryScript = File.createTempFile("oreshnik-php-inline-", ".php", app.cacheDir)
-                                        temporaryScript!!.writeText("<?php\n" + code)
+                                        temporaryScript!!.writeText("<?php\n" + (plan.inlineCode ?: ""))
                                         script = temporaryScript!!
-                                        scriptArgs = args.drop(2)
                                     }
-                                    else -> {
-                                        script = File(project, args.first()).canonicalFile
+                                    EmbeddedPhpCommandPlan.Mode.FILE -> {
+                                        val requestedPath = requireNotNull(plan.scriptPath)
+                                        script = File(project, requestedPath).canonicalFile
                                         require(
                                             script.path.startsWith(project.canonicalPath + File.separator) ||
                                                 script == project
                                         ) { "PHP script must stay inside the selected project" }
-                                        require(script.isFile) { "PHP script not found: " + args.first() }
-                                        scriptArgs = args.drop(1)
+                                        require(script.isFile) { "PHP script not found: " + requestedPath }
                                     }
                                 }
                             }

@@ -194,6 +194,9 @@ class MainActivity : AppCompatActivity() {
     // True only when the user leaves Oreshnik for the launcher/task switcher; app-started external activities preserve the current route.
     private var returnToChatWhenResumedFromLauncher = false
     private var appInitiatedActivityLaunch = false
+    // Ignore late Room results when the user has already selected a different recent session.
+    private val recentSessionsRefreshGate = LatestRequestGate()
+    private val recentSessionOpenGate = LatestRequestGate()
 
     private val mcpRegistryClient = McpRegistryClient()
     // Rotates visual-model probe order while still choosing the fastest successful endpoint.
@@ -1908,14 +1911,45 @@ class MainActivity : AppCompatActivity() {
         }
 
         refreshRecents = {
+            val refreshTicket = recentSessionsRefreshGate.begin()
             lifecycleScope.launch {
-                val recent = withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
-                if (!isFinishing) {
+                val recent = try {
+                    withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
+                } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                    throw cancelled
+                } catch (error: Exception) {
+                    AppFileLogger.error("RecentChats", "Could not load recent conversations from Room.", error)
+                    if (recentSessionsRefreshGate.isCurrent(refreshTicket) && !isFinishing && !isDestroyed) {
+                        recentChats.removeAllViews()
+                        val retry = TextView(this@MainActivity).apply {
+                            text = "Unable to load recent chats. Tap to retry."
+                            textSize = 13f
+                            setTextColor(getColor(R.color.text_secondary))
+                            setPadding(dp(12), dp(12), dp(12), dp(12))
+                            isClickable = true
+                            isFocusable = true
+                            setOnClickListener { refreshRecents() }
+                        }
+                        recentChats.addView(retry, LinearLayout.LayoutParams(-1, -2))
+                    }
+                    return@launch
+                }
+                // Multiple drawer-open/refresh actions may overlap. Only the newest snapshot
+                // is allowed to replace the recent list.
+                if (recentSessionsRefreshGate.isCurrent(refreshTicket) && !isFinishing && !isDestroyed) {
                     latestRecentSessions = recent
                     selectedRecentChatIds.retainAll(recent.map { it.id }.toSet())
                     if (selectedRecentChatIds.isEmpty()) selectingRecentChats = false
                     updateRecentSelectionControls()
                     recentChats.removeAllViews()
+                    if (recent.isEmpty()) {
+                        recentChats.addView(TextView(this@MainActivity).apply {
+                            text = "No recent chats yet. Start a conversation to see it here."
+                            textSize = 13f
+                            setTextColor(getColor(R.color.text_secondary))
+                            setPadding(dp(12), dp(12), dp(12), dp(12))
+                        }, LinearLayout.LayoutParams(-1, -2))
+                    }
                     recent.take(10).forEach { session ->
                         val item = LinearLayout(this@MainActivity).apply {
                             orientation = LinearLayout.HORIZONTAL
@@ -8130,17 +8164,33 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun openSession(id: String) {
+        val requestTicket = recentSessionOpenGate.begin()
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        AppFileLogger.functionEvent("RecentChats", "openSession", "START", "session=" + id.take(8))
         lifecycleScope.launch {
-            val session = withContext(Dispatchers.IO) { sessionStore.findFromRoom(id) }
-            if (session == null) {
-                toast("Conversation not found")
+            val session = try {
+                // Read and persist the active pointer in one serialized Room operation. The
+                // request guard is checked before that pointer changes, so an older tap cannot
+                // switch the app back after a newer session was selected.
+                withContext(Dispatchers.IO) {
+                    sessionStore.activateFromRoom(id) {
+                        recentSessionOpenGate.isCurrent(requestTicket)
+                    }
+                }
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                if (!recentSessionOpenGate.isCurrent(requestTicket)) {
+                    AppFileLogger.functionEvent("RecentChats", "openSession", "SUPERSEDED", "session=" + id.take(8))
+                    return@launch
+                }
+                throw cancelled
+            } catch (error: Exception) {
+                AppFileLogger.error("RecentChats", "Could not open saved conversation " + id.take(8) + ".", error)
+                if (recentSessionOpenGate.isCurrent(requestTicket) && !isFinishing && !isDestroyed) {
+                    toast(error.message ?: "Unable to open conversation. Retry from Recent chats.")
+                }
                 return@launch
             }
-            val activation = runCatching { sessionStore.activateFromRoom(id) }
-            if (activation.isFailure) {
-                toast(activation.exceptionOrNull()?.message ?: "Unable to activate conversation")
-                return@launch
-            }
+            if (!recentSessionOpenGate.isCurrent(requestTicket) || isFinishing || isDestroyed) return@launch
             closeBrowserPanelForOwner()
             incognito = false
             extrasStore.clearMemory()
@@ -8151,6 +8201,11 @@ class MainActivity : AppCompatActivity() {
             messages.addAll(session.messages)
             if (agentProfileStore.get(session.agentId) != null) agentProfileStore.setActive(session.agentId)
             chat()
+            AppFileLogger.functionEvent(
+                "RecentChats", "openSession", "SUCCESS",
+                "session=" + id.take(8) + " messageCount=" + session.messages.size + " durationMs=" +
+                    (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+            )
         }
     }
 

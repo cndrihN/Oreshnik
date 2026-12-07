@@ -297,9 +297,7 @@ class McpSdkConnectionManager {
         var pageCount = 0
         var totalSchemaBytes = 0
         do {
-            check(++pageCount <= MAX_TOOL_PAGES) {
-                "MCP server exceeded the $MAX_TOOL_PAGES-page tools/list safety limit."
-            }
+            McpToolDiscoveryLimits.requirePage(++pageCount)
             val page = client.listTools(
                 ListToolsRequest(params = cursor?.let { PaginatedRequestParams(cursor = it) })
             )
@@ -312,16 +310,10 @@ class McpSdkConnectionManager {
                     AppFileLogger.warn("McpSdk", "Ignoring duplicate MCP tool name from server: " + name.take(100))
                     continue
                 }
-                check(discovered.size < MAX_DISCOVERED_TOOLS) {
-                    "MCP server exceeded the $MAX_DISCOVERED_TOOLS-tool discovery safety limit."
-                }
+                McpToolDiscoveryLimits.requireToolCapacity(discovered.size)
                 val schemaJson = McpJson.encodeToString(ToolSchema.serializer(), tool.inputSchema)
                 val schemaBytes = schemaJson.toByteArray(Charsets.UTF_8).size
-                require(schemaBytes <= MAX_SCHEMA_BYTES) { "MCP tool '$name' has a schema larger than 32 KB." }
-                totalSchemaBytes += schemaBytes
-                require(totalSchemaBytes <= MAX_TOTAL_SCHEMA_BYTES) {
-                    "MCP server exceeded the 512 KB total tool-schema safety limit."
-                }
+                totalSchemaBytes = McpToolDiscoveryLimits.addSchemaBytes(totalSchemaBytes, schemaBytes, name)
                 val annotations = JSONObject().apply {
                     tool.annotations?.title?.let { put("title", it) }
                     tool.annotations?.readOnlyHint?.let { put("readOnlyHint", it) }
@@ -337,9 +329,7 @@ class McpSdkConnectionManager {
                 )
             }
             cursor = page.nextCursor?.takeIf { it.isNotBlank() }
-            require(cursor == null || cursor.length <= MAX_CURSOR_CHARS) {
-                "MCP server returned an oversized tools/list cursor."
-            }
+            McpToolDiscoveryLimits.requireCursor(cursor)
         } while (cursor != null)
         return discovered.values.toList()
     }
@@ -407,11 +397,6 @@ class McpSdkConnectionManager {
     private companion object {
         const val MAX_TOOL_CALL_DURATION_MS = 15 * 60 * 1_000L
         const val MAX_SESSION_ID_CHARS = 2_048
-        const val MAX_TOOL_PAGES = 32
-        const val MAX_DISCOVERED_TOOLS = 256
-        const val MAX_SCHEMA_BYTES = 32 * 1024
-        const val MAX_TOTAL_SCHEMA_BYTES = 512 * 1024
-        const val MAX_CURSOR_CHARS = 1_024
         const val MAX_RESULT_BYTES = 512 * 1024
     }
 }

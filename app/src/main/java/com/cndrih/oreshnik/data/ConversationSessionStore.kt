@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.data
 import android.content.Context
 import android.util.Log
 import androidx.room.withTransaction
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
@@ -224,10 +225,21 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         created
     }
 
-    suspend fun activateFromRoom(id: String): ConversationSession {
+    /**
+     * Load and activate a session as one serialized operation. The optional request guard is
+     * checked after Room returns but before the durable active-session pointer is changed, so
+     * a slower, older drawer tap cannot reactivate the wrong conversation.
+     */
+    suspend fun activateFromRoom(
+        id: String,
+        isRequestCurrent: () -> Boolean = { true }
+    ): ConversationSession = mutationMutex.withLock {
         val session = findFromRoom(id) ?: error("Conversation not found")
+        if (!isRequestCurrent()) {
+            throw CancellationException("Conversation selection was superseded by a newer request.")
+        }
         persistActiveId(id)
-        return session
+        session
     }
 
     /** Save a task's captured conversation without changing whichever session is currently open. */
