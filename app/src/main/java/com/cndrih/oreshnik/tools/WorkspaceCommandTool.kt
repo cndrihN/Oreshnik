@@ -1064,7 +1064,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                                     }
                                     EmbeddedPhpCommandPlan.Mode.INLINE -> {
                                         temporaryScript = File.createTempFile("oreshnik-php-inline-", ".php", app.cacheDir)
-                                        temporaryScript!!.writeText("<?php\\n" + (plan.inlineCode ?: ""))
+                                        temporaryScript!!.writeText("<?php\n" + (plan.inlineCode ?: ""))
                                         script = temporaryScript!!
                                     }
                                     EmbeddedPhpCommandPlan.Mode.FILE -> {
