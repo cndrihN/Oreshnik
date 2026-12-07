@@ -9,7 +9,7 @@ import java.io.File
 
 class OreshnikAnimatedLogoAssetTest {
     @Test
-    fun bundledAnimationIsVectorOnlyAndThemeTransparent() {
+    fun bundledAnimationPreservesTheSuppliedIconArtwork() {
         val asset = File("src/main/res/raw/oreshnik_cat_robot.json")
         assertTrue("Bundled Oreshnik Lottie asset is missing", asset.isFile)
 
@@ -21,14 +21,17 @@ class OreshnikAnimatedLogoAssetTest {
         assertEquals(0, composition.getJSONArray("assets").length())
 
         val layers = composition.getJSONArray("layers")
-        assertEquals(4, layers.length())
-        for (index in 0 until layers.length()) {
+        assertEquals(5, layers.length())
+        for (index in 0 until 4) {
             val layer = layers.getJSONObject(index)
             assertEquals("Expected vector shape layer", 4, layer.getInt("ty"))
-            assertFalse(layer.optString("nm").contains("background", ignoreCase = true))
         }
+        val background = layers.getJSONObject(4)
+        assertEquals("White background", background.getString("nm"))
+        assertEquals(1, background.getInt("ty"))
+        assertEquals("#FFFFFF", background.getString("sc"))
 
-        val names = (0 until layers.length()).map { layers.getJSONObject(it).getString("nm") }
+        val names = (0 until 4).map { layers.getJSONObject(it).getString("nm") }
         assertTrue(names.any { it.contains("blink", ignoreCase = true) })
         assertTrue(names.any { it.contains("ear", ignoreCase = true) })
         assertTrue(names.any { it.contains("shell", ignoreCase = true) })
