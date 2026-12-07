@@ -1322,6 +1322,7 @@ class MainActivity : AppCompatActivity() {
                     chat()
                     toast("Conversation imported")
                 }
+            }
         } catch (e: Exception) {
             AppFileLogger.error("ImportExport", "Conversation/database import or export failed.", e)
             toast("Import/export failed: ${e.message}")
