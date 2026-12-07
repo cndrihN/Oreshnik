@@ -8,7 +8,7 @@ import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.R
 
 /**
- * Builds the shared Oreshnik cat-robot animation from the bundled, transparent Lottie asset.
+ * Builds the shared Oreshnik cat-robot animation from the bundled Lottie asset, preserving the supplied white app-icon tile.
  * The launcher icon is retained as a safe fallback if a future asset update becomes invalid.
  */
 internal object OreshnikAnimatedLogo {
