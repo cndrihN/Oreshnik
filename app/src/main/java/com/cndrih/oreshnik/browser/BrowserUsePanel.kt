@@ -443,16 +443,21 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
             override fun onCreateWindow(view: WebView?, dialog: Boolean, gesture: Boolean, result: android.os.Message?): Boolean {
                 val transport = result?.obj as? WebView.WebViewTransport ?: return false
                 val popup = createWebView()
+                popupViews.add(popup)
                 popup.webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(v: WebView?, request: WebResourceRequest?): Boolean {
-                        val url = request?.url?.toString() ?: return false
-                        if (url.startsWith("http://") || url.startsWith("https://")) {
+                        val url = request?.url?.toString().orEmpty()
+                        if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
                             newTab(url)
-                            popup.stopLoading()
-                            popup.destroy()
-                            return true
                         }
-                        return false
+                        // Keep popups out of the active panel; they are converted to normal tabs or discarded.
+                        destroyPopupWebView(popup)
+                        return true
+                    }
+                }
+                popup.webChromeClient = object : WebChromeClient() {
+                    override fun onCloseWindow(window: WebView?) {
+                        window?.let(::destroyPopupWebView)
                     }
                 }
                 transport.webView = popup
