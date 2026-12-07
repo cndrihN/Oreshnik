@@ -41,7 +41,7 @@ class WorkspaceBuildValidationTest {
 
         assertEquals(true, message?.contains("Laravel project"))
         assertEquals(true, message?.contains("command=composer"))
-        assertEquals(true, message?.contains("args=[\\\"install\\\"]"))
+        assertEquals(true, message?.contains("--no-scripts"))
         assertEquals(true, message?.contains("command=php"))
         assertEquals(true, message?.contains("action=capabilities"))
     }
