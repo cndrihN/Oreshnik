@@ -912,10 +912,10 @@ class MainActivity : AppCompatActivity() {
     private suspend fun awaitVpnActive(timeoutMs: Long = 10_000L): Boolean {
         val deadline = android.os.SystemClock.elapsedRealtime() + timeoutMs.coerceIn(500L, 30_000L)
         while (android.os.SystemClock.elapsedRealtime() < deadline) {
-            if (com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this)) return true
+            if (withContext(Dispatchers.IO) { com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity) }) return true
             kotlinx.coroutines.delay(150L)
         }
-        return com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this)
+        return withContext(Dispatchers.IO) { com.cndrih.oreshnik.network.OreshnikVpnService.isActive(this@MainActivity) }
     }
 
     private suspend fun readUriTextLimited(uri: Uri, maxBytes: Int): String = withContext(Dispatchers.IO) {
@@ -1193,6 +1193,8 @@ class MainActivity : AppCompatActivity() {
                 lifecycleScope.launch {
                     val raw = try {
                         readUriTextLimited(uri, AgentDatabaseBackup.MAX_BACKUP_CHARS)
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Exception) {
                         AppFileLogger.error("ImportExport", "Database backup file could not be read within its size limit.", error)
                         toast("Backup import failed: ${error.message}")
@@ -1292,6 +1294,8 @@ class MainActivity : AppCompatActivity() {
                             }
                             json to importedMessages
                         }
+                    } catch (cancelled: CancellationException) {
+                        throw cancelled
                     } catch (error: Exception) {
                         AppFileLogger.error("ImportExport", "Conversation session import was rejected.", error)
                         toast("Conversation import failed: ${error.message}")
@@ -7606,7 +7610,6 @@ class MainActivity : AppCompatActivity() {
         val riskName = liveTool.name.lowercase()
         val actionValues = listOf("action", "operation", "method", "intent", "command", "mode")
             .map { key -> arguments.optString(key).lowercase() }
-        val riskTarget = (listOf(riskName) + actionValues).joinToString(" ")
         // MCP annotations are hints supplied by the server, not proof of safety. Explicit
         // destructive / non-read-only / open-world annotations always force a fresh review.
         val annotations = liveTool.annotations
