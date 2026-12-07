@@ -185,6 +185,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
     private fun renderCurrentWeb() {
         frame.removeAllViews()
+        pageLoading = currentTab?.isLoading == true
         val web = current ?: return
         frame.addView(web, FrameLayout.LayoutParams(-1, -1))
         frame.addView(cursor, FrameLayout.LayoutParams(dp(30), dp(38)))
