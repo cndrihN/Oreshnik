@@ -78,6 +78,7 @@ class WorkspaceFileTool(
                 "user_confirmation_required")
             "discard_changes" -> ToolResult(true, changeSet.discard(path.takeIf { it.isNotBlank() }))
             "mkdir" -> {
+                require(!isGitMetadataTarget(target)) { "Creating directories inside .git metadata is blocked" }
                 workspaceAccess.mutateLocalAndSync {
                     require(target.mkdirs() || target.isDirectory) { "Unable to create directory" }
                 }
