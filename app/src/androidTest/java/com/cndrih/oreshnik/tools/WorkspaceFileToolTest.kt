@@ -29,6 +29,42 @@ class WorkspaceFileToolTest {
     }
 
     @Test
+    fun listsWorkspaceRootWithDot() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tool = WorkspaceFileTool(context)
+        val write = tool.execute(ToolRequest(mapOf(
+            "action" to "write", "path" to "root-list-check.txt", "content" to "visible"
+        )))
+        assertTrue(write.output, write.success)
+        val list = tool.execute(ToolRequest(mapOf("action" to "list", "path" to ".")))
+        assertTrue(list.output, list.success)
+        assertTrue(list.output.contains("root-list-check.txt"))
+        tool.execute(ToolRequest(mapOf("action" to "delete", "path" to "root-list-check.txt")))
+    }
+
+    @Test
+    fun createsNestedDirectoriesAndDeletesOnlyEmptyFolders() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tool = WorkspaceFileTool(context)
+        val mkdir = tool.execute(ToolRequest(mapOf("action" to "mkdir", "path" to "nested/a/b")))
+        assertTrue(mkdir.output, mkdir.success)
+
+        val write = tool.execute(ToolRequest(mapOf(
+            "action" to "write", "path" to "nested/a/b/file.txt", "content" to "sample"
+        )))
+        assertTrue(write.output, write.success)
+
+        val blocked = tool.execute(ToolRequest(mapOf("action" to "delete", "path" to "nested/a/b")))
+        assertFalse(blocked.success)
+        assertTrue(blocked.output.contains("not empty"))
+
+        val deleteFile = tool.execute(ToolRequest(mapOf("action" to "delete", "path" to "nested/a/b/file.txt")))
+        assertTrue(deleteFile.output, deleteFile.success)
+        val deleteDirectory = tool.execute(ToolRequest(mapOf("action" to "delete", "path" to "nested/a/b")))
+        assertTrue(deleteDirectory.output, deleteDirectory.success)
+    }
+
+    @Test
     fun rejectsPathTraversalOutsideWorkspace() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tool = WorkspaceFileTool(context)

@@ -52,7 +52,7 @@ class WorkspaceFileTool(
                 val bytes = content.toByteArray(Charsets.UTF_8)
                 require(bytes.size <= MAX_BYTES) { "Content exceeds 1 MB write limit" }
                 require(!isGitMetadataTarget(target)) { "Writes inside .git metadata are blocked to protect repository integrity" }
-                workspaceAccess.mutateLocalAndSync { writeLocalAtomically(target, content) }
+                workspaceAccess.mutatePathAndSync(path) { writeLocalAtomically(target, content) }
                 ToolResult(true, "Wrote " + bytes.size + " bytes to " + relative(target))
             }
             "stage_write" -> {
@@ -79,18 +79,18 @@ class WorkspaceFileTool(
             "discard_changes" -> ToolResult(true, changeSet.discard(path.takeIf { it.isNotBlank() }))
             "mkdir" -> {
                 require(!isGitMetadataTarget(target)) { "Creating directories inside .git metadata is blocked" }
-                workspaceAccess.mutateLocalAndSync {
+                workspaceAccess.mutatePathAndSync(path) {
                     require(target.mkdirs() || target.isDirectory) { "Unable to create directory" }
                 }
                 ToolResult(true, "Created directory " + relative(target))
             }
             "delete" -> {
                 require(target != root) { "Workspace root cannot be deleted" }
-                require(target.exists()) { "Path does not exist" }
                 require(!isGitMetadataTarget(target)) { "Mutations inside .git metadata are blocked to protect repository integrity" }
-                workspaceAccess.mutateLocalAndSync {
+                workspaceAccess.mutatePathAndSync(path) {
+                    require(target.exists()) { "Path does not exist" }
                     if (target.isDirectory) {
-                        require(!workspaceAccess.selectedPathContainsGitMetadata(path)) {
+                        require(!workspaceAccess.localPathContainsGitMetadata(target)) {
                             "Cannot delete this directory because it contains Git metadata"
                         }
                         require(target.listFiles()?.isEmpty() == true) {
