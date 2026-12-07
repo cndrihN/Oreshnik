@@ -258,7 +258,7 @@ class EmbeddedGitRunner(
         val name = if (create) args.getOrNull(1) else args.first()
         if (name.isNullOrBlank()) return ToolResult(false, "A branch name is required.", "git_invalid_arguments")
         val command = git.checkout().setName(name).setCreateBranch(create)
-        if (create) args.getOrNull(2)?.takeIf { it.isNotBlank() }?.let(command::setStartPoint)
+        if (create) args.getOrNull(2)?.takeIf { it.isNotBlank() }?.let { startPoint -> command.setStartPoint(startPoint) }
         command.call()
         return ToolResult(true, if (create) "Switched to a new branch '" + name + "'" else "Switched to branch '" + name + "'")
     }

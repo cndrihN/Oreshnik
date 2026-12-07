@@ -194,6 +194,9 @@ class McpOAuthClient(
         val values = parseQuery(callback.rawQuery.orEmpty())
         require(values["state"] == pending.state) { "OAuth state validation failed. Start sign-in again." }
         values["error"]?.let { error ->
+            if (error.equals("invalid_client", ignoreCase = true)) {
+                invalidateDynamicClient(pending.metadata, pending.redirectUri, pending.clientId)
+            }
             throw IllegalStateException("Provider authorization failed: " + error.take(120))
         }
         values["iss"]?.takeIf { it.isNotBlank() }?.let { responseIssuer ->
