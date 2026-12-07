@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.ui
 
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.File
@@ -9,10 +10,13 @@ import java.io.File
 class OreshnikAnimatedLogoAssetTest {
     @Test
     fun bundledAnimationPreservesTheSuppliedIconArtwork() {
-        val asset = File("src/main/res/raw/oreshnik_cat_robot.json")
-        assertTrue("Bundled Oreshnik Lottie asset is missing", asset.isFile)
+        val asset = listOf(
+            File("src/main/res/raw/oreshnik_cat_robot.json"),
+            File("app/src/main/res/raw/oreshnik_cat_robot.json")
+        ).firstOrNull { it.isFile }
+        assertNotNull("Bundled Oreshnik Lottie asset is missing", asset)
 
-        val composition = JSONObject(asset.readText(Charsets.UTF_8))
+        val composition = JSONObject(requireNotNull(asset).readText(Charsets.UTF_8))
         assertEquals(512, composition.getInt("w"))
         assertEquals(512, composition.getInt("h"))
         assertEquals(30.0, composition.getDouble("fr"), 0.0)
