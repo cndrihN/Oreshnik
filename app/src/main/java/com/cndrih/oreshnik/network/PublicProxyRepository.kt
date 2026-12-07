@@ -134,15 +134,34 @@ class PublicProxyRepository(context: Context) {
                 .put("status", item.status).put("exitIp", item.exitIp))
         }
         require(username.isBlank() == password.isBlank()) { "Enter both a proxy username and password, or leave both blank." }
-        // Adding an endpoint changes selected_url immediately. Disable the previous route
-        // atomically so traffic can never be sent to a newly added, unverified server.
+        // Preserve credentials for older custom endpoints before replacing the legacy slot.
+        val previousCustom = prefs.getString("custom_url", "").orEmpty()
+        val customUrls = prefs.getStringSet(KEY_CUSTOM_URLS, emptySet()).orEmpty().toMutableSet()
+        if (previousCustom.isNotBlank()) {
+            customUrls.add(previousCustom)
+            if (previousCustom != normalized) {
+                val oldCredentials = credentialsFor(previousCustom)
+                if (oldCredentials.first.isNotBlank() || oldCredentials.second.isNotBlank()) {
+                    val oldProfile = proxyCredentialProfile(previousCustom)
+                    credentialVault.save(oldCredentials.first, "${oldProfile}_username")
+                    credentialVault.save(oldCredentials.second, "${oldProfile}_password")
+                    prefs.edit().putBoolean(proxyAuthPreferenceKey(previousCustom), true).apply()
+                    OreshnikProxyAuthenticator.cacheCredentials(previousCustom, oldCredentials)
+                }
+            }
+        }
+        customUrls.add(normalized)
+        val profile = proxyCredentialProfile(normalized)
+        credentialVault.save(username, "${profile}_username")
+        credentialVault.save(password, "${profile}_password")
         prefs.edit().putString("servers_json", json.toString())
             .putString("selected_url", normalized)
             .putString("custom_url", normalized)
+            .putStringSet(KEY_CUSTOM_URLS, customUrls)
+            .putBoolean(proxyAuthPreferenceKey(normalized), username.isNotBlank())
             .putBoolean("enabled", false)
             .apply()
-        credentialVault.save(username, PROXY_USERNAME_KEY)
-        credentialVault.save(password, PROXY_PASSWORD_KEY)
+        OreshnikProxyAuthenticator.cacheCredentials(normalized, username to password)
         return server
     }
 
