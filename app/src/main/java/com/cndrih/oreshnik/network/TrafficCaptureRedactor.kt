@@ -22,11 +22,11 @@ internal object TrafficCaptureRedactor {
                 "$1[REDACTED]"
             )
             .replace(
-                Regex("""(?i)(["']?(?:password|passwd|passcode|pin|otp|token|access_token|refresh_token|id_token|api[_-]?key|client[_-]?secret|secret|session|session_token)["']?\s*[:=]\s*["']?)[^"'&,}\s]+"""),
+                Regex("""(?i)(["']?(?:password|passwd|passcode|pin|otp|token|access_token|refresh_token|id_token|api[_-]?key|x-goog-api-key|key|client[_-]?secret|secret|session|session_token)["']?\s*[:=]\s*["']?)[^"'&,}\s]+"""),
                 "$1[REDACTED]"
             )
         safe = safe.replace(
-            Regex("""(?i)(https?://)[^/@:\\s]+:[^/@\\s]+@"""),
+            Regex("""(?i)(https?://)[^/@:\s]+:[^/@\s]+@"""),
             "$1[REDACTED]@"
         )
         if (safe.length > maxChars) {
