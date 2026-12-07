@@ -372,6 +372,7 @@ class PublicProxyRepository(context: Context) {
         const val ROUTE_FULL_DEVICE_VPN = "full_device_vpn"
         private const val PROXY_USERNAME_KEY = "proxy_username"
         private const val PROXY_PASSWORD_KEY = "proxy_password"
+        private const val KEY_CUSTOM_URLS = "custom_urls"
     }
 }
 
