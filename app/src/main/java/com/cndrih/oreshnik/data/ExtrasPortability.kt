@@ -17,20 +17,13 @@ object ExtrasPortability {
     class Budget(var remainingChars: Long)
 
     fun export(context: Context, store: MessageExtrasStore, sessionId: String, role: String, createdAt: Long, budget: Budget): JSONObject? {
-        val e = store.get(sessionId, role, createdAt)
-        if (e.steps.isEmpty() && e.feedback == 0 && e.attachments.isEmpty() && e.seconds == 0) return null
-        val attachments = JSONArray()
+        val extras = store.get(sessionId, role, createdAt)
+        if (!MessageExtrasBackupCodec.hasPortableContent(extras)) return null
         val files = JSONArray()
-        e.attachments.forEach { a ->
-            attachments.put(JSONObject().put("kind", a.kind).put("name", a.name)
-                .put("file", File(a.path).name).put("thumb", if (a.thumb.isBlank()) "" else File(a.thumb).name)
-                .put("videoStartMs", a.videoStartMs).put("videoEndMs", a.videoEndMs))
-            embed(a.path, files, budget)
-            if (a.thumb.isNotBlank()) embed(a.thumb, files, budget)
+        val payload = MessageExtrasBackupCodec.encode(sessionId, role, createdAt, extras) { path ->
+            if (path.isBlank()) "" else File(path).name.also { embed(path, files, budget) }
         }
-        return JSONObject().put("sessionId", sessionId).put("role", role).put("createdAt", createdAt)
-            .put("steps", JSONArray(e.steps)).put("feedback", e.feedback).put("seconds", e.seconds)
-            .put("attachments", attachments).put("files", files)
+        return payload.put("files", files)
     }
 
     private fun embed(path: String, files: JSONArray, budget: Budget) {
@@ -43,11 +36,7 @@ object ExtrasPortability {
     }
 
     /** Validate only (no side effects): throws IllegalArgumentException on a malformed record. */
-    fun validate(item: JSONObject) {
-        require(item.optString("role") in setOf("user", "assistant")) { "Invalid extras record" }
-        require(item.has("createdAt")) { "Invalid extras record" }
-        if (item.has("sessionId")) require(item.optString("sessionId").isNotBlank()) { "Invalid extras record" }
-    }
+    fun validate(item: JSONObject) = MessageExtrasBackupCodec.validate(item)
 
     /** Writes embedded files into app storage and saves the extras record. Names are reduced to a bare file name. */
     fun import(context: Context, store: MessageExtrasStore, item: JSONObject, persist: Boolean = true, sessionIdOverride: String? = null) {
@@ -81,6 +70,11 @@ object ExtrasPortability {
                 mappedName(attachment.optString("thumb"))
             }
         }
+        item.optJSONArray("richResults")?.let { richResults ->
+            for (i in 0 until richResults.length()) {
+                mappedName(richResults.optJSONObject(i)?.optString("localFile").orEmpty())
+            }
+        }
 
         val filesArray = item.optJSONArray("files")
         if (filesArray != null) {
@@ -102,25 +96,10 @@ object ExtrasPortability {
             }
         }
 
-        val attachments = attachmentArray?.let { arr ->
-            (0 until arr.length()).mapNotNull { i ->
-                val o = arr.optJSONObject(i) ?: return@mapNotNull null
-                val file = mappedName(o.optString("file"))
-                val thumb = mappedName(o.optString("thumb"))
-                Attachment(
-                    path = if (file.isBlank()) "" else File(dir, file).absolutePath,
-                    kind = o.optString("kind"), name = o.optString("name"),
-                    thumb = if (thumb.isBlank()) "" else File(dir, thumb).absolutePath,
-                    videoStartMs = o.optLong("videoStartMs", 0L),
-                    videoEndMs = o.optLong("videoEndMs", -1L)
-                )
-            }
-        }.orEmpty()
-        val steps = item.optJSONArray("steps")?.let { a -> (0 until a.length()).map { a.optString(it) } }.orEmpty()
-        store.put(
-            sessionId, item.getString("role"), item.getLong("createdAt"),
-            MessageExtras(steps, item.optInt("feedback", 0).coerceIn(-1, 1), attachments, item.optInt("seconds", 0)),
-            persist
-        )
+        val decoded = MessageExtrasBackupCodec.decode(item, sessionId) { rawName ->
+            val name = mappedName(rawName)
+            if (name.isBlank()) "" else File(dir, name).takeIf { it.isFile }?.absolutePath.orEmpty()
+        }
+        store.put(sessionId, item.getString("role"), item.getLong("createdAt"), decoded, persist)
     }
 }
