@@ -340,8 +340,10 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
             }
 
             override fun onPageStarted(view: WebView?, url: String?, icon: Bitmap?) {
-                pageLoading = true
-                if (view === current) {
+                val tab = tabs.firstOrNull { it.web === view } ?: return
+                tab.isLoading = true
+                if (tab.web === current) {
+                    pageLoading = true
                     status.text = "Loading…"
                     if (!url.isNullOrBlank()) address.setText(url)
                 }
@@ -353,9 +355,9 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 if (tab.web === current) {
                     status.text = url.orEmpty()
                     if (!url.isNullOrBlank()) address.setText(url)
-                    CookieManager.getInstance().flush()
+                    if (!incognito) CookieManager.getInstance().flush()
                 }
-                finishPageLoad()
+                finishPageLoad(tab.web)
                 renderTabs()
             }
         }
