@@ -21,6 +21,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.MainActivity
+import com.cndrih.oreshnik.R
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -198,7 +199,7 @@ class InterviewAudioCaptureService : Service() {
             this, NOTIFICATION_ID + 1, stop, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle("Oreshnik interview assistant is listening")
             .setContentText("Microphone audio is being analyzed live. Tap Stop to end capture.")
             .setContentIntent(openPending)

@@ -68,7 +68,7 @@ class AgentTaskForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle("Oreshnik is working")
             .setContentText("Your AI task continues while the app is in the background.")
             .setStyle(NotificationCompat.BigTextStyle().bigText(

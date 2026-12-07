@@ -12,6 +12,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.MainActivity
+import com.cndrih.oreshnik.R
 
 /** Posts concise, privacy-safe status notifications while Oreshnik is not in the foreground. */
 class TaskNotificationCenter(private val context: Context) {
@@ -47,7 +48,7 @@ class TaskNotificationCenter(private val context: Context) {
         val safeTotal = total.coerceAtLeast(1)
         val percent = ((done.coerceAtLeast(0) * 100L) / safeTotal).toInt().coerceIn(0, 100)
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle("Preparing Oreshnik workspace")
             .setContentText(detail.take(180))
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail.take(500)))
@@ -102,7 +103,7 @@ class TaskNotificationCenter(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val notification = NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_notify_sync)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle(title)
             .setContentText(detail)
             .setStyle(NotificationCompat.BigTextStyle().bigText(detail))
