@@ -207,13 +207,28 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
         env->DeleteLocalRef(value);
     }
 
+    // php_embed_init must receive a real argc/argv vector. Updating PHP's global
+    // $argv/$argc after initialization is not enough: Symfony Console and Composer
+    // also read SAPI request_info.argv/argc when deciding how to parse CLI options.
+    std::vector<std::string> phpArgumentStorage;
+    phpArgumentStorage.reserve(arguments.size() + 1);
+    phpArgumentStorage.emplace_back(path);
+    for (const auto &argument : arguments) {
+        phpArgumentStorage.emplace_back(argument);
+    }
+    std::vector<char *> phpArgv;
+    phpArgv.reserve(phpArgumentStorage.size());
+    for (auto &argument : phpArgumentStorage) {
+        phpArgv.push_back(argument.data());
+    }
+
     // Keep the embed SAPI implementation but advertise CLI semantics to PHP packages
     // that gate console behavior on PHP_SAPI.
     php_embed_module.name = "cli";
     php_embed_module.pretty_name = "Oreshnik embedded PHP CLI";
     php_embed_module.php_ini_path_override = const_cast<char *>(iniPath.c_str());
     php_embed_module.ub_write = oreshnik_ub_write;
-    if (php_embed_init(0, nullptr) == FAILURE) {
+    if (php_embed_init(static_cast<int>(phpArgv.size()), phpArgv.data()) == FAILURE) {
         LOGE("php_embed_init failed for %s", path.c_str());
         php_embed_shutdown();
         chdir(previousDirectory);
@@ -235,6 +250,8 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
     fileHandle.filename = zend_string_init(path.c_str(), path.size(), 0);
     fileHandle.type = ZEND_HANDLE_FILENAME;
 
+    // Match the CLI SAPI: skip the shebang line in Composer's PHP entrypoint.
+    CG(skip_shebang) = 1;
     const bool executionSucceeded = php_execute_script(&fileHandle);
     const int exitCode = executionSucceeded ? EG(exit_status) : 1;
 
