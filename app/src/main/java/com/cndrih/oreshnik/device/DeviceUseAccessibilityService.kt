@@ -201,7 +201,7 @@ class DeviceUseAccessibilityService : AccessibilityService() {
             "Accessibility screenshots require Android 11 or newer; enable root for the screencap fallback."
         }
         return suspendCancellableCoroutine { continuation ->
-            val callbackExecutor: Executor = ContextCompat.getMainExecutor(this)
+            val callbackExecutor: Executor = screenshotExecutor
             runCatching {
                 takeScreenshot(Display.DEFAULT_DISPLAY, callbackExecutor, object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
