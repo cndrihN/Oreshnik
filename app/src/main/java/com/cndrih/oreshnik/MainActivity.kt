@@ -1855,17 +1855,17 @@ class MainActivity : AppCompatActivity() {
             confirm(message, "Delete") {
                 lifecycleScope.launch {
                     val activeBeforeDelete = sessionStore.activeId()
-                    val discardPendingAttachments = activeBeforeDelete != null && activeBeforeDelete in ids
                     val currentRows = withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
                         .filter { it.id in ids }
                     var deletedCount = 0
                     currentRows.forEach { session ->
                         runCatching {
                             sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
+                            // Only purge unsent composer files after the active session itself was deleted.
                             purgeMessageExtras(
                                 session.id,
                                 session.messages,
-                                discardPendingAttachments = discardPendingAttachments
+                                discardPendingAttachments = session.id == activeBeforeDelete
                             )
                         }.onSuccess {
                             deletedCount++
