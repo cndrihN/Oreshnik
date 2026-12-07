@@ -998,10 +998,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     )
                 } else {
                     val ini = File(runtimeRoot, "php/php.ini")
-                    if (!ini.isFile) {
+                    if (!isEmbeddedPhpAvailable()) {
                         ToolResult(
                             false,
-                            "Bundled PHP runtime is missing. Reinstall the current Oreshnik APK.",
+                            "The embedded PHP runtime is incomplete for this APK: php.ini, libphp.so and the PHP JNI library must all be installed. Run workspace_preview_control with action=capabilities to repair bundled files; local PHP-stub APKs cannot run Laravel or Composer.",
                             "php_runtime_missing"
                         )
                     } else {
