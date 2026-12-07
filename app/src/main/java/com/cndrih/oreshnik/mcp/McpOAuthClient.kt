@@ -637,6 +637,7 @@ class McpOAuthClient(
     }
     private companion object {
         private val dynamicClientIds = java.util.concurrent.ConcurrentHashMap<String, String>()
+        private val dynamicClientRegistrationLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
         const val MAX_AUTH_RESPONSE_BYTES = 64 * 1024
     }
 
