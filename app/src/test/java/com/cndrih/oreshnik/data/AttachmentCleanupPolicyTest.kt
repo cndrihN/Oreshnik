@@ -35,7 +35,7 @@ class AttachmentCleanupPolicyTest {
         val root = temporaryFolder.newFolder("attachments")
         val shared = File(root, "shared.bin").apply { writeText("shared") }
         val onlyThisSession = File(root, "only-this-session.bin").apply { writeText("private") }
-        val alias = File(root, "unused", ".." + File.separator + shared.name).path
+        val alias = File(File(root, "unused"), ".." + File.separator + shared.name).path
 
         val result = AttachmentCleanupPolicy.unreferencedFiles(
             root,
