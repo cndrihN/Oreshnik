@@ -151,7 +151,7 @@ class MessageExtrasStore(context: Context) {
         fun shouldRemove(key: String): Boolean =
             key.startsWith("session_") &&
                 key !in keepKeys &&
-                transientPrefixes.none(key::startsWith)
+                transientPrefixes.none { prefix -> key.startsWith(prefix) }
 
         memory.keys.filter(::shouldRemove).forEach(memory::remove)
         val editor = prefs.edit()
