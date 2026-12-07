@@ -33,7 +33,7 @@ class TrafficCaptureRedactorTest {
     @Test
     fun redactsGoogleApiKeyHeaderGenericKeyQueryAndUrlUserInfo() {
         val safe = TrafficCaptureRedactor.redact(
-            "X-Goog-Api-Key: header-secret\\nhttps://user:pass@example.test/path?key=query-secret"
+            "X-Goog-Api-Key: header-secret\nhttps://user:pass@example.test/path?key=query-secret"
         )
         assertFalse(safe.contains("header-secret"))
         assertFalse(safe.contains("query-secret"))
