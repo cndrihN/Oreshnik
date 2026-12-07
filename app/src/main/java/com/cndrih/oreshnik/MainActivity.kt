@@ -1879,7 +1879,8 @@ class MainActivity : AppCompatActivity() {
                         val active = sessionStore.activeFromRoom()
                         if (active != null) {
                             incognito = false
-                            extrasStore.clearMemory()
+                            // purgeMessageExtras already removed only the deleted session's memory records.
+                            // Keep transient extras from the other retained conversations intact.
                             pendingAttachments.clear()
                             draftText = ""
                             messages.clear()
