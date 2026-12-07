@@ -78,6 +78,7 @@ class DeviceUseAccessibilityService : AccessibilityService() {
             "tap" -> {
                 val x = args["x"]?.toFloatOrNull() ?: return "The tap action requires x and y screen-pixel coordinates."
                 val y = args["y"]?.toFloatOrNull() ?: return "The tap action requires x and y screen-pixel coordinates."
+                validateScreenPoint(x, y)?.let { return it }
                 dispatchPath(Path().apply { moveTo(x, y) }, 90L, "Tap", x to y)
             }
             "swipe" -> {
