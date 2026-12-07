@@ -57,7 +57,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip; Python 3.13 is an embedded Chaquopy adapter, not a standalone shell executable. Invoke python/python3/pip/pip3 directly through workspace_command_run; do not try to launch it from bash, nohup or another child process. Embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm, embedded PHP/Composer (invoke only through workspace_command_run; no standalone PHP executable or PHP -S server is exposed; preview_start serves static files only), Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
+        description = "Workspace preview/capability control tool. It is advertised to the model as workspace_preview_control. Use workspace_command_run for one direct command (both command and args are required) and workspace_command_pipeline for coordinated steps (command and args are required in every step). Use workspace_preview_control action=capabilities to discover installed commands and enabled Settings categories. For JADX, use command=jadx and provide the input APK/Dex/JAR/AAB file in args, for example args=[\"-d\",\"decompiled\",\"app.apk\"]; if exactly one supported input file exists in the project and args omit it, Oreshnik selects that file, otherwise specify the intended input explicitly. Use workspace_command_pipeline for up to 12 coordinated steps; preview_start/preview_status/preview_stop control a loopback-only static-file preview. Disabled categories block direct top-level commands; they do not sandbox child commands invoked by shells or interpreters. Scanner target checks are best-effort validation of recognized direct-command flags, not a network boundary. Only test systems you own or are explicitly authorized to assess. Pipeline roles are run, diagnose, repair and verify. Failed steps can continue only with continue_on_error=true, and an earlier failure is counted as recovered only after a successful final verify step explicitly sets recovers_previous_failures=true. Verify file edits, builds and repairs with an independent tool rather than trusting a completion message. Read-only proc-maps, proc-smaps and proc-status inspect only OS-permitted process metadata; they do not edit memory or inject code. Other bundled runtimes include CPython/pip; Python 3.13 is an embedded Chaquopy adapter, not a standalone shell executable. Invoke python/python3/pip/pip3 directly through workspace_command_run; do not try to launch it from bash, nohup or another child process. Embedded Git via Eclipse JGit 7.8.1 (local repositories and HTTPS remotes). Invoke Git through workspace_command_run with command=git and subcommands in args; Git is embedded and is not a standalone shell executable. Other runtimes include Android Node.js/npm and embedded PHP/Composer. For Laravel, call workspace_command_run directly with command=composer and args=[\"install\"] (or \"update\"); run Artisan with command=php and args=[\"artisan\",\"route:list\"]. Composer and PHP are in-process adapters, not standalone shell executables: do not invoke them through bash/sh, nohup or Gradle. Run workspace_preview_control with action=capabilities to extract or repair the bundled runtime. PHP -S is not exposed; preview_start serves static files only, Android/Bionic OpenJDK 21, Kotlin CLI 2.4.21, a detected Gradle CLI when installed, Apktool, FFmpeg/FFprobe for local video and audio processing, SSH/SFTP/SCP, curl FTP/FTPS, SMB2/3, Radare2, Rizin, Smali/Baksmali and headless security tools when installed. After Settings > Android build environment installs and verifies SDK platforms 35/36 and Build Tools 36.0.0, Android/Bionic aapt/aapt2/aidl/zipalign and Java D8/R8/apksigner commands become available. On ARM64 devices, the bundled Android/Bionic Clang 21.1.8 toolchain exposes clang/clang++, LLD and LLVM binutils with the official Android NDK r30 sysroot for direct C/C++ builds. Gradle externalNativeBuild/ndk-build still uses the desktop CI builder because the NDK's Linux-host CMake/Gradle integration executables are not Android/Bionic programs. Security assessment is enabled by default. Direct scanner target checks are best-effort and do not constrain shell/interpreter code or child processes. Project code execution requires explicit permission. The embedded PHP engine runs in-process, so Stop is acknowledged after its native PHP call returns rather than forcibly terminating a running PHP script.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -99,6 +99,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 command == "git" -> true
                 command == "python" || command == "python3" -> true
                 command == "pip" || command == "pip3" -> isEmbeddedPipAvailable()
+                command == "php" -> isEmbeddedPhpAvailable()
+                command == "composer" -> isEmbeddedComposerAvailable()
                 command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
                 command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
                 command == "grep" || command == "file" -> true
@@ -125,8 +127,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
         val bundled = mutableListOf("CPython 3.13 · embedded Chaquopy runner (not a standalone shell executable)", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
         if (isEmbeddedPipAvailable()) bundled += "pip · embedded Chaquopy adapter (direct tool only)"
-        if (File(runtimeRoot, "php/php.ini").isFile) bundled += "PHP 8.4 · embedded"
-        if (File(runtimeRoot, "composer/bin/composer").isFile) bundled += "Composer 2.11.3 · extracted PHP source"
+        if (isEmbeddedPhpAvailable()) bundled += "PHP 8.4 · embedded in Oreshnik (direct tool only)"
+        else bundled += "PHP unavailable · bundled php.ini/libphp.so/JNI runtime not complete for this install"
+        if (isEmbeddedComposerAvailable()) bundled += "Composer 2.11.3 · embedded PHP source adapter (direct tool only)"
+        else bundled += "Composer unavailable · check Composer entrypoint/autoloader and embedded PHP runtime"
         if ("node" in available) bundled += "Node.js · bundled"
         if ("npm" in available) bundled += "npm/npx · bundled"
         if ("clang" in available && "clang++" in available) bundled += "Android/Bionic Clang 21.1.8 + LLVM tools · ARM64 · NDK r30 sysroot"
@@ -165,6 +169,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun unavailableRuntimeDescription(command: String): String = when (command) {
         in EMBEDDED_PYTHON_COMMANDS ->
             "embedded Chaquopy runtime; invoke directly through workspace_command_run (not a child-shell executable)"
+        "php" -> if (isEmbeddedPhpAvailable()) "embedded PHP 8.4 adapter; invoke directly through workspace_command_run (not a child-shell executable)" else "embedded PHP native runtime or configuration is missing"
+        "composer" -> if (isEmbeddedComposerAvailable()) "embedded Composer PHP source; invoke directly through workspace_command_run (not a child-shell executable)" else "Composer source/autoloader or embedded PHP runtime is missing"
         "git" -> "embedded Eclipse JGit; invoke directly through workspace_command_run"
         "grep", "file" -> "built-in workspace command; invoke directly through workspace_command_run"
         else -> "not installed or not executable for this device ABI"
@@ -193,8 +199,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "\nOptional ARM64 tools listed but not currently executable: " + unavailableOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
         "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
         "\nFile inspection: built-in (magic signatures; project-confined paths)" +
-        "\nPHP: " + (if (File(runtimeRoot, "php/php.ini").isFile) "embedded PHP 8.4 (Android API 28+)" else "not bundled") +
-        "\nComposer: " + (if (File(runtimeRoot, "composer/bin/composer").isFile) "Composer 2.11.3 source entrypoint (no runtime PHAR extension required)" else "not bundled") +
+        "\nPHP: " + (if (isEmbeddedPhpAvailable()) "embedded PHP 8.4 runtime verified (Android API 28+)" else "unavailable: PHP config/native PHP library/JNI runtime missing") +
+        "\nComposer: " + (if (isEmbeddedComposerAvailable()) "Composer 2.11.3 PHP source entrypoint + autoloader verified; invoke as workspace_command_run command=composer (not via shell PATH)" else "unavailable: missing Composer source/autoloader or embedded PHP runtime") +
         "\nNode.js/npm: " + (if (File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so").isFile) "Node.js 26.13.1 for Android ARM by Towartz (ARM64; APK-extracted)" else "not bundled for this ABI") +
         "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
         "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
@@ -270,6 +276,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         )
                     )
                 }
+                invalidateRuntimeCommandCache()
                 return@withContext ToolResult(true, capabilityReport())
             }
             if (action == "pipeline") return@withContext executePipeline(request)
@@ -343,6 +350,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         )
                     )
                 }
+                invalidateRuntimeCommandCache()
             }
             if (command == "find" && args.isNotEmpty() && !args.first().startsWith("-")) {
                 val basePath = runCatching { File(args.first()).canonicalPath }.getOrNull()
@@ -1016,9 +1024,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                             val script: File
                             val scriptArgs: List<String>
                             if (command == "composer") {
-                                script = File(runtimeRoot, "composer/bin/composer")
-                                require(script.isFile) {
-                                    "Bundled Composer source entrypoint is missing. Reinstall the current Oreshnik APK."
+                                script = embeddedComposerEntrypoint()
+                                    ?: throw IllegalStateException(
+                                        "Bundled Composer source entrypoint is missing or unreadable. Run workspace_preview_control with action=capabilities to extract or repair the bundled PHP/Composer runtime."
+                                    )
+                                require(File(runtimeRoot, "composer/vendor/autoload.php").isFile) {
+                                    "Bundled Composer vendor/autoload.php is missing. Run workspace_preview_control with action=capabilities to repair the bundled runtime."
                                 }
                                 if (args.firstOrNull()?.lowercase() in setOf("self-update", "selfupdate")) {
                                     return@withLock ToolResult(
@@ -1505,9 +1516,33 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private fun isEmbeddedPipAvailable(): Boolean =
         File(runtimeRoot, "security-tools/python/site-packages/pip/__init__.py").isFile
 
+    private fun isEmbeddedPhpAvailable(): Boolean =
+        EmbeddedPhpRuntimeAvailability.isPhpAvailable(
+            runtimeRoot,
+            File(app.applicationInfo.nativeLibraryDir),
+            Build.VERSION.SDK_INT
+        )
+
+    private fun embeddedComposerEntrypoint(): File? =
+        EmbeddedPhpRuntimeAvailability.composerEntrypoint(runtimeRoot)
+
+    private fun isEmbeddedComposerAvailable(): Boolean =
+        EmbeddedPhpRuntimeAvailability.isComposerAvailable(
+            runtimeRoot,
+            File(app.applicationInfo.nativeLibraryDir),
+            Build.VERSION.SDK_INT
+        )
+
+    private fun invalidateRuntimeCommandCache() {
+        synchronized(runtimeCommandCacheLock) {
+            runtimeCommandCache = null
+            runtimeCommandCacheExpiresAt = 0L
+        }
+    }
+
     private fun resolve(command: String): File? {
         // These are embedded or built-in dispatch adapters, not shell binaries.
-        if (command in EMBEDDED_PYTHON_COMMANDS || command in setOf("git", "grep", "file")) return null
+        if (command in EMBEDDED_PYTHON_COMMANDS || command in setOf("git", "grep", "file", "php", "composer")) return null
         if (command in NDK_TOOLCHAIN_COMMANDS) {
             if (Build.SUPPORTED_ABIS.firstOrNull() != "arm64-v8a") return null
             val ndkRoot = File(runtimeRoot, "ndk")
@@ -1530,8 +1565,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         val relative = when (command) {
             "java", "jadx", "apktool", "smali", "baksmali", "dexdump" -> emptyList()
             "python", "python3", "pip", "pip3" -> listOf("python/bin/" + command, "python/bin/python3", "python/bin/python")
-            "php" -> listOf("php/bin/php", "php/php")
-            "composer" -> listOf("composer/bin/composer", "composer/composer")
             "node", "npm", "npx" -> emptyList()
             "r2", "radare2" -> emptyList()
             "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider" -> listOf("security-tools/rizin/bin/rizin")
@@ -1677,7 +1710,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         synchronized(runtimeCommandCacheLock) {
             if (now < runtimeCommandCacheExpiresAt) return runtimeCommandCache ?: emptyMap()
         }
-        val resolved = COMMANDS.filterNot { it == "git" }.associateWith { resolve(it) }
+        val resolved = COMMANDS.filterNot { it in setOf("git", "php", "composer") }.associateWith { resolve(it) }
         synchronized(runtimeCommandCacheLock) {
             runtimeCommandCache = resolved
             runtimeCommandCacheExpiresAt = now + RUNTIME_COMMAND_CACHE_TTL_MS
