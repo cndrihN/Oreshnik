@@ -44,8 +44,15 @@ object AttachmentUtils {
     fun maxFileBytes(context: Context): Long =
         com.cndrih.oreshnik.data.AgentPreferences(context).maxChatAttachmentSizeMb * 1024L * 1024L
 
-    fun newFile(context: Context, ext: String): File =
-        File(dir(context), "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.${ext.ifBlank { "bin" }}")
+    fun newFile(context: Context, ext: String): File {
+        // A provider-supplied display name may contain separators or control characters.
+        // Keep only a short extension token so it can never alter the private attachment path.
+        val safeExtension = ext.lowercase().filter { it.isLetterOrDigit() }.take(8).ifBlank { "bin" }
+        return File(
+            dir(context),
+            "${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(6)}.$safeExtension"
+        )
+    }
 
     private fun displayName(context: Context, uri: Uri): String {
         runCatching {
