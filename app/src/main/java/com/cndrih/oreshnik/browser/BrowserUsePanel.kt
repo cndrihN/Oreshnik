@@ -11,6 +11,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewParent
+import android.view.ViewGroup
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.util.Base64
