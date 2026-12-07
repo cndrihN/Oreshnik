@@ -366,10 +366,10 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 val index = tabs.indexOfFirst { it.web === view }
                 if (index >= 0) {
                     tabs.removeAt(index)
-                    runCatching { view?.destroy() }.onFailure {
+                    view?.let { crashed -> runCatching { destroyWebView(crashed) }.onFailure {
                         AppFileLogger.warn("Browser", "Failed to release crashed WebView (" +
                             it.javaClass.simpleName + ").")
-                    }
+                    } }
                     if (tabs.isEmpty()) {
                         selected = 0
                         newTab("https://www.google.com")
