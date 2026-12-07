@@ -368,7 +368,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                     host + ", primaryError=" + error?.primaryError)
                 handler?.cancel()
                 status.text = "Secure connection rejected · certificate error"
-                finishPageLoad()
+                finishPageLoad(view)
             }
 
             override fun onReceivedHttpAuthRequest(
@@ -487,14 +487,13 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 selected = tabs.lastIndex
                 renderCurrentWeb()
                 renderTabs()
-                popup.webChromeClient = object : WebChromeClient() {
-                    override fun onCloseWindow(window: WebView?) {
-                        window?.let(::closePopupTab)
-                    }
-                }
                 transport.webView = popup
                 result.sendToTarget()
                 return true
+            }
+
+            override fun onCloseWindow(window: WebView?) {
+                window?.takeIf { popupViews.contains(it) }?.let(::closePopupTab)
             }
 
             override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
