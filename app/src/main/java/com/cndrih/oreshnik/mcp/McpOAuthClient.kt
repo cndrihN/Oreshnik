@@ -199,7 +199,7 @@ class McpOAuthClient(
         require(values["state"] == pending.state) { "OAuth state validation failed. Start sign-in again." }
         values["error"]?.let { error ->
             if (error.equals("invalid_client", ignoreCase = true)) {
-                invalidateDynamicClient(pending.metadata, pending.redirectUri, pending.clientId)
+                invalidateDynamicClient(pending.metadata, pending.redirectUri, pending.clientId, pending.scopes)
             }
             throw IllegalStateException("Provider authorization failed: " + error.take(120))
         }
