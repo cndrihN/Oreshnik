@@ -67,9 +67,7 @@ class AgentDatabaseBackupTest {
                 ConversationMessageEntity(sessionId = "session-1", position = 0,
                     role = "user", content = "Persist this", createdAt = 30L),
                 ConversationMessageEntity(sessionId = "session-1", position = 1,
-                    role = "system", content = "System context", createdAt = 31L),
-                ConversationMessageEntity(sessionId = "session-1", position = 2,
-                    role = "tool", content = "Tool result", createdAt = 32L)
+                    role = "assistant", content = "A normal assistant reply", createdAt = 31L)
             )
         )
         val taskPayload = JSONObject()
@@ -88,13 +86,51 @@ class AgentDatabaseBackupTest {
         val report = backup.restoreJson(exported)
 
         assertEquals(1, report.conversations)
-        assertEquals(3, report.messages)
+        assertEquals(2, report.messages)
         assertEquals(1, report.taskRuns)
         val restoredMessages = database.dataDao().messagesForSession("session-1")
         assertEquals("Persist this", restoredMessages[0].content)
-        assertEquals("system", restoredMessages[1].role)
-        assertEquals("tool", restoredMessages[2].role)
+        assertEquals("assistant", restoredMessages[1].role)
         assertEquals("task-1", database.dataDao().taskRuns(10).single().id)
+    }
+
+
+    @Test
+    fun restoreRejectsSystemAndToolRolesBeforeReplacingDatabaseData() = runBlocking {
+        val sessionPayload = JSONObject()
+            .put("id", "untrusted-session")
+            .put("messages", org.json.JSONArray())
+            .toString()
+        for (role in listOf("system", "tool")) {
+            val data = JSONObject()
+                .put("sessions", org.json.JSONArray().put(
+                    JSONObject()
+                        .put("id", "untrusted-session")
+                        .put("title", "Untrusted import")
+                        .put("agentId", "assistant")
+                        .put("createdAt", 1L)
+                        .put("updatedAt", 1L)
+                        .put("payloadJson", sessionPayload)
+                ))
+                .put("tasks", org.json.JSONArray())
+                .put("messages", org.json.JSONArray().put(
+                    JSONObject()
+                        .put("sessionId", "untrusted-session")
+                        .put("position", 0)
+                        .put("role", role)
+                        .put("content", "untrusted prompt content")
+                        .put("createdAt", 2L)
+                ))
+
+            try {
+                backup.restoreJson(signedBackup(data))
+                fail("Restore must reject the $role role")
+            } catch (expected: IllegalArgumentException) {
+                assertTrue(expected.message.orEmpty().contains("Invalid message role"))
+            }
+            assertEquals(0, database.dataDao().messageCount())
+            assertTrue(database.dataDao().sessions().isEmpty())
+        }
     }
 
     @Test
