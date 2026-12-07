@@ -12202,7 +12202,7 @@ class MainActivity : AppCompatActivity() {
         socialRow(R.drawable.ic_about_website, "Website", "Portfolio and developer information", "https://casper-cv.vercel.app")
         socialRow(R.drawable.ic_about_linkedin, "LinkedIn", "Professional profile", "https://www.linkedin.com/in/c-ndrih")
         socialRow(R.drawable.ic_about_github, "GitHub", "Developer profile", "https://github.com/cndrihX")
-        socialRow(R.drawable.ic_about_github, "AI-CN source code", "Oreshnik Android application repository", "https://github.com/cndrihN/Oreshnik")
+        socialRow(R.drawable.ic_about_github, "Oreshnik source code", "Oreshnik Android application repository", "https://github.com/cndrihN/Oreshnik")
 
         sectionTitle("APPLICATION")
         val versionCode = runCatching {
