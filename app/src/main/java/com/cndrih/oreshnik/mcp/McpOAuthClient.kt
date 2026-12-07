@@ -511,11 +511,13 @@ class McpOAuthClient(
         scopes: List<String>
     ) {
         val endpoint = metadata.registrationEndpoint ?: return
-        val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri
+        val scopeKey = scopes.filter { it.isNotBlank() }.distinct().sorted().joinToString(" ")
+        val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri + "\u0000" + scopeKey
         val storageKey = "client_" + MessageDigest.getInstance("SHA-256")
             .digest(cacheKey.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
-        synchronized(dynamicClientIds) {
+        val registrationLock = dynamicClientRegistrationLocks.computeIfAbsent(cacheKey) { Any() }
+        synchronized(registrationLock) {
             if (dynamicClientIds[cacheKey] == clientId) dynamicClientIds.remove(cacheKey)
             val preferences = context?.getSharedPreferences("mcp_oauth_registration_v1", Context.MODE_PRIVATE)
             if (preferences?.getString(storageKey, null) == clientId) {
