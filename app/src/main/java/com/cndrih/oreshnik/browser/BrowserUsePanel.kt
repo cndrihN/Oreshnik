@@ -290,8 +290,12 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         settings.loadsImagesAutomatically = true
         if (android.os.Build.VERSION.SDK_INT >= 26) settings.safeBrowsingEnabled = true
         settings.mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-        CookieManager.getInstance().setAcceptCookie(true)
-        CookieManager.getInstance().setAcceptThirdPartyCookies(this, true)
+        CookieManager.getInstance().setAcceptCookie(!incognito)
+        CookieManager.getInstance().setAcceptThirdPartyCookies(this, !incognito)
+        if (incognito) {
+            settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            settings.saveFormData = false
+        }
 
         webViewClient = object : WebViewClient() {
             override fun onReceivedError(view: WebView?, request: WebResourceRequest?, error: WebResourceError?) {
