@@ -86,6 +86,8 @@ class DeviceUseAccessibilityService : AccessibilityService() {
                 val y1 = args["y1"]?.toFloatOrNull() ?: return "Swipe requires x1, y1, x2 and y2 screen-pixel coordinates."
                 val x2 = args["x2"]?.toFloatOrNull() ?: return "Swipe requires x1, y1, x2 and y2 screen-pixel coordinates."
                 val y2 = args["y2"]?.toFloatOrNull() ?: return "Swipe requires x1, y1, x2 and y2 screen-pixel coordinates."
+                validateScreenPoint(x1, y1)?.let { return it }
+                validateScreenPoint(x2, y2)?.let { return it }
                 val duration = (args["duration_ms"]?.toLongOrNull() ?: 450L).coerceIn(80L, 1800L)
                 dispatchPath(Path().apply { moveTo(x1, y1); lineTo(x2, y2) }, duration, "Swipe")
             }
