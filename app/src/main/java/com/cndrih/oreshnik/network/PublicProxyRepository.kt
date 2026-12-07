@@ -446,11 +446,21 @@ object OreshnikProxySelector : ProxySelector() {
             require(scheme in setOf("http", "https", "socks5")) { "Selected proxy scheme is unsupported" }
             val type = if (scheme == "socks5") Proxy.Type.SOCKS else Proxy.Type.HTTP
             val customUrl = prefs.getString("custom_url", "").orEmpty()
-            val usesCustomCredentials = customUrl.isNotBlank() && raw == customUrl
-            val vault = ApiKeyVault(context)
-            val username = if (usesCustomCredentials) vault.read("proxy_username") else ""
-            val password = if (usesCustomCredentials) vault.read("proxy_password") else ""
-            if (type == Proxy.Type.SOCKS && (username.isNotBlank() || password.isNotBlank())) {
+            val isCustom = raw.isNotBlank() &&
+                (raw in prefs.getStringSet("custom_urls", emptySet()).orEmpty() || raw == customUrl)
+            val authKey = proxyAuthPreferenceKey(raw)
+            val authRequired = if (prefs.contains(authKey)) {
+                prefs.getBoolean(authKey, false)
+            } else if (isCustom && raw == customUrl) {
+                // Migrate legacy single-endpoint auth metadata once; never decrypt on every route selection.
+                val vault = ApiKeyVault(context)
+                val required = runCatching {
+                    vault.read("proxy_username").isNotBlank() || vault.read("proxy_password").isNotBlank()
+                }.getOrDefault(false)
+                prefs.edit().putBoolean(authKey, required).apply()
+                required
+            } else false
+            if (type == Proxy.Type.SOCKS && authRequired) {
                 AppFileLogger.warn("Proxy", "Authenticated custom SOCKS5 is unsupported for app-only routing; direct fallback is blocked")
                 listOf(failClosedProxy())
             } else listOf(Proxy(type, InetSocketAddress(host, port)))
