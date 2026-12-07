@@ -8087,7 +8087,8 @@ class MainActivity : AppCompatActivity() {
         val pendingPaths = if (discardPendingAttachments) {
             pendingAttachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
         } else emptyList()
-        val doomedFiles = doomedKeys.flatMap { key -> all[key]?.let(extrasStore::filesIn).orEmpty() } + pendingPaths
+        val doomedFiles = doomedKeys.flatMap { key -> all[key]?.let(extrasStore::filesIn).orEmpty() } +
+            extrasStore.inMemoryFilesFor(sessionId) + pendingPaths
         val stillUsed = all.filterKeys { it !in doomedKeys }.values.flatMap(extrasStore::filesIn) +
             extrasStore.inMemoryFilesExcluding(sessionId) +
             if (discardPendingAttachments) emptyList() else pendingAttachments.flatMap { listOf(it.path, it.thumb) }
