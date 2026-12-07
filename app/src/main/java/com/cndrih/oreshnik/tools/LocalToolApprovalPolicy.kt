@@ -8,22 +8,22 @@ package com.cndrih.oreshnik.tools
  * independently decides whether this particular invocation still needs a fresh review.
  */
 internal object LocalToolApprovalPolicy {
-    private val mutatingWorkspaceFileActions = setOf(
-        "write", "mkdir", "delete", "remove", "rename", "move", "copy", "restore", "extract",
-        "stage_write", "stage_delete", "discard_changes"
-    )
-    private val mutatingBrowserActions = setOf(
-        "click", "tap", "click_link", "fill_field", "select_option", "toggle_checkbox", "type_text",
-        "download", "download_link"
-    )
+    private val passiveWorkspaceFileActions = setOf("list", "read", "changes")
+    private val passiveBrowserActions = setOf("inspect", "extract_page", "screenshot")
+    private val passiveDeviceActions = setOf("read_tree", "find_node")
 
+    /**
+     * Sensitive local tools use an explicit read-only allow-list. Newly added actions
+     * therefore require confirmation by default instead of silently inheriting access.
+     */
     fun requiresConfirmation(toolId: String, arguments: Map<String, String>): Boolean {
         val action = arguments["action"].orEmpty().trim().lowercase()
         return when (toolId) {
-            "workspace_command" -> action in setOf("run", "pipeline")
+            "workspace_command" -> action !in setOf("capabilities", "preview_status")
             "workspace_build" -> true
-            "workspace_files" -> action in mutatingWorkspaceFileActions
-            "browser_use" -> action in mutatingBrowserActions
+            "workspace_files" -> action !in passiveWorkspaceFileActions
+            "browser_use" -> action !in passiveBrowserActions
+            "device_use" -> action !in passiveDeviceActions
             else -> false
         }
     }
