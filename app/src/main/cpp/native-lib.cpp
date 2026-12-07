@@ -212,6 +212,9 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
     // also read SAPI request_info.argv/argc when deciding how to parse CLI options.
     std::vector<std::string> phpArgumentStorage;
     phpArgumentStorage.reserve(arguments.size() + 1);
+    // argv[0] is the embedded PHP executable identity; the SAPI request argv begins
+    // at the script path, matching the post-option-parsing layout of the CLI SAPI.
+    phpArgumentStorage.emplace_back("php");
     phpArgumentStorage.emplace_back(path);
     for (const auto &argument : arguments) {
         phpArgumentStorage.emplace_back(argument);
@@ -235,6 +238,8 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
         return env->NewStringUTF("EXIT:1\nPHP runtime initialization failed");
     }
 
+    SG(request_info).argc = static_cast<int>(phpArgv.size()) - 1;
+    SG(request_info).argv = phpArgv.data() + 1;
     set_cli_arguments(path.c_str(), arguments);
     php_output_start_user(nullptr, 0, PHP_OUTPUT_HANDLER_STDFLAGS);
     if (!install_cli_compatibility()) {
