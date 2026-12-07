@@ -223,7 +223,7 @@ class McpOAuthClient(
             postForm(pending.metadata.tokenEndpoint, form)
         } catch (error: Exception) {
             if (error.message.orEmpty().contains("invalid_client", ignoreCase = true)) {
-                invalidateDynamicClient(pending.metadata, pending.redirectUri, pending.clientId)
+                invalidateDynamicClient(pending.metadata, pending.redirectUri, pending.clientId, pending.scopes)
             }
             throw error
         }
