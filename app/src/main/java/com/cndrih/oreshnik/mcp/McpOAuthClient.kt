@@ -467,7 +467,8 @@ class McpOAuthClient(
     ): String {
         val endpoint = metadata.registrationEndpoint
             ?: error("This authorization server does not support dynamic client registration. Supply a pre-registered OAuth client ID.")
-        val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri
+        val scopeKey = scopes.filter { it.isNotBlank() }.distinct().sorted().joinToString(" ")
+        val cacheKey = metadata.authorizationServer + "\u0000" + endpoint + "\u0000" + redirectUri + "\u0000" + scopeKey
         val storageKey = "client_" + MessageDigest.getInstance("SHA-256")
             .digest(cacheKey.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
