@@ -541,22 +541,29 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
         }
     }
 
-    private fun finishPageLoad() {
-        pageLoading = false
-        val waiting = pageLoadWaiters.toList()
-        pageLoadWaiters.clear()
+    private fun finishPageLoad(web: WebView? = current) {
+        val tab = tabs.firstOrNull { it.web === web } ?: return
+        tab.isLoading = false
+        if (tab.web === current) pageLoading = false
+        val waiting = tab.loadWaiters.toList()
+        tab.loadWaiters.clear()
         waiting.forEach { if (it.isActive) it.resume(Unit) }
     }
 
+    private fun finishAllPageLoads() {
+        tabs.toList().forEach { finishPageLoad(it.web) }
+    }
+
     private suspend fun awaitPageLoad(timeoutMillis: Long = 25000L): Boolean {
-        if (!pageLoading) return true
+        val tab = currentTab ?: return true
+        if (!tab.isLoading) return true
         return withTimeoutOrNull(timeoutMillis) {
             suspendCancellableCoroutine<Unit> { continuation ->
-                if (!pageLoading) {
+                if (!tab.isLoading) {
                     continuation.resume(Unit)
                 } else {
-                    pageLoadWaiters.add(continuation)
-                    continuation.invokeOnCancellation { pageLoadWaiters.remove(continuation) }
+                    tab.loadWaiters.add(continuation)
+                    continuation.invokeOnCancellation { tab.loadWaiters.remove(continuation) }
                 }
             }
         } != null
