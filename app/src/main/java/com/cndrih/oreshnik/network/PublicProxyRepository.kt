@@ -89,7 +89,7 @@ class PublicProxyRepository(context: Context) {
     }.getOrDefault(emptyList())
 
     fun selectedUrl(): String = prefs.getString("selected_url", "").orEmpty()
-    fun credentials(): Pair<String, String> = credentialVault.read(PROXY_USERNAME_KEY) to credentialVault.read(PROXY_PASSWORD_KEY)
+    fun credentials(): Pair<String, String> = credentialsFor(selectedUrl())
     fun isEnabled(): Boolean = prefs.getBoolean("enabled", false)
     fun setEnabled(enabled: Boolean) { prefs.edit().putBoolean("enabled", enabled).apply() }
 
