@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.ui
 
 import android.content.Context
+import android.view.View
 import android.widget.ImageView
 import com.airbnb.lottie.LottieAnimationView
 import com.airbnb.lottie.LottieDrawable
@@ -27,6 +28,20 @@ internal object OreshnikAnimatedLogo {
         repeatMode = LottieDrawable.RESTART
         repeatCount = if (repeat) LottieDrawable.INFINITE else 0
         setAnimation(R.raw.oreshnik_cat_robot)
-        if (autoPlay) playAnimation()
+        if (autoPlay) {
+            if (isAttachedToWindow) {
+                playAnimation()
+            } else {
+                val attachListener = object : View.OnAttachStateChangeListener {
+                    override fun onViewAttachedToWindow(view: View) {
+                        view.removeOnAttachStateChangeListener(this)
+                        (view as? LottieAnimationView)?.playAnimation()
+                    }
+
+                    override fun onViewDetachedFromWindow(view: View) = Unit
+                }
+                addOnAttachStateChangeListener(attachListener)
+            }
+        }
     }
 }
