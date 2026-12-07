@@ -29,7 +29,6 @@ class AgentDatabaseBackup(
         private const val MAX_TASKS = 10_000
         private const val MAX_MESSAGES = 200_000
         private const val MAX_MESSAGE_CHARS = 1_048_576
-        private val SUPPORTED_MESSAGE_ROLES = setOf("user", "assistant", "system", "tool")
         private const val EXTRAS_BUDGET_CHARS = 8_000_000L
     }
 
@@ -50,7 +49,7 @@ class AgentDatabaseBackup(
         require(messages.all { it.content.length <= MAX_MESSAGE_CHARS }) {
             "A conversation message exceeds the " + MAX_MESSAGE_CHARS + "-character backup limit"
         }
-        require(messages.all { it.role in SUPPORTED_MESSAGE_ROLES }) {
+        require(messages.all { BackupMessageRolePolicy.isAllowed(it.role) }) {
             "Database contains a message role that this backup version cannot restore"
         }
         require(messages.groupingBy { it.sessionId }.eachCount().values.all {
@@ -183,7 +182,7 @@ class AgentDatabaseBackup(
             val role = item.getString("role")
             val position = item.getInt("position")
             require(sessionId in sessionIds) { "Message references a missing conversation at index $index" }
-            require(role in SUPPORTED_MESSAGE_ROLES) { "Invalid message role at index $index" }
+            require(BackupMessageRolePolicy.isAllowed(role)) { "Invalid message role at index $index" }
             require(position >= 0 && item.optString("content").length <= MAX_MESSAGE_CHARS) { "Invalid message at index $index" }
             ConversationMessageEntity(
                 sessionId = sessionId, position = position, role = role,

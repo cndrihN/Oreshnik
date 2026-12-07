@@ -69,8 +69,8 @@ class ToolPermissionStore(context: Context) {
     }
     fun approvalModeDescription(): String = when (approvalMode()) {
         MODE_EVERY_CALL -> "Ask before every local, Device Use and connected MCP tool call."
-        MODE_ALLOW_ALL -> "Skip prompts only for explicitly enabled tools. Newly registered tools remain disabled until enabled; sensitive MCP actions still require confirmation."
-        else -> "Ask for device interactions and connected remote actions; ordinary enabled local tools run automatically."
+        MODE_ALLOW_ALL -> "Skip prompts for explicitly enabled ordinary tools. Newly registered tools remain disabled until enabled; sensitive MCP actions, workspace code execution, file mutations and browser interactions still require confirmation."
+        else -> "Ask for device interactions and connected remote actions. Enabled tools can read ordinary local data automatically, but shell commands, builds, file mutations and browser interactions require fresh confirmation."
     }
 
     companion object {

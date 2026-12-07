@@ -305,11 +305,126 @@ internal object WebSearchHtmlParser {
             .orEmpty()
             .trim()
 
-    private fun clean(value: String): String = decodeEntities(
-        value.replace(Regex("""(?is)<script\b[^>]*>.*?</script>"""), " ")
-            .replace(Regex("""(?is)<style\b[^>]*>.*?</style>"""), " ")
-            .replace(Regex("""(?is)<[^>]+>"""), " ")
-    ).replace(Regex("\\s+"), " ").trim()
+    /**
+     * Converts untrusted HTML to readable text without backtracking HTML regexes or
+     * recursive framework HTML parsing. Suppressed elements are skipped with a forward
+     * scan; an unclosed script/style-like element causes the remaining tail to be ignored.
+     */
+    fun cleanHtmlToText(value: String, maxChars: Int = 12_000): String {
+        if (value.isEmpty() || maxChars <= 0) return ""
+        val output = StringBuilder(minOf(value.length, maxChars))
+        val suppressedTags = setOf("script", "style", "noscript", "svg", "nav", "footer", "header")
+        fun appendSpace() {
+            // Markup separators and source whitespace must not consume the text budget.
+            if ((output.isEmpty() || output.last() != ' ') && output.length < maxChars) output.append(' ')
+        }
+        fun appendTextCharacter(character: Char) {
+            if (character.isWhitespace()) appendSpace()
+            else if (output.length < maxChars) output.append(character)
+        }
+
+        var index = 0
+        while (index < value.length) {
+            if (value[index] != '<') {
+                appendTextCharacter(value[index])
+                index++
+                continue
+            }
+
+            if (value.startsWith("<!--", index)) {
+                val commentEnd = value.indexOf("-->", index + 4)
+                if (commentEnd < 0) break
+                appendSpace()
+                index = commentEnd + 3
+                continue
+            }
+
+            var cursor = index + 1
+            while (cursor < value.length && value[cursor].isWhitespace()) cursor++
+            val closing = cursor < value.length && value[cursor] == '/'
+            if (closing) cursor++
+            while (cursor < value.length && value[cursor].isWhitespace()) cursor++
+            if (cursor >= value.length || !value[cursor].isLetter()) {
+                appendTextCharacter('<')
+                index++
+                continue
+            }
+
+            val nameStart = cursor
+            while (cursor < value.length &&
+                (value[cursor].isLetterOrDigit() || value[cursor] == '-' || value[cursor] == ':')
+            ) cursor++
+            val tagName = value.substring(nameStart, cursor).lowercase()
+            val tagEnd = value.indexOf('>', cursor)
+            if (tagEnd < 0) {
+                appendSpace()
+                break
+            }
+
+            if (!closing && tagName in suppressedTags) {
+                val closeStart = findClosingTag(value, tagName, tagEnd + 1)
+                if (closeStart < 0) break
+                val closeEnd = value.indexOf('>', closeStart + tagName.length + 2)
+                if (closeEnd < 0) break
+                appendSpace()
+                index = closeEnd + 1
+            } else {
+                appendSpace()
+                index = tagEnd + 1
+            }
+        }
+
+        return decodeEntities(output.toString()).replace(Regex("\\s+"), " ").trim().take(maxChars)
+    }
+
+    private fun findClosingTag(source: String, name: String, fromIndex: Int): Int {
+        var cursor = fromIndex
+        val prefix = "</$name"
+        while (cursor < source.length) {
+            val candidate = source.indexOf(prefix, cursor, ignoreCase = true)
+            if (candidate < 0) return -1
+            val afterName = candidate + prefix.length
+            if (afterName >= source.length ||
+                source[afterName].isWhitespace() || source[afterName] == '>' || source[afterName] == '/'
+            ) return candidate
+            cursor = afterName
+        }
+        return -1
+    }
+
+    private fun clean(value: String): String = cleanHtmlToText(value)
+
+    /** Binary and archive responses are not text pages; do not decode them as UTF-8. */
+    fun isTextualContentType(value: String?): Boolean {
+        if (value.isNullOrBlank()) return true // Legacy search endpoints may omit this header; sniff the body too.
+        val mime = value.substringBefore(';').trim().lowercase()
+        if (mime.startsWith("text/")) return true
+        return mime in setOf(
+            "application/json", "application/xhtml+xml", "application/xml",
+            "application/javascript", "application/x-javascript", "application/ecmascript",
+            "application/rss+xml", "application/atom+xml"
+        ) || mime.endsWith("+json") || mime.endsWith("+xml")
+    }
+
+    /** Best-effort signature check for common binary content when servers omit MIME headers. */
+    fun isLikelyBinaryPayload(bytes: ByteArray): Boolean {
+        fun startsWith(vararg signature: Int): Boolean =
+            bytes.size >= signature.size && signature.indices.all { (bytes[it].toInt() and 0xff) == signature[it] }
+
+        if (startsWith(0x25, 0x50, 0x44, 0x46, 0x2d)) return true // PDF
+        if (startsWith(0x50, 0x4b, 0x03, 0x04) || startsWith(0x50, 0x4b, 0x05, 0x06) ||
+            startsWith(0x50, 0x4b, 0x07, 0x08)) return true // ZIP and Office Open XML
+        if (startsWith(0x1f, 0x8b) || startsWith(0x52, 0x61, 0x72, 0x21, 0x1a, 0x07)) return true // gzip / RAR
+        if (startsWith(0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c)) return true // 7z
+        if (startsWith(0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a) ||
+            startsWith(0xff, 0xd8, 0xff) || startsWith(0x47, 0x49, 0x46, 0x38, 0x37, 0x61) ||
+            startsWith(0x47, 0x49, 0x46, 0x38, 0x39, 0x61)) return true // PNG / JPEG / GIF
+        if (startsWith(0x7f, 0x45, 0x4c, 0x46) ||
+            startsWith(0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1)) return true // ELF / OLE
+        return bytes.size >= 8 &&
+            bytes[4] == 'f'.code.toByte() && bytes[5] == 't'.code.toByte() &&
+            bytes[6] == 'y'.code.toByte() && bytes[7] == 'p'.code.toByte() // ISO Base Media / MP4
+    }
 
     private fun decodeEntities(value: String): String {
         var decoded = value

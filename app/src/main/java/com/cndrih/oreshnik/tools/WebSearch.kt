@@ -88,7 +88,9 @@ object WebSearch {
         .connectTimeout(15, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).callTimeout(35, TimeUnit.SECONDS)
         .dns(publicOnlyDns)
         .addNetworkInterceptor(connectionGuard)
-.followRedirects(true).build()
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     /** Candidate image downloads never follow redirects; DNS and connected-socket guards are inherited. */
     private val imageFetchHttp = http.newBuilder()
@@ -276,25 +278,82 @@ object WebSearch {
      * immediately instead of running to its timeout. The body is read inside the callback so no blocking read is left
      * on the caller's thread.
      */
-    private suspend fun get(url: String): String = suspendCancellableCoroutine { cont ->
-        val call = http.newCall(Request.Builder().url(url).header("User-Agent", UA).header("Accept-Language", "en").build())
-        cont.invokeOnCancellation { call.cancel() }
-        call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) {
-                if (cont.isActive) cont.resumeWithException(e)
+    /**
+     * Validates literals before opening a socket and follows redirects manually so OkHttp
+     * cannot connect to a private IP literal before the interceptor gets a chance to reject it.
+     */
+    internal fun validatePublicWebTarget(url: okhttp3.HttpUrl) {
+        if (url.scheme != "https" && url.scheme != "http") {
+            throw IOException("Blocked: only HTTP(S) destinations are allowed")
+        }
+        if (url.username.isNotEmpty() || url.password.isNotEmpty()) {
+            throw IOException("Blocked: URL user-info is not allowed")
+        }
+        val host = url.host
+        if (ipv4Literal.matches(host) || host.contains(':')) {
+            val literal = runCatching { InetAddress.getByName(host) }.getOrNull()
+            if (literal == null || isBlockedAddress(literal)) {
+                throw IOException("Blocked: this IP address is private, local or reserved")
             }
-            override fun onResponse(call: Call, response: Response) {
-                val result = runCatching {
-                    response.use { r ->
-                        if (!r.isSuccessful) error("HTTP ${r.code}")
-                        val source = r.body?.source() ?: return@use ""
-                        source.request(MAX_BYTES)
-                        String(source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES)), Charsets.UTF_8)
-                    }
+        }
+    }
+
+    private suspend fun executeWithoutRedirects(url: okhttp3.HttpUrl): Response =
+        suspendCancellableCoroutine { cont ->
+            val request = Request.Builder().url(url)
+                .header("User-Agent", UA)
+                .header("Accept-Language", "en")
+                .build()
+            val call = http.newCall(request)
+            cont.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, error: IOException) {
+                    if (cont.isActive) cont.resumeWithException(error)
                 }
-                if (cont.isActive) cont.resumeWith(result)
+
+                override fun onResponse(call: Call, response: Response) {
+                    if (cont.isActive) cont.resumeWith(Result.success(response))
+                    else response.close()
+                }
+            })
+        }
+
+    private suspend fun get(url: String): String {
+        var current = url.toHttpUrlOrNull() ?: throw IOException("Invalid URL")
+        var redirects = 0
+        while (true) {
+            validatePublicWebTarget(current)
+            val outcome = executeWithoutRedirects(current).use { response ->
+                if (response.code in setOf(300, 301, 302, 303, 307, 308)) {
+                    if (redirects >= 5) throw IOException("Too many redirects")
+                    redirects++
+                    val location = response.header("Location")
+                        ?: throw IOException("HTTP ${response.code} redirect omitted Location")
+                    val target = response.request.url.resolve(location)
+                        ?: throw IOException("Invalid redirect destination")
+                    validatePublicWebTarget(target)
+                    target to null
+                } else {
+                    if (!response.isSuccessful) throw IOException("HTTP ${response.code}")
+                    val body = response.body ?: return@use null to ""
+                    val mediaType = body.contentType()
+                    val contentType = mediaType?.toString().orEmpty()
+                    if (!WebSearchHtmlParser.isTextualContentType(contentType)) {
+                        throw IOException("The requested URL returned non-text content ($contentType). Use web_file_search or the browser download action for binary files.")
+                    }
+                    val source = body.source()
+                    source.request(MAX_BYTES)
+                    val bytes = source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES))
+                    if (WebSearchHtmlParser.isLikelyBinaryPayload(bytes)) {
+                        throw IOException("The requested URL returned binary file data. Use web_file_search or the browser download action instead.")
+                    }
+                    val charset = mediaType?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
+                    null to String(bytes, charset)
+                }
             }
-        })
+            val redirect = outcome.first
+            if (redirect != null) current = redirect else return outcome.second.orEmpty()
+        }
     }
 
     /**
@@ -400,7 +459,7 @@ object WebSearch {
         try { block() } catch (cancelled: CancellationException) { throw cancelled } catch (ignored: Exception) { null }
 
     private fun clean(html: String): String =
-        android.text.Html.fromHtml(html, android.text.Html.FROM_HTML_MODE_LEGACY).toString().replace(Regex("\\s+"), " ").trim()
+        WebSearchHtmlParser.cleanHtmlToText(html, maxChars = 12_000)
 
     private data class SearchHit(
         val title: String,
@@ -805,7 +864,7 @@ object WebSearch {
     }
 
     private fun unwrapSearchUrl(raw: String, engine: String): String {
-        var value = android.text.Html.fromHtml(raw.replace("&amp;", "&"), android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim()
+        var value = WebSearchHtmlParser.cleanHtmlToText(raw, maxChars = 4_000)
         if (value.startsWith("//")) value = "https:$value"
         if (value.startsWith("/url?") || value.startsWith("/l/?")) {
             val prefix = if (engine == "bing") "https://www.bing.com" else if (engine == "duckduckgo") "https://duckduckgo.com" else "https://www.google.com"
@@ -853,7 +912,7 @@ object WebSearch {
         if (query.isBlank()) return WebToolResponse("Tool error: empty image query")
 
         val encoded = URLEncoder.encode(query, "UTF-8")
-        var activeSearchUrl = "https://www.bing.com/images/search?q=$encoded&form=HDRSC3"
+        var activeSearchUrl = "https://www.bing.com/images/search?q=$encoded&form=HDRSC3&adlt=strict"
         var source = "bing-images"
         var hits = emptyList<ParsedWebImageHit>()
 
@@ -871,7 +930,7 @@ object WebSearch {
 
         // Google Images exposes a second thumbnail layout when Bing changes its markup.
         if (hits.isEmpty()) {
-            activeSearchUrl = "https://www.google.com/search?tbm=isch&q=$encoded"
+            activeSearchUrl = "https://www.google.com/search?tbm=isch&q=$encoded&safe=active"
             source = "google-images"
             val googleHtml = attempt { get(activeSearchUrl) }.orEmpty()
             hits = WebSearchHtmlParser.parseGoogleImageResults(googleHtml)
@@ -992,7 +1051,8 @@ object WebSearch {
             if (ext !in allowed && ext !in setOf("doc", "xls", "ppt", "odt", "ods", "odp", "7z", "rar", "tar", "gz") && type == null) {
                 return@mapNotNull null
             }
-            val detectedType = ext.ifBlank { type.orEmpty() }
+            // file_type narrows the search query; it does not prove that an extensionless URL is that format.
+            val detectedType = ext
             RichResult.remote(
                 title,
                 description,
@@ -1007,7 +1067,8 @@ object WebSearch {
         } else buildString {
             appendLine("File search results for \"$query\":")
             results.forEachIndexed { index, item ->
-                appendLine("${index + 1}. ${item.title} (${item.extension.uppercase()})")
+                val formatLabel = item.extension.takeIf { it.isNotBlank() }?.uppercase() ?: "format unconfirmed"
+                appendLine("${index + 1}. ${item.title} ($formatLabel)")
                 appendLine("   ${item.url}")
                 if (item.description.isNotBlank()) appendLine("   ${item.description}")
             }
@@ -1033,7 +1094,7 @@ object WebSearch {
     private fun attribute(tag: String, name: String): String =
         Regex("""(?is)\b${Regex.escape(name)}\s*=\s*(["'])(.*?)\1""")
             .find(tag)?.groupValues?.getOrNull(2)
-            ?.let { android.text.Html.fromHtml(it, android.text.Html.FROM_HTML_MODE_LEGACY).toString().trim() }
+            ?.let { WebSearchHtmlParser.cleanHtmlToText(it, maxChars = 2_000) }
             .orEmpty()
 
     private fun hostOf(url: String): String =
@@ -1067,8 +1128,7 @@ object WebSearch {
         } catch (e: Exception) {
             return if (e.message.orEmpty().startsWith("Blocked")) "Tool error: this address is not allowed" else "Tool error: ${e.message}"
         }
-        val stripped = html.replace(Regex("(?is)<(script|style|noscript|svg|nav|footer|header)[^>]*>.*?</\\1>"), " ")
-        val text = clean(stripped)
+        val text = WebSearchHtmlParser.cleanHtmlToText(html, maxChars = 12_000)
         return if (text.length > 12_000) text.take(12_000) + "\n[truncated]" else text.ifBlank { "The page has no readable text." }
     }
 }
