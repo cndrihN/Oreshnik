@@ -3,6 +3,10 @@ package com.cndrih.oreshnik.tools
 import com.cndrih.oreshnik.AppFileLogger
 import android.content.Context
 import java.io.File
+import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.UUID
 
 /** Project files are confined to Oreshnik's app-private workspace directory. */
