@@ -235,7 +235,7 @@ jobs:
           NDK="$ANDROID_HOME/ndk/30.0.16248370"
           cmake -S /tmp/oreshnik-libsmb2 -B /tmp/oreshnik-libsmb2-build \
             -DCMAKE_TOOLCHAIN_FILE="$NDK/build/cmake/android.toolchain.cmake" \
-            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-28 \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-26 \
             -DBUILD_SHARED_LIBS=OFF -DENABLE_UTILS=ON \
             -DENABLE_LIBKRB5=OFF -DENABLE_GSSAPI=OFF \
             -DENABLE_OPENSSL=OFF -DENABLE_LIBDCERPC=OFF \
