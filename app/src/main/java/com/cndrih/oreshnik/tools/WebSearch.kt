@@ -344,6 +344,9 @@ object WebSearch {
                     val source = body.source()
                     source.request(MAX_BYTES)
                     val bytes = source.buffer.readByteArray(minOf(source.buffer.size, MAX_BYTES))
+                    if (WebSearchHtmlParser.isLikelyBinaryPayload(bytes)) {
+                        throw IOException("The requested URL returned binary file data. Use web_file_search or the browser download action instead.")
+                    }
                     val charset = mediaType?.charset(Charsets.UTF_8) ?: Charsets.UTF_8
                     null to String(bytes, charset)
                 }
