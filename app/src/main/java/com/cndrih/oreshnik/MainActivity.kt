@@ -1855,6 +1855,7 @@ class MainActivity : AppCompatActivity() {
             confirm(message, "Delete") {
                 lifecycleScope.launch {
                     val activeBeforeDelete = sessionStore.activeId()
+                    val discardPendingAttachments = activeBeforeDelete != null && activeBeforeDelete in ids
                     val currentRows = withContext(Dispatchers.IO) { sessionStore.listFromRoom() }
                         .filter { it.id in ids }
                     var deletedCount = 0
@@ -1864,7 +1865,7 @@ class MainActivity : AppCompatActivity() {
                             purgeMessageExtras(
                                 session.id,
                                 session.messages,
-                                discardPendingAttachments = session.id == activeBeforeDelete
+                                discardPendingAttachments = discardPendingAttachments
                             )
                         }.onSuccess {
                             deletedCount++
