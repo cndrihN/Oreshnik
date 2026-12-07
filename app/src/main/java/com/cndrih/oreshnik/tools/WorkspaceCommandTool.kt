@@ -955,7 +955,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             activeEmbeddedThreads.add(thread)
             try {
                 workspaceAccess.markLocalChangesPending()
-                val result = EmbeddedGitRunner(project, token).execute(args)
+                val result = EmbeddedGitRunner(project, token, File(home, ".gitconfig")).execute(args)
                 if (token.get()) {
                     ToolResult(false, "Git operation was cancelled.", "git_execution_cancelled")
                 } else {

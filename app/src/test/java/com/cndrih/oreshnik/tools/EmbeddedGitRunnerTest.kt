@@ -58,6 +58,20 @@ class EmbeddedGitRunnerTest {
     }
 
     @Test
+    fun globalGitConfigIsStoredInTheSuppliedPrivateConfigFile() {
+        val project = temporaryFolder.newFolder("git-global-config")
+        val globalConfig = temporaryFolder.newFile("oreshnik-global.gitconfig")
+        val runner = EmbeddedGitRunner(project, globalConfigFile = globalConfig)
+        assertTrue(runner.execute(listOf("init")).success)
+        val set = runner.execute(listOf("config", "--global", "user.name", "Oreshnik Global"))
+        assertTrue(set.output, set.success)
+        val get = runner.execute(listOf("config", "--global", "user.name"))
+        assertTrue(get.success)
+        assertEquals("Oreshnik Global", get.output)
+        assertTrue(globalConfig.readText().contains("Oreshnik Global"))
+    }
+
+    @Test
     fun localGitCommandsRemainAvailableWithoutCancellation() {
         val project = temporaryFolder.newFolder("local-git")
         val init = EmbeddedGitRunner(project).execute(listOf("init"))

@@ -6,6 +6,9 @@ import org.eclipse.jgit.api.ResetCommand
 import org.eclipse.jgit.lib.Constants
 import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.Repository
+import org.eclipse.jgit.lib.StoredConfig
+import org.eclipse.jgit.storage.file.FileBasedConfig
+import org.eclipse.jgit.util.FS
 import org.eclipse.jgit.transport.URIish
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -19,7 +22,11 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class EmbeddedGitRunner(
     private val project: File,
-    private val cancellation: AtomicBoolean? = null
+    private val cancellation: AtomicBoolean? = null,
+    private val globalConfigFile: File = File(
+        System.getProperty("user.home").orEmpty().ifBlank { "." },
+        ".gitconfig"
+    )
 ) {
     private class GitExecutionCancelledException : RuntimeException("Git operation cancelled.")
 
@@ -319,17 +326,25 @@ class EmbeddedGitRunner(
     }
 
     private fun config(git: Git, args: List<String>): ToolResult {
-        val values = args.filterNot { it == "--local" }
-        val config = git.repository.config
+        val global = args.contains("--global")
+        val values = args.filterNot { it == "--local" || it == "--global" }
+        val config: StoredConfig = if (global) {
+            FileBasedConfig(null, globalConfigFile, FS.DETECTED).apply {
+                if (globalConfigFile.isFile) load()
+            }
+        } else {
+            git.repository.config
+        }
         if (values.isEmpty() || values.first() == "--list" || values.first() == "-l") {
             val lines = config.sections.flatMap { section ->
                 config.getNames(section).map { key -> "$section.$key=${config.getString(section, null, key).orEmpty()}" }
             }
-            return ToolResult(true, lines.joinToString("\n").ifBlank { "No local Git configuration values." })
+            val scope = if (global) "global" else "local"
+            return ToolResult(true, lines.joinToString("\n").ifBlank { "No $scope Git configuration values." })
         }
         val key = values.first()
         require(key.contains('.') && key.substringBefore('.').matches(Regex("[A-Za-z][A-Za-z0-9-]*"))) {
-            "Use a qualified local key such as user.name or user.email."
+            "Use a qualified key such as user.name or user.email."
         }
         val section = key.substringBefore('.')
         val name = key.substringAfter('.')
@@ -338,10 +353,10 @@ class EmbeddedGitRunner(
                 ?: return ToolResult(false, "Git config '$key' is not set.", "git_config_missing")
             return ToolResult(true, value)
         }
-        require(values.size == 2) { "Usage: git config user.name | git config user.name \"Your Name\"" }
+        require(values.size == 2) { "Usage: git config [--global] user.name | git config [--global] user.name \"Your Name\"" }
         config.setString(section, null, name, values[1])
         config.save()
-        return ToolResult(true, "Set local Git config $key.")
+        return ToolResult(true, "Set " + (if (global) "global" else "local") + " Git config " + key + ".")
     }
 
     private fun reset(git: Git, args: List<String>): ToolResult {
