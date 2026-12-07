@@ -1861,7 +1861,11 @@ class MainActivity : AppCompatActivity() {
                     currentRows.forEach { session ->
                         runCatching {
                             sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
-                            purgeMessageExtras(session.id, session.messages)
+                            purgeMessageExtras(
+                                session.id,
+                                session.messages,
+                                discardPendingAttachments = session.id == activeBeforeDelete
+                            )
                         }.onSuccess {
                             deletedCount++
                         }.onFailure { error ->
@@ -8041,8 +8045,14 @@ class MainActivity : AppCompatActivity() {
                             confirm("Permanently delete '" + session.title + "' and its saved attachments?", "Delete") {
                                 lifecycleScope.launch {
                                     val replacement = sessionStore.deleteInRoom(session.id, agentProfileStore.active().id)
-                                    purgeMessageExtras(session.id, session.messages)
+                                    purgeMessageExtras(
+                                        session.id,
+                                        session.messages,
+                                        discardPendingAttachments = isActive
+                                    )
                                     if (isActive) {
+                                        pendingAttachments.clear()
+                                        draftText = ""
                                         messages.clear()
                                         messages.addAll(replacement?.messages.orEmpty())
                                         replacement?.agentId?.let { id -> if (agentProfileStore.get(id) != null) agentProfileStore.setActive(id) }
@@ -8062,17 +8072,24 @@ class MainActivity : AppCompatActivity() {
      * (including video thumbnails and generated local-result files). A file is retained while any other saved
      * message, transient in-memory message, or unsent composer attachment still references it.
      */
-    internal suspend fun purgeMessageExtras(sessionId: String, deleted: List<ChatMessage>) = withContext(Dispatchers.IO) {
+    internal suspend fun purgeMessageExtras(
+        sessionId: String,
+        deleted: List<ChatMessage>,
+        discardPendingAttachments: Boolean = false
+    ) = withContext(Dispatchers.IO) {
         // Migrate old unscoped records for messages still in the snapshot before collecting session-owned keys.
         deleted.forEach { extrasStore.get(sessionId, it.role, it.createdAt) }
         val all = extrasStore.allPersisted()
         val sessionPrefix = "session_${sessionId}_"
         // Do not rely only on the current message list: older clears/imports may already have orphaned extras.
         val doomedKeys = all.keys.filter { it.startsWith(sessionPrefix) }.toSet()
-        val doomedFiles = doomedKeys.flatMap { key -> all[key]?.let(extrasStore::filesIn).orEmpty() }
+        val pendingPaths = if (discardPendingAttachments) {
+            pendingAttachments.flatMap { listOf(it.path, it.thumb) }.filter { it.isNotBlank() }
+        } else emptyList()
+        val doomedFiles = doomedKeys.flatMap { key -> all[key]?.let(extrasStore::filesIn).orEmpty() } + pendingPaths
         val stillUsed = all.filterKeys { it !in doomedKeys }.values.flatMap(extrasStore::filesIn) +
             extrasStore.inMemoryFilesExcluding(sessionId) +
-            pendingAttachments.flatMap { listOf(it.path, it.thumb) }
+            if (discardPendingAttachments) emptyList() else pendingAttachments.flatMap { listOf(it.path, it.thumb) }
         val filesToDelete = AttachmentCleanupPolicy.unreferencedFiles(
             attachmentDirectory = AttachmentUtils.dir(this@MainActivity),
             candidatePaths = doomedFiles,
