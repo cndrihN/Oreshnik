@@ -36,10 +36,24 @@ class LocalToolApprovalPolicyTest {
     }
 
     @Test
-    fun doesNotPromptForPassiveBrowserNavigationOrInspection() {
-        listOf("search", "open", "navigate", "inspect", "extract_page", "back", "forward", "reload", "screenshot")
+    fun onlyPassiveBrowserInspectionAvoidsConfirmation() {
+        listOf("inspect", "extract_page", "screenshot").forEach { action ->
+            assertFalse(action, LocalToolApprovalPolicy.requiresConfirmation("browser_use", mapOf("action" to action)))
+        }
+        listOf("search", "open", "navigate", "new_tab", "back", "forward", "reload", "unknown_future_action")
             .forEach { action ->
-                assertFalse(action, LocalToolApprovalPolicy.requiresConfirmation("browser_use", mapOf("action" to action)))
+                assertTrue(action, LocalToolApprovalPolicy.requiresConfirmation("browser_use", mapOf("action" to action)))
+            }
+    }
+
+    @Test
+    fun deviceUseMutationsAndUnknownActionsRequireConfirmation() {
+        listOf("read_tree", "find_node").forEach { action ->
+            assertFalse(action, LocalToolApprovalPolicy.requiresConfirmation("device_use", mapOf("action" to action)))
+        }
+        listOf("tap", "swipe", "click_node", "type_text", "launch_app", "screenshot", "unknown_future_action")
+            .forEach { action ->
+                assertTrue(action, LocalToolApprovalPolicy.requiresConfirmation("device_use", mapOf("action" to action)))
             }
     }
 
