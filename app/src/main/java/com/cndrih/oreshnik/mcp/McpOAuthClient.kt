@@ -66,10 +66,14 @@ internal fun selectAutomaticMcpOAuthRegistration(
     else -> McpConnectorManifest.Registration.PRE_REGISTERED
 }
 
-internal fun selectMcpOAuthScopes(requestedScopes: List<String>, requiredScopes: List<String>): List<String> =
-    requestedScopes.filter { it.isNotBlank() }.distinct().ifEmpty {
-        requiredScopes.filter { it.isNotBlank() }.distinct()
-    }
+internal fun selectMcpOAuthScopes(
+    requestedScopes: List<String>,
+    metadata: McpOAuthMetadata
+): List<String> = requestedScopes.filter { it.isNotBlank() }.distinct().ifEmpty {
+    // scopes_supported is only an authorization-server catalogue. Request only
+    // scopes explicitly selected by the user or required by the resource challenge.
+    metadata.requiredScopes.filter { it.isNotBlank() }.distinct()
+}
 
 /**
  * Extract a human-readable provider identity without treating an unverified email address
@@ -128,7 +132,7 @@ class McpOAuthClient(
         }
         // Request only scopes explicitly chosen by the user or required by the protected
         // resource challenge. scopes_supported is a catalogue, not a request for every scope.
-        val selectedScopes = selectMcpOAuthScopes(requestedScopes, metadata.requiredScopes)
+        val selectedScopes = selectMcpOAuthScopes(requestedScopes, metadata)
         val clientId = when (registration) {
             McpConnectorManifest.Registration.AUTO -> when (selectAutomaticMcpOAuthRegistration(metadata)) {
                 McpConnectorManifest.Registration.CIMD -> ORESHNIK_OAUTH_CLIENT_ID_METADATA_URL
