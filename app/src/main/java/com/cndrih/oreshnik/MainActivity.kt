@@ -2165,7 +2165,7 @@ class MainActivity : AppCompatActivity() {
             // Never reuse a WebView instance across conversations or AI task turns.
             existing.stopAndClose()
         }
-        val panel = BrowserUsePanel(this).apply {
+        val panel = BrowserUsePanel(this, owner.incognito).apply {
             onChooseFile = browserFileChooser@{ chooser ->
                 val acceptTypes = chooser.acceptTypes
                     .flatMap { it.split(",") }
