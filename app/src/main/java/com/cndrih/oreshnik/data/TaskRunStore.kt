@@ -111,18 +111,26 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
         eventElapsedRealtime: Long,
         bootTimeEpoch: Long
     ): SwarmExecutionSnapshot? = writeMutex.withLock {
-        val currentRuns = listFromRoom()
-        val run = currentRuns.firstOrNull { it.id == event.runId } ?: return@withLock null
+        var currentRuns = list()
+        var run = currentRuns.firstOrNull { it.id == event.runId }
+        if (run == null) {
+            currentRuns = listFromRoom()
+            run = currentRuns.firstOrNull { it.id == event.runId }
+        }
+        val targetRun = run ?: return@withLock null
         val next = SwarmExecutionReducer.reduce(
-            current = run.swarmExecution,
-            conversationId = run.conversationId,
-            placeholderTimestamp = run.placeholderTimestamp,
+            current = targetRun.swarmExecution,
+            conversationId = targetRun.conversationId,
+            placeholderTimestamp = targetRun.placeholderTimestamp,
             event = event,
             eventElapsedRealtime = eventElapsedRealtime,
             bootTimeEpoch = bootTimeEpoch
         ) ?: return@withLock null
-        if (next == run.swarmExecution) return@withLock next
-        persistRoom(currentRuns.map { if (it.id == run.id) it.copy(swarmExecution = next) else it })
+        if (next == targetRun.swarmExecution) return@withLock next
+        val updatedRuns = currentRuns.map { item ->
+            if (item.id == targetRun.id) item.copy(swarmExecution = next) else item
+        }
+        persistUpdatedRun(updatedRuns.first { it.id == targetRun.id }, updatedRuns)
         next
     }
 
@@ -172,6 +180,18 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
             mirror.clearFinishedTasks()
             listFromRoom()
         }
+    }
+
+    /** Persist high-frequency swarm events with a single-row Room upsert, not a history-table rewrite. */
+    private suspend fun persistUpdatedRun(updatedRun: TaskRun, allRuns: List<TaskRun>) {
+        val bounded = allRuns.sortedByDescending { it.startedAt }.take(MAX_RUNS)
+        val mirror = roomMirror
+        if (mirror == null) {
+            persist(bounded)
+            return
+        }
+        mirror.updateTask(toEntity(updatedRun))
+        cache(bounded)
     }
 
     private suspend fun persistRoom(runs: List<TaskRun>) {
