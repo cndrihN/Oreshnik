@@ -77,7 +77,7 @@ class AgentSwarmToolTest {
             .put(JSONObject().put("role", "user").put("content", "Inspect the application architecture."))
             .put(JSONObject().put("role", "user").put("content", JSONArray()
                 .put(JSONObject().put("type", "text").put("text", "The relevant UI is in Settings."))
-                .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/png;base64,secret"))))
+                .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", "data:image/png;base64,secret")))))
         val context = AgentSwarmTool.extractConversationContext(messages)
         assertTrue(context.contains("Inspect the application architecture."))
         assertTrue(context.contains("The relevant UI is in Settings."))
