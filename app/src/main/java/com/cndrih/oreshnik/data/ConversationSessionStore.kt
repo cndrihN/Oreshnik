@@ -223,6 +223,19 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val created = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
         persistRoom(listFromRoom() + created, changedSession = created)
         persistActiveId(created.id)
+
+        // A session is not ready for composer input until both the Room row and active pointer
+        // have been read back successfully. This makes failure visible at the point of creation.
+        val stored = findFromRoom(created.id)
+        check(stored != null && stored.id == activeId()) {
+            "New conversation could not be confirmed in durable storage."
+        }
+        AppFileLogger.functionEvent(
+            "ConversationStore",
+            "createInRoom",
+            "VERIFIED",
+            "session=${created.id.take(8)} active=true"
+        )
         created
     }
 
