@@ -37,7 +37,7 @@ class AgentSwarmTool(
     override val descriptor = ToolDescriptor(
         id = "agent_swarm",
         name = "Delegate parallel subagents",
-        description = "Delegate 2 to 4 independent analysis tasks to specialist subagents in parallel. Each child receives the recent conversation context plus its assigned task and returns findings only. Child agents have no tools and cannot change files or devices; the parent agent must verify findings and perform any requested actions. Include complete task-specific facts in each task's context when needed.",
+        description = "For large or complex requests that contain at least two independent workstreams, delegate 2 to 4 analysis tasks to specialist subagents in parallel. Each child receives the recent conversation context plus its assigned task and returns findings only. Child agents have no tools and cannot change files or devices; the parent agent must verify findings and perform any requested actions. Include complete task-specific facts in each task's context when needed. Do not use for simple single-step questions.",
         permissionLabel = "Agent subtask delegation",
         requiresNetwork = true
     )
@@ -85,7 +85,10 @@ class AgentSwarmTool(
 
         val completed = AtomicInteger(0)
         val semaphore = Semaphore(maxParallel)
-        request.onProgress?.invoke(
+        fun notifyProgress(update: ToolProgressUpdate) {
+            runCatching { request.onProgress?.invoke(update) }
+        }
+        notifyProgress(
             ToolProgressUpdate(
                 title = "Delegating to ${tasks.size} subagents",
                 detail = "Running up to $maxParallel child analyses in parallel.",
@@ -121,7 +124,7 @@ class AgentSwarmTool(
                                 )
                             } finally {
                                 val done = completed.incrementAndGet()
-                                request.onProgress?.invoke(
+                                notifyProgress(
                                     ToolProgressUpdate(
                                         title = "Subagent work completed",
                                         detail = "$done of ${tasks.size} subtasks finished.",
