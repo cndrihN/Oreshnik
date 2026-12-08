@@ -68,11 +68,12 @@ class AgentSwarmTool(
             }
             val id = item.optString("id").trim().ifBlank { "subagent-${index + 1}" }
             val specialty = item.optString("specialty").trim().ifBlank { "General analysis" }.take(80)
-            val context = item.optString("context").trim()
+            val safeObjective = redactSensitiveText(objective)
+            val context = redactSensitiveText(item.optString("context").trim())
             if (context.length > MAX_TASK_CONTEXT_CHARS) {
                 return ToolResult(false, "Task ${index + 1} context exceeds $MAX_TASK_CONTEXT_CHARS characters.", "invalid_arguments")
             }
-            AgentSwarmTask(id, specialty, objective, context)
+            AgentSwarmTask(id, specialty, safeObjective, context)
         }
         if (tasks.map { it.id }.distinct().size != tasks.size) {
             return ToolResult(false, "Every subtask must have a unique id.", "invalid_arguments")
