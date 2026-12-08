@@ -4106,6 +4106,13 @@ class MainActivity : AppCompatActivity() {
                 }.mapTo(linkedSetOf()) { it.id }
                 val taskMutationPaths = linkedSetOf<String>()
                 var taskVerificationPassed = false
+                // Specialist tool prompts are shown one at a time; commands/builds/file operations
+                // share the workspace's single process/runtime boundary.
+                val subagentApprovalMutex = Mutex()
+                val subagentWorkspaceMutex = Mutex()
+                val subagentBrowserMutex = Mutex()
+                val subagentMutationPaths = ConcurrentHashMap<String, MutableSet<String>>()
+                val subagentVerification = ConcurrentHashMap<String, AtomicBoolean>()
                 val savedContextRecord = taskConversationSnapshot.asReversed()
                     .asSequence().filter { it.role == "assistant" }
                     .map { extrasStore.get(taskExtrasSessionId, "assistant", it.createdAt) }
@@ -4128,7 +4135,7 @@ class MainActivity : AppCompatActivity() {
                                 "Create up to " + com.cndrih.oreshnik.tools.AgentSwarmTool.MAX_TASKS + " self-contained tasks when the work genuinely benefits from that many specialists; do not impose the old two-to-four-task limit. " +
                                 "The saved Settings cap is " + prefs.maxConcurrentSubagents + " simultaneous child requests. Omit max_parallel to use the saved cap, or set a lower value when the provider or task warrants it; never attempt to exceed the cap. " +
                                 "Use the optional swarm field to group related subagents into a small number of coherent workstreams (usually 2–4 when appropriate, for example Research, Analysis, Coding and Verification); assign the same swarm label to agents on the same workstream rather than creating one swarm per agent. If omitted, the specialty becomes that agent's swarm group. " +
-                                "Children are text-only analysts with no tools or file/device access. The parent agent must perform all workspace/device/MCP actions, reconcile findings, and independently verify changes. Avoid overlapping or unnecessary assignments, and continue carefully with partial results if a provider throttles or a child fails."
+                                "Each child receives the same enabled local, web and connected MCP tool definitions as the parent, except agent_swarm itself to prevent recursive delegation. Workspace files, builds and commands operate on the selected workspace and pass through normal Oreshnik permissions and user approvals; use separate, non-overlapping assignments and independently verify important changes. Continue carefully with partial results if a provider throttles or a child fails."
                         )
                     }
                     if (prefs.webSearchEnabled) {
@@ -4835,6 +4842,49 @@ class MainActivity : AppCompatActivity() {
                                                         event = event,
                                                         eventElapsedRealtime = elapsedRealtime,
                                                         bootTimeEpoch = wallClock - elapsedRealtime
+                                                    )
+                                                } else null,
+                                                subagentToolAccess = if (localId == "agent_swarm") {
+                                                    // Reuse this model round's exact live tool definitions and bindings,
+                                                    // excluding only recursive swarm delegation.
+                                                    val childDefinitions = JSONArray()
+                                                    for (index in 0 until toolDefs.first.length()) {
+                                                        val definition = toolDefs.first.optJSONObject(index) ?: continue
+                                                        val functionName = definition.optJSONObject("function")?.optString("name").orEmpty()
+                                                        if (functionName != "agent_swarm") childDefinitions.put(JSONObject(definition.toString()))
+                                                    }
+                                                    com.cndrih.oreshnik.tools.AgentSubagentToolAccess(
+                                                        definitions = childDefinitions,
+                                                        supportsVision = visionOk,
+                                                        execute = { subagentId, childToolName, childArguments ->
+                                                            val childMutations = subagentMutationPaths.getOrPut(subagentId) {
+                                                                ConcurrentHashMap.newKeySet<String>()
+                                                            }
+                                                            val childVerification = subagentVerification.getOrPut(subagentId) {
+                                                                AtomicBoolean(false)
+                                                            }
+                                                            executeSubagentToolCall(
+                                                                subagentId = subagentId,
+                                                                exposedName = childToolName,
+                                                                args = childArguments,
+                                                                remoteBindings = toolDefs.second,
+                                                                localBindings = toolDefs.third,
+                                                                runId = runId,
+                                                                taskAttachments = attachments,
+                                                                allowedSkillIds = taskSkillScopeIds,
+                                                                sessionId = taskSessionId,
+                                                                incognitoTask = isIncognito,
+                                                                owningProjectId = taskProjectId,
+                                                                browserOwner = taskBrowserOwner,
+                                                                visionEnabled = visionOk,
+                                                                reportProgress = reportToolProgress,
+                                                                mutatedPaths = childMutations,
+                                                                verificationPassed = childVerification,
+                                                                approvalMutex = subagentApprovalMutex,
+                                                                workspaceMutex = subagentWorkspaceMutex,
+                                                                browserMutex = subagentBrowserMutex
+                                                            )
+                                                        }
                                                     )
                                                 } else null
                                             )
