@@ -113,15 +113,20 @@ class SwarmExecutionReducerTest {
 
         snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_COMPLETED, 6_000L, 15_000L, "coding-1")
         assertEquals(100, snapshot.overallProgress)
-        assertEquals(SwarmOrchestrationStatus.COMPLETED, snapshot.status)
-        assertEquals(6_000L, snapshot.orchestrationCompletedAt)
-        assertEquals(4_000L, snapshot.elapsedDurationMillis(16_000L, 7_000L, 900_000L))
+        assertEquals(SwarmOrchestrationStatus.RUNNING, snapshot.status)
+        assertNull(snapshot.orchestrationCompletedAt)
         assertEquals(0, snapshot.activeAgentCount)
         assertEquals(0, snapshot.waitingAgentCount)
         assertEquals(0L, snapshot.estimatedRemainingMillis())
+
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.ORCHESTRATION_COMPLETED, 6_500L, 15_500L)
+        assertEquals(SwarmOrchestrationStatus.COMPLETED, snapshot.status)
+        assertEquals(6_500L, snapshot.orchestrationCompletedAt)
+        assertEquals(4_500L, snapshot.elapsedDurationMillis(16_000L, 7_000L, 900_000L))
         assertTrue(snapshot.liveActivityEvents.any { it.kind == "swarm_started" })
         assertTrue(snapshot.liveActivityEvents.any { it.kind == "swarm_completed" })
         assertTrue(snapshot.liveActivityEvents.any { it.kind == "agent_failed" })
+        assertTrue(snapshot.liveActivityEvents.any { it.kind == "orchestration_completed" })
     }
 
     @Test
