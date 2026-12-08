@@ -37,6 +37,7 @@ import com.cndrih.oreshnik.ui.FaviconLoader
 import com.cndrih.oreshnik.ui.OreshnikAnimatedLogo
 import com.cndrih.oreshnik.ui.ChatBubbleWidthPolicy
 import com.cndrih.oreshnik.ui.RemotePreviewLoader
+import com.cndrih.oreshnik.ui.SwarmOrchestrationCardView
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
 import com.cndrih.oreshnik.device.RootAccessManager
 import android.net.Uri
@@ -76,6 +77,8 @@ import android.widget.ProgressBar
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.cndrih.oreshnik.data.*
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
@@ -528,6 +531,25 @@ class MainActivity : AppCompatActivity() {
         roomStoreMirror = RoomStoreMirror(agentDatabase)
         sessionStore = ConversationSessionStore(this, roomStoreMirror)
         taskRunStore = TaskRunStore(this, roomStoreMirror)
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.STARTED) {
+                var lastVisibleSwarmState = ""
+                taskRunStore.runs.collect { runs ->
+                    if (!chatScreenActive || incognito || !::sessionStore.isInitialized) return@collect
+                    val visibleSessionId = sessionStore.activeId()
+                    val visibleState = runs.asSequence()
+                        .filter { it.conversationId == visibleSessionId && it.swarmExecution != null }
+                        .sortedBy { it.placeholderTimestamp }
+                        .joinToString("|") { "${it.id}:${it.swarmExecution.hashCode()}" }
+                    if (visibleState.isNotBlank() && visibleState != lastVisibleSwarmState) {
+                        lastVisibleSwarmState = visibleState
+                        chat()
+                    } else if (visibleState.isBlank()) {
+                        lastVisibleSwarmState = ""
+                    }
+                }
+            }
+        }
         lifecycleScope.launch {
             val migration = withContext(Dispatchers.IO) {
                 runCatching { LegacyRoomMigration(applicationContext, agentDatabase).importLegacyData() }
@@ -4061,7 +4083,13 @@ class MainActivity : AppCompatActivity() {
                 // tool discovery or any provider request. Backgrounding the Activity must never
                 // be the first time this new conversation becomes durable.
                 persist()
-                if (!isIncognito) runId = taskRunStore.startInRoom(text.ifBlank { attachmentNames }, taskAgent.name, taskModel)
+                if (!isIncognito) runId = taskRunStore.startInRoom(
+                    prompt = text.ifBlank { attachmentNames },
+                    agentName = taskAgent.name,
+                    model = taskModel,
+                    conversationId = taskSessionId.orEmpty(),
+                    placeholderTimestamp = placeholder.createdAt
+                )
                 activeTaskRunId = runId.ifBlank { null }
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
@@ -4094,6 +4122,7 @@ class MainActivity : AppCompatActivity() {
                                 "For a large or complex user request with at least two independent workstreams, use agent_swarm to delegate separate research, architecture, implementation-review or test-planning assignments in parallel. " +
                                 "Create up to " + com.cndrih.oreshnik.tools.AgentSwarmTool.MAX_TASKS + " self-contained tasks when the work genuinely benefits from that many specialists; do not impose the old two-to-four-task limit. " +
                                 "The saved Settings cap is " + prefs.maxConcurrentSubagents + " simultaneous child requests. Omit max_parallel to use the saved cap, or set a lower value when the provider or task warrants it; never attempt to exceed the cap. " +
+                                "Use the optional swarm field to group related subagents into named workstreams (for example Research, Analysis, Coding or Verification); assign the same swarm label to agents on the same workstream. If omitted, the specialty becomes that agent's swarm group. " +
                                 "Children are text-only analysts with no tools or file/device access. The parent agent must perform all workspace/device/MCP actions, reconcile findings, and independently verify changes. Avoid overlapping or unnecessary assignments, and continue carefully with partial results if a provider throttles or a child fails."
                         )
                     }
@@ -4793,7 +4822,16 @@ class MainActivity : AppCompatActivity() {
                                                 onProgress = reportToolProgress,
                                                 agentContext = if (localId == "agent_swarm") {
                                                     com.cndrih.oreshnik.tools.AgentSwarmTool.extractConversationContext(runtimeMessages)
-                                                } else ""
+                                                } else "",
+                                                onSwarmEvent = if (localId == "agent_swarm") { event ->
+                                                    val elapsedRealtime = android.os.SystemClock.elapsedRealtime()
+                                                    val wallClock = System.currentTimeMillis()
+                                                    taskRunStore.recordSwarmLifecycleEventInRoom(
+                                                        event = event,
+                                                        eventElapsedRealtime = elapsedRealtime,
+                                                        bootTimeEpoch = wallClock - elapsedRealtime
+                                                    )
+                                                } else null
                                             )
                                         )
                                 }
@@ -7321,6 +7359,7 @@ class MainActivity : AppCompatActivity() {
                     val subtaskProperties = JSONObject()
                         .put("id", JSONObject().put("type", "string").put("description", "Unique short id for this subagent result."))
                         .put("specialty", JSONObject().put("type", "string").put("description", "Specialist role, such as Research, Architecture, Implementation Review, or Testing."))
+                        .put("swarm", JSONObject().put("type", "string").put("description", "Optional shared workstream name. Related subagents with the same swarm value form one independently tracked swarm group."))
                         .put("task", JSONObject().put("type", "string").put("description", "A self-contained, independent objective for this child agent. Include exact facts, file names and constraints needed for analysis."))
                         .put("context", JSONObject().put("type", "string").put("description", "Optional task-specific facts or excerpts to give only to this child. Do not include credentials or secrets."))
                     val subtaskSchema = JSONObject()
@@ -13417,6 +13456,11 @@ class MainActivity : AppCompatActivity() {
         val isUser = m.role == "user"
         val extras = extrasStore.get(currentMessageExtrasSessionId(), m.role, m.createdAt)
         val running = activeTaskJob?.isActive == true
+        val swarmExecution = if (!isUser && !incognito && ::taskRunStore.isInitialized && ::sessionStore.isInitialized) {
+            taskRunStore.runs.value.firstOrNull {
+                it.conversationId == sessionStore.activeId() && it.placeholderTimestamp == m.createdAt
+            }?.swarmExecution
+        } else null
         val live = !isUser && isLast && m.content.isBlank() && running
         val wrap = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -13449,6 +13493,27 @@ class MainActivity : AppCompatActivity() {
             )
             wrap.addView(
                 createAgentProgressCard(initialProgress),
+                LinearLayout.LayoutParams(-1, -2).apply {
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
+                    bottomMargin = dp(8)
+                }
+            )
+        }
+        if (swarmExecution != null) {
+            wrap.addView(
+                SwarmOrchestrationCardView(this, swarmExecution) { events ->
+                    val rows = events.asReversed().map { event ->
+                        val time = java.text.SimpleDateFormat("h:mm:ss a", java.util.Locale.getDefault())
+                            .format(java.util.Date(event.at))
+                        "$time  ·  ${event.message}"
+                    }.toTypedArray()
+                    oreshnikAlertDialogBuilder(this)
+                        .setTitle("Swarm Live Activity")
+                        .setItems(rows, null)
+                        .setPositiveButton("Close", null)
+                        .show()
+                },
                 LinearLayout.LayoutParams(-1, -2).apply {
                     marginStart = dp(2)
                     marginEnd = dp(2)
