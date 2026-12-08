@@ -4000,7 +4000,13 @@ class MainActivity : AppCompatActivity() {
                     messages.clear()
                     messages.addAll(merged)
                 }
-                sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+                val saved = sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+                if (!saved) {
+                    AppFileLogger.warn(
+                        "ConversationStore",
+                        "Task transcript was not saved because its original session no longer exists: session=${taskSessionId.take(8)} messages=${messages.size}"
+                    )
+                }
             }
             suspend fun trace(kind: String, title: String, detail: String = "") {
                 val safeTitle = AppFileLogger.redactForDiagnostics(title, 120)
@@ -4037,8 +4043,11 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             try {
-                if (!isIncognito) runId = taskRunStore.startInRoom(text.ifBlank { attachmentNames }, taskAgent.name, taskModel)
+                // Persist the user's turn and its assistant placeholder before task-run setup,
+                // tool discovery or any provider request. Backgrounding the Activity must never
+                // be the first time this new conversation becomes durable.
                 persist()
+                if (!isIncognito) runId = taskRunStore.startInRoom(text.ifBlank { attachmentNames }, taskAgent.name, taskModel)
                 activeTaskRunId = runId.ifBlank { null }
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
