@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik.tools
 
 import com.cndrih.oreshnik.data.Attachment
+import org.json.JSONArray
+import org.json.JSONObject
 import com.cndrih.oreshnik.data.SwarmLifecycleEvent
 
 /** Progress from a long-running tool. Counts are optional; unknown progress stays indeterminate. */
@@ -29,7 +31,20 @@ data class ToolRequest(
     /** Bounded text-only transcript context for delegated, tool-less child agents. */
     val agentContext: String = "",
     /** Actual lifecycle events emitted by the real swarm orchestrator. */
-    val onSwarmEvent: (suspend (SwarmLifecycleEvent) -> Unit)? = null
+    val onSwarmEvent: (suspend (SwarmLifecycleEvent) -> Unit)? = null,
+    /** Tool definitions and a host-controlled, permission-checked executor for specialist children. */
+    val subagentToolAccess: AgentSubagentToolAccess? = null
+)
+
+/**
+ * Narrow capability hand-off for real specialist children. Definitions are produced from the
+ * active agent's currently enabled tools; execution remains in the host Activity so normal
+ * permissions, confirmations, MCP policy and workspace-folder confinement still apply.
+ */
+data class AgentSubagentToolAccess(
+    val definitions: JSONArray,
+    val supportsVision: Boolean = false,
+    val execute: suspend (subagentId: String, exposedToolName: String, arguments: JSONObject) -> ToolResult
 )
 
 data class ToolResult(
