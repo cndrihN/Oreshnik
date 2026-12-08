@@ -7635,11 +7635,10 @@ class MainActivity : AppCompatActivity() {
                 val serializedWorkspaceTool = localId in setOf(
                     "workspace_files", "workspace_command", "workspace_build", "android_layout_preview"
                 )
-                val executeSerialized = {
+                suspend fun executeSerialized(): ToolResult =
                     localToolMutexes.getOrPut(localId) { Mutex() }.withLock {
                         toolRegistry.execute(localId, request)
                     }
-                }
                 if (serializedWorkspaceTool) {
                     workspaceMutex.withLock { executeSerialized() }
                 } else {
