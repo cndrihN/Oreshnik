@@ -1,0 +1,148 @@
+package com.cndrih.oreshnik.data
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SwarmExecutionReducerTest {
+
+    private fun initialize(runId: String = "run-1"): SwarmExecutionSnapshot =
+        SwarmExecutionReducer.reduce(
+            current = null,
+            conversationId = "conversation-1",
+            placeholderTimestamp = 1234L,
+            event = SwarmLifecycleEvent(
+                runId = runId,
+                type = SwarmLifecycleEventType.INITIALIZING,
+                atEpochMillis = 1_000L,
+                agents = listOf(
+                    SwarmAgentDescriptor("research-1", "Research", "Research"),
+                    SwarmAgentDescriptor("analysis-1", "Analysis", "Analysis"),
+                    SwarmAgentDescriptor("coding-1", "Coding", "Coding")
+                ),
+                maxParallelism = 2
+            ),
+            eventElapsedRealtime = 10_000L,
+            bootTimeEpoch = 900_000L
+        )!!
+
+    private fun event(
+        runId: String,
+        type: SwarmLifecycleEventType,
+        at: Long,
+        agentId: String = ""
+    ) = SwarmLifecycleEvent(runId, type, at, agentId)
+
+    private fun reduce(
+        current: SwarmExecutionSnapshot,
+        type: SwarmLifecycleEventType,
+        at: Long,
+        elapsed: Long,
+        agentId: String = ""
+    ) = SwarmExecutionReducer.reduce(
+        current = current,
+        conversationId = current.conversationId,
+        placeholderTimestamp = current.placeholderTimestamp,
+        event = event(current.runId, type, at, agentId),
+        eventElapsedRealtime = elapsed,
+        bootTimeEpoch = 900_000L
+    )!!
+
+    @Test
+    fun initializationDoesNotClaimThatAnyAgentHasStarted() {
+        val snapshot = initialize()
+
+        assertEquals(SwarmOrchestrationStatus.INITIALIZING, snapshot.status)
+        assertNull(snapshot.orchestrationStartedAt)
+        assertNull(snapshot.orchestrationStartedElapsedRealtime)
+        assertEquals(3, snapshot.recruitedAgentCount)
+        assertEquals(0, snapshot.activeAgentCount)
+        assertEquals(3, snapshot.waitingAgentCount)
+        assertEquals(0, snapshot.activeSwarmCount)
+        assertNull(snapshot.overallProgress)
+        assertTrue(snapshot.swarms.all { it.status == SwarmGroupStatus.WAITING })
+        assertTrue(snapshot.liveActivityEvents.all { it.kind == "recruited" })
+    }
+
+    @Test
+    fun firstChildStartSetsOrchestrationStartAndEachSwarmTracksItsOwnStart() {
+        var snapshot = initialize()
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_STARTED, 2_000L, 11_000L, "research-1")
+
+        assertEquals(SwarmOrchestrationStatus.RUNNING, snapshot.status)
+        assertEquals(2_000L, snapshot.orchestrationStartedAt)
+        assertEquals(11_000L, snapshot.orchestrationStartedElapsedRealtime)
+        assertEquals(1, snapshot.activeAgentCount)
+        assertEquals(2, snapshot.waitingAgentCount)
+        assertEquals(1, snapshot.activeSwarmCount)
+
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_STARTED, 3_500L, 12_500L, "coding-1")
+        val research = snapshot.swarms.first { it.name == "Research" }
+        val coding = snapshot.swarms.first { it.name == "Coding" }
+        val analysis = snapshot.swarms.first { it.name == "Analysis" }
+
+        assertEquals(2_000L, research.startedAt)
+        assertEquals(3_500L, coding.startedAt)
+        assertNull(analysis.startedAt)
+        assertEquals(SwarmGroupStatus.WAITING, analysis.status)
+        assertEquals(2, snapshot.activeSwarmCount)
+        assertEquals(2, snapshot.activeAgentCount)
+    }
+
+    @Test
+    fun progressAndCompletionUseActualSettledAgentStates() {
+        var snapshot = initialize()
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_STARTED, 2_000L, 11_000L, "research-1")
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_STARTED, 3_000L, 12_000L, "analysis-1")
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_COMPLETED, 4_000L, 13_000L, "research-1")
+
+        assertEquals(33, snapshot.overallProgress)
+        assertEquals(1, snapshot.completedAgentCount)
+        assertEquals(1, snapshot.activeAgentCount)
+        assertEquals(1, snapshot.waitingAgentCount)
+        assertEquals(SwarmGroupStatus.COMPLETED, snapshot.swarms.first { it.name == "Research" }.status)
+        assertEquals(0, snapshot.swarms.first { it.name == "Coding" }.let(snapshot::swarmProgress))
+
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_FAILED, 5_000L, 14_000L, "analysis-1")
+        assertEquals(66, snapshot.overallProgress)
+        assertEquals(1, snapshot.failedAgentCount)
+        assertEquals(SwarmOrchestrationStatus.RUNNING, snapshot.status)
+
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_COMPLETED, 6_000L, 15_000L, "coding-1")
+        assertEquals(100, snapshot.overallProgress)
+        assertEquals(SwarmOrchestrationStatus.COMPLETED, snapshot.status)
+        assertEquals(6_000L, snapshot.orchestrationCompletedAt)
+        assertEquals(0, snapshot.activeAgentCount)
+        assertEquals(0, snapshot.waitingAgentCount)
+        assertEquals(0L, snapshot.estimatedRemainingMillis())
+        assertTrue(snapshot.liveActivityEvents.any { it.kind == "swarm_started" })
+        assertTrue(snapshot.liveActivityEvents.any { it.kind == "swarm_completed" })
+        assertTrue(snapshot.liveActivityEvents.any { it.kind == "agent_failed" })
+    }
+
+    @Test
+    fun eventsFromAnotherRunCannotOverwriteThisRun() {
+        val snapshot = initialize("run-1")
+        val result = SwarmExecutionReducer.reduce(
+            current = snapshot,
+            conversationId = snapshot.conversationId,
+            placeholderTimestamp = snapshot.placeholderTimestamp,
+            event = SwarmLifecycleEvent(
+                runId = "run-2",
+                type = SwarmLifecycleEventType.AGENT_STARTED,
+                atEpochMillis = 2_000L,
+                agentId = "research-1"
+            ),
+            eventElapsedRealtime = 11_000L,
+            bootTimeEpoch = 900_000L
+        )
+
+        assertNotNull(result)
+        assertEquals(snapshot, result)
+        assertNull(result?.orchestrationStartedAt)
+        assertFalse(result?.runId != "run-1")
+    }
+}
