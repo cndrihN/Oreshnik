@@ -129,7 +129,8 @@ object SwarmExecutionReducer {
         if (event.type == SwarmLifecycleEventType.INITIALIZING) {
             if (current != null) return current
             val agents = event.agents.map { descriptor ->
-                val groupName = descriptor.swarmName.ifBlank { descriptor.specialty.ifBlank { "Specialist" } }
+                val rawGroupName = descriptor.swarmName.ifBlank { descriptor.specialty.ifBlank { "Specialist" } }
+                val groupName = rawGroupName.replace(Regex("(?i)\\s+swarm$"), "").trim().ifBlank { "Specialist" }
                 val groupId = groupName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
                     .ifBlank { "specialist" }
                 SwarmAgentExecution(
