@@ -11,7 +11,6 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
-import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -310,10 +309,7 @@ class SwarmOrchestrationCardView(
                 setPadding(0, dp(12), 0, dp(12))
             }, LayoutParams(-1, -2))
         } else {
-            panel.addView(HorizontalScrollView(context).apply {
-                isHorizontalScrollBarEnabled = false
-                addView(cards, FrameLayout.LayoutParams(-1, -2))
-            }, LayoutParams(-1, -2))
+            panel.addView(cards, LayoutParams(-1, -2))
         }
         return panel
     }
