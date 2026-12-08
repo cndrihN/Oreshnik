@@ -8155,16 +8155,23 @@ class MainActivity : AppCompatActivity() {
 
     internal fun startNewSession(projectId: String? = null) {
         lifecycleScope.launch {
-            closeBrowserPanelForOwner()
-            incognito = false
-            extrasStore.clearMemory()
-            pendingAttachments.clear()
-            draftText = ""
-            val created = sessionStore.createInRoom(agentProfileStore.active().id)
-            chatProjectId = projectId?.takeIf { projectStore.get(it) != null }
-            if (chatProjectId != null) projectStore.link(created.id, chatProjectId)
-            messages.clear()
-            chat()
+            try {
+                closeBrowserPanelForOwner()
+                incognito = false
+                extrasStore.clearMemory()
+                pendingAttachments.clear()
+                draftText = ""
+                val created = sessionStore.createInRoom(agentProfileStore.active().id)
+                chatProjectId = projectId?.takeIf { projectStore.get(it) != null }
+                if (chatProjectId != null) projectStore.link(created.id, chatProjectId)
+                messages.clear()
+                chat()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppFileLogger.error("ConversationStore", "Could not create a new conversation.", error)
+                toast("Couldn't create a new chat. Please try again.")
+            }
         }
     }
 
