@@ -276,6 +276,19 @@ object SwarmExecutionReducer {
                     }
                     agents = settledAgents
                 }
+                groups = groups.map { group ->
+                    if (group.status in setOf(SwarmGroupStatus.COMPLETED, SwarmGroupStatus.FAILED)) {
+                        group
+                    } else {
+                        val members = agents.filter { it.swarmId == group.id }
+                        if (members.all { it.status == SwarmAgentStatus.COMPLETED || it.status == SwarmAgentStatus.FAILED }) {
+                            group.copy(
+                                status = if (members.any { it.status == SwarmAgentStatus.COMPLETED }) SwarmGroupStatus.COMPLETED else SwarmGroupStatus.FAILED,
+                                completedAt = event.atEpochMillis
+                            )
+                        } else group
+                    }
+                }
                 completedAt = event.atEpochMillis
                 completedElapsed = eventElapsedRealtime
                 status = if (agents.any { it.status == SwarmAgentStatus.COMPLETED }) {
