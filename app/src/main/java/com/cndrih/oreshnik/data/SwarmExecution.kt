@@ -53,7 +53,7 @@ data class SwarmGroupExecution(
     val status: SwarmGroupStatus = SwarmGroupStatus.WAITING,
     val startedAt: Long? = null,
     val completedAt: Long? = null
-) {}
+)
 
 data class SwarmActivityEvent(
     val at: Long,
@@ -77,6 +77,7 @@ data class SwarmExecutionSnapshot(
     val liveActivityEvents: List<SwarmActivityEvent> = emptyList()
 ) {
     val orchestrationRunId: String get() = runId
+    val orchestrationStatus: SwarmOrchestrationStatus get() = status
     val swarmExecutionStates: List<SwarmGroupExecution> get() = swarms
     val recruitedAgentCount: Int get() = agents.size
     val activeAgentCount: Int get() = agents.count { it.status == SwarmAgentStatus.RUNNING }
@@ -88,6 +89,22 @@ data class SwarmExecutionSnapshot(
         get() = if (agents.isEmpty()) null else {
             ((completedAgentCount + failedAgentCount) * 100 / agents.size).coerceIn(0, 100)
         }
+
+    fun elapsedDurationMillis(
+        nowElapsedRealtime: Long,
+        nowEpochMillis: Long,
+        currentBootTimeEpoch: Long
+    ): Long {
+        val startedAt = orchestrationStartedAt ?: return 0L
+        val startedElapsed = orchestrationStartedElapsedRealtime
+        val sameBoot = bootTimeEpochAtStart?.let { kotlin.math.abs(it - currentBootTimeEpoch) < 120_000L } == true
+        if (sameBoot && startedElapsed != null) {
+            val endElapsed = orchestrationCompletedElapsedRealtime ?: nowElapsedRealtime
+            if (endElapsed >= startedElapsed) return endElapsed - startedElapsed
+        }
+        val endEpoch = orchestrationCompletedAt ?: nowEpochMillis
+        return (endEpoch - startedAt).coerceAtLeast(0L)
+    }
 
     fun swarmProgress(swarm: SwarmGroupExecution): Int {
         val members = agents.filter { it.swarmId == swarm.id }
@@ -283,7 +300,9 @@ object SwarmExecutionReducer {
                 }
                 groups = groups.map { group ->
                     val members = agents.filter { it.swarmId == group.id }
-                    if (members.all { it.status == SwarmAgentStatus.COMPLETED || it.status == SwarmAgentStatus.FAILED }) {
+                    if (group.status in setOf(SwarmGroupStatus.COMPLETED, SwarmGroupStatus.FAILED)) {
+                        group
+                    } else if (members.all { it.status == SwarmAgentStatus.COMPLETED || it.status == SwarmAgentStatus.FAILED }) {
                         group.copy(
                             status = if (members.any { it.status == SwarmAgentStatus.COMPLETED }) SwarmGroupStatus.COMPLETED else SwarmGroupStatus.FAILED,
                             completedAt = event.atEpochMillis
