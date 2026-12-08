@@ -94,6 +94,21 @@ class RoomStoreMirror(private val database: AgentDatabase) {
             item.copy(payloadJson = payload.toString())
         }
 
+    /** Fail the surrounding Room transaction if normalized message rows were not fully written. */
+    private suspend fun verifyNormalizedMessages(items: List<ConversationSessionEntity>) {
+        val dao = database.dataDao()
+        items.forEach { session ->
+            val expectedCount = JSONObject(session.payloadJson)
+                .optJSONArray("messages")?.length() ?: 0
+            val actual = dao.messagesForSession(session.id)
+            val expectedPositions = (0 until expectedCount).toList()
+            val actualPositions = actual.map { it.position }.sorted()
+            check(actual.size == expectedCount && actualPositions == expectedPositions) {
+                "Conversation ${session.id} message write verification failed: expected=$expectedCount actual=${actual.size}"
+            }
+        }
+    }
+
     suspend fun replaceSessionsAndWait(items: List<ConversationSessionEntity>) {
         awaitWrites()
         database.withTransaction {
@@ -104,6 +119,7 @@ class RoomStoreMirror(private val database: AgentDatabase) {
             if (items.isNotEmpty()) {
                 dao.putSessions(metadataOnly(items))
                 putNormalizedMessages(items)
+                verifyNormalizedMessages(items)
             }
         }
     }
@@ -118,6 +134,7 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                 if (items.isNotEmpty()) {
                     dao.putSessions(metadataOnly(items))
                     putNormalizedMessages(items)
+                    verifyNormalizedMessages(items)
                 }
             }
         }
@@ -153,6 +170,7 @@ class RoomStoreMirror(private val database: AgentDatabase) {
             dao.putSessions(metadataOnly(listOf(item)))
             dao.deleteMessagesForSession(item.id)
             putNormalizedMessages(listOf(item))
+            verifyNormalizedMessages(listOf(item))
         }
     }
 
@@ -163,6 +181,7 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                 dao.putSessions(metadataOnly(listOf(item)))
                 dao.deleteMessagesForSession(item.id)
                 putNormalizedMessages(listOf(item))
+                verifyNormalizedMessages(listOf(item))
             }
         }
     }
