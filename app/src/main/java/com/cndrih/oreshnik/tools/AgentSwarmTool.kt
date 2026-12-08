@@ -31,13 +31,14 @@ private data class AgentSwarmTaskResult(
  * for all workspace, device, browser, MCP and file operations.
  */
 class AgentSwarmTool(
+    private val configuredMaxParallelism: () -> Int = { MAX_PARALLELISM },
     private val runSubagent: suspend (AgentSwarmTask, String) -> String
 ) : AgentTool {
 
     override val descriptor = ToolDescriptor(
         id = "agent_swarm",
         name = "Delegate parallel subagents",
-        description = "For large or complex requests that contain at least two independent workstreams, delegate 2 to 4 analysis tasks to specialist subagents in parallel. Each child receives the recent conversation context plus its assigned task and returns findings only. Child agents have no tools and cannot change files or devices; the parent agent must verify findings and perform any requested actions. Include complete task-specific facts in each task's context when needed. Do not use for simple single-step questions.",
+        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist analysis tasks in parallel. Each child receives the recent conversation context plus its assigned task and returns findings only. Children have no tools and cannot change files or devices; the parent remains responsible for all actions and independent verification. The maximum concurrency is controlled in Settings (default $MAX_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
         permissionLabel = "Agent subtask delegation",
         requiresNetwork = true
     )
@@ -79,10 +80,17 @@ class AgentSwarmTool(
             return ToolResult(false, "Every subtask must have a unique id.", "invalid_arguments")
         }
 
-        val maxParallel = request.arguments["max_parallel"]?.toIntOrNull() ?: DEFAULT_PARALLELISM
-        if (maxParallel !in 1..MAX_PARALLELISM) {
-            return ToolResult(false, "'max_parallel' must be between 1 and $MAX_PARALLELISM.", "invalid_arguments")
+        val configuredLimit = configuredMaxParallelism().coerceIn(MIN_PARALLELISM, MAX_PARALLELISM)
+        val requestedLimit = request.arguments["max_parallel"]?.let { raw ->
+            raw.toIntOrNull()
+                ?: return ToolResult(false, "'max_parallel' must be a whole number.", "invalid_arguments")
+        } ?: configuredLimit
+        if (requestedLimit !in MIN_PARALLELISM..MAX_PARALLELISM) {
+            return ToolResult(false, "'max_parallel' must be between $MIN_PARALLELISM and $MAX_PARALLELISM.", "invalid_arguments")
         }
+        // The saved Settings value is authoritative: a model request may lower, but never raise,
+        // the user's configured concurrency cap. Avoid creating more permits than actual tasks.
+        val maxParallel = minOf(requestedLimit, configuredLimit, tasks.size)
 
         val completed = AtomicInteger(0)
         val semaphore = Semaphore(maxParallel)
@@ -147,6 +155,8 @@ class AgentSwarmTool(
             .put("status", if (successCount == results.size) "completed" else if (successCount > 0) "partial" else "failed")
             .put("completed", successCount)
             .put("failed", results.size - successCount)
+            .put("max_parallel", maxParallel)
+            .put("configured_max_parallel", configuredLimit)
         val resultArray = JSONArray()
         results.forEach { result ->
             resultArray.put(
@@ -167,9 +177,9 @@ class AgentSwarmTool(
 
     companion object {
         const val MIN_TASKS = 2
-        const val MAX_TASKS = 4
-        const val MAX_PARALLELISM = 4
-        private const val DEFAULT_PARALLELISM = 3
+        const val MAX_TASKS = 64
+        const val MIN_PARALLELISM = 1
+        const val MAX_PARALLELISM = 64
         private const val TASK_TIMEOUT_MS = 120_000L
         private const val MAX_OBJECTIVE_CHARS = 4_000
         private const val MAX_TASK_CONTEXT_CHARS = 6_000

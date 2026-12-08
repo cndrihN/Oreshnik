@@ -4088,6 +4088,15 @@ class MainActivity : AppCompatActivity() {
                         append(currentContextSummary)
                     }
                     append("\n\n## Shared tools across Chat and Workspace\nThe same enabled local tools, connected MCP tools and web tools are made available to you in Chat and Workspace. Do not assume tools disappear or change when the user switches modes. For project work, use the selected workspace folder through workspace_files, workspace_build, workspace_command_run (one direct command), workspace_command_pipeline (coordinated steps), and workspace_preview_control (capabilities or preview lifecycle only). Never call workspace_preview_control with action=run: it accepts capabilities and preview lifecycle actions only. For one command, call workspace_command_run and provide command and args separately; for coordinated commands use workspace_command_pipeline and provide command plus args in every step. The direct-run schema requires both command and args. The pipeline schema requires steps and requires both command and args in every step; use args=[] when there are no arguments. After a missing_command response, correct the tool name and arguments once; never repeat the same malformed call. These tools refresh each model round and expose only installed commands whose Settings > Tool categories are enabled. Call workspace_preview_control action=capabilities when you need full runtime status. Python/python3/pip/pip3 run only through Oreshnik's embedded Chaquopy adapter: call them directly with workspace_command_run, never via bash, nohup or another child process. For python -, pass source code through workspace_command_run's optional stdin field. Background Python servers are not available through a standalone python3 PATH executable. Never claim an unavailable or category-disabled command exists. All calls still pass through Oreshnik permissions and approval checks.")
+                    if ("agent_swarm" in activeAgent.toolIds && permissionStore.isGranted("agent_swarm")) {
+                        append(
+                            "\n\n## Parallel specialist subagent swarms\n" +
+                                "For a large or complex user request with at least two independent workstreams, use agent_swarm to delegate separate research, architecture, implementation-review or test-planning assignments in parallel. " +
+                                "Create up to " + com.cndrih.oreshnik.tools.AgentSwarmTool.MAX_TASKS + " self-contained tasks when the work genuinely benefits from that many specialists; do not impose the old two-to-four-task limit. " +
+                                "The saved Settings cap is " + prefs.maxConcurrentSubagents + " simultaneous child requests. Omit max_parallel to use the saved cap, or set a lower value when the provider or task warrants it; never attempt to exceed the cap. " +
+                                "Children are text-only analysts with no tools or file/device access. The parent agent must perform all workspace/device/MCP actions, reconcile findings, and independently verify changes. Avoid overlapping or unnecessary assignments, and continue carefully with partial results if a provider throttles or a child fails."
+                        )
+                    }
                     if (prefs.webSearchEnabled) {
                         append("\n\n## Rich media and file search results (enabled in Settings)\nFor requests to find or show pictures, call web_image_search rather than ordinary web_search so the reply card can show genuine image thumbnails, descriptions and source links. For video requests use web_video_search. For downloadable or reference documents and archives use web_file_search and choose file_type only when the user requests a format. These tools return typed preview metadata which Oreshnik renders inside the assistant response card. Never invent image previews, thumbnails, download links or results when the search tool did not return them.")
                     } else if (prefs.advancedImageVerificationEnabled) {
@@ -7325,13 +7334,13 @@ class MainActivity : AppCompatActivity() {
                             .put("minItems", com.cndrih.oreshnik.tools.AgentSwarmTool.MIN_TASKS)
                             .put("maxItems", com.cndrih.oreshnik.tools.AgentSwarmTool.MAX_TASKS)
                             .put("items", subtaskSchema)
-                            .put("description", "Two to four independent specialist tasks that can be analyzed in parallel.")
+                            .put("description", "Between two and " + com.cndrih.oreshnik.tools.AgentSwarmTool.MAX_TASKS + " independent specialist tasks that can be analyzed in parallel.")
                     )
                     properties.put(
                         "max_parallel",
                         JSONObject().put("type", "integer").put("minimum", 1)
-                            .put("maximum", com.cndrih.oreshnik.tools.AgentSwarmTool.MAX_PARALLELISM)
-                            .put("description", "Maximum simultaneous child model requests. Defaults to three.")
+                            .put("maximum", prefs.maxConcurrentSubagents)
+                            .put("description", "Maximum simultaneous child model requests. The saved Settings limit is " + prefs.maxConcurrentSubagents + "; omit this field to use that configured limit.")
                     )
                 }
                 "device_use" -> {
@@ -11213,7 +11222,9 @@ class MainActivity : AppCompatActivity() {
             register(workspaceCommandTool)
             register(com.cndrih.oreshnik.tools.McpProfileManagementTool(mcpStore, mcpAccountStore))
             register(com.cndrih.oreshnik.tools.SkillManagementTool(skillStore, agentProfileStore))
-            register(com.cndrih.oreshnik.tools.AgentSwarmTool { subtask, conversationContext ->
+            register(com.cndrih.oreshnik.tools.AgentSwarmTool(
+                configuredMaxParallelism = { prefs.maxConcurrentSubagents }
+            ) { subtask, conversationContext ->
                 val profile = agentProfileStore.active()
                 val systemPrompt = """
                     You are an isolated Oreshnik specialist subagent.
@@ -11407,6 +11418,48 @@ class MainActivity : AppCompatActivity() {
                 AppFileLogger.functionEvent("ResourceManagementSettings", "automaticRamManagement", "UPDATED",
                     "enabled=${prefs.autoResourceManagementEnabled}")
                 settings()
+            }
+        )
+
+
+        val agentSwarmSettings = panel(
+            "Agent swarms",
+            chips = listOf(prefs.maxConcurrentSubagents.toString() + " concurrent")
+        )
+        agentSwarmSettings.note(
+            "Large tasks can be split into independent, text-only specialist analyses. A swarm may contain up to 64 tasks; this setting controls how many child model requests run at the same time. High concurrency can increase API usage, network and battery load, and provider rate-limit failures. Lower the limit when a provider throttles requests. Child agents cannot access tools or change files; the parent agent remains responsible for implementation and verification."
+        )
+        agentSwarmSettings.row(
+            "Maximum concurrent subagents",
+            "Current limit: " + prefs.maxConcurrentSubagents + ". Allowed range: 1–64 simultaneous child requests.",
+            chip = prefs.maxConcurrentSubagents.toString(),
+            onClick = {
+                val field = EditText(this).apply {
+                    inputType = android.text.InputType.TYPE_CLASS_NUMBER
+                    setText(prefs.maxConcurrentSubagents.toString())
+                    selectAll()
+                    setPadding(dp(14), dp(10), dp(14), dp(10))
+                }
+                oreshnikAlertDialogBuilder(this)
+                    .setTitle("Maximum concurrent subagents")
+                    .setMessage("Enter a number from 1 to 64. The default is 64. Lower values reduce simultaneous provider requests and can help avoid rate limits; this applies to the next swarm.")
+                    .setView(field)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Save") { _, _ ->
+                        val value = field.text?.toString()?.toIntOrNull()
+                        if (value == null || value !in 1..64) {
+                            toast("Enter a whole number from 1 to 64.")
+                        } else {
+                            prefs.maxConcurrentSubagents = value
+                            AppFileLogger.functionEvent(
+                                "AgentSwarmSettings",
+                                "maxConcurrentSubagents",
+                                "UPDATED",
+                                "value=$value"
+                            )
+                            settings()
+                        }
+                    }.show()
             }
         )
 
