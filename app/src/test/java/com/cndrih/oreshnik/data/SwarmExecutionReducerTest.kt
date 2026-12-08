@@ -187,4 +187,98 @@ class SwarmExecutionReducerTest {
         })
     }
 
+    @Test
+    fun aSecondInvocationInTheSameTaskReplacesThePreviousSnapshot() {
+        val first = initialize("swarm-invocation-1")
+        val terminal = SwarmExecutionReducer.reduce(
+            current = first,
+            conversationId = first.conversationId,
+            placeholderTimestamp = first.placeholderTimestamp,
+            event = SwarmLifecycleEvent(
+                runId = first.runId,
+                type = SwarmLifecycleEventType.ORCHESTRATION_COMPLETED,
+                atEpochMillis = 2_000L,
+                detail = "First swarm completed."
+            ),
+            eventElapsedRealtime = 11_000L,
+            bootTimeEpoch = 900_000L
+        )!!
+        val second = SwarmExecutionReducer.reduce(
+            current = terminal,
+            conversationId = terminal.conversationId,
+            placeholderTimestamp = terminal.placeholderTimestamp,
+            event = SwarmLifecycleEvent(
+                runId = "swarm-invocation-2",
+                type = SwarmLifecycleEventType.INITIALIZING,
+                atEpochMillis = 3_000L,
+                agents = listOf(SwarmAgentDescriptor("new-worker", "Developer", "Implementation")),
+                maxParallelism = 1,
+                taskRunId = "parent-task-run"
+            ),
+            eventElapsedRealtime = 12_000L,
+            bootTimeEpoch = 900_000L
+        )!!
+
+        assertEquals("swarm-invocation-2", second.runId)
+        assertEquals(SwarmOrchestrationStatus.INITIALIZING, second.status)
+        assertEquals(listOf("new-worker"), second.agents.map { it.id })
+        assertEquals(1, second.waitingAgentCount)
+        assertNull(second.orchestrationStartedAt)
+    }
+
+    @Test
+    fun groupIdsRemainDistinctForPunctuationAndUnicodeNames() {
+        val descriptors = listOf(
+            SwarmAgentDescriptor("cpp", "Engineer", "C++"),
+            SwarmAgentDescriptor("csharp", "Engineer", "C#"),
+            SwarmAgentDescriptor("chinese", "Researcher", "研究"),
+            SwarmAgentDescriptor("arabic", "Researcher", "بحث")
+        )
+        val snapshot = SwarmExecutionReducer.reduce(
+            current = null,
+            conversationId = "conversation-1",
+            placeholderTimestamp = 1234L,
+            event = SwarmLifecycleEvent(
+                runId = "run-groups",
+                type = SwarmLifecycleEventType.INITIALIZING,
+                atEpochMillis = 1_000L,
+                agents = descriptors,
+                maxParallelism = 2
+            ),
+            eventElapsedRealtime = 10_000L,
+            bootTimeEpoch = 900_000L
+        )!!
+
+        assertEquals(4, snapshot.swarms.size)
+        assertEquals(4, snapshot.swarms.map { it.id }.distinct().size)
+    }
+
+    @Test
+    fun interruptedSwarmCanBeFailedUsingInvocationIdWhileRetainingParentTaskId() {
+        val initial = initialize("swarm-invocation-7")
+        val recovered = SwarmExecutionReducer.reduce(
+            current = initial,
+            conversationId = initial.conversationId,
+            placeholderTimestamp = initial.placeholderTimestamp,
+            event = SwarmLifecycleEvent(
+                runId = "swarm-invocation-7",
+                type = SwarmLifecycleEventType.ORCHESTRATION_FAILED,
+                atEpochMillis = 8_000L,
+                detail = "Execution was interrupted when Oreshnik closed.",
+                taskRunId = "parent-task-run-7"
+            ),
+            eventElapsedRealtime = 17_000L,
+            bootTimeEpoch = 900_000L
+        )!!
+
+        assertEquals(SwarmOrchestrationStatus.FAILED, recovered.status)
+        assertEquals("swarm-invocation-7", recovered.runId)
+        assertEquals(3, recovered.failedAgentCount)
+        assertEquals(0, recovered.activeAgentCount)
+        assertTrue(recovered.liveActivityEvents.any {
+            it.kind == "orchestration_failed" &&
+                it.message.contains("Execution was interrupted when Oreshnik closed.")
+        })
+    }
+
 }

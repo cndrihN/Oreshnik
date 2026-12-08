@@ -111,11 +111,12 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
         eventElapsedRealtime: Long,
         bootTimeEpoch: Long
     ): SwarmExecutionSnapshot? = writeMutex.withLock {
+        val parentTaskRunId = event.taskRunId.ifBlank { event.runId }
         var currentRuns = list()
-        var run = currentRuns.firstOrNull { it.id == event.runId }
+        var run = currentRuns.firstOrNull { it.id == parentTaskRunId }
         if (run == null) {
             currentRuns = listFromRoom()
-            run = currentRuns.firstOrNull { it.id == event.runId }
+            run = currentRuns.firstOrNull { it.id == parentTaskRunId }
         }
         val targetRun = run ?: return@withLock null
         val next = SwarmExecutionReducer.reduce(
@@ -153,10 +154,11 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
                         conversationId = run.conversationId,
                         placeholderTimestamp = run.placeholderTimestamp,
                         event = SwarmLifecycleEvent(
-                            runId = run.id,
+                            runId = snapshot.runId,
                             type = SwarmLifecycleEventType.ORCHESTRATION_FAILED,
                             atEpochMillis = now,
-                            detail = "Execution was interrupted when Oreshnik closed."
+                            detail = "Execution was interrupted when Oreshnik closed.",
+                            taskRunId = run.id
                         ),
                         eventElapsedRealtime = elapsed,
                         bootTimeEpoch = bootEpoch

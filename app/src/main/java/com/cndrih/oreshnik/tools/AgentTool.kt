@@ -46,7 +46,7 @@ data class AgentSubagentToolAccess(
     /** Same system/tool guidance as the parent task, excluding credentials and request payloads. */
     val systemContext: String = "",
     val supportsVision: Boolean = false,
-    val execute: suspend (subagentId: String, exposedToolName: String, arguments: JSONObject) -> ToolResult
+    val execute: suspend (swarmRunId: String, subagentId: String, exposedToolName: String, arguments: JSONObject) -> ToolResult
 )
 
 data class ToolResult(

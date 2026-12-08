@@ -8,7 +8,6 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withContext
 import com.cndrih.oreshnik.data.SwarmAgentDescriptor
 import com.cndrih.oreshnik.data.SwarmLifecycleEvent
@@ -17,6 +16,7 @@ import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.UUID
 
 data class AgentSwarmTask(
     val id: String,
@@ -24,7 +24,9 @@ data class AgentSwarmTask(
     val objective: String,
     val context: String,
     val swarmName: String = specialty,
-    val toolAccess: AgentSubagentToolAccess? = null
+    val toolAccess: AgentSubagentToolAccess? = null,
+    /** Unique id for the invocation that recruited this child. */
+    val swarmRunId: String = ""
 )
 
 private data class AgentSwarmTaskResult(
@@ -39,14 +41,14 @@ private data class AgentSwarmTaskResult(
  * The supplied host executor retains Oreshnik's per-tool permission, approval and workspace rules.
  */
 class AgentSwarmTool(
-    private val configuredMaxParallelism: () -> Int = { MAX_PARALLELISM },
+    private val configuredMaxParallelism: () -> Int = { DEFAULT_PARALLELISM },
     private val runSubagent: suspend (AgentSwarmTask, String) -> String
 ) : AgentTool {
 
     override val descriptor = ToolDescriptor(
         id = "agent_swarm",
         name = "Delegate parallel subagents",
-        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist agents in parallel. Each child receives recent conversation context, its assigned task, and the same enabled Oreshnik tools as the parent (including workspace files, builds and commands, device tools, browser, web search and approved MCP tools where enabled). All tool calls go through normal Oreshnik permissions and user approvals. Children cannot recursively create more swarms. The maximum concurrency is controlled in Settings (default $MAX_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
+        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist agents in parallel. Each child receives recent conversation context, its assigned task, and the same enabled Oreshnik tools as the parent (including workspace files, builds and commands, device tools, browser, web search and approved MCP tools where enabled). All tool calls go through normal Oreshnik permissions and user approvals. Children cannot recursively create more swarms. The saved concurrency cap is user-configurable up to $MAX_PARALLELISM (phone-safe default $DEFAULT_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
         permissionLabel = "Agent subtask delegation",
         requiresNetwork = true
     )
@@ -65,6 +67,8 @@ class AgentSwarmTool(
             )
         }
 
+        // Allocate the invocation id before creating tasks so children can tag their tool activity.
+        val runId = UUID.randomUUID().toString()
         val tasks = (0 until taskArray.length()).map { index ->
             val item = taskArray.optJSONObject(index)
                 ?: return ToolResult(false, "Task ${index + 1} must be an object.", "invalid_arguments")
@@ -76,14 +80,18 @@ class AgentSwarmTool(
                 return ToolResult(false, "Task ${index + 1} exceeds $MAX_OBJECTIVE_CHARS characters.", "invalid_arguments")
             }
             val id = item.optString("id").trim().ifBlank { "subagent-${index + 1}" }
+            if (id.length > MAX_AGENT_ID_CHARS) {
+                return ToolResult(false, "Task ${index + 1} id exceeds $MAX_AGENT_ID_CHARS characters.", "invalid_arguments")
+            }
             val specialty = item.optString("specialty").trim().ifBlank { "General analysis" }.take(80)
             val swarmName = item.optString("swarm").trim().ifBlank { specialty }.take(80)
-            val safeObjective = redactSensitiveText(objective)
-            val context = redactSensitiveText(item.optString("context").trim())
-            if (context.length > MAX_TASK_CONTEXT_CHARS) {
+            val safeObjective = AppFileLogger.redactForDiagnostics(objective, MAX_OBJECTIVE_CHARS)
+            val rawContext = item.optString("context").trim()
+            if (rawContext.length > MAX_TASK_CONTEXT_CHARS) {
                 return ToolResult(false, "Task ${index + 1} context exceeds $MAX_TASK_CONTEXT_CHARS characters.", "invalid_arguments")
             }
-            AgentSwarmTask(id, specialty, safeObjective, context, swarmName, request.subagentToolAccess)
+            val context = AppFileLogger.redactForDiagnostics(rawContext, MAX_TASK_CONTEXT_CHARS)
+            AgentSwarmTask(id, specialty, safeObjective, context, swarmName, request.subagentToolAccess, runId)
         }
         if (tasks.map { it.id }.distinct().size != tasks.size) {
             return ToolResult(false, "Every subtask must have a unique id.", "invalid_arguments")
@@ -115,20 +123,21 @@ class AgentSwarmTool(
                 newOperation = true
             )
         )
-        val runId = request.taskId?.takeIf { it.isNotBlank() }
+        // The parent task id is carried separately on every lifecycle event.
         suspend fun notifySwarmEvent(
             type: SwarmLifecycleEventType,
             agent: AgentSwarmTask? = null,
             detail: String = ""
         ) {
             val callback = request.onSwarmEvent ?: return
-            val id = runId ?: return
+            val id = runId
             try {
                 callback(
                     SwarmLifecycleEvent(
                         runId = id,
                         type = type,
                         atEpochMillis = System.currentTimeMillis(),
+                        taskRunId = request.taskId.orEmpty(),
                         agentId = agent?.id.orEmpty(),
                         detail = detail,
                         agents = if (type == SwarmLifecycleEventType.INITIALIZING) tasks.map {
@@ -159,9 +168,10 @@ class AgentSwarmTool(
                                 // This event is emitted only after the task acquires a real concurrency
                                 // permit and immediately before its child provider request begins.
                                 notifySwarmEvent(SwarmLifecycleEventType.AGENT_STARTED, task)
-                                val output = withTimeout(TASK_TIMEOUT_MS) {
-                                    runSubagent(task, request.agentContext)
-                                }.trim()
+                                // Approvals and long builds are user-controlled work; no wall-clock
+                                // timeout is placed around the complete child turn. Parent cancellation
+                                // still propagates into cancellable provider requests and process cleanup.
+                                val output = runSubagent(task, request.agentContext).trim()
                                 val success = output.isNotBlank()
                                 notifySwarmEvent(
                                     if (success) SwarmLifecycleEventType.AGENT_COMPLETED else SwarmLifecycleEventType.AGENT_FAILED,
@@ -171,11 +181,14 @@ class AgentSwarmTool(
                                 AgentSwarmTaskResult(
                                     task = task,
                                     success = success,
-                                    output = output.take(MAX_RESULT_CHARS).ifBlank { "The subagent returned an empty response." }
+                                    output = truncatePreservingTail(
+                                        AppFileLogger.redactForDiagnostics(
+                                            truncatePreservingTail(output, MAX_SANITIZED_RESULT_CHARS),
+                                            MAX_SANITIZED_RESULT_CHARS
+                                        ).ifBlank { "The subagent returned an empty response." },
+                                        MAX_RESULT_CHARS
+                                    )
                                 )
-                            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                                notifySwarmEvent(SwarmLifecycleEventType.AGENT_FAILED, task, "Subagent timed out after ${TASK_TIMEOUT_MS / 1000} seconds.")
-                                AgentSwarmTaskResult(task, false, "Subagent timed out after ${TASK_TIMEOUT_MS / 1000} seconds.")
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
@@ -183,7 +196,7 @@ class AgentSwarmTool(
                                 AgentSwarmTaskResult(
                                     task,
                                     false,
-                                    "Subagent failed: ${(error.message ?: error.javaClass.simpleName).take(500)}"
+                                    "Subagent failed: ${AppFileLogger.redactForDiagnostics(error.message ?: error.javaClass.simpleName, 500)}"
                                 )
                             } finally {
                                 val done = completed.incrementAndGet()
@@ -205,15 +218,26 @@ class AgentSwarmTool(
                 notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm execution was cancelled.")
             }
             throw cancelled
-        } catch (failure: Exception) {
-            notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm orchestration failed before all tasks finished.")
+        } catch (failure: Throwable) {
+            // Preserve terminal UI state for fatal Errors, then rethrow them to the runtime.
+            withContext(NonCancellable) {
+                notifySwarmEvent(
+                    SwarmLifecycleEventType.ORCHESTRATION_FAILED,
+                    detail = "Swarm orchestration failed (${failure.javaClass.simpleName})."
+                )
+            }
             throw failure
         }
 
         val successCount = results.count { it.success }
+        val failedCount = results.size - successCount
         notifySwarmEvent(
             if (successCount > 0) SwarmLifecycleEventType.ORCHESTRATION_COMPLETED else SwarmLifecycleEventType.ORCHESTRATION_FAILED,
-            detail = if (successCount > 0) "All delegated tasks finished." else "All delegated tasks failed."
+            detail = when {
+                successCount == results.size -> "All delegated tasks finished."
+                successCount > 0 -> "Completed $successCount of ${results.size} delegated tasks; $failedCount failed."
+                else -> "All delegated tasks failed."
+            }
         )
         val output = JSONObject()
             .put("status", if (successCount == results.size) "completed" else if (successCount > 0) "partial" else "failed")
@@ -221,6 +245,10 @@ class AgentSwarmTool(
             .put("failed", results.size - successCount)
             .put("max_parallel", maxParallel)
             .put("configured_max_parallel", configuredLimit)
+        val perTaskOutputBudget = minOf(
+            MAX_RESULT_CHARS,
+            (MAX_TOTAL_RESULT_CHARS / results.size.coerceAtLeast(1)).coerceAtLeast(MIN_RESULT_CHARS)
+        )
         val resultArray = JSONArray()
         results.forEach { result ->
             resultArray.put(
@@ -228,7 +256,7 @@ class AgentSwarmTool(
                     .put("id", result.task.id)
                     .put("specialty", result.task.specialty)
                     .put("success", result.success)
-                    .put("findings", result.output)
+                    .put("findings", truncatePreservingTail(result.output, perTaskOutputBudget))
             )
         }
         output.put("results", resultArray)
@@ -243,19 +271,38 @@ class AgentSwarmTool(
         const val MIN_TASKS = 2
         const val MAX_TASKS = 64
         const val MIN_PARALLELISM = 1
+        const val DEFAULT_PARALLELISM = 3
         const val MAX_PARALLELISM = 64
-        private const val TASK_TIMEOUT_MS = 120_000L
+        private const val MAX_AGENT_ID_CHARS = 64
         private const val MAX_OBJECTIVE_CHARS = 4_000
         private const val MAX_TASK_CONTEXT_CHARS = 6_000
         private const val MAX_RESULT_CHARS = 4_000
+        private const val MAX_TOTAL_RESULT_CHARS = 16_000
+        private const val MIN_RESULT_CHARS = 180
+        private const val MAX_SANITIZED_RESULT_CHARS = 20_000
         private const val MAX_CONVERSATION_CONTEXT_CHARS = 18_000
         private const val MAX_CONTEXT_MESSAGES = 16
+        private const val MAX_CONTEXT_MESSAGE_CHARS = 3_000
+        private const val MAX_LATEST_USER_CONTEXT_CHARS = 8_000
 
-        /** Build a bounded text-only snapshot; image/audio payloads are never forwarded to children. */
+        /** Build a bounded text-only snapshot, prioritizing the newest user request. */
         fun extractConversationContext(messages: JSONArray): String {
-            val output = StringBuilder()
             val start = (messages.length() - MAX_CONTEXT_MESSAGES).coerceAtLeast(0)
-            for (index in start until messages.length()) {
+            // Find the newest user request even if many later tool replies push it outside the support window.
+            val latestUserIndex = (messages.length() - 1 downTo 0)
+                .firstOrNull { messages.optJSONObject(it)?.optString("role")?.equals("user", ignoreCase = true) == true }
+            // Select the latest user message first, then fill remaining capacity newest-first.
+            // Restore selected messages to chronological order before passing them to the child.
+            val priority = buildList {
+                if (latestUserIndex != null) add(latestUserIndex)
+                for (index in messages.length() - 1 downTo start) {
+                    if (index != latestUserIndex) add(index)
+                }
+            }
+            val selected = linkedMapOf<Int, String>()
+            var remaining = MAX_CONVERSATION_CONTEXT_CHARS
+            for (index in priority) {
+                if (remaining <= 0) break
                 val message = messages.optJSONObject(index) ?: continue
                 val role = message.optString("role").lowercase()
                 if (role !in setOf("user", "assistant", "tool")) continue
@@ -275,31 +322,29 @@ class AgentSwarmTool(
                     else -> ""
                 }.trim()
                 if (text.isBlank()) continue
-                val block = "$role: ${redactSensitiveText(text)}\n\n"
-                val remaining = MAX_CONVERSATION_CONTEXT_CHARS - output.length
-                if (remaining <= 0) break
-                output.append(block.take(remaining))
+                val roleBudget = when {
+                    index == latestUserIndex -> MAX_LATEST_USER_CONTEXT_CHARS
+                    role == "tool" -> MAX_CONTEXT_MESSAGE_CHARS / 2
+                    else -> MAX_CONTEXT_MESSAGE_CHARS
+                }
+                val bounded = text.takeLast(minOf(roleBudget, remaining))
+                val safe = AppFileLogger.redactForDiagnostics(bounded, minOf(roleBudget, remaining))
+                val block = "$role: $safe\n\n"
+                val accepted = if (block.length <= remaining) block else block.takeLast(remaining)
+                if (accepted.isNotBlank()) {
+                    selected[index] = accepted
+                    remaining -= accepted.length
+                }
             }
-            return output.toString().trim()
+            return selected.toSortedMap().values.joinToString("").trim()
         }
 
-        private fun redactSensitiveText(value: String): String {
-            var redacted = value
-            // Remove PEM private-key blocks before applying single-line credential patterns.
-            redacted = redacted.replace(
-                Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-                "[REDACTED PRIVATE KEY]"
-            )
-            redacted = redacted.replace(
-                Regex("(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)\\b(\\s*[:=]\\s*)([^\\s,;]+)")
-            ) { match -> "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]" }
-            redacted = redacted.replace(Regex("\\bsk-[A-Za-z0-9_-]{16,}\\b"), "[REDACTED API KEY]")
-            redacted = redacted.replace(Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}\\b"), "[REDACTED ACCESS TOKEN]")
-            redacted = redacted.replace(Regex("\\bAKIA[0-9A-Z]{16}\\b"), "[REDACTED AWS KEY]")
-            redacted = redacted.replace(
-                Regex("(?i)(https?://)[^/@\\s:]+:[^/@\\s]+@")
-            ) { match -> match.groupValues[1] + "[REDACTED]@" }
-            return redacted
+        private fun truncatePreservingTail(value: String, maxChars: Int): String {
+            if (value.length <= maxChars) return value
+            val marker = "\n...[truncated; latest output preserved]...\n"
+            val available = (maxChars - marker.length).coerceAtLeast(0)
+            val head = available / 3
+            return value.take(head) + marker + value.takeLast(available - head)
         }
     }
 }

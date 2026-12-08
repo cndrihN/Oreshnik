@@ -178,6 +178,14 @@ object AppFileLogger {
         )
         .replace(Regex("""(?i)([?&](?:access_token|refresh_token|token|api_key|key|password|secret)=)[^&\s]+"""), "$1[REDACTED]")
         .replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
+        .replace(
+            Regex("""(?i)(["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy[_-]?authorization|password|passwd|secret|token|cookie|private[_-]?key)[A-Za-z0-9_.-]*["']?\s*:\s*["']?)([^"'\r\n,;}]+)(["']?)"""),
+            "$1[REDACTED]$3"
+        )
+        .replace(
+            Regex("""(?i)(?<![A-Za-z0-9])(?:nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{12,})(?![A-Za-z0-9])"""),
+            "[REDACTED API KEY]"
+        )
 
     private fun pruneOldLogs() {
         val cutoff = System.currentTimeMillis() - KEEP_DAYS * 24L * 60L * 60L * 1000L
