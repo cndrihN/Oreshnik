@@ -49,7 +49,17 @@ internal fun mergeConversationMessages(
     }
     val merged = LinkedHashMap<Identity, ChatMessage>()
     identify(current).forEach { (key, message) -> merged[key] = message }
-    identify(incoming).forEach { (key, message) -> merged[key] = message }
+    identify(incoming).forEach { (key, message) ->
+        val existing = merged[key]
+        // A task snapshot may have been captured while an older assistant reply was still shown
+        // as an empty live placeholder. Never let that stale blank overwrite the completed reply
+        // already stored for the same message identity in Room.
+        val staleBlankAssistantPlaceholder = message.role == "assistant" &&
+            message.content.isBlank() &&
+            existing?.role == "assistant" &&
+            existing.content.isNotBlank()
+        if (!staleBlankAssistantPlaceholder) merged[key] = message
+    }
     return merged.entries.sortedBy { it.key.createdAt }.map { it.value }
 }
 

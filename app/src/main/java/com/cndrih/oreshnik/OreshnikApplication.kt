@@ -19,6 +19,7 @@ import com.cndrih.oreshnik.data.AdaptiveResourceManager
 import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
 import com.cndrih.oreshnik.data.ChatSubmissionGate
 import com.cndrih.oreshnik.data.AgentTaskProgress
+import com.cndrih.oreshnik.data.ChatMessage
 import com.cndrih.oreshnik.data.TaskRun
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -343,10 +344,23 @@ class OreshnikApplication : Application() {
         activity.runOnUiThread { activity.refreshActiveConversationIfIdle() }
     }
 
-    fun refreshForegroundChat(taskSessionId: String?, taskWasIncognito: Boolean) {
+    fun refreshForegroundChat(
+        taskSessionId: String?,
+        taskWasIncognito: Boolean,
+        completedTaskMessages: List<ChatMessage>,
+        placeholderTimestamp: Long
+    ) {
         val activity = foregroundActivity?.get() ?: return
+        // The process-scoped task owns the final transcript snapshot. Pass it to the foreground
+        // Activity so it can reconcile the exact placeholder even for ephemeral incognito chats.
+        val completedSnapshot = completedTaskMessages.toList()
         activity.runOnUiThread {
-            activity.onAgentTaskFinished(taskSessionId, taskWasIncognito)
+            activity.onAgentTaskFinished(
+                taskSessionId,
+                taskWasIncognito,
+                completedSnapshot,
+                placeholderTimestamp
+            )
         }
     }
 
