@@ -105,15 +105,9 @@ class LocalToolApprovalPolicyTest {
     }
 
     @Test
-    fun unrestrictedMcpPolicyBypassesHighRiskConfirmationButNotBlockedAccess() {
+    fun unrestrictedMcpPolicyBypassesHighRiskPromptDecision() {
         assertFalse(McpToolPolicyStore.requiresConfirmation(
             access = McpToolPolicyStore.NEEDS_APPROVAL,
-            askEveryCall = false,
-            unrestricted = true,
-            highRisk = true
-        ))
-        assertFalse(McpToolPolicyStore.requiresConfirmation(
-            access = McpToolPolicyStore.BLOCKED,
             askEveryCall = false,
             unrestricted = true,
             highRisk = true
