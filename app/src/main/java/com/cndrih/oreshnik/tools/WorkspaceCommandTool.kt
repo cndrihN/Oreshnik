@@ -1648,6 +1648,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         return listOf(
             "--target=aarch64-linux-android26",
             "--sysroot=${sysroot.absolutePath}",
+            "-L${File(sysroot, "usr/lib/aarch64-linux-android").absolutePath}",
             "-resource-dir=${resourceDir.absolutePath}",
             "-fuse-ld=lld",
             "-B${nativeCommandPath().absolutePath}"

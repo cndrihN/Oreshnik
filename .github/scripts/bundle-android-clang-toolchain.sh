@@ -217,6 +217,22 @@ mkdir -p "$ASSET/sysroot/usr/include" "$ASSET/sysroot/usr/lib/aarch64-linux-andr
 cp -aL "$NDK_ROOT/sysroot/usr/include/." "$ASSET/sysroot/usr/include/"
 test -d "$NDK_ROOT/sysroot/usr/lib/aarch64-linux-android/26"
 cp -aL "$NDK_ROOT/sysroot/usr/lib/aarch64-linux-android/26" "$ASSET/sysroot/usr/lib/aarch64-linux-android/"
+
+# Termux's Android sysroot package places the ARM64 unwinder and atomic runtime
+# archives in $PREFIX/lib. They are not part of the NDK API-level directory,
+# so copy them into the app's architecture-specific sysroot and explicitly
+# add that directory to Clang's linker search path.
+TOOLCHAIN_LIBS="$ASSET/sysroot/usr/lib/aarch64-linux-android"
+for archive in libunwind.a libatomic.a; do
+  source="$PREFIX/lib/$archive"
+  test -s "$source" || {
+    echo "::error::Required Android ARM64 linker archive is missing from the verified Termux ndk-sysroot package: $archive"
+    exit 1
+  }
+  cp -aL "$source" "$TOOLCHAIN_LIBS/$archive"
+  test -s "$TOOLCHAIN_LIBS/$archive"
+done
+
 cp -aL "$RESOURCE_DIR/." "$ASSET/lib/clang/$RESOURCE_VERSION/"
 if [ -d "$PREFIX/lib/clang/$RESOURCE_VERSION/lib" ]; then
   cp -aL "$PREFIX/lib/clang/$RESOURCE_VERSION/lib/." "$ASSET/lib/clang/$RESOURCE_VERSION/lib/"
@@ -225,6 +241,27 @@ if ! find "$ASSET/lib/clang/$RESOURCE_VERSION/lib" -type f -name 'libclang_rt.bu
   echo "::error::Android ARM64 compiler-rt builtins archive is missing from the verified Termux bundle."
   exit 1
 fi
+test -s "$TOOLCHAIN_LIBS/libunwind.a"
+test -s "$TOOLCHAIN_LIBS/libatomic.a"
+
+# Link a minimal Android ARM64 executable while explicitly requesting both
+# static runtime archives. This catches missing archives/search paths before
+# the toolchain is embedded into the APK.
+cat > "$WORK/libunwind-smoke.c" <<'EOF'
+int main(void) { return 0; }
+EOF
+"$NDK_ROOT/bin/clang" \
+  --target=aarch64-linux-android26 \
+  --sysroot="$ASSET/sysroot" \
+  -fuse-ld=lld \
+  -L"$TOOLCHAIN_LIBS" \
+  "$WORK/libunwind-smoke.c" \
+  -Wl,--no-undefined -Wl,--no-as-needed \
+  -l:libunwind.a -l:libatomic.a \
+  -o "$WORK/libunwind-smoke"
+readelf -h "$WORK/libunwind-smoke" | grep 'AArch64' >/dev/null
+echo "Verified ARM64 Clang link with libunwind.a and libatomic.a."
+
 printf 'NDK=%s\nLLVM=%s\nABI=%s\nTARGET=aarch64-linux-android26\n' \
   "$NDK_VERSION" "$CLANG_VERSION" "$ABI" > "$ASSET/manifest.txt"
 
