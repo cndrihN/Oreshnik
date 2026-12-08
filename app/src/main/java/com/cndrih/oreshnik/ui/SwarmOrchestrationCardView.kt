@@ -25,7 +25,6 @@ import com.google.android.material.card.MaterialCardView
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
-import kotlin.math.abs
 
 /**
  * Native Material card for real agent_swarm executions.
@@ -474,18 +473,13 @@ class SwarmOrchestrationCardView(
     }
 
     private fun elapsedDurationMillis(): Long {
-        val startWall = snapshot.orchestrationStartedAt ?: return 0L
-        val startElapsed = snapshot.orchestrationStartedElapsedRealtime
-        val endElapsed = snapshot.orchestrationCompletedElapsedRealtime
         val currentElapsed = SystemClock.elapsedRealtime()
-        val currentBootEpoch = System.currentTimeMillis() - currentElapsed
-        val sameBoot = snapshot.bootTimeEpochAtStart?.let { abs(it - currentBootEpoch) < 120_000L } == true
-        if (sameBoot && startElapsed != null) {
-            val end = endElapsed ?: currentElapsed
-            if (end >= startElapsed) return end - startElapsed
-        }
-        val endWall = snapshot.orchestrationCompletedAt ?: System.currentTimeMillis()
-        return (endWall - startWall).coerceAtLeast(0L)
+        val currentEpoch = System.currentTimeMillis()
+        return snapshot.elapsedDurationMillis(
+            nowElapsedRealtime = currentElapsed,
+            nowEpochMillis = currentEpoch,
+            currentBootTimeEpoch = currentEpoch - currentElapsed
+        )
     }
 
     private fun formatClock(timestamp: Long): String =
