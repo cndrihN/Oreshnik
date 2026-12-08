@@ -8,6 +8,9 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import com.cndrih.oreshnik.data.SwarmAgentDescriptor
+import com.cndrih.oreshnik.data.SwarmLifecycleEvent
+import com.cndrih.oreshnik.data.SwarmLifecycleEventType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -16,7 +19,8 @@ data class AgentSwarmTask(
     val id: String,
     val specialty: String,
     val objective: String,
-    val context: String
+    val context: String,
+    val swarmName: String = specialty
 )
 
 private data class AgentSwarmTaskResult(
@@ -69,12 +73,13 @@ class AgentSwarmTool(
             }
             val id = item.optString("id").trim().ifBlank { "subagent-${index + 1}" }
             val specialty = item.optString("specialty").trim().ifBlank { "General analysis" }.take(80)
+            val swarmName = item.optString("swarm").trim().ifBlank { specialty }.take(80)
             val safeObjective = redactSensitiveText(objective)
             val context = redactSensitiveText(item.optString("context").trim())
             if (context.length > MAX_TASK_CONTEXT_CHARS) {
                 return ToolResult(false, "Task ${index + 1} context exceeds $MAX_TASK_CONTEXT_CHARS characters.", "invalid_arguments")
             }
-            AgentSwarmTask(id, specialty, safeObjective, context)
+            AgentSwarmTask(id, specialty, safeObjective, context, swarmName)
         }
         if (tasks.map { it.id }.distinct().size != tasks.size) {
             return ToolResult(false, "Every subtask must have a unique id.", "invalid_arguments")
@@ -106,6 +111,35 @@ class AgentSwarmTool(
                 newOperation = true
             )
         )
+        val runId = request.taskId?.takeIf { it.isNotBlank() }
+        suspend fun notifySwarmEvent(
+            type: SwarmLifecycleEventType,
+            agent: AgentSwarmTask? = null,
+            detail: String = ""
+        ) {
+            val callback = request.onSwarmEvent ?: return
+            val id = runId ?: return
+            try {
+                callback(
+                    SwarmLifecycleEvent(
+                        runId = id,
+                        type = type,
+                        atEpochMillis = System.currentTimeMillis(),
+                        agentId = agent?.id.orEmpty(),
+                        detail = detail,
+                        agents = if (type == SwarmLifecycleEventType.INITIALIZING) tasks.map {
+                            SwarmAgentDescriptor(it.id, it.specialty, it.swarmName)
+                        } else emptyList(),
+                        maxParallelism = maxParallel
+                    )
+                )
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // UI persistence must not prevent child model requests from running.
+            }
+        }
+        notifySwarmEvent(SwarmLifecycleEventType.INITIALIZING)
 
         val results = try {
             coroutineScope {
@@ -113,19 +147,30 @@ class AgentSwarmTool(
                     async(Dispatchers.IO) {
                         semaphore.withPermit {
                             try {
+                                // This event is emitted only after the task acquires a real concurrency
+                                // permit and immediately before its child provider request begins.
+                                notifySwarmEvent(SwarmLifecycleEventType.AGENT_STARTED, task)
                                 val output = withTimeout(TASK_TIMEOUT_MS) {
                                     runSubagent(task, request.agentContext)
                                 }.trim()
+                                val success = output.isNotBlank()
+                                notifySwarmEvent(
+                                    if (success) SwarmLifecycleEventType.AGENT_COMPLETED else SwarmLifecycleEventType.AGENT_FAILED,
+                                    task,
+                                    if (success) "" else "The subagent returned an empty response."
+                                )
                                 AgentSwarmTaskResult(
                                     task = task,
-                                    success = output.isNotBlank(),
+                                    success = success,
                                     output = output.take(MAX_RESULT_CHARS).ifBlank { "The subagent returned an empty response." }
                                 )
                             } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
+                                notifySwarmEvent(SwarmLifecycleEventType.AGENT_FAILED, task, "Subagent timed out after ${TASK_TIMEOUT_MS / 1000} seconds.")
                                 AgentSwarmTaskResult(task, false, "Subagent timed out after ${TASK_TIMEOUT_MS / 1000} seconds.")
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
+                                notifySwarmEvent(SwarmLifecycleEventType.AGENT_FAILED, task, "Subagent request failed.")
                                 AgentSwarmTaskResult(
                                     task,
                                     false,
@@ -147,10 +192,18 @@ class AgentSwarmTool(
                 }.awaitAll()
             }
         } catch (cancelled: CancellationException) {
+            notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm execution was cancelled.")
             throw cancelled
+        } catch (failure: Exception) {
+            notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm orchestration failed before all tasks finished.")
+            throw failure
         }
 
         val successCount = results.count { it.success }
+        notifySwarmEvent(
+            if (successCount > 0) SwarmLifecycleEventType.ORCHESTRATION_COMPLETED else SwarmLifecycleEventType.ORCHESTRATION_FAILED,
+            detail = if (successCount > 0) "All delegated tasks finished." else "All delegated tasks failed."
+        )
         val output = JSONObject()
             .put("status", if (successCount == results.size) "completed" else if (successCount > 0) "partial" else "failed")
             .put("completed", successCount)
