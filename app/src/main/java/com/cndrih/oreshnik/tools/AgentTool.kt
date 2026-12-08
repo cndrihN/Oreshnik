@@ -1,6 +1,7 @@
 package com.cndrih.oreshnik.tools
 
 import com.cndrih.oreshnik.data.Attachment
+import com.cndrih.oreshnik.data.SwarmLifecycleEvent
 
 /** Progress from a long-running tool. Counts are optional; unknown progress stays indeterminate. */
 data class ToolProgressUpdate(
@@ -26,7 +27,9 @@ data class ToolRequest(
     /** App-owned callback; tool arguments cannot override or invoke it. */
     val onProgress: ((ToolProgressUpdate) -> Unit)? = null,
     /** Bounded text-only transcript context for delegated, tool-less child agents. */
-    val agentContext: String = ""
+    val agentContext: String = "",
+    /** Actual lifecycle events emitted by the real swarm orchestrator. */
+    val onSwarmEvent: (suspend (SwarmLifecycleEvent) -> Unit)? = null
 )
 
 data class ToolResult(
