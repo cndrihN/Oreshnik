@@ -20,9 +20,9 @@ class AgentPreferences(context: Context) {
     var maxChatAttachmentSizeMb: Int
         get() = p.getInt("max_chat_attachment_size_mb", 500).coerceIn(1, 500)
         set(v) { p.edit().putInt("max_chat_attachment_size_mb", v.coerceIn(1, 500)).apply() }
-    /** Maximum simultaneous text-only subagent requests in one swarm; default is 64. */
+    /** Maximum simultaneous text-only subagent requests in one swarm; phone-safe default is 3. */
     var maxConcurrentSubagents: Int
-        get() = p.getInt("max_concurrent_subagents", 64).coerceIn(1, 64)
+        get() = p.getInt("max_concurrent_subagents", 3).coerceIn(1, 64)
         set(v) { p.edit().putInt("max_concurrent_subagents", v.coerceIn(1, 64)).apply() }
     /** Automatically adapt child-process worker counts and release disposable caches under RAM pressure. */
     var autoResourceManagementEnabled: Boolean

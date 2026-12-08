@@ -13,6 +13,8 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.Collections
+import com.cndrih.oreshnik.AppFileLogger
+import org.junit.Assert.fail
 
 class AgentSwarmToolTest {
     @Test
@@ -76,21 +78,28 @@ class AgentSwarmToolTest {
 
 
     @Test
-    fun accepts64SubtasksAndUsesTheDefault64ParallelLimit() = runBlocking {
+    fun accepts64SubtasksButUsesPhoneSafeDefaultParallelism() = runBlocking {
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
         val tasks = JSONArray().apply {
             repeat(AgentSwarmTool.MAX_TASKS) { index ->
                 put(JSONObject().put("id", "task-" + (index + 1)).put("task", "Analyze independent area " + (index + 1)))
             }
         }
-        val result = AgentSwarmTool { task, _ -> "Completed " + task.id }.execute(
-            ToolRequest(arguments = mapOf("tasks" to tasks.toString()))
-        )
+        val result = AgentSwarmTool { task, _ ->
+            val current = active.incrementAndGet()
+            maxActive.updateAndGet { previous -> maxOf(previous, current) }
+            delay(10)
+            active.decrementAndGet()
+            "Completed " + task.id
+        }.execute(ToolRequest(arguments = mapOf("tasks" to tasks.toString())))
         assertTrue(result.success)
         val json = JSONObject(result.output)
         assertEquals("completed", json.optString("status"))
         assertEquals(64, json.optInt("completed"))
-        assertEquals(64, json.optInt("max_parallel"))
-        assertEquals(64, json.optInt("configured_max_parallel"))
+        assertEquals(AgentSwarmTool.DEFAULT_PARALLELISM, maxActive.get())
+        assertEquals(AgentSwarmTool.DEFAULT_PARALLELISM, json.optInt("max_parallel"))
+        assertEquals(AgentSwarmTool.DEFAULT_PARALLELISM, json.optInt("configured_max_parallel"))
     }
 
     @Test
@@ -163,7 +172,7 @@ class AgentSwarmToolTest {
         assertEquals(0, events.count { it.type == SwarmLifecycleEventType.AGENT_FAILED })
         assertEquals(1, events.count { it.type == SwarmLifecycleEventType.ORCHESTRATION_COMPLETED })
         assertTrue(events.filter { it.type == SwarmLifecycleEventType.AGENT_STARTED }
-            .all { it.runId == "run-actual" && it.atEpochMillis > 0L })
+            .all { it.runId != "run-actual" && it.taskRunId == "run-actual" && it.atEpochMillis > 0L })
         val initialization = events.first()
         assertEquals(setOf("Research", "Analysis", "Coding"), initialization.agents.map { it.swarmName }.toSet())
         assertTrue(events.indexOfFirst { it.type == SwarmLifecycleEventType.AGENT_STARTED } > 0)
@@ -193,6 +202,7 @@ class AgentSwarmToolTest {
             val childAccess = task.toolAccess ?: error("Child did not receive enabled tool access")
             assertEquals(1, childAccess.definitions.length())
             val result = childAccess.execute(
+                "swarm-invocation",
                 task.id,
                 "workspace_command_run",
                 JSONObject().put("command", "npm").put("args", JSONArray().put("test"))
@@ -209,6 +219,65 @@ class AgentSwarmToolTest {
         )
         assertTrue(result.success)
         assertEquals(2, executions.get())
+    }
+
+    @Test
+    fun latestUserRequestSurvivesLargeOlderToolOutputs() {
+        val messages = JSONArray()
+            .put(JSONObject().put("role", "user").put("content", "Older request"))
+            .put(JSONObject().put("role", "tool").put("content", "OLD_TOOL_OUTPUT_" + "x".repeat(25_000)))
+            .put(JSONObject().put("role", "user").put("content", "LATEST USER REQUEST: implement the approval-safe swarm fix"))
+        val context = AgentSwarmTool.extractConversationContext(messages)
+        assertTrue(context.contains("LATEST USER REQUEST: implement the approval-safe swarm fix"))
+        assertFalse(context.contains("OLD_TOOL_OUTPUT_" + "x".repeat(2_000)))
+    }
+
+    @Test
+    fun sharedRedactorCoversJsonBearerAndProviderKeyFormats() {
+        val input = """{"api_key":"json-secret-123","Authorization":"Bearer abc.def.ghi","other":"AIza123456789012345678901234567890123456","nv":"nvapi-12345678901234567890","openai":"sk-proj-12345678901234567890"}"""
+        val safe = AppFileLogger.redactForDiagnostics(input, 2_000)
+        assertFalse(safe.contains("json-secret-123"))
+        assertFalse(safe.contains("abc.def.ghi"))
+        assertFalse(safe.contains("AIza123456789012345678901234567890123456"))
+        assertFalse(safe.contains("nvapi-12345678901234567890"))
+        assertFalse(safe.contains("sk-proj-12345678901234567890"))
+    }
+
+    @Test
+    fun rejectsSubagentIdsLongerThanTheLifecycleStorageLimit() = runBlocking {
+        val tasks = JSONArray()
+            .put(JSONObject().put("id", "x".repeat(65)).put("task", "Long id"))
+            .put(JSONObject().put("id", "second").put("task", "Second task"))
+        val result = AgentSwarmTool { _, _ -> "Done" }.execute(
+            ToolRequest(arguments = mapOf("tasks" to tasks.toString()))
+        )
+        assertFalse(result.success)
+        assertEquals("invalid_arguments", result.errorCode)
+    }
+
+    @Test
+    fun fatalChildErrorEmitsOrchestrationFailedBeforeRethrowing() = runBlocking {
+        val observed = Collections.synchronizedList(mutableListOf<com.cndrih.oreshnik.data.SwarmLifecycleEvent>())
+        val tasks = JSONArray()
+            .put(JSONObject().put("id", "fatal").put("task", "Trigger fatal failure"))
+            .put(JSONObject().put("id", "other").put("task", "Other work"))
+        val tool = AgentSwarmTool(configuredMaxParallelism = { 1 }) { task, _ ->
+            if (task.id == "fatal") throw AssertionError("fatal test")
+            "Done"
+        }
+        try {
+            tool.execute(ToolRequest(
+                arguments = mapOf("tasks" to tasks.toString()),
+                taskId = "parent-task",
+                onSwarmEvent = { observed.add(it) }
+            ))
+            fail("Fatal child error should be rethrown")
+        } catch (expected: AssertionError) {
+            assertEquals("fatal test", expected.message)
+        }
+        assertTrue(observed.any { it.type == SwarmLifecycleEventType.ORCHESTRATION_FAILED })
+        assertTrue(observed.filter { it.type == SwarmLifecycleEventType.INITIALIZING }
+            .all { it.runId != "parent-task" && it.taskRunId == "parent-task" })
     }
 
 }

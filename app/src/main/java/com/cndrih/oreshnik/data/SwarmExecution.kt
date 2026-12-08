@@ -35,7 +35,9 @@ data class SwarmLifecycleEvent(
     val detail: String = "",
     val toolName: String = "",
     val agents: List<SwarmAgentDescriptor> = emptyList(),
-    val maxParallelism: Int = 1
+    val maxParallelism: Int = 1,
+    /** Parent task identity; runId uniquely identifies this individual swarm invocation. */
+    val taskRunId: String = ""
 )
 
 data class SwarmAgentExecution(
@@ -148,12 +150,19 @@ object SwarmExecutionReducer {
         bootTimeEpoch: Long
     ): SwarmExecutionSnapshot? {
         if (event.type == SwarmLifecycleEventType.INITIALIZING) {
-            if (current != null) return current
+            // Ignore a duplicate initialization for this invocation; accept the next swarm call
+            // in the same parent task by replacing the current visible execution snapshot.
+            if (current?.runId == event.runId) return current
             val agents = event.agents.map { descriptor ->
                 val rawGroupName = descriptor.swarmName.ifBlank { descriptor.specialty.ifBlank { "Specialist" } }
                 val groupName = rawGroupName.replace(Regex("(?i)\\s+swarm$"), "").trim().ifBlank { "Specialist" }
-                val groupId = groupName.trim().lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')
-                    .ifBlank { "specialist" }
+                val canonicalName = groupName.lowercase(java.util.Locale.ROOT)
+                val slug = canonicalName.replace(Regex("[^\\p{L}\\p{N}]+"), "-").trim('-')
+                    .ifBlank { "specialist" }.take(42)
+                val digest = java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(canonicalName.toByteArray(Charsets.UTF_8))
+                    .take(4).joinToString("") { byte -> "%02x".format(byte) }
+                val groupId = "$slug-$digest"
                 SwarmAgentExecution(
                     id = descriptor.id,
                     specialty = descriptor.specialty,
@@ -322,8 +331,9 @@ object SwarmExecutionReducer {
                 newEvents += SwarmActivityEvent(
                     event.atEpochMillis,
                     if (status == SwarmOrchestrationStatus.COMPLETED) "orchestration_completed" else "orchestration_failed",
-                    if (status == SwarmOrchestrationStatus.COMPLETED) "All delegated swarm tasks finished"
-                    else "Swarm orchestration finished without a successful subagent"
+                    if (status == SwarmOrchestrationStatus.COMPLETED) {
+                        event.detail.ifBlank { "All delegated swarm tasks finished" }.take(180)
+                    } else "Swarm orchestration finished without a successful subagent"
                 )
             }
             SwarmLifecycleEventType.ORCHESTRATION_FAILED -> {
