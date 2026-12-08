@@ -238,6 +238,8 @@ class AgentSwarmToolTest {
     @Test
     fun latestUserRequestSurvivesLargeOlderToolOutputs() {
         val messages = JSONArray()
+            .put(JSONObject().put("role", "user").put("content", "Older request"))
+            .put(JSONObject().put("role", "tool").put("content", "OLD_TOOL_OUTPUT_" + "x".repeat(25_000)))
             .put(JSONObject().put("role", "user").put("content", "LATEST USER REQUEST: implement the approval-safe swarm fix"))
         repeat(20) { index ->
             messages.put(JSONObject().put("role", "tool").put("content", "RECENT_TOOL_OUTPUT_$index " + "x".repeat(2_000)))
@@ -303,7 +305,7 @@ class AgentSwarmToolTest {
             }
         }
         val result = AgentSwarmTool { task, _ ->
-            "START-\${task.id}-" + "x".repeat(5_000) + "-FINAL-\${task.id}"
+            "START-${task.id}-" + "x".repeat(30_000) + "-FINAL-${task.id}"
         }.execute(ToolRequest(arguments = mapOf("tasks" to tasks.toString())))
         assertTrue(result.success)
         val findings = JSONObject(result.output).getJSONArray("results")
@@ -314,7 +316,7 @@ class AgentSwarmToolTest {
             val text = item.getString("findings")
             aggregateChars += text.length
             assertTrue(text.contains("[truncated; latest output preserved]"))
-            assertTrue(text.endsWith("-FINAL-\${item.getString("id")}"))
+            assertTrue(text.endsWith("-FINAL-${item.getString("id")}"))
         }
         assertTrue("Aggregate child findings should stay bounded", aggregateChars <= 16_000)
     }

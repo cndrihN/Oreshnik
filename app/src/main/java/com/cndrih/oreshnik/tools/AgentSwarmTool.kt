@@ -182,8 +182,10 @@ class AgentSwarmTool(
                                     task = task,
                                     success = success,
                                     output = truncatePreservingTail(
-                                        AppFileLogger.redactForDiagnostics(output, MAX_SANITIZED_RESULT_CHARS)
-                                            .ifBlank { "The subagent returned an empty response." },
+                                        AppFileLogger.redactForDiagnostics(
+                                            truncatePreservingTail(output, MAX_SANITIZED_RESULT_CHARS),
+                                            MAX_SANITIZED_RESULT_CHARS
+                                        ).ifBlank { "The subagent returned an empty response." },
                                         MAX_RESULT_CHARS
                                     )
                                 )
