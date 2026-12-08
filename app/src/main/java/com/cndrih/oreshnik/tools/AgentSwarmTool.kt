@@ -200,12 +200,32 @@ class AgentSwarmTool(
                     else -> ""
                 }.trim()
                 if (text.isBlank()) continue
-                val block = "$role: $text\n\n"
+                val block = "$role: ${redactSensitiveText(text)}\n\n"
                 val remaining = MAX_CONVERSATION_CONTEXT_CHARS - output.length
                 if (remaining <= 0) break
                 output.append(block.take(remaining))
             }
             return output.toString().trim()
+        }
+
+        private fun redactSensitiveText(value: String): String {
+            var redacted = value
+            // Remove PEM private-key blocks before applying single-line credential patterns.
+            redacted = redacted.replace(
+                Regex("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
+                "[REDACTED PRIVATE KEY]"
+            )
+            redacted = redacted.replace(
+                Regex("(?i)\\b(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret)\\b(\\s*[:=]\\s*)([^\\s,;]+)")
+            ) { match -> "${match.groupValues[1]}${match.groupValues[2]}[REDACTED]" }
+            redacted = redacted.replace(Regex("\\bsk-[A-Za-z0-9_-]{16,}\\b"), "[REDACTED API KEY]")
+            redacted = redacted.replace(Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}\\b"), "[REDACTED ACCESS TOKEN]")
+            redacted = redacted.replace(Regex("\\bAKIA[0-9A-Z]{16}\\b"), "[REDACTED AWS KEY]")
+            redacted = redacted.replace(
+                Regex("(?i)(https?://)[^/@\\s:]+:[^/@\\s]+@"),
+                "$1[REDACTED]@"
+            )
+            return redacted
         }
     }
 }
