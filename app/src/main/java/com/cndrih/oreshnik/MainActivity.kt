@@ -4858,10 +4858,20 @@ class MainActivity : AppCompatActivity() {
                                                             ?.optJSONObject("function")
                                                             ?.optString("name")
                                                     }.toSet()
+                                                    val reportChildLifecycleEvent: suspend (SwarmLifecycleEvent) -> Unit = { event ->
+                                                        val elapsedRealtime = android.os.SystemClock.elapsedRealtime()
+                                                        val wallClock = System.currentTimeMillis()
+                                                        taskRunStore.recordSwarmLifecycleEventInRoom(
+                                                            event = event,
+                                                            eventElapsedRealtime = elapsedRealtime,
+                                                            bootTimeEpoch = wallClock - elapsedRealtime
+                                                        )
+                                                    }
                                                     com.cndrih.oreshnik.tools.AgentSubagentToolAccess(
                                                         definitions = childDefinitions,
                                                         systemContext = effectivePrompt.take(64_000),
                                                         supportsVision = visionOk,
+                                                        onLifecycleEvent = reportChildLifecycleEvent,
                                                         execute = { subagentId, childToolName, childArguments ->
                                                             if (childToolName !in childToolNames) {
                                                                 com.cndrih.oreshnik.tools.ToolResult(
@@ -4870,33 +4880,68 @@ class MainActivity : AppCompatActivity() {
                                                                     "tool_not_advertised"
                                                                 )
                                                             } else {
-                                                                val childMutations = subagentMutationPaths.getOrPut(subagentId) {
-                                                                    ConcurrentHashMap.newKeySet<String>()
-                                                                }
-                                                                val childVerification = subagentVerification.getOrPut(subagentId) {
-                                                                    AtomicBoolean(false)
-                                                                }
-                                                                executeSubagentToolCall(
-                                                                    subagentId = subagentId,
-                                                                    exposedName = childToolName,
-                                                                    args = childArguments,
-                                                                    remoteBindings = toolDefs.second,
-                                                                    localBindings = toolDefs.third,
+                                                                val startEvent = SwarmLifecycleEvent(
                                                                     runId = runId,
-                                                                    taskAttachments = attachments,
-                                                                    allowedSkillIds = taskSkillScopeIds,
-                                                                    sessionId = taskSessionId,
-                                                                    incognitoTask = isIncognito,
-                                                                    owningProjectId = taskProjectId,
-                                                                    browserOwner = taskBrowserOwner,
-                                                                    visionEnabled = visionOk,
-                                                                    reportProgress = reportToolProgress,
-                                                                    mutatedPaths = childMutations,
-                                                                    verificationPassed = childVerification,
-                                                                    approvalMutex = subagentApprovalMutex,
-                                                                    workspaceMutex = subagentWorkspaceMutex,
-                                                                    browserMutex = subagentBrowserMutex
+                                                                    type = SwarmLifecycleEventType.AGENT_TOOL_STARTED,
+                                                                    atEpochMillis = System.currentTimeMillis(),
+                                                                    agentId = subagentId,
+                                                                    toolName = childToolName
                                                                 )
+                                                                reportChildLifecycleEvent(startEvent)
+                                                                try {
+                                                                    val childMutations = subagentMutationPaths.getOrPut(subagentId) {
+                                                                        ConcurrentHashMap.newKeySet<String>()
+                                                                    }
+                                                                    val childVerification = subagentVerification.getOrPut(subagentId) {
+                                                                        AtomicBoolean(false)
+                                                                    }
+                                                                    val result = executeSubagentToolCall(
+                                                                        subagentId = subagentId,
+                                                                        exposedName = childToolName,
+                                                                        args = childArguments,
+                                                                        remoteBindings = toolDefs.second,
+                                                                        localBindings = toolDefs.third,
+                                                                        runId = runId,
+                                                                        taskAttachments = attachments,
+                                                                        allowedSkillIds = taskSkillScopeIds,
+                                                                        sessionId = taskSessionId,
+                                                                        incognitoTask = isIncognito,
+                                                                        owningProjectId = taskProjectId,
+                                                                        browserOwner = taskBrowserOwner,
+                                                                        visionEnabled = visionOk,
+                                                                        reportProgress = reportToolProgress,
+                                                                        mutatedPaths = childMutations,
+                                                                        verificationPassed = childVerification,
+                                                                        approvalMutex = subagentApprovalMutex,
+                                                                        workspaceMutex = subagentWorkspaceMutex,
+                                                                        browserMutex = subagentBrowserMutex
+                                                                    )
+                                                                    reportChildLifecycleEvent(
+                                                                        SwarmLifecycleEvent(
+                                                                            runId = runId,
+                                                                            type = if (result.success) SwarmLifecycleEventType.AGENT_TOOL_COMPLETED else SwarmLifecycleEventType.AGENT_TOOL_FAILED,
+                                                                            atEpochMillis = System.currentTimeMillis(),
+                                                                            agentId = subagentId,
+                                                                            toolName = childToolName,
+                                                                            detail = result.errorCode.orEmpty()
+                                                                        )
+                                                                    )
+                                                                    result
+                                                                } catch (cancelled: CancellationException) {
+                                                                    withContext(NonCancellable) {
+                                                                        reportChildLifecycleEvent(
+                                                                            SwarmLifecycleEvent(
+                                                                                runId = runId,
+                                                                                type = SwarmLifecycleEventType.AGENT_TOOL_FAILED,
+                                                                                atEpochMillis = System.currentTimeMillis(),
+                                                                                agentId = subagentId,
+                                                                                toolName = childToolName,
+                                                                                detail = "Tool call cancelled."
+                                                                            )
+                                                                        )
+                                                                    }
+                                                                    throw cancelled
+                                                                }
                                                             }
                                                         }
                                                     )
