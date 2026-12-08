@@ -4874,7 +4874,6 @@ class MainActivity : AppCompatActivity() {
                                                         definitions = childDefinitions,
                                                         systemContext = effectivePrompt.take(64_000),
                                                         supportsVision = visionOk,
-                                                        onLifecycleEvent = reportChildLifecycleEvent,
                                                         execute = { subagentId, childToolName, childArguments ->
                                                             if (childToolName !in childToolNames) {
                                                                 com.cndrih.oreshnik.tools.ToolResult(
