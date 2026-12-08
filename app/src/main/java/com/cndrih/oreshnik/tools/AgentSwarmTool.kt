@@ -23,7 +23,8 @@ data class AgentSwarmTask(
     val specialty: String,
     val objective: String,
     val context: String,
-    val swarmName: String = specialty
+    val swarmName: String = specialty,
+    val toolAccess: AgentSubagentToolAccess? = null
 )
 
 private data class AgentSwarmTaskResult(
@@ -33,9 +34,9 @@ private data class AgentSwarmTaskResult(
 )
 
 /**
- * Bounded parallel analysis subagents. Children receive a text-only, task-scoped context and
- * cannot call tools or recursively create additional agents. The parent agent remains responsible
- * for all workspace, device, browser, MCP and file operations.
+ * Bounded parallel specialist agents. Children receive a task-scoped context and the same
+ * currently enabled tool definitions as the parent, except recursive agent_swarm delegation.
+ * The supplied host executor retains Oreshnik's per-tool permission, approval and workspace rules.
  */
 class AgentSwarmTool(
     private val configuredMaxParallelism: () -> Int = { MAX_PARALLELISM },
@@ -45,7 +46,7 @@ class AgentSwarmTool(
     override val descriptor = ToolDescriptor(
         id = "agent_swarm",
         name = "Delegate parallel subagents",
-        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist analysis tasks in parallel. Each child receives the recent conversation context plus its assigned task and returns findings only. Children have no tools and cannot change files or devices; the parent remains responsible for all actions and independent verification. The maximum concurrency is controlled in Settings (default $MAX_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
+        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist agents in parallel. Each child receives recent conversation context, its assigned task, and the same enabled Oreshnik tools as the parent (including workspace files, builds and commands, device tools, browser, web search and approved MCP tools where enabled). All tool calls go through normal Oreshnik permissions and user approvals. Children cannot recursively create more swarms. The maximum concurrency is controlled in Settings (default $MAX_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
         permissionLabel = "Agent subtask delegation",
         requiresNetwork = true
     )
@@ -82,7 +83,7 @@ class AgentSwarmTool(
             if (context.length > MAX_TASK_CONTEXT_CHARS) {
                 return ToolResult(false, "Task ${index + 1} context exceeds $MAX_TASK_CONTEXT_CHARS characters.", "invalid_arguments")
             }
-            AgentSwarmTask(id, specialty, safeObjective, context, swarmName)
+            AgentSwarmTask(id, specialty, safeObjective, context, swarmName, request.subagentToolAccess)
         }
         if (tasks.map { it.id }.distinct().size != tasks.size) {
             return ToolResult(false, "Every subtask must have a unique id.", "invalid_arguments")
