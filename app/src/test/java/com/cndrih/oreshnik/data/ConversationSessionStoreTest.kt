@@ -82,5 +82,33 @@ class ConversationSessionStoreTest {
         )
     }
 
-}
 
+    @Test
+    fun staleBlankAssistantSnapshotDoesNotErasePersistedCompletedReply() {
+        val savedReply = ChatMessage("assistant", "Completed Vercel MCP check", 20L)
+        val stalePlaceholder = ChatMessage("assistant", "", 20L)
+
+        assertEquals(
+            listOf(savedReply),
+            mergeConversationMessages(
+                current = listOf(savedReply),
+                incoming = listOf(stalePlaceholder)
+            )
+        )
+    }
+
+    @Test
+    fun newBlankAssistantPlaceholderIsStillAddedWhenNoCompletedReplyExists() {
+        val user = ChatMessage("user", "Check the MCP connection", 19L)
+        val placeholder = ChatMessage("assistant", "", 20L)
+
+        assertEquals(
+            listOf(user, placeholder),
+            mergeConversationMessages(
+                current = listOf(user),
+                incoming = listOf(user, placeholder)
+            )
+        )
+    }
+
+}
