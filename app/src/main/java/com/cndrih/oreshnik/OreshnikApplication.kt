@@ -19,6 +19,11 @@ import com.cndrih.oreshnik.data.AdaptiveResourceManager
 import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
 import com.cndrih.oreshnik.data.ChatSubmissionGate
 import com.cndrih.oreshnik.data.AgentTaskProgress
+import com.cndrih.oreshnik.data.TaskRun
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
 import com.cndrih.oreshnik.mcp.McpSdkConnectionManager
 
 /** App-private diagnostics. Credentials and authorization headers are redacted before persistence. */
@@ -198,6 +203,16 @@ class OreshnikApplication : Application() {
     /** Shared system-memory policy used by build and decompile child processes. */
     val adaptiveResourceManager: AdaptiveResourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         AdaptiveResourceManager(this)
+    }
+
+    /** Shared execution journal state survives Activity recreation inside this process. */
+    private val _taskRuns = MutableStateFlow<List<TaskRun>>(emptyList())
+    val taskRuns: StateFlow<List<TaskRun>> = _taskRuns.asStateFlow()
+    /** All TaskRunStore instances in recreated Activities serialize writes through this process lock. */
+    internal val taskRunWriteMutex = Mutex()
+
+    internal fun publishTaskRuns(snapshot: List<TaskRun>) {
+        _taskRuns.value = snapshot.sortedByDescending { it.startedAt }.take(50)
     }
 
     /** Agent work is process-scoped rather than Activity-scoped so it can continue while the UI is backgrounded. */
