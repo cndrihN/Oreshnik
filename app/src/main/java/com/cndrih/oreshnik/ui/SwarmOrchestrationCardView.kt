@@ -208,7 +208,7 @@ class SwarmOrchestrationCardView(
         row.addView(activeSwarms, LayoutParams(0, -2, 1f))
         row.addView(metricDivider(), LayoutParams(dp(1), dp(102)).apply { marginStart = dp(3); marginEnd = dp(3) })
 
-        val agentDetail = "${snapshot.activeAgentCount} active · ${snapshot.completedAgentCount} done · ${snapshot.failedAgentCount} failed"
+        val agentDetail = "${snapshot.activeAgentCount} active · ${snapshot.completedAgentCount} done · ${snapshot.failedAgentCount} failed · ${snapshot.waitingAgentCount} waiting"
         val agents = metricColumn(
             icon = "agents",
             value = snapshot.recruitedAgentCount.toString(),
@@ -352,6 +352,15 @@ class SwarmOrchestrationCardView(
                 maxLines = 1
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LayoutParams(-1, -2).apply { topMargin = dp(2) })
+            addView(TextView(context).apply {
+                text = swarm.startedAt?.let { "Started ${formatClock(it)}" } ?: "Waiting to start"
+                textSize = 8f
+                setTextColor(if (swarm.status == SwarmGroupStatus.RUNNING) green else secondary)
+                gravity = Gravity.CENTER
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                setPadding(0, dp(1), 0, 0)
+            }, LayoutParams(-1, -2))
             addView(ProgressTrackView(context, percent, blue), LayoutParams(-1, dp(6)).apply {
                 topMargin = dp(6)
                 bottomMargin = dp(3)
