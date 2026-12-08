@@ -330,7 +330,7 @@ object SwarmExecutionReducer {
             orchestrationCompletedElapsedRealtime = completedElapsed,
             agents = agents,
             swarms = groups,
-            liveActivityEvents = (snapshot.liveActivityEvents + newEvents).takeLast(MAX_ACTIVITY_EVENTS)
+            liveActivityEvents = (snapshot.liveActivityEvents + newEvents).sortedBy { it.at }.takeLast(MAX_ACTIVITY_EVENTS)
         )
     }
 
