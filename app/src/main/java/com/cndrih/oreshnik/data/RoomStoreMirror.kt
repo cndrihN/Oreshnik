@@ -166,11 +166,15 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                 .mapValues { (_, messages) -> messages.map { it.position } }
             val complete = runCatching {
                 sessions.all { session ->
-                    val storedCount = JSONObject(session.payloadJson).optJSONArray("messages")?.length()
-                    hasCompleteNormalizedMessagePositions(
-                        normalizedPositions[session.id].orEmpty(),
-                        storedCount
-                    )
+                    val messages = JSONObject(session.payloadJson).optJSONArray("messages")
+                    val positions = normalizedPositions[session.id].orEmpty()
+                    if (messages == null) {
+                        // A metadata-only row has no original payload length to compare against.
+                        // Do not treat an empty child table as proof that a conversation was saved.
+                        positions.isNotEmpty() && hasCompleteNormalizedMessagePositions(positions)
+                    } else {
+                        hasCompleteNormalizedMessagePositions(positions, messages.length())
+                    }
                 }
             }.getOrDefault(false)
             if (!complete) return@withTransaction false
