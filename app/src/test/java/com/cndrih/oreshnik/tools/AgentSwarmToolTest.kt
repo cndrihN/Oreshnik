@@ -189,7 +189,7 @@ class AgentSwarmToolTest {
         val tasks = JSONArray()
             .put(JSONObject().put("id", "worker-1").put("specialty", "Build").put("task", "Run the project build"))
             .put(JSONObject().put("id", "worker-2").put("specialty", "Tests").put("task", "Run the test suite"))
-        val tool = AgentSwarmTool { task, _, _ ->
+        val tool = AgentSwarmTool { task, _ ->
             val childAccess = task.toolAccess ?: error("Child did not receive enabled tool access")
             assertEquals(1, childAccess.definitions.length())
             val result = childAccess.execute(
