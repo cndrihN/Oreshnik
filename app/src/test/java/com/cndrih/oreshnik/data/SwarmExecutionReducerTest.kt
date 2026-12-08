@@ -115,6 +115,7 @@ class SwarmExecutionReducerTest {
         assertEquals(100, snapshot.overallProgress)
         assertEquals(SwarmOrchestrationStatus.COMPLETED, snapshot.status)
         assertEquals(6_000L, snapshot.orchestrationCompletedAt)
+        assertEquals(4_000L, snapshot.elapsedDurationMillis(16_000L, 7_000L, 900_000L))
         assertEquals(0, snapshot.activeAgentCount)
         assertEquals(0, snapshot.waitingAgentCount)
         assertEquals(0L, snapshot.estimatedRemainingMillis())
