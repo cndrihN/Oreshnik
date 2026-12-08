@@ -1,7 +1,13 @@
 package com.cndrih.oreshnik.data
 
 import android.content.Context
+import android.os.SystemClock
 import com.cndrih.oreshnik.AppFileLogger
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -15,7 +21,11 @@ data class TaskRun(
     val startedAt: Long,
     val finishedAt: Long = 0L,
     val detail: String = "",
-    val events: List<TaskRunEvent> = emptyList()
+    val events: List<TaskRunEvent> = emptyList(),
+    /** Conversation identity keeps orchestration cards attached to the correct transcript. */
+    val conversationId: String = "",
+    val placeholderTimestamp: Long = 0L,
+    val swarmExecution: SwarmExecutionSnapshot? = null
 )
 
 data class TaskRunEvent(
@@ -28,33 +38,17 @@ data class TaskRunEvent(
 /** Small bounded, device-local execution journal. Stores task metadata, never API keys. */
 class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = null) {
     private val prefs = context.getSharedPreferences("agent_task_runs_v1", Context.MODE_PRIVATE)
+    private val writeMutex = Mutex()
+    private val _runs = MutableStateFlow(readCachedRuns())
+    /** Observable, persisted task-run snapshots; UI collectors only receive successful stored updates. */
+    val runs: StateFlow<List<TaskRun>> = _runs.asStateFlow()
 
-    fun list(): List<TaskRun> = runCatching {
+    fun list(): List<TaskRun> = _runs.value
+
+    private fun readCachedRuns(): List<TaskRun> = runCatching {
         val items = JSONArray(prefs.getString(KEY_RUNS, "[]"))
-        (0 until items.length()).map { i ->
-            val item = items.getJSONObject(i)
-            TaskRun(
-                id = item.getString("id"),
-                prompt = item.optString("prompt"),
-                agentName = item.optString("agentName"),
-                model = item.optString("model"),
-                status = item.optString("status", "unknown"),
-                startedAt = item.optLong("startedAt"),
-                finishedAt = item.optLong("finishedAt"),
-                detail = item.optString("detail"),
-                events = item.optJSONArray("events")?.let { eventArray ->
-                    (0 until eventArray.length()).mapNotNull { index ->
-                        eventArray.optJSONObject(index)?.let { event ->
-                            TaskRunEvent(
-                                at = event.optLong("at"),
-                                kind = event.optString("kind", "info"),
-                                label = event.optString("label"),
-                                detail = event.optString("detail")
-                            )
-                        }
-                    }
-                }.orEmpty()
-            )
+        (0 until items.length()).mapNotNull { i ->
+            items.optJSONObject(i)?.let(::parseTaskRun)
         }.sortedByDescending { it.startedAt }
     }.onFailure { AppFileLogger.error("TaskRunStore", "Unable to parse local task history", it) }
         .getOrDefault(emptyList())
@@ -62,15 +56,27 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
     suspend fun listFromRoom(): List<TaskRun> {
         val mirror = roomMirror ?: return list()
         val rows = mirror.loadTasks()
-        if (rows.isEmpty()) return if (mirror.isLegacyImportComplete()) emptyList() else list()
-        return rows.mapNotNull { row ->
+        if (rows.isEmpty()) {
+            val cached = if (mirror.isLegacyImportComplete()) emptyList() else readCachedRuns()
+            _runs.value = cached
+            return cached
+        }
+        val result = rows.mapNotNull { row ->
             runCatching { parseTaskRun(JSONObject(row.payloadJson)) }
                 .onFailure { AppFileLogger.warn("TaskRunStore", "Unable to parse Room task row id=${row.id.take(8)}", it) }
                 .getOrNull()
         }.sortedByDescending { it.startedAt }
+        _runs.value = result
+        return result
     }
 
-    suspend fun startInRoom(prompt: String, agentName: String, model: String): String {
+    suspend fun startInRoom(
+        prompt: String,
+        agentName: String,
+        model: String,
+        conversationId: String = "",
+        placeholderTimestamp: Long = 0L
+    ): String = writeMutex.withLock {
         val id = UUID.randomUUID().toString()
         val run = TaskRun(
             id = id,
@@ -78,13 +84,15 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
             agentName = agentName.take(80),
             model = model.take(160),
             status = "running",
-            startedAt = System.currentTimeMillis()
+            startedAt = System.currentTimeMillis(),
+            conversationId = conversationId,
+            placeholderTimestamp = placeholderTimestamp
         )
-        persistRoom(listOf(run) + listFromRoom().take(49))
-        return id
+        persistRoom(listOf(run) + listFromRoom().filterNot { it.id == id }.take(49))
+        id
     }
 
-    suspend fun recordEventInRoom(id: String, kind: String, label: String, detail: String = "") {
+    suspend fun recordEventInRoom(id: String, kind: String, label: String, detail: String = "") = writeMutex.withLock {
         require(kind in setOf("info", "model", "tool", "success", "warning", "error"))
         val event = TaskRunEvent(System.currentTimeMillis(), kind, label.take(120), detail.take(800))
         persistRoom(listFromRoom().map { run ->
@@ -92,53 +100,88 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
         })
     }
 
-    suspend fun finishInRoom(id: String, status: String, detail: String = "") {
+    /** Apply and persist an actual orchestrator event under a per-run identity. */
+    suspend fun recordSwarmLifecycleEventInRoom(
+        event: SwarmLifecycleEvent,
+        eventElapsedRealtime: Long,
+        bootTimeEpoch: Long
+    ): SwarmExecutionSnapshot? = writeMutex.withLock {
+        val currentRuns = listFromRoom()
+        val run = currentRuns.firstOrNull { it.id == event.runId } ?: return@withLock null
+        val next = SwarmExecutionReducer.reduce(
+            current = run.swarmExecution,
+            conversationId = run.conversationId,
+            placeholderTimestamp = run.placeholderTimestamp,
+            event = event,
+            eventElapsedRealtime = eventElapsedRealtime,
+            bootTimeEpoch = bootTimeEpoch
+        ) ?: return@withLock null
+        if (next == run.swarmExecution) return@withLock next
+        persistRoom(currentRuns.map { if (it.id == run.id) it.copy(swarmExecution = next) else it })
+        next
+    }
+
+    suspend fun finishInRoom(id: String, status: String, detail: String = "") = writeMutex.withLock {
         require(status in setOf("completed", "failed", "cancelled"))
         persistRoom(listFromRoom().map { run ->
             if (run.id == id) run.copy(status = status, finishedAt = System.currentTimeMillis(), detail = detail.take(500)) else run
         })
     }
 
-    suspend fun recoverInterruptedInRoom() {
+    suspend fun recoverInterruptedInRoom() = writeMutex.withLock {
         val now = System.currentTimeMillis()
+        val elapsed = SystemClock.elapsedRealtime()
+        val bootEpoch = now - elapsed
         persistRoom(listFromRoom().map { run ->
-            if (run.status == "running") run.copy(
-                status = "failed",
-                finishedAt = now,
-                detail = "App closed before this task completed."
-            ) else run
+            if (run.status != "running") run else {
+                val recoveredSwarm = run.swarmExecution?.let { snapshot ->
+                    SwarmExecutionReducer.reduce(
+                        current = snapshot,
+                        conversationId = run.conversationId,
+                        placeholderTimestamp = run.placeholderTimestamp,
+                        event = SwarmLifecycleEvent(
+                            runId = run.id,
+                            type = SwarmLifecycleEventType.ORCHESTRATION_FAILED,
+                            atEpochMillis = now,
+                            detail = "Execution was interrupted when Oreshnik closed."
+                        ),
+                        eventElapsedRealtime = elapsed,
+                        bootTimeEpoch = bootEpoch
+                    )
+                }
+                run.copy(
+                    status = "failed",
+                    finishedAt = now,
+                    detail = "App closed before this task completed.",
+                    swarmExecution = recoveredSwarm
+                )
+            }
         })
     }
 
-    suspend fun clearFinishedInRoom() {
+    suspend fun clearFinishedInRoom() = writeMutex.withLock {
         val mirror = roomMirror
-        if (mirror == null) clearFinished() else mirror.clearFinishedTasks()
+        if (mirror == null) {
+            persist(list().filter { it.status == "running" })
+        } else {
+            mirror.clearFinishedTasks()
+            listFromRoom()
+        }
     }
 
     private suspend fun persistRoom(runs: List<TaskRun>) {
-        val mirror = roomMirror ?: run {
-            persist(runs)
+        val bounded = runs.sortedByDescending { it.startedAt }.take(MAX_RUNS)
+        val mirror = roomMirror
+        if (mirror == null) {
+            persist(bounded)
             return
         }
-        mirror.replaceTasksAndWait(runs.take(50).map(::toEntity))
+        mirror.replaceTasksAndWait(bounded.map(::toEntity))
+        cache(bounded)
     }
 
     private fun toEntity(run: TaskRun): TaskRunEntity {
-        val payload = JSONObject()
-            .put("id", run.id)
-            .put("prompt", run.prompt)
-            .put("agentName", run.agentName)
-            .put("model", run.model)
-            .put("status", run.status)
-            .put("startedAt", run.startedAt)
-            .put("finishedAt", run.finishedAt)
-            .put("detail", run.detail)
-            .put("events", JSONArray().apply {
-                run.events.takeLast(100).forEach { event ->
-                    put(JSONObject().put("at", event.at).put("kind", event.kind)
-                        .put("label", event.label).put("detail", event.detail))
-                }
-            })
+        val payload = encodeTaskRun(run)
         return TaskRunEntity(run.id, run.status, run.startedAt, run.finishedAt, payload.toString())
     }
 
@@ -164,9 +207,140 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
             startedAt = item.optLong("startedAt"),
             finishedAt = item.optLong("finishedAt"),
             detail = item.optString("detail"),
-            events = parsedEvents
+            events = parsedEvents,
+            conversationId = item.optString("conversationId"),
+            placeholderTimestamp = item.optLong("placeholderTimestamp"),
+            swarmExecution = item.optJSONObject("swarmExecution")?.let(::parseSwarmExecution)
         )
     }
+
+    private fun encodeTaskRun(run: TaskRun): JSONObject =
+        JSONObject()
+            .put("id", run.id)
+            .put("prompt", run.prompt)
+            .put("agentName", run.agentName)
+            .put("model", run.model)
+            .put("status", run.status)
+            .put("startedAt", run.startedAt)
+            .put("finishedAt", run.finishedAt)
+            .put("detail", run.detail)
+            .put("conversationId", run.conversationId)
+            .put("placeholderTimestamp", run.placeholderTimestamp)
+            .put("events", JSONArray().apply {
+                run.events.takeLast(100).forEach { event ->
+                    put(JSONObject().put("at", event.at).put("kind", event.kind)
+                        .put("label", event.label).put("detail", event.detail))
+                }
+            }).apply {
+                run.swarmExecution?.let { put("swarmExecution", encodeSwarmExecution(it)) }
+            }
+
+    private fun encodeSwarmExecution(snapshot: SwarmExecutionSnapshot) = JSONObject()
+        .put("runId", snapshot.runId)
+        .put("conversationId", snapshot.conversationId)
+        .put("placeholderTimestamp", snapshot.placeholderTimestamp)
+        .put("status", snapshot.status.name)
+        .put("orchestrationStartedAt", snapshot.orchestrationStartedAt ?: JSONObject.NULL)
+        .put("orchestrationStartedElapsedRealtime", snapshot.orchestrationStartedElapsedRealtime ?: JSONObject.NULL)
+        .put("bootTimeEpochAtStart", snapshot.bootTimeEpochAtStart ?: JSONObject.NULL)
+        .put("orchestrationCompletedAt", snapshot.orchestrationCompletedAt ?: JSONObject.NULL)
+        .put("orchestrationCompletedElapsedRealtime", snapshot.orchestrationCompletedElapsedRealtime ?: JSONObject.NULL)
+        .put("maxParallelism", snapshot.maxParallelism)
+        .put("agents", JSONArray().apply {
+            snapshot.agents.forEach { agent ->
+                put(JSONObject()
+                    .put("id", agent.id)
+                    .put("specialty", agent.specialty)
+                    .put("swarmId", agent.swarmId)
+                    .put("swarmName", agent.swarmName)
+                    .put("status", agent.status.name)
+                    .put("startedAt", agent.startedAt ?: JSONObject.NULL)
+                    .put("startedElapsedRealtime", agent.startedElapsedRealtime ?: JSONObject.NULL)
+                    .put("completedAt", agent.completedAt ?: JSONObject.NULL)
+                    .put("completedElapsedRealtime", agent.completedElapsedRealtime ?: JSONObject.NULL))
+            }
+        })
+        .put("swarms", JSONArray().apply {
+            snapshot.swarms.forEach { swarm ->
+                put(JSONObject()
+                    .put("id", swarm.id)
+                    .put("name", swarm.name)
+                    .put("agentIds", JSONArray(swarm.agentIds))
+                    .put("status", swarm.status.name)
+                    .put("startedAt", swarm.startedAt ?: JSONObject.NULL)
+                    .put("completedAt", swarm.completedAt ?: JSONObject.NULL))
+            }
+        })
+        .put("liveActivityEvents", JSONArray().apply {
+            snapshot.liveActivityEvents.takeLast(100).forEach { event ->
+                put(JSONObject().put("at", event.at).put("kind", event.kind).put("message", event.message))
+            }
+        })
+
+    private fun parseSwarmExecution(item: JSONObject): SwarmExecutionSnapshot {
+        val agents = item.optJSONArray("agents")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let { agent ->
+                    SwarmAgentExecution(
+                        id = agent.optString("id"),
+                        specialty = agent.optString("specialty"),
+                        swarmId = agent.optString("swarmId"),
+                        swarmName = agent.optString("swarmName"),
+                        status = runCatching { SwarmAgentStatus.valueOf(agent.optString("status")) }
+                            .getOrDefault(SwarmAgentStatus.RECRUITED),
+                        startedAt = agent.optLongOrNull("startedAt"),
+                        startedElapsedRealtime = agent.optLongOrNull("startedElapsedRealtime"),
+                        completedAt = agent.optLongOrNull("completedAt"),
+                        completedElapsedRealtime = agent.optLongOrNull("completedElapsedRealtime")
+                    )
+                }
+            }
+        }.orEmpty()
+        val swarms = item.optJSONArray("swarms")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let { swarm ->
+                    val ids = swarm.optJSONArray("agentIds")?.let { idsArray ->
+                        (0 until idsArray.length()).map { idsArray.optString(it) }
+                    }.orEmpty()
+                    SwarmGroupExecution(
+                        id = swarm.optString("id"),
+                        name = swarm.optString("name"),
+                        agentIds = ids,
+                        status = runCatching { SwarmGroupStatus.valueOf(swarm.optString("status")) }
+                            .getOrDefault(SwarmGroupStatus.WAITING),
+                        startedAt = swarm.optLongOrNull("startedAt"),
+                        completedAt = swarm.optLongOrNull("completedAt")
+                    )
+                }
+            }
+        }.orEmpty()
+        val activity = item.optJSONArray("liveActivityEvents")?.let { array ->
+            (0 until array.length()).mapNotNull { index ->
+                array.optJSONObject(index)?.let { event ->
+                    SwarmActivityEvent(event.optLong("at"), event.optString("kind"), event.optString("message"))
+                }
+            }
+        }.orEmpty()
+        return SwarmExecutionSnapshot(
+            runId = item.optString("runId"),
+            conversationId = item.optString("conversationId"),
+            placeholderTimestamp = item.optLong("placeholderTimestamp"),
+            status = runCatching { SwarmOrchestrationStatus.valueOf(item.optString("status")) }
+                .getOrDefault(SwarmOrchestrationStatus.IDLE),
+            orchestrationStartedAt = item.optLongOrNull("orchestrationStartedAt"),
+            orchestrationStartedElapsedRealtime = item.optLongOrNull("orchestrationStartedElapsedRealtime"),
+            bootTimeEpochAtStart = item.optLongOrNull("bootTimeEpochAtStart"),
+            orchestrationCompletedAt = item.optLongOrNull("orchestrationCompletedAt"),
+            orchestrationCompletedElapsedRealtime = item.optLongOrNull("orchestrationCompletedElapsedRealtime"),
+            maxParallelism = item.optInt("maxParallelism", 1).coerceAtLeast(1),
+            agents = agents,
+            swarms = swarms,
+            liveActivityEvents = activity
+        )
+    }
+
+    private fun JSONObject.optLongOrNull(key: String): Long? =
+        if (!has(key) || isNull(key)) null else optLong(key)
 
     fun start(prompt: String, agentName: String, model: String): String {
         val id = UUID.randomUUID().toString()
@@ -178,7 +352,7 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
             status = "running",
             startedAt = System.currentTimeMillis()
         )
-        persist(listOf(run) + list().take(49))
+        persist(listOf(run) + list().take(MAX_RUNS - 1))
         return id
     }
 
@@ -223,41 +397,20 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
     }
 
     private fun persist(runs: List<TaskRun>) {
+        cache(runs)
+        roomMirror?.replaceTasks(runs.take(MAX_RUNS).map(::toEntity))
+    }
+
+    private fun cache(runs: List<TaskRun>) {
+        val bounded = runs.sortedByDescending { it.startedAt }.take(MAX_RUNS)
         val array = JSONArray()
-        val roomRows = mutableListOf<TaskRunEntity>()
-        runs.take(50).forEach { run ->
-            val payload = JSONObject()
-                .put("id", run.id)
-                .put("prompt", run.prompt)
-                .put("agentName", run.agentName)
-                .put("model", run.model)
-                .put("status", run.status)
-                .put("startedAt", run.startedAt)
-                .put("finishedAt", run.finishedAt)
-                .put("detail", run.detail)
-                .put("events", JSONArray().apply {
-                    run.events.takeLast(100).forEach { event ->
-                        put(JSONObject()
-                            .put("at", event.at)
-                            .put("kind", event.kind)
-                            .put("label", event.label)
-                            .put("detail", event.detail))
-                    }
-                })
-            array.put(payload)
-            roomRows += TaskRunEntity(
-                id = run.id,
-                status = run.status,
-                startedAt = run.startedAt,
-                finishedAt = run.finishedAt,
-                payloadJson = payload.toString()
-            )
-        }
+        bounded.forEach { array.put(encodeTaskRun(it)) }
         prefs.edit().putString(KEY_RUNS, array.toString()).apply()
-        roomMirror?.replaceTasks(roomRows)
+        _runs.value = bounded
     }
 
     companion object {
         private const val KEY_RUNS = "runs_json"
+        private const val MAX_RUNS = 50
     }
 }
