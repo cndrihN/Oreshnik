@@ -152,4 +152,39 @@ class SwarmExecutionReducerTest {
         assertNull(result?.orchestrationStartedAt)
         assertEquals("run-1", result?.runId)
     }
+    @Test
+    fun recordsActualToolUseEventsForTheAgentThatRequestedThem() {
+        var snapshot = initialize()
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_STARTED, 2_000L, 11_000L, "research-1")
+
+        fun recordTool(type: SwarmLifecycleEventType, at: Long) {
+            snapshot = SwarmExecutionReducer.reduce(
+                current = snapshot,
+                conversationId = snapshot.conversationId,
+                placeholderTimestamp = snapshot.placeholderTimestamp,
+                event = SwarmLifecycleEvent(
+                    runId = snapshot.runId,
+                    type = type,
+                    atEpochMillis = at,
+                    agentId = "research-1",
+                    toolName = "workspace_command_run"
+                ),
+                eventElapsedRealtime = 11_000L + (at - 2_000L),
+                bootTimeEpoch = 900_000L
+            )!!
+        }
+
+        recordTool(SwarmLifecycleEventType.AGENT_TOOL_STARTED, 2_500L)
+        recordTool(SwarmLifecycleEventType.AGENT_TOOL_COMPLETED, 3_200L)
+
+        assertEquals(1, snapshot.activeAgentCount)
+        assertEquals(2_000L, snapshot.orchestrationStartedAt)
+        assertTrue(snapshot.liveActivityEvents.any {
+            it.kind == "agent_tool_started" && it.message.contains("workspace_command_run")
+        })
+        assertTrue(snapshot.liveActivityEvents.any {
+            it.kind == "agent_tool_completed" && it.message.contains("Research Swarm")
+        })
+    }
+
 }
