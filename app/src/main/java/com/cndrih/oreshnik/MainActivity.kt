@@ -3986,13 +3986,13 @@ class MainActivity : AppCompatActivity() {
                 if (isIncognito || taskSessionId.isNullOrBlank()) return
                 // Merge follow-ups from the task's original session, never from whichever chat the user
                 // may have opened while this background task was running.
-                val saved = runCatching {
+                val savedSnapshot = runCatching {
                     sessionStore.listFromRoom().firstOrNull { it.id == taskSessionId }?.messages.orEmpty()
                 }.getOrDefault(emptyList())
-                if (saved.isNotEmpty()) {
+                if (savedSnapshot.isNotEmpty()) {
                     val localByTime = messages.associateBy { it.createdAt }
-                    val savedTimes = saved.mapTo(hashSetOf()) { it.createdAt }
-                    val merged = saved.map { localByTime[it.createdAt] ?: it }.toMutableList()
+                    val savedTimes = savedSnapshot.mapTo(hashSetOf()) { it.createdAt }
+                    val merged = savedSnapshot.map { localByTime[it.createdAt] ?: it }.toMutableList()
                     messages.filterNot { it.createdAt in savedTimes }.forEach { extra ->
                         val place = merged.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
                         if (extra.role == "user" && place >= 0) merged.add(place, extra) else merged.add(extra)
@@ -4000,8 +4000,8 @@ class MainActivity : AppCompatActivity() {
                     messages.clear()
                     messages.addAll(merged)
                 }
-                val saved = sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
-                if (!saved) {
+                val saveSucceeded = sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+                if (!saveSucceeded) {
                     AppFileLogger.warn(
                         "ConversationStore",
                         "Task transcript was not saved because its original session no longer exists: session=${taskSessionId.take(8)} messages=${messages.size}"
