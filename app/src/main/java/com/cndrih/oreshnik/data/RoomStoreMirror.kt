@@ -10,6 +10,17 @@ import android.util.Log
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal fun hasCompleteNormalizedMessagePositions(
+    positions: List<Int>,
+    expectedCount: Int? = null
+): Boolean {
+    if (positions.any { it < 0 }) return false
+    val sorted = positions.sorted()
+    if (sorted.distinct().size != sorted.size) return false
+    val requiredCount = expectedCount ?: ((sorted.lastOrNull() ?: -1) + 1)
+    return sorted == (0 until requiredCount).toList()
+}
+
 /**
  * Asynchronous Room mirror used while the UI-facing stores retain their synchronous API.
  * SharedPreferences remain the immediate-read cache during this transition; every mutation
@@ -150,11 +161,16 @@ class RoomStoreMirror(private val database: AgentDatabase) {
         return database.withTransaction {
             val dao = database.dataDao()
             val sessions = dao.sessions()
-            val normalizedCounts = dao.allMessages().groupingBy { it.sessionId }.eachCount()
+            val normalizedPositions = dao.allMessages()
+                .groupBy { it.sessionId }
+                .mapValues { (_, messages) -> messages.map { it.position } }
             val complete = runCatching {
                 sessions.all { session ->
-                    val storedCount = JSONObject(session.payloadJson).optJSONArray("messages")?.length() ?: 0
-                    (normalizedCounts[session.id] ?: 0) >= storedCount
+                    val storedCount = JSONObject(session.payloadJson).optJSONArray("messages")?.length()
+                    hasCompleteNormalizedMessagePositions(
+                        normalizedPositions[session.id].orEmpty(),
+                        storedCount
+                    )
                 }
             }.getOrDefault(false)
             if (!complete) return@withTransaction false
