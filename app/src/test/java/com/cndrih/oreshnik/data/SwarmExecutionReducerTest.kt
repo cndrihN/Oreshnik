@@ -62,7 +62,7 @@ class SwarmExecutionReducerTest {
         assertEquals(0, snapshot.activeAgentCount)
         assertEquals(3, snapshot.waitingAgentCount)
         assertEquals(0, snapshot.activeSwarmCount)
-        assertNull(snapshot.overallProgress)
+        assertEquals(0, snapshot.overallProgress)
         assertTrue(snapshot.swarms.all { it.status == SwarmGroupStatus.WAITING })
         assertTrue(snapshot.liveActivityEvents.all { it.kind == "recruited" })
     }
@@ -143,6 +143,6 @@ class SwarmExecutionReducerTest {
         assertNotNull(result)
         assertEquals(snapshot, result)
         assertNull(result?.orchestrationStartedAt)
-        assertFalse(result?.runId != "run-1")
+        assertEquals("run-1", result?.runId)
     }
 }
