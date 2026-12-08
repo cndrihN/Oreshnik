@@ -193,7 +193,7 @@ class SwarmOrchestrationCardView(
             gravity = Gravity.CENTER
             addView(ringFrame, LayoutParams(dp(94), dp(94)))
             addView(metricCaption("Overall Progress"), LayoutParams(-1, -2).apply { topMargin = dp(2) })
-            addView(metricSubcaption(if (snapshot.status == SwarmOrchestrationStatus.COMPLETED) "All delegated tasks settled" else "Based on completed tasks"), LayoutParams(-1, -2))
+            addView(metricSubcaption(if (snapshot.status == SwarmOrchestrationStatus.COMPLETED) "All delegated tasks settled" else "Based on settled tasks"), LayoutParams(-1, -2))
         }
         row.addView(overall, LayoutParams(0, -2, 1.12f))
         row.addView(metricDivider(), LayoutParams(dp(1), dp(102)).apply { marginStart = dp(4); marginEnd = dp(4) })
