@@ -764,4 +764,5 @@ jobs:
             Oreshnik-debug.apk
             Oreshnik-release.apk
             build.log
+            app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
