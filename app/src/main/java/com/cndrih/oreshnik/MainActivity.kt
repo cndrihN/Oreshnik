@@ -140,6 +140,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CompletableDeferred
 import java.util.UUID
 import java.io.File
@@ -11278,6 +11279,7 @@ class MainActivity : AppCompatActivity() {
                     append("Parent conversation context (may be incomplete):\n")
                     append(conversationContext.ifBlank { "[No earlier chat context was supplied.]" })
                     append("\n\nYour specialty: ").append(subtask.specialty)
+                    append("\nWorkstream / swarm: ").append(subtask.swarmName)
                     append("\nAssignment: ").append(subtask.objective)
                     if (subtask.context.isNotBlank()) {
                         append("\n\nTask-specific context:\n").append(subtask.context)
