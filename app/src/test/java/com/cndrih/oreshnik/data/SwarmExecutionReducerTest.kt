@@ -253,4 +253,32 @@ class SwarmExecutionReducerTest {
         assertEquals(4, snapshot.swarms.map { it.id }.distinct().size)
     }
 
+    @Test
+    fun interruptedSwarmCanBeFailedUsingInvocationIdWhileRetainingParentTaskId() {
+        val initial = initialize("swarm-invocation-7")
+        val recovered = SwarmExecutionReducer.reduce(
+            current = initial,
+            conversationId = initial.conversationId,
+            placeholderTimestamp = initial.placeholderTimestamp,
+            event = SwarmLifecycleEvent(
+                runId = "swarm-invocation-7",
+                type = SwarmLifecycleEventType.ORCHESTRATION_FAILED,
+                atEpochMillis = 8_000L,
+                detail = "Execution was interrupted when Oreshnik closed.",
+                taskRunId = "parent-task-run-7"
+            ),
+            eventElapsedRealtime = 17_000L,
+            bootTimeEpoch = 900_000L
+        )!!
+
+        assertEquals(SwarmOrchestrationStatus.FAILED, recovered.status)
+        assertEquals("swarm-invocation-7", recovered.runId)
+        assertEquals(3, recovered.failedAgentCount)
+        assertEquals(0, recovered.activeAgentCount)
+        assertTrue(recovered.liveActivityEvents.any {
+            it.kind == "orchestration_failed" &&
+                it.message.contains("without a successful subagent")
+        })
+    }
+
 }
