@@ -43,6 +43,11 @@ class AgentProfileStore(context: Context) {
             if (upgraded.isNotEmpty()) persist(upgraded)
             prefs.edit().putBoolean("agent_crud_tools_migrated_v1", true).apply()
         }
+        if (!prefs.getBoolean("agent_swarm_tool_migrated_v1", false)) {
+            upgraded = upgraded.map { it.copy(toolIds = it.toolIds + "agent_swarm") }
+            if (upgraded.isNotEmpty()) persist(upgraded)
+            prefs.edit().putBoolean("agent_swarm_tool_migrated_v1", true).apply()
+        }
         return upgraded
     }
     fun get(id: String): AgentProfile? = list().firstOrNull { it.id == id }
