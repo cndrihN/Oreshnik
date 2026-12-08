@@ -2,14 +2,25 @@ package com.cndrih.oreshnik.data
 
 import android.content.Context
 import androidx.room.withTransaction
+import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 
 /**
  * One-time, idempotent import of the old SharedPreferences JSON stores into Room.
- * Source preferences are intentionally retained until a later release has verified
- * Room-backed reads/writes on real devices.
+ *
+ * SharedPreferences are now a metadata-only compatibility cache. They must never replace
+ * an existing Room session or delete normalized message rows during a later/retried import.
  */
+internal fun shouldRestoreLegacySessionPayload(
+    existingNormalizedMessageCount: Int,
+    existingPayloadMessageCount: Int,
+    incomingPayloadMessageCount: Int
+): Boolean =
+    existingNormalizedMessageCount == 0 &&
+        existingPayloadMessageCount == 0 &&
+        incomingPayloadMessageCount > 0
+
 class LegacyRoomMigration(context: Context, private val database: AgentDatabase) {
     private val appContext = context.applicationContext
     private val statePrefs = appContext.getSharedPreferences("agent_room_migration", Context.MODE_PRIVATE)
@@ -31,33 +42,94 @@ class LegacyRoomMigration(context: Context, private val database: AgentDatabase)
         val importedSessions = if (sessions.isNotEmpty()) sessions else legacyConversation(legacyMessages)
         val tasks = parseTasks(tasksJson)
 
+        var importedSessionCount = 0
+        var preservedSessionCount = 0
+        var importedTaskCount = 0
         database.withTransaction {
-            if (importedSessions.isNotEmpty()) dao.putSessions(importedSessions)
-            if (tasks.isNotEmpty()) dao.putTasks(tasks)
-            backfillNormalizedMessages()
+            val existingRows = dao.sessions().associateBy { it.id }
+            val rowsToWrite = mutableListOf<ConversationSessionEntity>()
+            importedSessions.distinctBy { it.id }.forEach { incoming ->
+                val existing = existingRows[incoming.id]
+                if (existing == null) {
+                    rowsToWrite += incoming
+                    importedSessionCount++
+                } else {
+                    val existingNormalizedCount = dao.messagesForSession(existing.id).size
+                    val existingPayloadCount = payloadMessageCount(existing.payloadJson)
+                    val incomingPayloadCount = payloadMessageCount(incoming.payloadJson)
+
+                    // Replacing an existing parent row uses SQLite REPLACE semantics and can
+                    // cascade-delete its normalized messages. Only restore a full legacy payload
+                    // when the Room row and its child table are both genuinely empty.
+                    if (shouldRestoreLegacySessionPayload(
+                            existingNormalizedCount,
+                            existingPayloadCount,
+                            incomingPayloadCount
+                        )
+                    ) {
+                        rowsToWrite += incoming
+                        importedSessionCount++
+                    } else {
+                        preservedSessionCount++
+                    }
+                }
+            }
+            if (rowsToWrite.isNotEmpty()) dao.putSessions(rowsToWrite)
+
+            // Do not overwrite newer task records with an older compatibility snapshot.
+            val missingTasks = tasks.filter { dao.taskRun(it.id) == null }
+            if (missingTasks.isNotEmpty()) {
+                dao.putTasks(missingTasks)
+                importedTaskCount = missingTasks.size
+            }
+
+            // Backfill only missing positions from a full legacy payload. Existing message rows
+            // are authoritative and are never deleted as part of this migration.
+            backfillMissingNormalizedMessages()
             dao.putMigrationState(MigrationStateEntity(MIGRATION_KEY, System.currentTimeMillis()))
         }
+
         statePrefs.edit().putBoolean("import_completed", true).apply()
-        return MigrationReport(alreadyImported = false, sessions = importedSessions.size, taskRuns = tasks.size)
+        AppFileLogger.functionEvent(
+            "StorageMigration",
+            "importLegacyData",
+            "SUCCESS",
+            "importedSessions=$importedSessionCount preservedExistingSessions=$preservedSessionCount importedTasks=$importedTaskCount"
+        )
+        return MigrationReport(
+            alreadyImported = false,
+            sessions = importedSessionCount,
+            taskRuns = importedTaskCount
+        )
     }
 
-    private suspend fun backfillNormalizedMessages() {
+    private fun payloadMessageCount(payloadJson: String): Int =
+        runCatching {
+            JSONObject(payloadJson).optJSONArray("messages")?.length() ?: 0
+        }.getOrDefault(0)
+
+    private suspend fun backfillMissingNormalizedMessages() {
         val dao = database.dataDao()
-        dao.deleteAllMessages()
-        val normalized = dao.sessions().flatMap { session ->
-            runCatching {
-                val messages = JSONObject(session.payloadJson).optJSONArray("messages") ?: JSONArray()
-                (0 until messages.length()).mapNotNull { index ->
-                    val item = messages.optJSONObject(index) ?: return@mapNotNull null
-                    ConversationMessageEntity(
-                        sessionId = session.id,
-                        position = index,
-                        role = item.optString("role", "user"),
-                        content = item.optString("content"),
-                        createdAt = item.optLong("createdAt")
-                    )
+        val normalized = mutableListOf<ConversationMessageEntity>()
+        dao.sessions().forEach { session ->
+            val messages = JSONObject(session.payloadJson).optJSONArray("messages") ?: return@forEach
+            val existingPositions = dao.messagesForSession(session.id).mapTo(hashSetOf()) { it.position }
+            for (index in 0 until messages.length()) {
+                if (index in existingPositions) continue
+                val item = messages.optJSONObject(index)
+                    ?: error("Legacy conversation ${session.id} contains an unreadable message at position $index")
+                val role = item.optString("role", "user")
+                require(role in setOf("user", "assistant", "system", "tool")) {
+                    "Legacy conversation ${session.id} contains unsupported message role '$role' at position $index"
                 }
-            }.getOrDefault(emptyList())
+                normalized += ConversationMessageEntity(
+                    sessionId = session.id,
+                    position = index,
+                    role = role,
+                    content = item.optString("content"),
+                    createdAt = item.optLong("createdAt")
+                )
+            }
         }
         if (normalized.isNotEmpty()) dao.putMessages(normalized)
     }

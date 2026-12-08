@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ConversationSessionStoreTest {
@@ -44,4 +46,41 @@ class ConversationSessionStoreTest {
             )
         )
     }
+    @Test
+    fun metadataOnlyLegacySnapshotCannotReplaceExistingRoomMessages() {
+        assertFalse(
+            shouldRestoreLegacySessionPayload(
+                existingNormalizedMessageCount = 4,
+                existingPayloadMessageCount = 0,
+                incomingPayloadMessageCount = 0
+            )
+        )
+    }
+
+    @Test
+    fun fullLegacyPayloadCanRestoreOnlyWhenRoomHasNoMessagesAnywhere() {
+        assertTrue(
+            shouldRestoreLegacySessionPayload(
+                existingNormalizedMessageCount = 0,
+                existingPayloadMessageCount = 0,
+                incomingPayloadMessageCount = 3
+            )
+        )
+        assertFalse(
+            shouldRestoreLegacySessionPayload(
+                existingNormalizedMessageCount = 0,
+                existingPayloadMessageCount = 2,
+                incomingPayloadMessageCount = 3
+            )
+        )
+        assertFalse(
+            shouldRestoreLegacySessionPayload(
+                existingNormalizedMessageCount = 1,
+                existingPayloadMessageCount = 2,
+                incomingPayloadMessageCount = 0
+            )
+        )
+    }
+
 }
+

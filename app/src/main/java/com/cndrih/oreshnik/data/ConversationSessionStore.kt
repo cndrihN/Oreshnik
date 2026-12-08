@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.data
 
 import android.content.Context
 import android.util.Log
+import com.cndrih.oreshnik.AppFileLogger
 import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
@@ -222,6 +223,19 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
         val created = ConversationSession(UUID.randomUUID().toString(), "New conversation", agentId)
         persistRoom(listFromRoom() + created, changedSession = created)
         persistActiveId(created.id)
+
+        // A session is not ready for composer input until both the Room row and active pointer
+        // have been read back successfully. This makes failure visible at the point of creation.
+        val stored = findFromRoom(created.id)
+        check(stored != null && stored.id == activeId()) {
+            "New conversation could not be confirmed in durable storage."
+        }
+        AppFileLogger.functionEvent(
+            "ConversationStore",
+            "createInRoom",
+            "VERIFIED",
+            "session=${created.id.take(8)} active=true"
+        )
         created
     }
 
@@ -246,7 +260,44 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
     suspend fun saveInRoom(id: String, messages: List<ChatMessage>, agentId: String): Boolean =
         mutationMutex.withLock {
             val items = listFromRoom()
-            val current = items.firstOrNull { it.id == id } ?: return@withLock false
+            val current = items.firstOrNull { it.id == id }
+            if (current == null) {
+                // A process-scoped task can outlive the Activity that created its active session.
+                // If the durable active pointer still names this exact session, recover its row from
+                // the captured transcript rather than silently dropping the user turn. Never revive
+                // a session that was intentionally deleted or superseded by another active chat.
+                if (activeId() != id) {
+                    AppFileLogger.warn(
+                        "ConversationStore",
+                        "Skipped task snapshot because its target session no longer exists and is not active: session=${id.take(8)}"
+                    )
+                    return@withLock false
+                }
+                val recoveredMessages = normalizeConversationHistory(messages)
+                require(recoveredMessages.size <= MAX_MESSAGES) {
+                    "Conversation reached the $MAX_MESSAGES-message limit. Export or archive older turns before continuing."
+                }
+                val firstUserMessage = recoveredMessages.firstOrNull { it.role == "user" }?.content
+                val recovered = ConversationSession(
+                    id = id,
+                    title = firstUserMessage?.takeIf { it.isNotBlank() }
+                        ?.trim()?.replace(Regex("\\s+"), " ")?.take(48)
+                        ?: "New conversation",
+                    agentId = agentId,
+                    messages = recoveredMessages
+                )
+                persistRoom(items + recovered, changedSession = recovered)
+                val stored = findFromRoom(id)
+                check(stored != null && samePersistedMessages(stored.messages, recoveredMessages)) {
+                    "The active conversation could not be recovered and verified in Room."
+                }
+                AppFileLogger.warn(
+                    "ConversationStore",
+                    "Recovered a missing active Room session before saving its task transcript: session=${id.take(8)} messages=${stored.messages.size}"
+                )
+                return@withLock true
+            }
+
             val mergedMessages = normalizeConversationHistory(
                 mergeConversationMessages(current.messages, messages)
             )
@@ -264,7 +315,31 @@ class ConversationSessionStore(context: Context, private val roomMirror: RoomSto
             )
             val next = items.map { if (it.id == id) updated else it }
             persistRoom(next, changedSession = updated)
+
+            // Read the exact session back after the Room transaction has completed. Previously
+            // this save returned true without checking that normalized child rows were readable.
+            val stored = findFromRoom(id)
+            check(stored != null && samePersistedMessages(stored.messages, mergedMessages)) {
+                "Conversation save did not round-trip through Room; the stored transcript is incomplete."
+            }
+            AppFileLogger.functionEvent(
+                "ConversationStore",
+                "saveInRoom",
+                "VERIFIED",
+                "session=${id.take(8)} messages=${stored.messages.size}"
+            )
             true
+        }
+
+    private fun samePersistedMessages(
+        stored: List<ChatMessage>,
+        expected: List<ChatMessage>
+    ): Boolean =
+        stored.size == expected.size && stored.indices.all { index ->
+            stored[index].role == expected[index].role &&
+                stored[index].content == expected[index].content &&
+                (stored[index].createdAt <= 0L || expected[index].createdAt <= 0L ||
+                    stored[index].createdAt == expected[index].createdAt)
         }
 
     /** Explicit target ID: a stale/missing active ID must never redirect a save into another chat. */

@@ -3986,13 +3986,13 @@ class MainActivity : AppCompatActivity() {
                 if (isIncognito || taskSessionId.isNullOrBlank()) return
                 // Merge follow-ups from the task's original session, never from whichever chat the user
                 // may have opened while this background task was running.
-                val saved = runCatching {
+                val savedSnapshot = runCatching {
                     sessionStore.listFromRoom().firstOrNull { it.id == taskSessionId }?.messages.orEmpty()
                 }.getOrDefault(emptyList())
-                if (saved.isNotEmpty()) {
+                if (savedSnapshot.isNotEmpty()) {
                     val localByTime = messages.associateBy { it.createdAt }
-                    val savedTimes = saved.mapTo(hashSetOf()) { it.createdAt }
-                    val merged = saved.map { localByTime[it.createdAt] ?: it }.toMutableList()
+                    val savedTimes = savedSnapshot.mapTo(hashSetOf()) { it.createdAt }
+                    val merged = savedSnapshot.map { localByTime[it.createdAt] ?: it }.toMutableList()
                     messages.filterNot { it.createdAt in savedTimes }.forEach { extra ->
                         val place = merged.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
                         if (extra.role == "user" && place >= 0) merged.add(place, extra) else merged.add(extra)
@@ -4000,7 +4000,13 @@ class MainActivity : AppCompatActivity() {
                     messages.clear()
                     messages.addAll(merged)
                 }
-                sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+                val saveSucceeded = sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+                if (!saveSucceeded) {
+                    AppFileLogger.warn(
+                        "ConversationStore",
+                        "Task transcript was not saved because its original session no longer exists: session=${taskSessionId.take(8)} messages=${messages.size}"
+                    )
+                }
             }
             suspend fun trace(kind: String, title: String, detail: String = "") {
                 val safeTitle = AppFileLogger.redactForDiagnostics(title, 120)
@@ -4037,8 +4043,11 @@ class MainActivity : AppCompatActivity() {
                 )
             }
             try {
-                if (!isIncognito) runId = taskRunStore.startInRoom(text.ifBlank { attachmentNames }, taskAgent.name, taskModel)
+                // Persist the user's turn and its assistant placeholder before task-run setup,
+                // tool discovery or any provider request. Backgrounding the Activity must never
+                // be the first time this new conversation becomes durable.
                 persist()
+                if (!isIncognito) runId = taskRunStore.startInRoom(text.ifBlank { attachmentNames }, taskAgent.name, taskModel)
                 activeTaskRunId = runId.ifBlank { null }
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
@@ -8146,16 +8155,23 @@ class MainActivity : AppCompatActivity() {
 
     internal fun startNewSession(projectId: String? = null) {
         lifecycleScope.launch {
-            closeBrowserPanelForOwner()
-            incognito = false
-            extrasStore.clearMemory()
-            pendingAttachments.clear()
-            draftText = ""
-            val created = sessionStore.createInRoom(agentProfileStore.active().id)
-            chatProjectId = projectId?.takeIf { projectStore.get(it) != null }
-            if (chatProjectId != null) projectStore.link(created.id, chatProjectId)
-            messages.clear()
-            chat()
+            try {
+                closeBrowserPanelForOwner()
+                incognito = false
+                extrasStore.clearMemory()
+                pendingAttachments.clear()
+                draftText = ""
+                val created = sessionStore.createInRoom(agentProfileStore.active().id)
+                chatProjectId = projectId?.takeIf { projectStore.get(it) != null }
+                if (chatProjectId != null) projectStore.link(created.id, chatProjectId)
+                messages.clear()
+                chat()
+            } catch (cancelled: kotlinx.coroutines.CancellationException) {
+                throw cancelled
+            } catch (error: Exception) {
+                AppFileLogger.error("ConversationStore", "Could not create a new conversation.", error)
+                toast("Couldn't create a new chat. Please try again.")
+            }
         }
     }
 

@@ -81,6 +81,34 @@ const char *sqlite3_column_table_name(void *statement, int column) { return null
 
 static std::mutex gPhpMutex;
 
+// Embedded PHP mutates process-wide environment variables. Restore the host app's
+// environment after every request so later shell/build tools do not inherit Composer
+// or project-specific HOME/PATH settings.
+class ScopedEnvironmentValue {
+public:
+    explicit ScopedEnvironmentValue(const char *name) : name_(name) {
+        const char *current = std::getenv(name);
+        wasSet_ = current != nullptr;
+        if (wasSet_) value_ = current;
+    }
+
+    ~ScopedEnvironmentValue() {
+        if (wasSet_) {
+            setenv(name_.c_str(), value_.c_str(), 1);
+        } else {
+            unsetenv(name_.c_str());
+        }
+    }
+
+    ScopedEnvironmentValue(const ScopedEnvironmentValue &) = delete;
+    ScopedEnvironmentValue &operator=(const ScopedEnvironmentValue &) = delete;
+
+private:
+    std::string name_;
+    std::string value_;
+    bool wasSet_ = false;
+};
+
 static size_t oreshnik_ub_write(const char *, size_t length) {
     return length;
 }
@@ -95,6 +123,7 @@ static bool install_cli_compatibility() {
         "if (!defined('STDERR')) define('STDERR', fopen('php://output', 'w'));"
         "$_SERVER['SCRIPT_FILENAME'] = $_SERVER['argv'][0] ?? '';"
         "$_SERVER['SCRIPT_NAME'] = $_SERVER['SCRIPT_FILENAME'];"
+        "$_SERVER['PHP_SELF'] = $_SERVER['SCRIPT_NAME'];"
         "$_SERVER['PWD'] = getcwd() ?: '';"
         "$_SERVER['DOCUMENT_ROOT'] = $_SERVER['PWD'];";
     return zend_eval_string(bootstrap, nullptr, "Oreshnik CLI compatibility bootstrap") == SUCCESS;
@@ -165,6 +194,10 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
     if (getcwd(previousDirectory, sizeof(previousDirectory)) == nullptr || chdir(workingDirectory.c_str()) != 0) {
         return env->NewStringUTF("EXIT:1\nUnable to switch to the selected project directory");
     }
+    ScopedEnvironmentValue previousHome("HOME");
+    ScopedEnvironmentValue previousComposerHome("COMPOSER_HOME");
+    ScopedEnvironmentValue previousTempDirectory("TMPDIR");
+    ScopedEnvironmentValue previousPath("PATH");
     const std::string composerHome = homeDirectory + "/.composer";
     const std::string tempDirectory = homeDirectory + "/tmp";
     setenv("HOME", homeDirectory.c_str(), 1);
@@ -257,6 +290,10 @@ Java_com_cndrih_oreshnik_tools_PhpRunner_runPhpFile(
 
     // Match the CLI SAPI: skip the shebang line in Composer's PHP entrypoint.
     CG(skip_shebang) = 1;
+    // A fresh embedded request must begin with the CLI default success status. Without
+    // this reset, a previous in-process PHP request can leak its exit status into Composer
+    // commands that otherwise complete normally.
+    EG(exit_status) = 0;
     const bool executionSucceeded = php_execute_script(&fileHandle);
     const int exitCode = executionSucceeded ? EG(exit_status) : 1;
 
