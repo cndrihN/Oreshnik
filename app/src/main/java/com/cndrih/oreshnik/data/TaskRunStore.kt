@@ -38,12 +38,17 @@ data class TaskRunEvent(
 /** Small bounded, device-local execution journal. Stores task metadata, never API keys. */
 class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = null) {
     private val prefs = context.getSharedPreferences("agent_task_runs_v1", Context.MODE_PRIVATE)
-    private val writeMutex = Mutex()
-    private val _runs = MutableStateFlow(readCachedRuns())
-    /** Observable, persisted task-run snapshots; UI collectors only receive successful stored updates. */
-    val runs: StateFlow<List<TaskRun>> = _runs.asStateFlow()
+    private val appState = context.applicationContext as? com.cndrih.oreshnik.OreshnikApplication
+    private val writeMutex = appState?.taskRunWriteMutex ?: Mutex()
+    private val _localRuns = MutableStateFlow(readCachedRuns())
+    /** Shared across TaskRunStore instances so a process-scoped child task can update a recreated Activity. */
+    val runs: StateFlow<List<TaskRun>> = appState?.taskRuns ?: _localRuns.asStateFlow()
 
-    fun list(): List<TaskRun> = _runs.value
+    init {
+        appState?.publishTaskRuns(_localRuns.value)
+    }
+
+    fun list(): List<TaskRun> = runs.value
 
     private fun readCachedRuns(): List<TaskRun> = runCatching {
         val items = JSONArray(prefs.getString(KEY_RUNS, "[]"))
@@ -58,7 +63,7 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
         val rows = mirror.loadTasks()
         if (rows.isEmpty()) {
             val cached = if (mirror.isLegacyImportComplete()) emptyList() else readCachedRuns()
-            _runs.value = cached
+            publish(cached)
             return cached
         }
         val result = rows.mapNotNull { row ->
@@ -66,7 +71,7 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
                 .onFailure { AppFileLogger.warn("TaskRunStore", "Unable to parse Room task row id=${row.id.take(8)}", it) }
                 .getOrNull()
         }.sortedByDescending { it.startedAt }
-        _runs.value = result
+        publish(result)
         return result
     }
 
@@ -406,7 +411,13 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
         val array = JSONArray()
         bounded.forEach { array.put(encodeTaskRun(it)) }
         prefs.edit().putString(KEY_RUNS, array.toString()).apply()
-        _runs.value = bounded
+        publish(bounded)
+    }
+
+    private fun publish(snapshot: List<TaskRun>) {
+        val bounded = snapshot.sortedByDescending { it.startedAt }.take(MAX_RUNS)
+        _localRuns.value = bounded
+        appState?.publishTaskRuns(bounded)
     }
 
     companion object {
