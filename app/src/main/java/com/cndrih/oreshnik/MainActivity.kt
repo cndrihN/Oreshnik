@@ -3990,13 +3990,10 @@ class MainActivity : AppCompatActivity() {
                     sessionStore.listFromRoom().firstOrNull { it.id == taskSessionId }?.messages.orEmpty()
                 }.getOrDefault(emptyList())
                 if (savedSnapshot.isNotEmpty()) {
-                    val localByTime = messages.associateBy { it.createdAt }
-                    val savedTimes = savedSnapshot.mapTo(hashSetOf()) { it.createdAt }
-                    val merged = savedSnapshot.map { localByTime[it.createdAt] ?: it }.toMutableList()
-                    messages.filterNot { it.createdAt in savedTimes }.forEach { extra ->
-                        val place = merged.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
-                        if (extra.role == "user" && place >= 0) merged.add(place, extra) else merged.add(extra)
-                    }
+                    // Use the same timestamp+role+occurrence identity as the Room store.
+                    // A timestamp-only map collapses distinct turns created in the same
+                    // millisecond and can overwrite the wrong message during task persistence.
+                    val merged = mergeConversationMessages(savedSnapshot, messages)
                     messages.clear()
                     messages.addAll(merged)
                 }
