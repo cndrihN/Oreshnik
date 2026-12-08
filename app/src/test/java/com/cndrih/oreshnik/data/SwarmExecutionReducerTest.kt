@@ -111,6 +111,7 @@ class SwarmExecutionReducerTest {
         assertEquals(1, snapshot.failedAgentCount)
         assertEquals(SwarmOrchestrationStatus.RUNNING, snapshot.status)
 
+        snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_STARTED, 5_500L, 14_500L, "coding-1")
         snapshot = reduce(snapshot, SwarmLifecycleEventType.AGENT_COMPLETED, 6_000L, 15_000L, "coding-1")
         assertEquals(100, snapshot.overallProgress)
         assertEquals(SwarmOrchestrationStatus.RUNNING, snapshot.status)
