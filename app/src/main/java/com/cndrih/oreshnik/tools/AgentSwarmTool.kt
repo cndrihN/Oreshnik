@@ -13,6 +13,7 @@ import kotlinx.coroutines.withContext
 import com.cndrih.oreshnik.data.SwarmAgentDescriptor
 import com.cndrih.oreshnik.data.SwarmLifecycleEvent
 import com.cndrih.oreshnik.data.SwarmLifecycleEventType
+import com.cndrih.oreshnik.AppFileLogger
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.atomic.AtomicInteger
@@ -137,7 +138,12 @@ class AgentSwarmTool(
                 )
             } catch (cancelled: CancellationException) {
                 throw cancelled
-            } catch (_: Exception) {
+            } catch (failure: Exception) {
+                AppFileLogger.warn(
+                    "AgentSwarm",
+                    "Could not persist ${type.name} lifecycle event for orchestration ${id.take(8)}.",
+                    failure
+                )
                 // UI persistence must not prevent child model requests from running.
             }
         }
