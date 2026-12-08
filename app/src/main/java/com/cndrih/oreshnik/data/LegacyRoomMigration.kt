@@ -85,7 +85,10 @@ class LegacyRoomMigration(context: Context, private val database: AgentDatabase)
 
             // Backfill only missing positions from a full legacy payload. Existing message rows
             // are authoritative and are never deleted as part of this migration.
-            backfillMissingNormalizedMessages()
+            // The compatibility snapshot can contain the last complete transcript even when
+            // an older Room row already has some normalized messages. Use it only to fill missing
+            // positions; never replace existing normalized message content.
+            backfillMissingNormalizedMessages(importedSessions.associateBy { it.id })
             dao.putMigrationState(MigrationStateEntity(MIGRATION_KEY, System.currentTimeMillis()))
         }
 
@@ -108,16 +111,30 @@ class LegacyRoomMigration(context: Context, private val database: AgentDatabase)
             JSONObject(payloadJson).optJSONArray("messages")?.length() ?: 0
         }.getOrDefault(0)
 
-    private suspend fun backfillMissingNormalizedMessages() {
+    private suspend fun backfillMissingNormalizedMessages(
+        legacySessions: Map<String, ConversationSessionEntity>
+    ) {
         val dao = database.dataDao()
         val normalized = mutableListOf<ConversationMessageEntity>()
         dao.sessions().forEach { session ->
-            val messages = JSONObject(session.payloadJson).optJSONArray("messages") ?: return@forEach
-            val existingPositions = dao.messagesForSession(session.id).mapTo(hashSetOf()) { it.position }
-            for (index in 0 until messages.length()) {
+            val storedMessages = JSONObject(session.payloadJson).optJSONArray("messages")
+            val legacyMessages = legacySessions[session.id]
+                ?.let { JSONObject(it.payloadJson).optJSONArray("messages") }
+            val existing = dao.messagesForSession(session.id)
+            val existingPositions = existing.mapTo(hashSetOf()) { it.position }
+            val sourceCount = maxOf(storedMessages?.length() ?: 0, legacyMessages?.length() ?: 0)
+            val requiredCount = maxOf(sourceCount, (existingPositions.maxOrNull() ?: -1) + 1)
+
+            for (index in 0 until requiredCount) {
                 if (index in existingPositions) continue
-                val item = messages.optJSONObject(index)
-                    ?: error("Legacy conversation ${session.id} contains an unreadable message at position $index")
+                // Prefer the payload still stored alongside the Room row. Fall back to the last
+                // complete SharedPreferences snapshot only for positions absent from Room.
+                val item = storedMessages?.optJSONObject(index)
+                    ?: legacyMessages?.optJSONObject(index)
+                    ?: error(
+                        "Legacy conversation ${session.id} is missing message position $index " +
+                            "and no recoverable payload contains it"
+                    )
                 val role = item.optString("role", "user")
                 require(role in setOf("user", "assistant", "system", "tool")) {
                     "Legacy conversation ${session.id} contains unsupported message role '$role' at position $index"
@@ -129,6 +146,13 @@ class LegacyRoomMigration(context: Context, private val database: AgentDatabase)
                     content = item.optString("content"),
                     createdAt = item.optLong("createdAt")
                 )
+                existingPositions += index
+            }
+            val completedPositions = (existing.map { it.position } + normalized
+                .filter { it.sessionId == session.id }
+                .map { it.position })
+            check(hasCompleteNormalizedMessagePositions(completedPositions, requiredCount)) {
+                "Legacy conversation ${session.id} still has missing normalized message positions"
             }
         }
         if (normalized.isNotEmpty()) dao.putMessages(normalized)
