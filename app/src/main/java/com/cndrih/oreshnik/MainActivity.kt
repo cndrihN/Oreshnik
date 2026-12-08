@@ -7515,7 +7515,9 @@ class MainActivity : AppCompatActivity() {
                 accountParameter = ""
             )
             val approved = approvalMutex.withLock {
-                approveMcpCall(selectedBinding, account, callArgs)
+                withContext(Dispatchers.Main.immediate) {
+                    approveMcpCall(selectedBinding, account, callArgs)
+                }
             }
             if (!approved) {
                 return ToolResult(false, "MCP tool call was denied or cancelled by the user.", "permission_denied")
@@ -7566,11 +7568,15 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (localId == "root_shell") {
-            val approved = approvalMutex.withLock { approveRootCommand(argsMap) }
+            val approved = approvalMutex.withLock {
+                withContext(Dispatchers.Main.immediate) { approveRootCommand(argsMap) }
+            }
             if (!approved) return ToolResult(false, "Root command denied or cancelled by the user.", "permission_denied")
             permissionStore.grant("root_shell")
         } else {
-            val approved = approvalMutex.withLock { approveLocalTool(localId, argsMap) }
+            val approved = approvalMutex.withLock {
+                withContext(Dispatchers.Main.immediate) { approveLocalTool(localId, argsMap) }
+            }
             if (!approved) return ToolResult(false, "Tool call denied or cancelled by the user.", "permission_denied")
         }
 
@@ -7620,8 +7626,8 @@ class MainActivity : AppCompatActivity() {
                 val serializedWorkspaceTool = localId in setOf(
                     "workspace_files", "workspace_command", "workspace_build", "android_layout_preview"
                 )
-                if (serializedWorkspaceTool) workspaceMutex.withLock {
-                    toolRegistry.execute(localId, request)
+                if (serializedWorkspaceTool) {
+                    workspaceMutex.withLock { toolRegistry.execute(localId, request) }
                 } else {
                     toolRegistry.execute(localId, request)
                 }
