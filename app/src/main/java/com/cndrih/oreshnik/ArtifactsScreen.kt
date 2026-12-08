@@ -245,8 +245,8 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
         val wrapper = FrameLayout(this).apply { setPadding(dp(4), dp(2), dp(4), dp(6)) }
         val column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = roundedBg(getColor(R.color.modal_card_background), 20)
-            elevation = dp(4).toFloat()
+            background = roundedBg(getColor(R.color.overflow_menu_background), 20)
+            elevation = dp(1).toFloat()
             setPadding(0, dp(4), 0, dp(4))
         }
         wrapper.addView(column, FrameLayout.LayoutParams(-1, -2))
@@ -258,7 +258,8 @@ internal fun MainActivity.showArtifactFilter(anchor: View) {
         ).apply {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             isOutsideTouchable = true
-            elevation = dp(3).toFloat()
+            // The rounded filter surface supplies the single 1dp shadow.
+            elevation = 0f
         }
         fun row(label: String, iconRes: Int, selected: Boolean, onPick: () -> Unit) {
             val labelTint = getColor(if (selected) R.color.accent_blue else R.color.modal_primary_text)
