@@ -48,7 +48,7 @@ class AgentSwarmTool(
     override val descriptor = ToolDescriptor(
         id = "agent_swarm",
         name = "Delegate parallel subagents",
-        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist agents in parallel. Each child receives recent conversation context, its assigned task, and the same enabled Oreshnik tools as the parent (including workspace files, builds and commands, device tools, browser, web search and approved MCP tools where enabled). All tool calls go through normal Oreshnik permissions and user approvals. Children cannot recursively create more swarms. The maximum concurrency is controlled in Settings (default $MAX_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
+        description = "For large or complex requests with at least two independent workstreams, delegate 2 to $MAX_TASKS specialist agents in parallel. Each child receives recent conversation context, its assigned task, and the same enabled Oreshnik tools as the parent (including workspace files, builds and commands, device tools, browser, web search and approved MCP tools where enabled). All tool calls go through normal Oreshnik permissions and user approvals. Children cannot recursively create more swarms. The saved concurrency cap is user-configurable up to $MAX_PARALLELISM (phone-safe default $DEFAULT_PARALLELISM). Include complete task-specific facts in each task's context. Do not use for simple single-step questions.",
         permissionLabel = "Agent subtask delegation",
         requiresNetwork = true
     )
@@ -187,9 +187,6 @@ class AgentSwarmTool(
                                         MAX_RESULT_CHARS
                                     )
                                 )
-                            } catch (timeout: kotlinx.coroutines.TimeoutCancellationException) {
-                                notifySwarmEvent(SwarmLifecycleEventType.AGENT_FAILED, task, "Subagent timed out after ${TASK_TIMEOUT_MS / 1000} seconds.")
-                                AgentSwarmTaskResult(task, false, "Subagent timed out after ${TASK_TIMEOUT_MS / 1000} seconds.")
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (error: Exception) {
