@@ -13,6 +13,9 @@ enum class SwarmLifecycleEventType {
     AGENT_STARTED,
     AGENT_COMPLETED,
     AGENT_FAILED,
+    AGENT_TOOL_STARTED,
+    AGENT_TOOL_COMPLETED,
+    AGENT_TOOL_FAILED,
     ORCHESTRATION_COMPLETED,
     ORCHESTRATION_FAILED
 }
@@ -30,6 +33,7 @@ data class SwarmLifecycleEvent(
     val atEpochMillis: Long,
     val agentId: String = "",
     val detail: String = "",
+    val toolName: String = "",
     val agents: List<SwarmAgentDescriptor> = emptyList(),
     val maxParallelism: Int = 1
 )
@@ -262,6 +266,27 @@ object SwarmExecutionReducer {
                         }
                     }
                 }
+            }
+            SwarmLifecycleEventType.AGENT_TOOL_STARTED,
+            SwarmLifecycleEventType.AGENT_TOOL_COMPLETED,
+            SwarmLifecycleEventType.AGENT_TOOL_FAILED -> {
+                val agent = agents.firstOrNull { it.id == event.agentId } ?: return snapshot
+                if (agent.status != SwarmAgentStatus.RUNNING) return snapshot
+                val toolLabel = event.toolName.ifBlank { "Oreshnik tool" }.take(100)
+                val action = when (event.type) {
+                    SwarmLifecycleEventType.AGENT_TOOL_STARTED -> "started"
+                    SwarmLifecycleEventType.AGENT_TOOL_COMPLETED -> "completed"
+                    else -> "failed"
+                }
+                newEvents += SwarmActivityEvent(
+                    event.atEpochMillis,
+                    when (event.type) {
+                        SwarmLifecycleEventType.AGENT_TOOL_STARTED -> "agent_tool_started"
+                        SwarmLifecycleEventType.AGENT_TOOL_COMPLETED -> "agent_tool_completed"
+                        else -> "agent_tool_failed"
+                    },
+                    "${agent.swarmName} Swarm · ${agent.id} ${action} ${toolLabel}"
+                )
             }
             SwarmLifecycleEventType.ORCHESTRATION_COMPLETED -> {
                 if (agents.isNotEmpty()) {
