@@ -585,7 +585,7 @@ class MainActivity : AppCompatActivity() {
                 mcpStore.list().filter { it.enabled }.forEach { profile ->
                     mcpAccountStore.list(profile.id)
                         .filter { it.status == McpAccount.Status.CONNECTED }
-                        .forEach { account -> connectMcp(profile, account) }
+                        .forEach { account -> connectMcp(profile, account, automaticReconnect = true) }
                 }
             }
             markMainActivityReady()
@@ -11221,10 +11221,21 @@ class MainActivity : AppCompatActivity() {
         if (account == null) addConnectorAccount(profile) else connectMcp(profile, account)
     }
 
-    internal fun connectMcp(profile: McpServerProfile, account: McpAccount) {
+    internal fun connectMcp(
+        profile: McpServerProfile,
+        account: McpAccount,
+        automaticReconnect: Boolean = false
+    ) {
         val saved = mcpStore.list().firstOrNull { it.id == profile.id } ?: profile
         if (!saved.endpoint.startsWith("https://")) {
-            addCustomConnector(saved)
+            if (automaticReconnect) {
+                AppFileLogger.warn(
+                    "McpRestore",
+                    "Skipped automatic reconnect because the saved endpoint is not HTTPS. connector=${saved.id.take(40)}"
+                )
+            } else {
+                addCustomConnector(saved)
+            }
             return
         }
         val connecting = saved.copy(enabled = true)
@@ -11254,8 +11265,17 @@ class MainActivity : AppCompatActivity() {
                 mcpCredentialVault.saveAccountSession(account.id, connection.sessionId)
                 mcpDiscoveredTools[account.id] = connection.tools
                 mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED)
-                toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
-                if (!isFinishing) connectorDetails(updated)
+                if (com.cndrih.oreshnik.mcp.McpReconnectPresentationPolicy.shouldPresentConnectionUi(automaticReconnect)) {
+                    toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
+                    if (!isFinishing && !isDestroyed) connectorDetails(updated)
+                } else {
+                    AppFileLogger.functionEvent(
+                        "McpRestore",
+                        "connectMcp",
+                        "CONNECTED",
+                        "connector=${updated.id.take(40)} account=${account.id.take(8)} tools=${connection.tools.size}"
+                    )
+                }
             }.onFailure { error ->
                 val status = if (isMcpUnauthorized(error) || error.message.orEmpty().contains("expired", true))
                     McpAccount.Status.NEEDS_REAUTH else McpAccount.Status.ERROR
@@ -11264,6 +11284,14 @@ class MainActivity : AppCompatActivity() {
                 mcpAccountStore.updateStatus(account.id, status)
                 val anotherConnected = mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
                 if (!anotherConnected) mcpStore.save(saved.copy(enabled = false))
+                if (automaticReconnect) {
+                    AppFileLogger.warn(
+                        "McpRestore",
+                        "Background MCP reconnect failed account=${account.id.take(8)} status=$status",
+                        error
+                    )
+                    return@onFailure
+                }
                 if (isAndroidHostnameAwareTrustManagerFailure(error)) {
                     AppFileLogger.warn("McpOAuth", "Connector handshake failed with Android hostname-aware TLS validation; saved authentication remains available for retry. account=" + account.id.take(8))
                 }
