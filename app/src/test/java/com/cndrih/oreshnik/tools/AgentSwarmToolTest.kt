@@ -201,8 +201,9 @@ class AgentSwarmToolTest {
         val tool = AgentSwarmTool { task, _ ->
             val childAccess = task.toolAccess ?: error("Child did not receive enabled tool access")
             assertEquals(1, childAccess.definitions.length())
+            assertFalse(task.swarmRunId.isBlank())
             val result = childAccess.execute(
-                "swarm-invocation",
+                task.swarmRunId,
                 task.id,
                 "workspace_command_run",
                 JSONObject().put("command", "npm").put("args", JSONArray().put("test"))

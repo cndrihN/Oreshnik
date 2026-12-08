@@ -24,7 +24,9 @@ data class AgentSwarmTask(
     val objective: String,
     val context: String,
     val swarmName: String = specialty,
-    val toolAccess: AgentSubagentToolAccess? = null
+    val toolAccess: AgentSubagentToolAccess? = null,
+    /** Unique id for the invocation that recruited this child. */
+    val swarmRunId: String = ""
 )
 
 private data class AgentSwarmTaskResult(
@@ -65,6 +67,8 @@ class AgentSwarmTool(
             )
         }
 
+        // Allocate the invocation id before creating tasks so children can tag their tool activity.
+        val runId = UUID.randomUUID().toString()
         val tasks = (0 until taskArray.length()).map { index ->
             val item = taskArray.optJSONObject(index)
                 ?: return ToolResult(false, "Task ${index + 1} must be an object.", "invalid_arguments")
@@ -87,7 +91,7 @@ class AgentSwarmTool(
                 return ToolResult(false, "Task ${index + 1} context exceeds $MAX_TASK_CONTEXT_CHARS characters.", "invalid_arguments")
             }
             val context = AppFileLogger.redactForDiagnostics(rawContext, MAX_TASK_CONTEXT_CHARS)
-            AgentSwarmTask(id, specialty, safeObjective, context, swarmName, request.subagentToolAccess)
+            AgentSwarmTask(id, specialty, safeObjective, context, swarmName, request.subagentToolAccess, runId)
         }
         if (tasks.map { it.id }.distinct().size != tasks.size) {
             return ToolResult(false, "Every subtask must have a unique id.", "invalid_arguments")
@@ -119,15 +123,14 @@ class AgentSwarmTool(
                 newOperation = true
             )
         )
-        // Every invocation has an independent lifecycle id. The parent id is carried separately.
-        val runId = UUID.randomUUID().toString()
+        // The parent task id is carried separately on every lifecycle event.
         suspend fun notifySwarmEvent(
             type: SwarmLifecycleEventType,
             agent: AgentSwarmTask? = null,
             detail: String = ""
         ) {
             val callback = request.onSwarmEvent ?: return
-            val id = runId ?: return
+            val id = runId
             try {
                 callback(
                     SwarmLifecycleEvent(

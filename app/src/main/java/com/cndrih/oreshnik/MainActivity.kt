@@ -4874,7 +4874,7 @@ class MainActivity : AppCompatActivity() {
                                                         definitions = childDefinitions,
                                                         systemContext = effectivePrompt.take(64_000),
                                                         supportsVision = visionOk,
-                                                        execute = { subagentId, childToolName, childArguments ->
+                                                        execute = { swarmRunId, subagentId, childToolName, childArguments ->
                                                             if (childToolName !in childToolNames) {
                                                                 com.cndrih.oreshnik.tools.ToolResult(
                                                                     false,
@@ -4883,7 +4883,8 @@ class MainActivity : AppCompatActivity() {
                                                                 )
                                                             } else {
                                                                 val startEvent = SwarmLifecycleEvent(
-                                                                    runId = runId,
+                                                                    runId = swarmRunId,
+                                                                            taskRunId = runId,
                                                                     type = SwarmLifecycleEventType.AGENT_TOOL_STARTED,
                                                                     atEpochMillis = System.currentTimeMillis(),
                                                                     agentId = subagentId,
@@ -4903,7 +4904,8 @@ class MainActivity : AppCompatActivity() {
                                                                         args = childArguments,
                                                                         remoteBindings = toolDefs.second,
                                                                         localBindings = toolDefs.third,
-                                                                        runId = runId,
+                                                                        runId = swarmRunId,
+                                                                            taskRunId = runId,
                                                                         taskAttachments = attachments,
                                                                         allowedSkillIds = taskSkillScopeIds,
                                                                         sessionId = taskSessionId,
@@ -4922,7 +4924,8 @@ class MainActivity : AppCompatActivity() {
                                                                     )
                                                                     reportChildLifecycleEvent(
                                                                         SwarmLifecycleEvent(
-                                                                            runId = runId,
+                                                                            runId = swarmRunId,
+                                                                            taskRunId = runId,
                                                                             type = if (result.success) SwarmLifecycleEventType.AGENT_TOOL_COMPLETED else SwarmLifecycleEventType.AGENT_TOOL_FAILED,
                                                                             atEpochMillis = System.currentTimeMillis(),
                                                                             agentId = subagentId,
@@ -4935,7 +4938,8 @@ class MainActivity : AppCompatActivity() {
                                                                     withContext(NonCancellable) {
                                                                         reportChildLifecycleEvent(
                                                                             SwarmLifecycleEvent(
-                                                                                runId = runId,
+                                                                                runId = swarmRunId,
+                                                                            taskRunId = runId,
                                                                                 type = SwarmLifecycleEventType.AGENT_TOOL_FAILED,
                                                                                 atEpochMillis = System.currentTimeMillis(),
                                                                                 agentId = subagentId,
@@ -11707,7 +11711,7 @@ class MainActivity : AppCompatActivity() {
                                 "tool_executor_unavailable"
                             )
                             else -> try {
-                                toolAccess.execute(subtask.id, toolName, arguments)
+                                toolAccess.execute(subtask.swarmRunId, subtask.id, toolName, arguments)
                             } catch (cancelled: CancellationException) {
                                 throw cancelled
                             } catch (failure: Exception) {
