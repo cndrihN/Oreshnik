@@ -221,6 +221,7 @@ class SwarmOrchestrationCardView(
         val eta = when {
             snapshot.status == SwarmOrchestrationStatus.COMPLETED || snapshot.status == SwarmOrchestrationStatus.FAILED -> "Finished"
             etaMillis == null -> "Estimating"
+            etaMillis == 0L && snapshot.status == SwarmOrchestrationStatus.RUNNING -> "Finishing"
             etaMillis == 0L -> "Complete"
             else -> "~${formatDuration(etaMillis)}"
         }
@@ -352,7 +353,11 @@ class SwarmOrchestrationCardView(
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }, LayoutParams(-1, -2).apply { topMargin = dp(2) })
             addView(TextView(context).apply {
-                text = swarm.startedAt?.let { "Started ${formatClock(it)}" } ?: "Waiting to start"
+                text = swarm.startedAt?.let { "Started ${formatClock(it)}" } ?: when (swarm.status) {
+                    SwarmGroupStatus.WAITING -> "Waiting to start"
+                    SwarmGroupStatus.FAILED -> "Did not start"
+                    else -> "Start time unavailable"
+                }
                 textSize = 8f
                 setTextColor(if (swarm.status == SwarmGroupStatus.RUNNING) green else secondary)
                 gravity = Gravity.CENTER
