@@ -4486,7 +4486,7 @@ class MainActivity : AppCompatActivity() {
                             step("note", "Audio candidates could not complete audio analysis; raw audio was discarded.")
                         }
                     }
-                    val toolDefs = buildAgentToolDefinitions()
+                    val toolDefs = buildAgentToolDefinitions(taskSessionId)
                     // Execute only web tools actually included in this request. A stale or
                     // hallucinated tool name must not bypass Settings > Web search or
                     // Advanced image verification capability isolation.
@@ -7681,7 +7681,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Expose local tools and discovered tools from enabled MCP profiles. */
-    internal fun buildAgentToolDefinitions(): Triple<JSONArray, Map<String, McpToolBinding>, Map<String, String>> {
+    internal fun buildAgentToolDefinitions(conversationId: String? = sessionStore.activeId()): Triple<JSONArray, Map<String, McpToolBinding>, Map<String, String>> {
         val definitions = JSONArray()
         val remoteBindings = linkedMapOf<String, McpToolBinding>()
         val localBindings = linkedMapOf<String, String>()
@@ -7943,7 +7943,7 @@ class MainActivity : AppCompatActivity() {
                     mcpDiscoveredTools[account.id] = sdkManager.connectedTools(account.id)
                 }
             }
-            val chatSelection = mcpConversationAccountStore.selected(sessionStore.activeId(), profile.id)
+            val chatSelection = mcpConversationAccountStore.selected(conversationId, profile.id)
             val connectedAccounts = knownAccounts.filter { account ->
                 mcpDiscoveredTools.containsKey(account.id) && (chatSelection == null || chatSelection == account.id)
             }
