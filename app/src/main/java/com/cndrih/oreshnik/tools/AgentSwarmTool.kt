@@ -222,9 +222,8 @@ class AgentSwarmTool(
             redacted = redacted.replace(Regex("\\bgh[pousr]_[A-Za-z0-9]{20,}\\b"), "[REDACTED ACCESS TOKEN]")
             redacted = redacted.replace(Regex("\\bAKIA[0-9A-Z]{16}\\b"), "[REDACTED AWS KEY]")
             redacted = redacted.replace(
-                Regex("(?i)(https?://)[^/@\\s:]+:[^/@\\s]+@"),
-                "$1[REDACTED]@"
-            )
+                Regex("(?i)(https?://)[^/@\\s:]+:[^/@\\s]+@")
+            ) { match -> match.groupValues[1] + "[REDACTED]@" }
             return redacted
         }
     }
