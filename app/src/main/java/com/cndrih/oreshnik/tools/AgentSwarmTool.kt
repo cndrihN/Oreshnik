@@ -286,7 +286,8 @@ class AgentSwarmTool(
         /** Build a bounded text-only snapshot, prioritizing the newest user request. */
         fun extractConversationContext(messages: JSONArray): String {
             val start = (messages.length() - MAX_CONTEXT_MESSAGES).coerceAtLeast(0)
-            val latestUserIndex = (messages.length() - 1 downTo start)
+            // Find the newest user request even if many later tool replies push it outside the support window.
+            val latestUserIndex = (messages.length() - 1 downTo 0)
                 .firstOrNull { messages.optJSONObject(it)?.optString("role")?.equals("user", ignoreCase = true) == true }
             // Select the latest user message first, then fill remaining capacity newest-first.
             // Restore selected messages to chronological order before passing them to the child.

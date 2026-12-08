@@ -1,6 +1,10 @@
 package com.cndrih.oreshnik.tools
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.launch
 import com.cndrih.oreshnik.tools.AgentSubagentToolAccess
 import com.cndrih.oreshnik.tools.ToolResult
 import com.cndrih.oreshnik.data.SwarmLifecycleEventType
@@ -45,7 +49,8 @@ class AgentSwarmToolTest {
     }
 
     @Test
-    fun returnsPartialResultsWhenOneSubagentFails() = runBlocking {
+    fun returnsPartialResultsAndReportsAccurateCompletionDetail() = runBlocking {
+        val events = Collections.synchronizedList(mutableListOf<com.cndrih.oreshnik.data.SwarmLifecycleEvent>())
         val tool = AgentSwarmTool { task, _ ->
             if (task.id == "broken") error("provider unavailable")
             "Useful finding"
@@ -53,12 +58,19 @@ class AgentSwarmToolTest {
         val tasks = JSONArray()
             .put(JSONObject().put("id", "good").put("task", "Complete analysis A"))
             .put(JSONObject().put("id", "broken").put("task", "Complete analysis B"))
-        val result = tool.execute(ToolRequest(arguments = mapOf("tasks" to tasks.toString())))
+        val result = tool.execute(ToolRequest(
+            arguments = mapOf("tasks" to tasks.toString()),
+            onSwarmEvent = { events.add(it) }
+        ))
         assertTrue(result.success)
         val json = JSONObject(result.output)
         assertEquals("partial", json.optString("status"))
         assertEquals(1, json.optInt("completed"))
         assertEquals(1, json.optInt("failed"))
+        assertTrue(events.any {
+            it.type == SwarmLifecycleEventType.ORCHESTRATION_COMPLETED &&
+                it.detail.contains("Completed 1 of 2") && it.detail.contains("1 failed")
+        })
     }
 
     @Test
@@ -226,9 +238,10 @@ class AgentSwarmToolTest {
     @Test
     fun latestUserRequestSurvivesLargeOlderToolOutputs() {
         val messages = JSONArray()
-            .put(JSONObject().put("role", "user").put("content", "Older request"))
-            .put(JSONObject().put("role", "tool").put("content", "OLD_TOOL_OUTPUT_" + "x".repeat(25_000)))
             .put(JSONObject().put("role", "user").put("content", "LATEST USER REQUEST: implement the approval-safe swarm fix"))
+        repeat(20) { index ->
+            messages.put(JSONObject().put("role", "tool").put("content", "RECENT_TOOL_OUTPUT_$index " + "x".repeat(2_000)))
+        }
         val context = AgentSwarmTool.extractConversationContext(messages)
         assertTrue(context.contains("LATEST USER REQUEST: implement the approval-safe swarm fix"))
         assertFalse(context.contains("OLD_TOOL_OUTPUT_" + "x".repeat(2_000)))
@@ -280,6 +293,56 @@ class AgentSwarmToolTest {
         assertTrue(observed.any { it.type == SwarmLifecycleEventType.ORCHESTRATION_FAILED })
         assertTrue(observed.filter { it.type == SwarmLifecycleEventType.INITIALIZING }
             .all { it.runId != "parent-task" && it.taskRunId == "parent-task" })
+    }
+
+    @Test
+    fun aggregateFindingsAreBoundedAndKeepEachChildConclusion() = runBlocking {
+        val tasks = JSONArray().apply {
+            repeat(AgentSwarmTool.MAX_TASKS) { index ->
+                put(JSONObject().put("id", "bounded-$index").put("task", "Inspect bounded output area $index"))
+            }
+        }
+        val result = AgentSwarmTool { task, _ ->
+            "START-\${task.id}-" + "x".repeat(5_000) + "-FINAL-\${task.id}"
+        }.execute(ToolRequest(arguments = mapOf("tasks" to tasks.toString())))
+        assertTrue(result.success)
+        val findings = JSONObject(result.output).getJSONArray("results")
+        assertEquals(AgentSwarmTool.MAX_TASKS, findings.length())
+        var aggregateChars = 0
+        for (index in 0 until findings.length()) {
+            val item = findings.getJSONObject(index)
+            val text = item.getString("findings")
+            aggregateChars += text.length
+            assertTrue(text.contains("[truncated; latest output preserved]"))
+            assertTrue(text.endsWith("-FINAL-\${item.getString("id")}"))
+        }
+        assertTrue("Aggregate child findings should stay bounded", aggregateChars <= 16_000)
+    }
+
+    @Test
+    fun parentCancellationCancelsChildAndPersistsTerminalLifecycleState() = runBlocking {
+        val started = CompletableDeferred<Unit>()
+        val events = Collections.synchronizedList(mutableListOf<com.cndrih.oreshnik.data.SwarmLifecycleEvent>())
+        val tasks = JSONArray()
+            .put(JSONObject().put("id", "waiting-a").put("task", "Wait until cancelled A"))
+            .put(JSONObject().put("id", "waiting-b").put("task", "Wait until cancelled B"))
+        val tool = AgentSwarmTool(configuredMaxParallelism = { 1 }) { _, _ ->
+            started.complete(Unit)
+            awaitCancellation()
+        }
+        val job = launch {
+            tool.execute(ToolRequest(
+                arguments = mapOf("tasks" to tasks.toString()),
+                taskId = "parent-run",
+                onSwarmEvent = { events.add(it) }
+            ))
+        }
+        started.await()
+        job.cancelAndJoin()
+        assertTrue(events.any {
+            it.type == SwarmLifecycleEventType.ORCHESTRATION_FAILED &&
+                it.detail.contains("cancelled", ignoreCase = true)
+        })
     }
 
 }
