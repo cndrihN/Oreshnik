@@ -321,22 +321,6 @@ object SwarmExecutionReducer {
             SwarmLifecycleEventType.INITIALIZING -> Unit
         }
 
-        if (completedAt == null && agents.isNotEmpty() &&
-            agents.all { it.status == SwarmAgentStatus.COMPLETED || it.status == SwarmAgentStatus.FAILED }
-        ) {
-            completedAt = event.atEpochMillis
-            completedElapsed = eventElapsedRealtime
-            status = if (agents.any { it.status == SwarmAgentStatus.COMPLETED }) {
-                SwarmOrchestrationStatus.COMPLETED
-            } else SwarmOrchestrationStatus.FAILED
-            newEvents += SwarmActivityEvent(
-                event.atEpochMillis,
-                if (status == SwarmOrchestrationStatus.COMPLETED) "orchestration_completed" else "orchestration_failed",
-                if (status == SwarmOrchestrationStatus.COMPLETED) "All delegated swarm tasks finished"
-                else "All delegated swarm tasks failed"
-            )
-        }
-
         return snapshot.copy(
             status = status,
             orchestrationStartedAt = startedAt,
