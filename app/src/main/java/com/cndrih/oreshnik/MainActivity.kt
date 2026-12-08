@@ -5134,7 +5134,7 @@ class MainActivity : AppCompatActivity() {
                     taskState.activeAgentIncognito = false
                     taskState.agentTaskFollowUpGate.closeAndDrain()
                     com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
-                    taskState.refreshForegroundChat(taskSessionId, isIncognito)
+                    taskState.refreshForegroundChat(taskSessionId, isIncognito, taskMessages.toList(), placeholder.createdAt)
                 }
             }
         }
@@ -5242,8 +5242,13 @@ class MainActivity : AppCompatActivity() {
             }.getOrNull()
         }
 
-    internal fun onAgentTaskFinished(taskSessionId: String?, taskWasIncognito: Boolean) {
-        if (!chatScreenActive || isFinishing || isDestroyed) return
+    internal fun onAgentTaskFinished(
+        taskSessionId: String?,
+        taskWasIncognito: Boolean,
+        completedTaskMessages: List<ChatMessage>,
+        placeholderTimestamp: Long
+    ) {
+        if (isFinishing || isDestroyed) return
         val visibleSessionId = if (!incognito && ::sessionStore.isInitialized) sessionStore.activeId() else null
         val isTaskConversationVisible = ConversationRefreshPolicy.shouldRefreshVisibleChat(
             taskWasIncognito = taskWasIncognito,
@@ -5251,19 +5256,7 @@ class MainActivity : AppCompatActivity() {
             taskSessionId = taskSessionId,
             visibleSessionId = visibleSessionId
         )
-        if (isTaskConversationVisible) {
-            AppFileLogger.functionEvent(
-                "ConversationRefresh",
-                "onAgentTaskFinished",
-                "REDRAW",
-                "incognito=$taskWasIncognito sessionMatches=${taskWasIncognito || taskSessionId == visibleSessionId}"
-            )
-            // Rebuild even when Room is already identical: the old live clock row and composer
-            // Stop state are view state, not persisted conversation data.
-            liveStepLabel = null
-            liveAnswer = null
-            chat()
-        } else {
+        if (!isTaskConversationVisible) {
             AppFileLogger.functionEvent(
                 "ConversationRefresh",
                 "onAgentTaskFinished",
@@ -5271,6 +5264,71 @@ class MainActivity : AppCompatActivity() {
                 "reason=task_chat_not_visible incognitoTask=$taskWasIncognito"
             )
             if (!incognito && !taskWasIncognito) refreshActiveConversationIfIdle()
+            return
+        }
+
+        // The task saves into a process-owned snapshot, not the Activity's mutable UI list.
+        // Reload the saved Room transcript, or use the task snapshot for Incognito, then update
+        // only the exact assistant placeholder created by this request.
+        lifecycleScope.launch {
+            if (isFinishing || isDestroyed) return@launch
+            val reconciled: List<ChatMessage>? = if (taskWasIncognito) {
+                if (!incognito) return@launch
+                ConversationRefreshPolicy.replaceVisibleTaskPlaceholder(
+                    visibleMessages = messages.toList(),
+                    completedTaskMessages = completedTaskMessages,
+                    placeholderTimestamp = placeholderTimestamp
+                )
+            } else {
+                val sessionId = taskSessionId?.takeIf { it.isNotBlank() } ?: return@launch
+                if (incognito || !::sessionStore.isInitialized || sessionStore.activeId() != sessionId) {
+                    return@launch
+                }
+                val storedMessages = withContext(Dispatchers.IO) {
+                    sessionStore.findFromRoom(sessionId)?.messages
+                }.orEmpty()
+                if (isFinishing || isDestroyed || incognito || sessionStore.activeId() != sessionId) {
+                    return@launch
+                }
+                normalizeConversationHistory(
+                    mergeConversationMessages(
+                        storedMessages.ifEmpty { messages.toList() },
+                        completedTaskMessages
+                    )
+                )
+            }
+
+            if (reconciled == null) {
+                AppFileLogger.functionEvent(
+                    "ConversationRefresh",
+                    "onAgentTaskFinished",
+                    "SKIPPED",
+                    "reason=task_placeholder_no_longer_visible incognito=$taskWasIncognito"
+                )
+                return@launch
+            }
+            if (taskWasIncognito) {
+                if (!incognito || messages.none {
+                        it.role == "assistant" && it.createdAt == placeholderTimestamp
+                    }) return@launch
+            } else if (incognito || sessionStore.activeId() != taskSessionId) {
+                // A newer conversation selection superseded this asynchronous Room read.
+                return@launch
+            }
+
+            messages.clear()
+            messages.addAll(reconciled)
+            AppFileLogger.functionEvent(
+                "ConversationRefresh",
+                "onAgentTaskFinished",
+                "TRANSCRIPT_RECONCILED",
+                "incognito=$taskWasIncognito placeholder=" + placeholderTimestamp +
+                    " messages=" + reconciled.size
+            )
+            // Rebuild even when Room was already identical: progress and composer state are view state.
+            liveStepLabel = null
+            liveAnswer = null
+            if (chatScreenActive) chat()
         }
     }
 
