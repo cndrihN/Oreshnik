@@ -53,9 +53,7 @@ data class SwarmGroupExecution(
     val status: SwarmGroupStatus = SwarmGroupStatus.WAITING,
     val startedAt: Long? = null,
     val completedAt: Long? = null
-) {
-    val completedAgents: Int get() = 0 // Filled by SwarmExecutionSnapshot.groupProgress for a live snapshot.
-}
+) {}
 
 data class SwarmActivityEvent(
     val at: Long,
@@ -79,6 +77,7 @@ data class SwarmExecutionSnapshot(
     val liveActivityEvents: List<SwarmActivityEvent> = emptyList()
 ) {
     val orchestrationRunId: String get() = runId
+    val swarmExecutionStates: List<SwarmGroupExecution> get() = swarms
     val recruitedAgentCount: Int get() = agents.size
     val activeAgentCount: Int get() = agents.count { it.status == SwarmAgentStatus.RUNNING }
     val completedAgentCount: Int get() = agents.count { it.status == SwarmAgentStatus.COMPLETED }
