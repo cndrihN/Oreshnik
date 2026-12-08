@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.tools
 
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import com.cndrih.oreshnik.mcp.McpToolPolicyStore
 import org.junit.Test
 
 class LocalToolApprovalPolicyTest {
@@ -70,5 +71,59 @@ class LocalToolApprovalPolicyTest {
     fun mcpRiskPolicyKeepsReadOperationsUnflaggedUnlessAnnotated() {
         assertFalse(McpToolRiskPolicy.requiresConfirmation("list_files", listOf("read"), false))
         assertTrue(McpToolRiskPolicy.requiresConfirmation("read", emptyList(), true))
+    }    
+    @Test
+    fun unrestrictedBypassesLocalActionAndConnectorPromptsButNeverDoesNotGrantAccess() {
+        assertFalse(LocalToolApprovalPolicy.shouldPrompt(
+            "workspace_command", mapOf("action" to "run"),
+            unrestricted = true, askEveryCall = false
+        ))
+        assertFalse(LocalToolApprovalPolicy.shouldPrompt(
+            "workspace_files", mapOf("action" to "delete"),
+            unrestricted = true, askEveryCall = false
+        ))
+        assertFalse(LocalToolApprovalPolicy.shouldPrompt(
+            "location_context", emptyMap(),
+            unrestricted = true, askEveryCall = false, connectorAccessMode = "ask"
+        ))
+        assertFalse(LocalToolApprovalPolicy.shouldPrompt(
+            "calendar_read", emptyMap(),
+            unrestricted = false, askEveryCall = false, connectorAccessMode = "never"
+        ))
+        assertTrue(LocalToolApprovalPolicy.shouldPrompt(
+            "workspace_command", mapOf("action" to "run"),
+            unrestricted = false, askEveryCall = false
+        ))
+        assertTrue(LocalToolApprovalPolicy.shouldPrompt(
+            "location_context", emptyMap(),
+            unrestricted = false, askEveryCall = false, connectorAccessMode = "ask"
+        ))
+        assertTrue(LocalToolApprovalPolicy.shouldPrompt(
+            "device_use", mapOf("action" to "tap"),
+            unrestricted = false, askEveryCall = true
+        ))
     }
+
+    @Test
+    fun unrestrictedMcpPolicyBypassesHighRiskPromptDecision() {
+        assertFalse(McpToolPolicyStore.requiresConfirmation(
+            access = McpToolPolicyStore.NEEDS_APPROVAL,
+            askEveryCall = false,
+            unrestricted = true,
+            highRisk = true
+        ))
+        assertTrue(McpToolPolicyStore.requiresConfirmation(
+            access = McpToolPolicyStore.NEEDS_APPROVAL,
+            askEveryCall = false,
+            unrestricted = false,
+            highRisk = true
+        ))
+        assertTrue(McpToolPolicyStore.requiresConfirmation(
+            access = McpToolPolicyStore.NEEDS_APPROVAL,
+            askEveryCall = true,
+            unrestricted = false,
+            highRisk = false
+        ))
+    }
+
 }

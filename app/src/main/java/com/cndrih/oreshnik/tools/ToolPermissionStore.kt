@@ -68,9 +68,28 @@ class ToolPermissionStore(context: Context) {
         else -> "Sensitive actions"
     }
     fun approvalModeDescription(): String = when (approvalMode()) {
-        MODE_EVERY_CALL -> "Ask before every local, Device Use and connected MCP tool call."
-        MODE_ALLOW_ALL -> "Skip prompts for explicitly enabled ordinary tools. Newly registered tools remain disabled until enabled; sensitive MCP actions, workspace code execution, file mutations and browser interactions still require confirmation."
-        else -> "Ask for device interactions and connected remote actions. Enabled tools can read ordinary local data automatically, but shell commands, builds, file mutations and browser interactions require fresh confirmation."
+        MODE_EVERY_CALL -> "Ask before every enabled local, Workspace, browser, Device Use and connected MCP tool call."
+        MODE_ALLOW_ALL -> "No Oreshnik in-app confirmation dialogs for enabled local or connected MCP tools, including Workspace commands, builds, file changes, browser actions and sensitive connector calls. Explicit tool blocks and Android OS permissions remain enforced."
+        else -> "Confirm sensitive Workspace commands, builds, file changes, browser actions, Device Use actions and connected remote operations. Read-only enabled tools can run automatically."
+    }
+
+    /**
+     * When a user had every previously registered tool enabled (for example, using Turn all
+     * tools on), migrate the new read-only/delegation-only swarm tool into that same allow-list.
+     * Users with a partial allow-list keep their existing choices and must enable the new tool
+     * explicitly in Settings > Tool permissions.
+     */
+    fun migrateNewSafeTool(toolId: String, registeredIds: Collection<String>) = synchronized(lock) {
+        val marker = KEY_SAFE_TOOL_MIGRATION_PREFIX + toolId
+        if (prefs.getBoolean(marker, false)) return@synchronized
+        val previousIds = registeredIds.filter { it != toolId && it.isNotBlank() }.toSet()
+        val enabled = enabledToolIds()
+        val hadAllPreviousToolsEnabled = previousIds.isNotEmpty() && previousIds.all { it in enabled }
+        val next = if (hadAllPreviousToolsEnabled) enabled + toolId else enabled
+        check(prefs.edit()
+            .putStringSet(KEY_ENABLED, next)
+            .putBoolean(marker, true)
+            .commit()) { "Unable to migrate safe tool permission: $toolId" }
     }
 
     companion object {
@@ -81,5 +100,6 @@ class ToolPermissionStore(context: Context) {
         private const val KEY_ENABLED = "enabled_tool_ids"
         private const val KEY_ALLOWLIST_MIGRATED = "allowlist_migrated_v1"
         private const val KEY_APPROVAL_MODE = "approval_mode"
+        private const val KEY_SAFE_TOOL_MIGRATION_PREFIX = "safe_tool_migrated_"
     }
 }

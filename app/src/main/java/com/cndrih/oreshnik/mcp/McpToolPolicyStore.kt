@@ -156,9 +156,10 @@ class McpToolPolicyStore(context: Context) {
         private const val KEY_DISCOVERY_ENABLED = "connector_discovery_enabled"
 
         /**
-         * BLOCKED is enforced by the caller and can never be bypassed.
-         * Sensitive calls always require a fresh confirmation; global ask-every-call
-         * overrides Always; global unrestricted bypasses ordinary account-level ASK.
+         * BLOCKED is denied by the caller before this prompt policy is consulted and can never
+         * be overridden by Unrestricted. Otherwise, Unrestricted means no Oreshnik in-app
+         * confirmation for enabled connected tools, including sensitive calls. Android OS
+         * authorization and remote-server authorization remain outside this policy.
          */
         fun requiresConfirmation(
             access: String,
@@ -166,9 +167,10 @@ class McpToolPolicyStore(context: Context) {
             unrestricted: Boolean,
             highRisk: Boolean
         ): Boolean {
+            if (access == BLOCKED) return false
+            if (unrestricted) return false
             if (highRisk) return true
             if (askEveryCall) return true
-            if (unrestricted) return false
             return access != ALWAYS_ALLOW
         }
     }
