@@ -34,7 +34,7 @@ class AgentSwarmToolTest {
             )
         )
         assertTrue(result.success)
-        assertTrue(maxActive.get() in 2..2)
+        assertEquals(2, maxActive.get())
         assertEquals(3, JSONObject(result.output).optJSONArray("results")?.length())
     }
 
