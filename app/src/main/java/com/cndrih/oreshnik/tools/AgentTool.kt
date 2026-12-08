@@ -28,7 +28,7 @@ data class ToolRequest(
     val attachments: List<Attachment> = emptyList(),
     /** App-owned callback; tool arguments cannot override or invoke it. */
     val onProgress: ((ToolProgressUpdate) -> Unit)? = null,
-    /** Bounded text-only transcript context for delegated, tool-less child agents. */
+    /** Bounded text-only transcript context for delegated specialist agents. */
     val agentContext: String = "",
     /** Actual lifecycle events emitted by the real swarm orchestrator. */
     val onSwarmEvent: (suspend (SwarmLifecycleEvent) -> Unit)? = null,
@@ -43,6 +43,8 @@ data class ToolRequest(
  */
 data class AgentSubagentToolAccess(
     val definitions: JSONArray,
+    /** Same system/tool guidance as the parent task, excluding credentials and request payloads. */
+    val systemContext: String = "",
     val supportsVision: Boolean = false,
     val execute: suspend (subagentId: String, exposedToolName: String, arguments: JSONObject) -> ToolResult
 )
