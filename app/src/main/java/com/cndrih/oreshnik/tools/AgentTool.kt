@@ -24,7 +24,9 @@ data class ToolRequest(
     /** Files explicitly attached to this exact chat task; model arguments cannot provide filesystem paths. */
     val attachments: List<Attachment> = emptyList(),
     /** App-owned callback; tool arguments cannot override or invoke it. */
-    val onProgress: ((ToolProgressUpdate) -> Unit)? = null
+    val onProgress: ((ToolProgressUpdate) -> Unit)? = null,
+    /** Bounded text-only transcript context for delegated, tool-less child agents. */
+    val agentContext: String = ""
 )
 
 data class ToolResult(
