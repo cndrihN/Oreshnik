@@ -3962,6 +3962,10 @@ class MainActivity : AppCompatActivity() {
         // Freeze this turn's transcript before the process-scoped task starts. Later UI/session
         // redraws must not change which earlier turns are sent to the model.
         val taskConversationSnapshot = messages.toList()
+        // The process-scoped task must never persist whichever chat the Activity later displays.
+        // Keep its transcript separate from the mutable UI list; the Room snapshot is merged into
+        // this task-owned copy by stable message identity before every save.
+        val taskMessages = taskConversationSnapshot.toMutableList()
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
         val appTaskState = application as OreshnikApplication
@@ -3990,21 +3994,18 @@ class MainActivity : AppCompatActivity() {
                     sessionStore.listFromRoom().firstOrNull { it.id == taskSessionId }?.messages.orEmpty()
                 }.getOrDefault(emptyList())
                 if (savedSnapshot.isNotEmpty()) {
-                    val localByTime = messages.associateBy { it.createdAt }
-                    val savedTimes = savedSnapshot.mapTo(hashSetOf()) { it.createdAt }
-                    val merged = savedSnapshot.map { localByTime[it.createdAt] ?: it }.toMutableList()
-                    messages.filterNot { it.createdAt in savedTimes }.forEach { extra ->
-                        val place = merged.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
-                        if (extra.role == "user" && place >= 0) merged.add(place, extra) else merged.add(extra)
-                    }
-                    messages.clear()
-                    messages.addAll(merged)
+                    // Use the same timestamp+role+occurrence identity as the Room store.
+                    // A timestamp-only map collapses distinct turns created in the same
+                    // millisecond and can overwrite the wrong message during task persistence.
+                    val merged = mergeConversationMessages(savedSnapshot, taskMessages)
+                    taskMessages.clear()
+                    taskMessages.addAll(merged)
                 }
-                val saveSucceeded = sessionStore.saveInRoom(taskSessionId, messages, taskAgent.id)
+                val saveSucceeded = sessionStore.saveInRoom(taskSessionId, taskMessages, taskAgent.id)
                 if (!saveSucceeded) {
                     AppFileLogger.warn(
                         "ConversationStore",
-                        "Task transcript was not saved because its original session no longer exists: session=${taskSessionId.take(8)} messages=${messages.size}"
+                        "Task transcript was not saved because its original session no longer exists: session=${taskSessionId.take(8)} messages=${taskMessages.size}"
                     )
                 }
             }
@@ -4210,11 +4211,11 @@ class MainActivity : AppCompatActivity() {
                     followUps.forEach { followUp ->
                         // The follow-up is already in the visible message list. Add it to the model
                         // context exactly once; do not create another visible bubble here.
-                        if (messages.none { it.role == "user" && it.createdAt == followUp.createdAt }) {
-                            val placeholderAt = messages.indexOfFirst {
+                        if (taskMessages.none { it.role == "user" && it.createdAt == followUp.createdAt }) {
+                            val placeholderAt = taskMessages.indexOfFirst {
                                 it.role == "assistant" && it.createdAt == placeholder.createdAt
                             }
-                            if (placeholderAt >= 0) messages.add(placeholderAt, followUp) else messages.add(followUp)
+                            if (placeholderAt >= 0) taskMessages.add(placeholderAt, followUp) else taskMessages.add(followUp)
                         }
                         runtimeMessages.put(JSONObject().put("role", "user").put("content", followUp.content))
                         runtimeHistoryTimestamps.add(followUp.createdAt)
@@ -4889,8 +4890,8 @@ class MainActivity : AppCompatActivity() {
                 // They are not falsely claimed as answered; the safety-limit notice asks the user to continue.
                 incorporateQueuedFollowUps(appTaskState.agentTaskFollowUpGate.closeAndDrain())
                 if (finalText.isBlank()) finalText = "I reached the 12-step tool-call safety limit for this turn. The work so far, including your follow-ups, is preserved; ask me to continue and I will resume."
-                val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
-                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = finalText)
+                val placeholderIndex = taskMessages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) taskMessages[placeholderIndex] = placeholder.copy(content = finalText)
                 saveSteps()
                 persist()
                 val stoppedForRepeatedFailure = repeatedToolFailureStopReason != null
@@ -4905,13 +4906,13 @@ class MainActivity : AppCompatActivity() {
                     if (stoppedForRepeatedFailure) "failed" else "completed",
                     repeatedToolFailureStopReason ?: "Assistant response saved (${finalText.length} characters)."
                 )
-                taskProjectId?.let { maybeUpdateProjectMemory(it, messages.toList(), force = false) }
+                taskProjectId?.let { maybeUpdateProjectMemory(it, taskMessages.toList(), force = false) }
             } catch (e: CancellationException) {
                 // Keep whatever had already streamed in; otherwise show the stop notice (which is kept out of model context).
                 step("note", "Task cancelled · execution stopped")
                 val partial = streamBuffer.toString().trim()
-                val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
-                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = partial.ifEmpty { ChatMessage.TASK_STOPPED })
+                val placeholderIndex = taskMessages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) taskMessages[placeholderIndex] = placeholder.copy(content = partial.ifEmpty { ChatMessage.TASK_STOPPED })
                 saveSteps()
                 withContext(NonCancellable) {
                     persist()
@@ -4924,8 +4925,8 @@ class MainActivity : AppCompatActivity() {
                 val safeFailure = AppFileLogger.redactForDiagnostics(e.message ?: e.javaClass.simpleName, 800)
                 AppFileLogger.error("AgentTask", "Chat execution failed (agent=${taskAgent.id}, model=${taskModel}, runId=${runId.ifBlank { "none" }}).", e)
                 step("note", "Task failed · ${e.javaClass.simpleName}: $safeFailure")
-                val placeholderIndex = messages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
-                if (placeholderIndex >= 0) messages[placeholderIndex] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + safeFailure)
+                val placeholderIndex = taskMessages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
+                if (placeholderIndex >= 0) taskMessages[placeholderIndex] = placeholder.copy(content = ChatMessage.REQUEST_ERROR_PREFIX + safeFailure)
                 saveSteps()
                 persist()
                 if (runId.isNotBlank()) {
