@@ -1,6 +1,8 @@
 package com.cndrih.oreshnik.tools
 
 import kotlinx.coroutines.delay
+import com.cndrih.oreshnik.tools.AgentSubagentToolAccess
+import com.cndrih.oreshnik.tools.ToolResult
 import com.cndrih.oreshnik.data.SwarmLifecycleEventType
 import kotlinx.coroutines.runBlocking
 import org.json.JSONArray
@@ -165,6 +167,48 @@ class AgentSwarmToolTest {
         val initialization = events.first()
         assertEquals(setOf("Research", "Analysis", "Coding"), initialization.agents.map { it.swarmName }.toSet())
         assertTrue(events.indexOfFirst { it.type == SwarmLifecycleEventType.AGENT_STARTED } > 0)
+    }
+
+    @Test
+    fun forwardsTheEnabledToolExecutorToEachRecruitedChild() = runBlocking {
+        val definitions = JSONArray().put(
+            JSONObject().put("type", "function").put("function",
+                JSONObject().put("name", "workspace_command_run"))
+        )
+        val executions = AtomicInteger(0)
+        val access = com.cndrih.oreshnik.tools.AgentSubagentToolAccess(
+            definitions = definitions,
+            execute = { subagentId, toolName, arguments ->
+                assertEquals("workspace_command_run", toolName)
+                assertTrue(subagentId.startsWith("worker-"))
+                assertEquals("npm", arguments.optString("command"))
+                executions.incrementAndGet()
+                ToolResult(true, "BUILD SUCCESSFUL")
+            }
+        )
+        val tasks = JSONArray()
+            .put(JSONObject().put("id", "worker-1").put("specialty", "Build").put("task", "Run the project build"))
+            .put(JSONObject().put("id", "worker-2").put("specialty", "Tests").put("task", "Run the test suite"))
+        val tool = AgentSwarmTool { task, _, _ ->
+            val childAccess = task.toolAccess ?: error("Child did not receive enabled tool access")
+            assertEquals(1, childAccess.definitions.length())
+            val result = childAccess.execute(
+                task.id,
+                "workspace_command_run",
+                JSONObject().put("command", "npm").put("args", JSONArray().put("test"))
+            )
+            assertTrue(result.success)
+            result.output
+        }
+        val result = tool.execute(
+            ToolRequest(
+                arguments = mapOf("tasks" to tasks.toString()),
+                taskId = "tools-run",
+                subagentToolAccess = access
+            )
+        )
+        assertTrue(result.success)
+        assertEquals(2, executions.get())
     }
 
 }
