@@ -13540,23 +13540,6 @@ class MainActivity : AppCompatActivity() {
             // Read aloud: tap to speak this reply, tap again to stop.
             lateinit var readIcon: ImageView
             readIcon = action(R.drawable.ic_play) { toggleReadAloud(m.content, readIcon) }
-            // Thumbs up / down: stored on the device next to the message.
-            var feedback = extras.feedback
-            lateinit var up: ImageView
-            lateinit var down: ImageView
-            fun paintFeedback() {
-                up.setImageResource(if (feedback == 1) R.drawable.ic_thumb_up_filled else R.drawable.ic_thumb_up)
-                down.setImageResource(if (feedback == -1) R.drawable.ic_thumb_down_filled else R.drawable.ic_thumb_down)
-            }
-            fun setFeedback(value: Int) {
-                feedback = if (feedback == value) 0 else value
-                extrasStore.update(currentMessageExtrasSessionId(), "assistant", m.createdAt, !incognito) { it.copy(feedback = feedback) }
-                paintFeedback()
-                if (feedback != 0) toast("Thanks for the feedback")
-            }
-            up = action(R.drawable.ic_thumb_up) { setFeedback(1) }
-            down = action(R.drawable.ic_thumb_down) { setFeedback(-1) }
-            paintFeedback()
             if (isLast && !running) action(R.drawable.ic_refresh) { retryLast() }
             wrap.addView(actions, LinearLayout.LayoutParams(-2, -2).apply {
                 marginStart = dp(50)
