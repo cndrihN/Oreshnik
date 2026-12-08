@@ -49,7 +49,7 @@ internal object LocalToolApprovalPolicy {
     }
 }
 
-/** MCP annotation data is only a hint; high-risk verbs require confirmation even if a tool is Always allowed. */
+/** MCP annotation data is only a hint; high-risk verbs prompt in normal modes and are bypassed by explicit Unrestricted mode. */
 internal object McpToolRiskPolicy {
     private val sensitiveVerbs = setOf(
         "send", "forward", "delete", "trash", "remove", "create", "update", "set", "add",
