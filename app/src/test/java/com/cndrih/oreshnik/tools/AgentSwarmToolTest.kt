@@ -187,7 +187,8 @@ class AgentSwarmToolTest {
         val executions = AtomicInteger(0)
         val access = com.cndrih.oreshnik.tools.AgentSubagentToolAccess(
             definitions = definitions,
-            execute = { subagentId, toolName, arguments ->
+            execute = { swarmRunId, subagentId, toolName, arguments ->
+                assertTrue(swarmRunId.isNotBlank())
                 assertEquals("workspace_command_run", toolName)
                 assertTrue(subagentId.startsWith("worker-"))
                 assertEquals("npm", arguments.optString("command"))
