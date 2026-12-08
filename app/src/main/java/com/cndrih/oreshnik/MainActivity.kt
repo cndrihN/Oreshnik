@@ -2771,10 +2771,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun roundedPanel(): LinearLayout = LinearLayout(this).apply {
+    internal fun roundedPanel(backgroundColorRes: Int = R.color.modal_card_background): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(getColor(R.color.modal_card_background))
+            setColor(getColor(backgroundColorRes))
             cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
         }
     }
@@ -3018,7 +3018,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.CENTER
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(getColor(R.color.modal_card_background))
+                    setColor(getColor(R.color.add_to_chat_card_background))
                     cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
                 }
                 isClickable = true
@@ -3055,7 +3055,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(tiles, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         fun rowPanel(label: String, sub: String?, iconRes: Int, onClick: () -> Unit) {
-            val panel = roundedPanel()
+            val panel = roundedPanel(R.color.add_to_chat_card_background)
             panel.addView(sheetRow(label, sub, iconRes, { dialog.dismiss(); onClick() }, compact = true))
             root.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = resources.getDimensionPixelSize(R.dimen.modal_card_spacing) })
         }
@@ -3092,7 +3092,7 @@ class MainActivity : AppCompatActivity() {
             proxyRepository.isEnabled() -> "Proxy active"
             else -> "Off"
         }
-        val networkPanel = roundedPanel().apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
+        val networkPanel = roundedPanel(R.color.add_to_chat_card_background).apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
         val networkHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -3442,7 +3442,7 @@ class MainActivity : AppCompatActivity() {
 
         // Web search toggle: when on, web_search / web_fetch function tools are sent to the model.
         val webSwitch = SwitchMaterial(this).apply { isChecked = prefs.webSearchEnabled }
-        val webPanel = roundedPanel()
+        val webPanel = roundedPanel(R.color.add_to_chat_card_background)
         val webRow = sheetRow("Web search", null, R.drawable.ic_globe, { webSwitch.toggle() }, compact = true) as LinearLayout
         webSwitch.setOnCheckedChangeListener { _, on ->
             prefs.webSearchEnabled = on
@@ -13826,8 +13826,8 @@ class MainActivity : AppCompatActivity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // This tonal surface is intentionally distinct from the settings/provider card below it.
-            background = roundedBg(getColor(R.color.modal_card_background), 20)
-            elevation = dp(2).toFloat()
+            background = roundedBg(getColor(R.color.overflow_menu_background), 20)
+            elevation = dp(1).toFloat()
             clipToOutline = true
             setPadding(0, dp(4), 0, dp(4))
         }
@@ -13842,8 +13842,8 @@ class MainActivity : AppCompatActivity() {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             isOutsideTouchable = true
             isClippingEnabled = true
-            // A real popup shadow keeps the menu visually above its anchor card instead of blending into it.
-            elevation = dp(10).toFloat()
+            // The rounded card owns the single 1dp shadow; avoid a second, heavier PopupWindow shadow.
+            elevation = 0f
             inputMethodMode = android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED
         }
 
