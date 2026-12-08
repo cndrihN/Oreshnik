@@ -277,7 +277,7 @@ class SwarmExecutionReducerTest {
         assertEquals(0, recovered.activeAgentCount)
         assertTrue(recovered.liveActivityEvents.any {
             it.kind == "orchestration_failed" &&
-                it.message.contains("without a successful subagent")
+                it.message.contains("Execution was interrupted when Oreshnik closed.")
         })
     }
 
