@@ -59,15 +59,60 @@ class AgentSwarmToolTest {
     fun rejectsInvalidSwarmSizesAndParallelism() = runBlocking {
         val tool = AgentSwarmTool { task, _ -> "Done: ${task.id}" }
         val single = JSONArray().put(JSONObject().put("task", "Only one"))
-        val tooMany = JSONArray().put(JSONObject().put("task", "1"))
-            .put(JSONObject().put("task", "2"))
-            .put(JSONObject().put("task", "3"))
-            .put(JSONObject().put("task", "4"))
-            .put(JSONObject().put("task", "5"))
+        val tooMany = JSONArray().apply {
+            repeat(AgentSwarmTool.MAX_TASKS + 1) { index ->
+                put(JSONObject().put("task", "Task " + (index + 1)))
+            }
+        }
         val tasks = JSONArray().put(JSONObject().put("task", "1")).put(JSONObject().put("task", "2"))
         assertFalse(tool.execute(ToolRequest(arguments = mapOf("tasks" to single.toString()))).success)
         assertFalse(tool.execute(ToolRequest(arguments = mapOf("tasks" to tooMany.toString()))).success)
-        assertFalse(tool.execute(ToolRequest(arguments = mapOf("tasks" to tasks.toString(), "max_parallel" to "8"))).success)
+        assertFalse(tool.execute(ToolRequest(arguments = mapOf("tasks" to tasks.toString(), "max_parallel" to "65"))).success)
+    }
+
+
+    @Test
+    fun accepts64SubtasksAndUsesTheDefault64ParallelLimit() = runBlocking {
+        val tasks = JSONArray().apply {
+            repeat(AgentSwarmTool.MAX_TASKS) { index ->
+                put(JSONObject().put("id", "task-" + (index + 1)).put("task", "Analyze independent area " + (index + 1)))
+            }
+        }
+        val result = AgentSwarmTool { task, _ -> "Completed " + task.id }.execute(
+            ToolRequest(arguments = mapOf("tasks" to tasks.toString()))
+        )
+        assertTrue(result.success)
+        val json = JSONObject(result.output)
+        assertEquals("completed", json.optString("status"))
+        assertEquals(64, json.optInt("completed"))
+        assertEquals(64, json.optInt("max_parallel"))
+        assertEquals(64, json.optInt("configured_max_parallel"))
+    }
+
+    @Test
+    fun modelCannotExceedTheSavedUserConcurrencyLimit() = runBlocking {
+        val active = AtomicInteger(0)
+        val maxActive = AtomicInteger(0)
+        val tasks = JSONArray().apply {
+            repeat(6) { index ->
+                put(JSONObject().put("id", "limited-" + (index + 1)).put("task", "Analyze area " + (index + 1)))
+            }
+        }
+        val tool = AgentSwarmTool(configuredMaxParallelism = { 2 }) { task, _ ->
+            val current = active.incrementAndGet()
+            maxActive.updateAndGet { previous -> maxOf(previous, current) }
+            delay(60)
+            active.decrementAndGet()
+            "Completed " + task.id
+        }
+        val result = tool.execute(
+            ToolRequest(arguments = mapOf("tasks" to tasks.toString(), "max_parallel" to "64"))
+        )
+        assertTrue(result.success)
+        val json = JSONObject(result.output)
+        assertEquals(2, maxActive.get())
+        assertEquals(2, json.optInt("max_parallel"))
+        assertEquals(2, json.optInt("configured_max_parallel"))
     }
 
     @Test
