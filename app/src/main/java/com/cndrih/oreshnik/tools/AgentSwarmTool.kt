@@ -2,12 +2,14 @@ package com.cndrih.oreshnik.tools
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withContext
 import com.cndrih.oreshnik.data.SwarmAgentDescriptor
 import com.cndrih.oreshnik.data.SwarmLifecycleEvent
 import com.cndrih.oreshnik.data.SwarmLifecycleEventType
@@ -192,7 +194,9 @@ class AgentSwarmTool(
                 }.awaitAll()
             }
         } catch (cancelled: CancellationException) {
-            notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm execution was cancelled.")
+            withContext(NonCancellable) {
+                notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm execution was cancelled.")
+            }
             throw cancelled
         } catch (failure: Exception) {
             notifySwarmEvent(SwarmLifecycleEventType.ORCHESTRATION_FAILED, detail = "Swarm orchestration failed before all tasks finished.")
