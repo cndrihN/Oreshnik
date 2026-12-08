@@ -27,6 +27,26 @@ internal object LocalToolApprovalPolicy {
             else -> false
         }
     }
+
+    /**
+     * Resolve every in-app confirmation source in one place. Unrestricted skips Oreshnik's
+     * confirmation dialogs for tools that are already enabled, including connector-specific ASK
+     * and sensitive local actions. A connector set to NEVER is still blocked by the caller before
+     * this function is evaluated. Android runtime permissions and privileged-service consent are
+     * enforced by Android and the relevant tool implementation, not by this UI policy.
+     */
+    fun shouldPrompt(
+        toolId: String,
+        arguments: Map<String, String>,
+        unrestricted: Boolean,
+        askEveryCall: Boolean,
+        connectorAccessMode: String? = null
+    ): Boolean {
+        if (connectorAccessMode == "never") return false
+        if (unrestricted) return false
+        if (askEveryCall || toolId == "device_use" || connectorAccessMode == "ask") return true
+        return requiresConfirmation(toolId, arguments)
+    }
 }
 
 /** MCP annotation data is only a hint; high-risk verbs require confirmation even if a tool is Always allowed. */
