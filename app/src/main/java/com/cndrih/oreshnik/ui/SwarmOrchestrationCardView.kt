@@ -541,7 +541,7 @@ private class ProgressRingView(context: Context, private val percent: Int) : Vie
 }
 
 private class ProgressTrackView(context: Context, private val percent: Int, color: Int) : View(context) {
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xFFE1E6EF.toInt() }
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xFFE1E6EF.toInt() }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
     override fun onDraw(canvas: Canvas) {
         val radius = height / 2f
