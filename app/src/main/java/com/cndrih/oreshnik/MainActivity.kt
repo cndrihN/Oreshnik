@@ -11230,9 +11230,7 @@ class MainActivity : AppCompatActivity() {
                     profile.model.ifBlank { prefs.model },
                     profile.reasoningEffort,
                     onToken = {},
-                    onNotice = { notice ->
-                        AppFileLogger.info("AgentSwarm", "Subagent ${subtask.id} provider notice: ${notice.take(180)}")
-                    }
+                    onNotice = { /* Child provider notices are not logged to avoid duplicating request or account data. */ }
                 )
                 val message = response.optJSONArray("choices")
                     ?.optJSONObject(0)
@@ -11283,7 +11281,7 @@ class MainActivity : AppCompatActivity() {
         )
         toolsRuntimeSettings.row(
             "Tool permissions",
-            "Choose which built-in and connected tools the AI models may call. Sensitive actions still request confirmation.",
+            "Choose which built-in and connected tools the AI models may call. In Unrestricted mode, enabled tools run without Oreshnik in-app confirmation dialogs.",
             chip = "$enabledTools enabled",
             onClick = { chooseTools(returnToSettings = true) }
         )
