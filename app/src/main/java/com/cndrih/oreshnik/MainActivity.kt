@@ -228,6 +228,7 @@ class MainActivity : AppCompatActivity() {
     internal lateinit var taskNotifications: TaskNotificationCenter
     internal lateinit var workspaceBuildTool: WorkspaceBuildTool
     internal lateinit var workspaceCommandTool: WorkspaceCommandTool
+    internal lateinit var appContentRoot: LinearLayout
     internal lateinit var body: LinearLayout
     internal lateinit var chatScroll: ScrollView
     private var liveProgressPlaceholderTimestamp: Long? = null
@@ -1555,6 +1556,13 @@ class MainActivity : AppCompatActivity() {
             " logicalTitlePresent=" + !logicalTitle.isNullOrBlank() + " historyDepth=" + screenHistory.size
     ) {
         if (!::topBar.isInitialized) return@trace
+        val chatSurfaceColor = getColor(if (showChatActions) R.color.chat_screen_background else R.color.app_canvas)
+        val rootSurfaceColor = getColor(if (showChatActions) R.color.chat_screen_background else R.color.md3_background)
+        val toolbarSurfaceColor = getColor(if (showChatActions) R.color.chat_screen_background else R.color.toolbar_background)
+        if (::appContentRoot.isInitialized) appContentRoot.setBackgroundColor(chatSurfaceColor)
+        if (::chatScroll.isInitialized) chatScroll.setBackgroundColor(chatSurfaceColor)
+        if (::appDrawer.isInitialized) appDrawer.setBackgroundColor(rootSurfaceColor)
+        topBar.setBackgroundColor(toolbarSurfaceColor)
         val previousTitle = topBar.title?.toString().orEmpty()
         val destinationHistoryTitle = logicalTitle?.takeIf { it.isNotBlank() }
             ?: if (showChatActions) "Chat" else title.takeIf { it.isNotBlank() }
@@ -1610,10 +1618,11 @@ class MainActivity : AppCompatActivity() {
             setBackgroundColor(getColor(R.color.md3_background))
             setScrimColor(0x66000000)
         }
-        val content = LinearLayout(this).apply {
+        appContentRoot = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(getColor(R.color.app_canvas))
         }
+        val content = appContentRoot
         androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(content) { v, insets ->
             val bars = insets.getInsets(
                 androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.ime()
@@ -2476,12 +2485,16 @@ class MainActivity : AppCompatActivity() {
         // Idle   -> 52dp pill:  [+] [Reply or hold to talk ......] [mic] [waveform]
         // Active -> 100dp card: text on top, then [+] [model pill] ........ [mic] [send/waveform]
         // "Active" = text field focused, has text, or has attachments.
-        // Claude-style floating composer: translucent surface, no border and a subtle 2dp shadow.
-        // The rounded outline is retained only to shape the elevation shadow; no visible stroke is drawn.
+        // Normal Light Mode uses an opaque, flat white composer. Incognito keeps its
+        // existing translucent surface, dashed outline and elevation; Dark Mode is unchanged.
+        val lightNormalComposer = !incognito && !isNightMode()
         val btn = dp(36)
         val composer = FrameLayout(this).apply {
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.composer_surface), 232))
+                setColor(
+                    if (lightNormalComposer) getColor(R.color.composer_surface)
+                    else androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.composer_surface), 232)
+                )
                 cornerRadius = dp(26).toFloat()
                 if (incognito) {
                     setStroke(
@@ -2493,7 +2506,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            elevation = dp(2).toFloat()
+            elevation = if (lightNormalComposer) 0f else dp(2).toFloat()
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -2771,10 +2784,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun roundedPanel(): LinearLayout = LinearLayout(this).apply {
+    internal fun roundedPanel(backgroundColorRes: Int = R.color.modal_card_background): LinearLayout = LinearLayout(this).apply {
         orientation = LinearLayout.VERTICAL
         background = android.graphics.drawable.GradientDrawable().apply {
-            setColor(getColor(R.color.modal_card_background))
+            setColor(getColor(backgroundColorRes))
             cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
         }
     }
@@ -3018,7 +3031,7 @@ class MainActivity : AppCompatActivity() {
                 orientation = LinearLayout.VERTICAL
                 gravity = android.view.Gravity.CENTER
                 background = android.graphics.drawable.GradientDrawable().apply {
-                    setColor(getColor(R.color.modal_card_background))
+                    setColor(getColor(R.color.add_to_chat_card_background))
                     cornerRadius = resources.getDimension(R.dimen.modal_card_corner_radius)
                 }
                 isClickable = true
@@ -3055,7 +3068,7 @@ class MainActivity : AppCompatActivity() {
         root.addView(tiles, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
 
         fun rowPanel(label: String, sub: String?, iconRes: Int, onClick: () -> Unit) {
-            val panel = roundedPanel()
+            val panel = roundedPanel(R.color.add_to_chat_card_background)
             panel.addView(sheetRow(label, sub, iconRes, { dialog.dismiss(); onClick() }, compact = true))
             root.addView(panel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = resources.getDimensionPixelSize(R.dimen.modal_card_spacing) })
         }
@@ -3092,7 +3105,7 @@ class MainActivity : AppCompatActivity() {
             proxyRepository.isEnabled() -> "Proxy active"
             else -> "Off"
         }
-        val networkPanel = roundedPanel().apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
+        val networkPanel = roundedPanel(R.color.add_to_chat_card_background).apply { setPadding(dp(12), dp(12), dp(12), dp(10)) }
         val networkHeader = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -3442,7 +3455,7 @@ class MainActivity : AppCompatActivity() {
 
         // Web search toggle: when on, web_search / web_fetch function tools are sent to the model.
         val webSwitch = SwitchMaterial(this).apply { isChecked = prefs.webSearchEnabled }
-        val webPanel = roundedPanel()
+        val webPanel = roundedPanel(R.color.add_to_chat_card_background)
         val webRow = sheetRow("Web search", null, R.drawable.ic_globe, { webSwitch.toggle() }, compact = true) as LinearLayout
         webSwitch.setOnCheckedChangeListener { _, on ->
             prefs.webSearchEnabled = on
@@ -13826,8 +13839,8 @@ class MainActivity : AppCompatActivity() {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             // This tonal surface is intentionally distinct from the settings/provider card below it.
-            background = roundedBg(getColor(R.color.modal_card_background), 20)
-            elevation = dp(2).toFloat()
+            background = roundedBg(getColor(R.color.overflow_menu_background), 20)
+            elevation = dp(1).toFloat()
             clipToOutline = true
             setPadding(0, dp(4), 0, dp(4))
         }
@@ -13842,8 +13855,8 @@ class MainActivity : AppCompatActivity() {
             setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
             isOutsideTouchable = true
             isClippingEnabled = true
-            // A real popup shadow keeps the menu visually above its anchor card instead of blending into it.
-            elevation = dp(10).toFloat()
+            // The rounded card owns the single 1dp shadow; avoid a second, heavier PopupWindow shadow.
+            elevation = 0f
             inputMethodMode = android.widget.PopupWindow.INPUT_METHOD_NOT_NEEDED
         }
 
@@ -14451,12 +14464,15 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.button_surface), 232))
+                setColor(
+                    if (isNightMode()) androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.button_surface), 232)
+                    else getColor(R.color.button_surface)
+                )
                 cornerRadius = dp(40).toFloat()
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            // Match the composer: no visible outline, with a restrained 2dp floating shadow.
-            elevation = dp(2).toFloat()
+            // Light Mode is fully opaque and flat; retain the existing night-mode surface/elevation.
+            elevation = if (isNightMode()) dp(2).toFloat() else 0f
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(2), dp(2), dp(2), dp(2))
