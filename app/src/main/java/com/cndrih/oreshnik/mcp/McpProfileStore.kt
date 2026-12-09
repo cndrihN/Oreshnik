@@ -86,12 +86,12 @@ class McpProfileStore(context: Context) {
     fun saveSession(id: String, sessionId: String?) { prefs.edit().putString("session_$id", sessionId).apply() }
     fun clearSession(id: String) { prefs.edit().remove("session_$id").apply() }
 
-    fun save(profile: McpServerProfile) {
+    @Synchronized fun save(profile: McpServerProfile) {
         require(isValidMcpServerProfile(profile)) { "Invalid MCP profile: configure an HTTP(S) endpoint before enabling it" }
         persist(list().filterNot { it.id == profile.id } + profile)
     }
 
-    fun replaceAll(profiles: List<McpServerProfile>) {
+    @Synchronized fun replaceAll(profiles: List<McpServerProfile>) {
         require(profiles.size <= 100) { "Backup contains too many MCP profiles" }
         require(profiles.map { it.id }.distinct().size == profiles.size) { "Duplicate MCP profile IDs" }
         profiles.forEach { profile ->
@@ -102,7 +102,7 @@ class McpProfileStore(context: Context) {
         persist(profiles)
         prefs.all.keys.filter { it.startsWith("session_") }.forEach { prefs.edit().remove(it).apply() }
     }
-    fun delete(id: String) { persist(list().filterNot { it.id == id }); clearSession(id) }
+    @Synchronized fun delete(id: String) { persist(list().filterNot { it.id == id }); clearSession(id) }
 
     private fun persist(profiles: List<McpServerProfile>) {
         val array = JSONArray()
