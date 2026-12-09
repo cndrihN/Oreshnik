@@ -2527,8 +2527,8 @@ class MainActivity : AppCompatActivity() {
         // Idle   -> 52dp pill:  [+] [Reply or hold to talk ......] [mic] [waveform]
         // Active -> 100dp card: text on top, then [+] [model pill] ........ [mic] [send/waveform]
         // "Active" = text field focused, has text, or has attachments.
-        // Normal Light Mode uses an opaque, flat white composer. Incognito keeps its
-        // existing translucent surface, dashed outline and elevation; Dark Mode is unchanged.
+        // Normal Light Mode uses an opaque white composer. Incognito retains its
+        // translucent surface and dashed outline; every composer uses the same subtle 1dp shadow.
         val lightNormalComposer = !incognito && !isNightMode()
         val btn = dp(36)
         val composer = FrameLayout(this).apply {
@@ -2548,7 +2548,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            elevation = if (lightNormalComposer) dp(1).toFloat() else dp(2).toFloat()
+            elevation = dp(1).toFloat()
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(8), dp(8), dp(8), dp(8))
