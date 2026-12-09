@@ -11279,31 +11279,38 @@ class MainActivity : AppCompatActivity() {
                     }
                 } else establishConnection()
             }
-            result.onSuccess { connection ->
+            val connection = result.getOrNull()
+            if (connection != null) {
                 val updated = connecting.copy(protocolVersion = connection.protocolVersion)
                 mcpStore.save(updated)
-                mcpSessions[account.id] = connection.sessionId
                 mcpCredentialVault.saveAccountSession(account.id, connection.sessionId)
-                mcpDiscoveredTools[account.id] = connection.tools
                 mcpAccountStore.updateStatus(account.id, McpAccount.Status.CONNECTED)
-                if (com.cndrih.oreshnik.mcp.McpReconnectPresentationPolicy.shouldPresentConnectionUi(automaticReconnect)) {
-                    toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
-                    if (!isFinishing && !isDestroyed) connectorDetails(updated)
-                } else {
-                    AppFileLogger.functionEvent(
-                        "McpRestore",
-                        "connectMcp",
-                        "CONNECTED",
-                        "connector=${updated.id.take(40)} account=${account.id.take(8)} tools=${connection.tools.size}"
-                    )
+                // Activity-owned mutable maps and any connector navigation are always touched on Main.
+                withContext(Dispatchers.Main.immediate) {
+                    mcpSessions[account.id] = connection.sessionId
+                    mcpDiscoveredTools[account.id] = connection.tools
+                    if (com.cndrih.oreshnik.mcp.McpReconnectPresentationPolicy.shouldPresentConnectionUi(automaticReconnect)) {
+                        toast("Connected ${updated.name} · ${account.alias}: ${connection.tools.size} tools discovered.")
+                        if (!isFinishing && !isDestroyed) connectorDetails(updated)
+                    } else {
+                        AppFileLogger.functionEvent(
+                            "McpRestore",
+                            "connectMcp",
+                            "CONNECTED",
+                            "connector=${updated.id.take(40)} account=${account.id.take(8)} tools=${connection.tools.size}"
+                        )
+                    }
                 }
-            }.onFailure { error ->
+            } else {
+                val error = result.exceptionOrNull() ?: IllegalStateException("MCP connection failed without an error.")
                 val status = if (isMcpUnauthorized(error) || error.message.orEmpty().contains("expired", true))
                     McpAccount.Status.NEEDS_REAUTH else McpAccount.Status.ERROR
                 val canRetryWithSavedCredentials = status != McpAccount.Status.NEEDS_REAUTH &&
                     hasReusableMcpCredentials(saved, account)
                 mcpAccountStore.updateStatus(account.id, status)
-                val anotherConnected = mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
+                val anotherConnected = withContext(Dispatchers.Main.immediate) {
+                    mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
+                }
                 if (!anotherConnected) mcpStore.save(saved.copy(enabled = false))
                 if (automaticReconnect) {
                     AppFileLogger.warn(
@@ -11311,7 +11318,7 @@ class MainActivity : AppCompatActivity() {
                         "Background MCP reconnect failed account=${account.id.take(8)} status=$status",
                         error
                     )
-                    return@onFailure
+                    return@launch
                 }
                 if (isAndroidHostnameAwareTrustManagerFailure(error)) {
                     AppFileLogger.warn("McpOAuth", "Connector handshake failed with Android hostname-aware TLS validation; saved authentication remains available for retry. account=" + account.id.take(8))
