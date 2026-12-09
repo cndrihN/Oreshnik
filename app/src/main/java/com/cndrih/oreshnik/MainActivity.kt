@@ -11309,9 +11309,8 @@ class MainActivity : AppCompatActivity() {
                 val canRetryWithSavedCredentials = status != McpAccount.Status.NEEDS_REAUTH &&
                     hasReusableMcpCredentials(saved, account)
                 mcpAccountStore.updateStatus(account.id, status)
-                val anotherConnected = withContext(Dispatchers.Main.immediate) {
-                    mcpAccountStore.list(saved.id).any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
-                }
+                val anotherConnected = mcpAccountStore.list(saved.id)
+                    .any { it.id != account.id && mcpDiscoveredTools.containsKey(it.id) }
                 if (!anotherConnected) mcpStore.save(saved.copy(enabled = false))
                 if (automaticReconnect) {
                     AppFileLogger.warn(
