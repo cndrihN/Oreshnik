@@ -266,8 +266,9 @@ class MainActivity : AppCompatActivity() {
     internal var pendingDictation: ((String) -> Unit)? = null
     internal val requestDictation = 6109
     internal val messages = mutableListOf<ChatMessage>()
-    internal val mcpSessions = mutableMapOf<String, String?>()
-    internal val mcpDiscoveredTools = mutableMapOf<String, List<McpRemoteTool>>()
+    // MCP calls run in background coroutines; guard shared account/session caches across dispatchers.
+    internal val mcpSessions = java.util.Collections.synchronizedMap(mutableMapOf<String, String?>())
+    internal val mcpDiscoveredTools = ConcurrentHashMap<String, List<McpRemoteTool>>()
     internal data class McpToolBinding(
         val profile: McpServerProfile,
         val tool: McpRemoteTool,
