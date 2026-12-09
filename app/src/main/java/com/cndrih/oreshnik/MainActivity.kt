@@ -36,6 +36,7 @@ import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
 import com.cndrih.oreshnik.ui.OreshnikAnimatedLogo
 import com.cndrih.oreshnik.ui.ChatBubbleWidthPolicy
+import com.cndrih.oreshnik.ui.BottomNavigationVisibilityPolicy
 import com.cndrih.oreshnik.ui.RemotePreviewLoader
 import com.cndrih.oreshnik.ui.SwarmOrchestrationCardView
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
@@ -141,7 +142,9 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.CompletableDeferred
 import java.util.UUID
@@ -209,6 +212,8 @@ class MainActivity : AppCompatActivity() {
     private val recentSessionOpenGate = LatestRequestGate()
 
     private val mcpRegistryClient = McpRegistryClient()
+    // Bound startup reconnect work so failed/slow MCP servers cannot swamp the UI or network dispatcher.
+    private val automaticMcpReconnectSemaphore = Semaphore(2)
     // Rotates visual-model probe order while still choosing the fastest successful endpoint.
     private val visionModelRotation = java.util.concurrent.atomic.AtomicInteger(0)
     private val marketplaceSearchHandler = Handler(Looper.getMainLooper())
@@ -581,11 +586,14 @@ class MainActivity : AppCompatActivity() {
                     applicationContext,
                     currentRuntimeBuildVersion()
                 )
-                // Restore live MCP sessions for accounts that were connected before the app closed.
-                mcpStore.list().filter { it.enabled }.forEach { profile ->
-                    mcpAccountStore.list(profile.id)
-                        .filter { it.status == McpAccount.Status.CONNECTED }
-                        .forEach { account -> connectMcp(profile, account, automaticReconnect = true) }
+                // Restore live MCP sessions off the UI thread. Connection attempts are separately
+                // throttled and time-bounded inside connectMcp so slow servers cannot stall navigation.
+                withContext(Dispatchers.IO) {
+                    mcpStore.list().filter { it.enabled }.forEach { profile ->
+                        mcpAccountStore.list(profile.id)
+                            .filter { it.status == McpAccount.Status.CONNECTED }
+                            .forEach { account -> connectMcp(profile, account, automaticReconnect = true) }
+                    }
                 }
             }
             markMainActivityReady()
@@ -1620,8 +1628,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Clears the scrolling content area and hides the pinned composer; chat() shows it again.
-     * The bottom navigation dock is reserved for the primary Chat and Projects sections.
-     * Code, Artifacts and all standalone screens keep it hidden, even if they pass their tab ID.
+     * The shared bottom dock belongs to all four primary sections: Chat, Projects, Code and Artifacts.
+     * Full-screen viewers and standalone drawer screens pass tabHidden and keep it hidden.
      */
     internal fun resetBody(tab: Int = tabHidden) {
         if (readAloudIcon != null) stopReadAloud()
@@ -1635,7 +1643,9 @@ class MainActivity : AppCompatActivity() {
         }
         updateChatOverlayInsets?.invoke()
         selectedTab = tab
-        navWanted = tab == R.id.nav_chat || tab == R.id.nav_projects
+        navWanted = BottomNavigationVisibilityPolicy.isPrimaryTab(
+            tab, R.id.nav_chat, R.id.nav_projects, R.id.nav_code, R.id.nav_artifacts
+        )
         if (::bottomNavHost.isInitialized) { styleBottomNav(); applyNavVisibility() }
     }
 
@@ -1868,15 +1878,6 @@ class MainActivity : AppCompatActivity() {
             textSize = 12f
             setTextColor(getColor(R.color.text_secondary))
         }
-        val recentDeleteSelected = TextView(this).apply {
-            text = "Delete"
-            textSize = 13f
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setTextColor(getColor(R.color.accent_blue))
-            setPadding(dp(12), dp(8), dp(8), dp(8))
-            isClickable = true
-            isFocusable = true
-        }
         val recentCancelSelection = TextView(this).apply {
             text = "Cancel"
             textSize = 13f
@@ -1886,16 +1887,15 @@ class MainActivity : AppCompatActivity() {
             isFocusable = true
         }
         recentSelectionBar.addView(recentSelectionSummary, LinearLayout.LayoutParams(0, -2, 1f))
-        recentSelectionBar.addView(recentDeleteSelected)
         recentSelectionBar.addView(recentCancelSelection)
         drawerItems.addView(recentSelectionBar, LinearLayout.LayoutParams(-1, -2))
         drawerItems.addView(recentChats)
 
+        var updateRecentFooterAction: () -> Unit = {}
         fun updateRecentSelectionControls() {
             recentSelectionBar.visibility = if (selectingRecentChats) View.VISIBLE else View.GONE
             recentSelectionSummary.text = "${selectedRecentChatIds.size} selected"
-            recentDeleteSelected.isEnabled = selectedRecentChatIds.isNotEmpty()
-            recentDeleteSelected.alpha = if (selectedRecentChatIds.isNotEmpty()) 1f else .45f
+            updateRecentFooterAction()
         }
 
         var refreshRecents: () -> Unit = {}
@@ -1952,9 +1952,6 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        recentDeleteSelected.setOnClickListener {
-            deleteRecentSessions(selectedRecentChatIds.toSet(), latestRecentSessions)
-        }
         recentCancelSelection.setOnClickListener {
             selectedRecentChatIds.clear()
             selectingRecentChats = false
@@ -2107,7 +2104,7 @@ class MainActivity : AppCompatActivity() {
         drawerScroll.addView(drawerItems)
         drawer.addView(drawerScroll, LinearLayout.LayoutParams(-1, 0, 1f))
 
-        // Footer: one compact New chat action. There is no account/login profile in this app.
+        // Footer action switches between New chat and a destructive Delete action while recent chats are selected.
         val footer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
@@ -2115,6 +2112,16 @@ class MainActivity : AppCompatActivity() {
         }
         // Keep the action aligned to the trailing edge now that the unused avatar is removed.
         footer.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+        val footerActionIcon = androidx.appcompat.widget.AppCompatImageView(this).apply {
+            setImageResource(R.drawable.ic_plus)
+            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.send_button_text))
+        }
+        val footerActionLabel = TextView(this).apply {
+            text = "New chat"
+            textSize = 14f
+            setTextColor(getColor(R.color.send_button_text))
+            setPadding(dp(10), 0, 0, 0)
+        }
         val newChatPill = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER
@@ -2123,20 +2130,28 @@ class MainActivity : AppCompatActivity() {
             isClickable = true
             isFocusable = true
             setOnClickListener {
-                startNewSession()
-                appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+                if (selectingRecentChats && selectedRecentChatIds.isNotEmpty()) {
+                    deleteRecentSessions(selectedRecentChatIds.toSet(), latestRecentSessions)
+                } else {
+                    startNewSession()
+                    appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+                }
             }
         }
-        newChatPill.addView(androidx.appcompat.widget.AppCompatImageView(this).apply {
-            setImageResource(R.drawable.ic_plus)
-            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.send_button_text))
-        }, LinearLayout.LayoutParams(dp(20), dp(20)))
-        newChatPill.addView(TextView(this).apply {
-            text = "New chat"
-            textSize = 14f
-            setTextColor(getColor(R.color.send_button_text))
-            setPadding(dp(10), 0, 0, 0)
-        })
+        newChatPill.addView(footerActionIcon, LinearLayout.LayoutParams(dp(20), dp(20)))
+        newChatPill.addView(footerActionLabel)
+        updateRecentFooterAction = {
+            val deleting = selectingRecentChats && selectedRecentChatIds.isNotEmpty()
+            val actionColor = getColor(if (deleting) R.color.danger_red else R.color.send_button)
+            val contentColor = getColor(R.color.send_button_text)
+            newChatPill.background = drawerShape(actionColor, dp(22).toFloat())
+            footerActionIcon.setImageResource(if (deleting) R.drawable.ic_delete else R.drawable.ic_plus)
+            footerActionIcon.imageTintList = android.content.res.ColorStateList.valueOf(contentColor)
+            footerActionLabel.text = if (deleting) "Delete" else "New chat"
+            footerActionLabel.setTextColor(contentColor)
+            newChatPill.contentDescription = if (deleting) "Delete selected chats" else "New chat"
+        }
+        updateRecentFooterAction()
         footer.addView(newChatPill, LinearLayout.LayoutParams(-2, dp(44)))
         drawer.addView(footer, LinearLayout.LayoutParams(-1, -2))
 
@@ -2533,7 +2548,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            elevation = if (lightNormalComposer) 0f else dp(2).toFloat()
+            elevation = if (lightNormalComposer) dp(1).toFloat() else dp(2).toFloat()
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(8), dp(8), dp(8), dp(8))
@@ -11239,12 +11254,12 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val connecting = saved.copy(enabled = true)
-        mcpStore.save(connecting)
-        lifecycleScope.launch {
+        lifecycleScope.launch(if (automaticReconnect) Dispatchers.IO else Dispatchers.Main.immediate) {
             val result = runCatching {
-                val manager = (application as OreshnikApplication).mcpSdkConnectionManager
-                val token = mcpAccountAccessToken(connecting, account)
-                try {
+                mcpStore.save(connecting)
+                suspend fun establishConnection() = try {
+                    val manager = (application as OreshnikApplication).mcpSdkConnectionManager
+                    val token = mcpAccountAccessToken(connecting, account)
                     manager.connect(account.id, connecting, mcpSdkRequestHeaders(account, token))
                 } catch (authError: Exception) {
                     // The SDK handshake is safe to retry: a 401 is rejected before a session is established.
@@ -11255,8 +11270,14 @@ class MainActivity : AppCompatActivity() {
                         val currentTokens = mcpCredentialVault.readTokenSet(account.id) ?: throw authError
                         refreshMcpTokenSet(account.id, connecting.endpoint, currentTokens.accessToken).accessToken
                     }
+                    val manager = (application as OreshnikApplication).mcpSdkConnectionManager
                     manager.connect(account.id, connecting, mcpSdkRequestHeaders(account, refreshedToken))
                 }
+                if (automaticReconnect) {
+                    automaticMcpReconnectSemaphore.withPermit {
+                        kotlinx.coroutines.withTimeout(30_000L) { establishConnection() }
+                    }
+                } else establishConnection()
             }
             result.onSuccess { connection ->
                 val updated = connecting.copy(protocolVersion = connection.protocolVersion)
@@ -15105,7 +15126,7 @@ class MainActivity : AppCompatActivity() {
 
     internal fun buildBottomNav(): View {
         // Measured from the Claude reference at 2.75 px/dp: 62.5dp pill, 21dp side margins, 2dp inner padding, tabs fill the
-        // pill edge to edge and the selected tab is a full stadium. Flat surface with 0dp elevation and no drop shadow.
+        // pill edge to edge and the selected tab is a full stadium, with a restrained 1dp surface shadow.
         // 15.6dp gap above it to the composer (8dp composer margin + 7.6dp here), so spacing stays consistent.
         bottomNavHost = FrameLayout(this).apply {
             setPadding(dp(21), dpf(7.6f), dp(21), dp(8))
@@ -15123,8 +15144,8 @@ class MainActivity : AppCompatActivity() {
                 cornerRadius = dp(40).toFloat()
             }
             outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            // Light Mode is fully opaque and flat; retain the existing night-mode surface/elevation.
-            elevation = if (isNightMode()) dp(2).toFloat() else 0f
+            // A subtle 1dp shadow separates the dock from scrolling content in both themes.
+            elevation = dp(1).toFloat()
             translationZ = 0f
             stateListAnimator = null
             setPadding(dp(2), dp(2), dp(2), dp(2))
@@ -15177,7 +15198,9 @@ class MainActivity : AppCompatActivity() {
 
     /** The bar hides while the keyboard is open and on full-screen viewers/editors. */
     internal fun applyNavVisibility() {
-        val allowedSection = selectedTab == R.id.nav_chat || selectedTab == R.id.nav_projects
+        val allowedSection = BottomNavigationVisibilityPolicy.isPrimaryTab(
+            selectedTab, R.id.nav_chat, R.id.nav_projects, R.id.nav_code, R.id.nav_artifacts
+        )
         bottomNavHost.visibility = if (navWanted && allowedSection && !imeVisible) View.VISIBLE else View.GONE
         updateChatOverlayInsets?.invoke()
     }
