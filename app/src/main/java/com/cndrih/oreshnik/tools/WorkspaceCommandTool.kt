@@ -36,6 +36,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
     private val workspace = workspaceAccess.root
     private val runtimeRoot = File(app.filesDir, "runtimes").apply { mkdirs() }
+    private val installedTools = WorkspaceInstalledToolStore(app)
     private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") {
         "decompilers/java-21-openjdk-x86_64"
     } else {
@@ -89,7 +90,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun availableCommands(): List<String> {
         val resolved = runtimeCommands()
-        return COMMANDS.filter { command ->
+        val bundledCommands = COMMANDS.filter { command ->
             isCommandCategoryEnabled(command) && when {
                 command in PROCESS_INSPECTION_COMMANDS -> true
                 command == "remote-tool" -> isCategoryEnabled("network") && resolved["ssh"] != null
@@ -104,6 +105,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 else -> resolved[command] != null
             }
         }
+        return (bundledCommands + installedTools.listCommandNames().filter(::isCommandCategoryEnabled)).distinct().sorted()
     }
 
     fun capabilityReport(): String = buildString {
@@ -324,8 +326,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val command = requestedCommand.lowercase()
             commandForDiagnostics = command
-            if (command !in COMMANDS) {
-                return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " + COMMANDS.joinToString(), "unsupported_command")
+            val installedExecutable = installedTools.resolve(command)
+            if (command !in COMMANDS && installedExecutable == null) {
+                return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " +
+                    (COMMANDS + installedTools.listCommandNames()).distinct().joinToString(), "unsupported_command")
             }
             val category = categoryForCommand(command)
             require(category == null || isCategoryEnabled(category)) {
@@ -337,6 +341,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val project = if (relative.isBlank() || relative == ".") root else File(root, relative).canonicalFile
             require(project.path == root.path || project.path.startsWith(root.path + File.separator)) { "Project path escapes the private workspace" }
             require(project.isDirectory) { "Project directory does not exist: " + relative }
+            WorkspaceCommandOutputPathPolicy.rejectionReason(command, args, root, project)?.let { reason ->
+                return@withContext ToolResult(false, reason, "workspace_output_outside_root")
+            }
 
             if (command in BUNDLED_RUNTIME_COMMANDS) {
                 WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
@@ -573,6 +580,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 File(kotlinHome, "bin").path,
                 File(app.filesDir, "radare2/bin").path, File(runtimeRoot, "security-tools/bin").path, File(runtimeRoot, "security-tools/rizin/bin").path,
                 File(project, "node_modules/.bin").path, File(project, "vendor/bin").path,
+                installedTools.executableDirectories().map { it.absolutePath }.joinToString(File.pathSeparator),
                 System.getenv("PATH").orEmpty()
             ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
             ndkToolchainStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -618,6 +626,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         javaHome.resolve("lib").path, javaHome.resolve("lib/server").path, javaHome.resolve("lib/jli").path,
                         File(runtimeRoot, "lib").path, File(runtimeRoot, "lib64").path, File(runtimeRoot, "network/lib").path, File(runtimeRoot, "security-tools/rizin/lib").path, File(runtimeRoot, "security-tools/rizin/lib64").path,
                         File(app.filesDir, "radare2/lib").path, File(app.filesDir, "libs").path,
+                        installedTools.libraryDirectories().map { it.absolutePath }.joinToString(File.pathSeparator),
                         if (command == "r2" || command == "radare2") radare2LibraryDirectories().map { it.absolutePath }.joinToString(File.pathSeparator) else "",
                         System.getenv("LD_LIBRARY_PATH").orEmpty()
                     ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
@@ -1519,6 +1528,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     private fun resolve(command: String): File? {
+        // User-installed tools are resolved only from the app-private verified runtime registry.
+        installedTools.resolve(command)?.let { return it }
         // These are embedded or built-in dispatch adapters, not shell binaries.
         if (command in EMBEDDED_PYTHON_COMMANDS || command in setOf("git", "grep", "file", "php", "composer")) return null
         if (command in NDK_TOOLCHAIN_COMMANDS) {
@@ -1689,7 +1700,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         synchronized(runtimeCommandCacheLock) {
             if (now < runtimeCommandCacheExpiresAt) return runtimeCommandCache ?: emptyMap()
         }
-        val resolved = COMMANDS.filterNot { it in setOf("git", "php", "composer") }.associateWith { resolve(it) }
+        val resolved = COMMANDS.filterNot { it in setOf("git", "php", "composer") }.associateWith { resolve(it) }.toMutableMap()
+        installedTools.listCommandNames().forEach { name -> resolved[name] = installedTools.resolve(name) }
         synchronized(runtimeCommandCacheLock) {
             runtimeCommandCache = resolved
             runtimeCommandCacheExpiresAt = now + RUNTIME_COMMAND_CACHE_TTL_MS
@@ -1898,6 +1910,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         private const val MAX_PROCESS_LOG_BYTES = 8L * 1024L * 1024L
         private const val MAX_PROGRESS_READ_BYTES = 256L * 1024L
 
+        internal fun isReservedCommandName(name: String): Boolean {
+            val normalized = name.trim().lowercase()
+            return normalized in COMMANDS || normalized in setOf(
+                "sh", "zsh", "env", "su", "sudo", "toybox", "busybox",
+                "sed", "awk", "xargs", "chmod", "chown", "cp", "mv", "rm", "mkdir",
+                "cat", "ls", "pwd", "touch", "grep", "find", "tar", "zip", "unzip",
+                "workspace_command", "workspace_command_run", "workspace_command_pipeline",
+                "workspace_preview_control", "workspace_tool_install", "agent_swarm",
+                "root_shell", "device_use", "browser_use"
+            )
+        }
         private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox", "ffmpeg", "ffprobe")
         private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
         private val NDK_TOOLCHAIN_COMMANDS = setOf(

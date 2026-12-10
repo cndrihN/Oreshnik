@@ -1,11 +1,23 @@
 package com.cndrih.oreshnik.tools
 
-/** Validates required payloads for project file mutations before requesting user approval. */
+/** Validates required payloads for project file operations before asking for user approval. */
 internal object WorkspaceFileArgumentPolicy {
+    private val pathActions = setOf("read", "write", "mkdir", "delete", "stage_write", "stage_delete")
     private val contentActions = setOf("write", "stage_write")
 
+    fun isMissingRequiredPath(action: String?, path: String?): Boolean {
+        val normalizedAction = action?.trim()?.lowercase() ?: return false
+        return normalizedAction in pathActions && path.isNullOrBlank()
+    }
+
+    fun missingPathMessage(action: String?): String {
+        val operation = action?.takeIf { it.isNotBlank() } ?: "read"
+        return "workspace_files action=$operation requires a non-empty workspace-relative 'path' field. " +
+            "Use the exact project-relative file or directory path. To list the workspace root, use action=list and omit path (or use '.')."
+    }
+
     fun isMissingRequiredContent(action: String?, content: Any?): Boolean {
-        val normalizedAction = action?.lowercase() ?: return false
+        val normalizedAction = action?.trim()?.lowercase() ?: return false
         return normalizedAction in contentActions && content !is String
     }
 

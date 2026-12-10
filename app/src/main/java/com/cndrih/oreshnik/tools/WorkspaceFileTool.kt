@@ -23,11 +23,20 @@ class WorkspaceFileTool(
         permissionLabel = "Read and modify files in the selected Oreshnik project folder"
     )
 
-    override suspend fun execute(request: ToolRequest): ToolResult = try {
-        // A pull is an explicit workspace operation, not a precondition for every read/write.
-        // Never replace local files automatically after a previous failed push-back.
-        val action = request.arguments["action"].orEmpty().lowercase()
+    override suspend fun execute(request: ToolRequest): ToolResult {
+        return try {
+        val action = request.arguments["action"].orEmpty().trim().lowercase()
         val path = request.arguments["path"].orEmpty()
+        if (WorkspaceFileArgumentPolicy.isMissingRequiredPath(action, path)) {
+            return ToolResult(false, WorkspaceFileArgumentPolicy.missingPathMessage(action), "missing_path")
+        }
+        // Match workspace_command_run: read-only file operations refresh the selected SAF folder
+        // into the app-private mirror first. Do not pull while local writes are awaiting push-back.
+        if (action in setOf("list", "read") &&
+            workspaceAccess.isExternalSelected && !workspaceAccess.hasPendingLocalChanges
+        ) {
+            workspaceAccess.syncFromSelected()
+        }
         val target = if ((path.isBlank() || (action == "list" && path.trim() == ".")) &&
             action in setOf("list", "changes", "apply_changes", "discard_changes")) root else resolve(path)
         when (action) {
@@ -113,9 +122,10 @@ class WorkspaceFileTool(
     } catch (error: IllegalArgumentException) {
         AppFileLogger.warn("WorkspaceFiles", "Rejected workspace file request: " + (error.message ?: "invalid arguments"))
         ToolResult(false, error.message ?: "Invalid workspace request", "invalid_arguments")
-    } catch (error: Exception) {
-        AppFileLogger.error("WorkspaceFiles", "Workspace file operation failed", error)
-        ToolResult(false, error.message ?: "Workspace operation failed", "workspace_error")
+        } catch (error: Exception) {
+            AppFileLogger.error("WorkspaceFiles", "Workspace file operation failed", error)
+            ToolResult(false, error.message ?: "Workspace operation failed", "workspace_error")
+        }
     }
 
     private fun writeLocalAtomically(target: File, content: String) {

@@ -57,6 +57,19 @@ class AgentProfileStore(context: Context) {
             if (upgraded.isNotEmpty()) persist(upgraded)
             prefs.edit().putBoolean("agent_swarm_tool_migrated_v1", true).apply()
         }
+        if (!prefs.getBoolean("workspace_tool_install_tool_migrated_v1", false)) {
+            // Preserve intentionally restricted custom profiles. Full built-in profiles inherit
+            // the installer, but every actual binary download still requires user approval.
+            val previousBuiltInTools = AgentProfile("migration", "Migration").toolIds -
+                setOf("agent_swarm", "workspace_tool_install")
+            upgraded = upgraded.map { profile ->
+                if (previousBuiltInTools.all { it in profile.toolIds }) {
+                    profile.copy(toolIds = profile.toolIds + "workspace_tool_install")
+                } else profile
+            }
+            if (upgraded.isNotEmpty()) persist(upgraded)
+            prefs.edit().putBoolean("workspace_tool_install_tool_migrated_v1", true).apply()
+        }
         return upgraded
     }
     fun get(id: String): AgentProfile? = list().firstOrNull { it.id == id }

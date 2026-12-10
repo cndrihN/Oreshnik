@@ -1,23 +1,13 @@
 package com.cndrih.oreshnik.agents
 
 /**
- * Stops an agent task from burning model rounds by repeating the same deterministic tool failure.
- *
- * Structured domain errors use their stable error code, so changing paths or diagnostic detail
- * does not reset the guard. Generic process failures still include the normalized first output
- * line so unrelated command errors are not treated as identical.
+ * Tracks consecutive failures independently for each tool so recovery hints can become more
+ * specific without imposing a fixed retry cutoff. The task's overall step budget and Stop action
+ * remain the resource/cancellation boundaries.
  */
-internal class RepeatedToolFailureGuard(
-    val maxConsecutiveIdenticalFailures: Int = DEFAULT_MAX_CONSECUTIVE_IDENTICAL_FAILURES
-) {
-    private var lastSignature: String? = null
-    private var consecutiveFailures = 0
-
-    init {
-        require(maxConsecutiveIdenticalFailures >= 1) {
-            "The repeated-tool-failure limit must be at least one."
-        }
-    }
+internal class RepeatedToolFailureGuard {
+    private data class FailureState(val signature: String, val count: Int)
+    private val failuresByTool = mutableMapOf<String, FailureState>()
 
     fun recordFailure(
         toolName: String,
@@ -35,7 +25,7 @@ internal class RepeatedToolFailureGuard(
             .take(MAX_SIGNATURE_OUTPUT_CHARS)
 
         if (normalizedTool.isBlank() || (normalizedCode.isBlank() && normalizedOutput.isBlank())) {
-            reset()
+            reset(normalizedTool)
             return 0
         }
 
@@ -44,23 +34,20 @@ internal class RepeatedToolFailureGuard(
         } else {
             "code=$normalizedCode|message=$normalizedOutput"
         }
-        val signature = "$normalizedTool|$signatureDetail"
-        if (signature == lastSignature) {
-            consecutiveFailures++
-        } else {
-            lastSignature = signature
-            consecutiveFailures = 1
-        }
-        return consecutiveFailures
+        val previous = failuresByTool[normalizedTool]
+        val count = if (previous?.signature == signatureDetail) previous.count + 1 else 1
+        failuresByTool[normalizedTool] = FailureState(signatureDetail, count)
+        return count
     }
 
-    fun reset() {
-        lastSignature = null
-        consecutiveFailures = 0
+    /** Reset one tool's sequence; null/blank deliberately resets all task-scoped sequences. */
+    fun reset(toolName: String? = null) {
+        val normalizedTool = toolName?.trim()?.lowercase()
+        if (normalizedTool.isNullOrBlank()) failuresByTool.clear()
+        else failuresByTool.remove(normalizedTool)
     }
 
     companion object {
-        const val DEFAULT_MAX_CONSECUTIVE_IDENTICAL_FAILURES = 3
         private const val MAX_SIGNATURE_OUTPUT_CHARS = 500
         private val GENERIC_FAILURE_CODES = setOf("command_failed", "execution_failed")
     }

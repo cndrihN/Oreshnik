@@ -18,5 +18,9 @@
 -dontwarn javax.management.**
 -dontwarn org.ietf.jgss.**
 
+# Commons Compress has optional Zstandard adapters. Oreshnik's installer only accepts raw, ZIP and
+# tar.gz assets, so Zstandard support is intentionally not packaged on Android.
+-dontwarn com.github.luben.zstd.**
+
 # Optional JPEG2000 decoder. PDFBox remains responsible for falling back when it is absent.
 -dontwarn com.gemalto.jp2.**

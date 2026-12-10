@@ -19,6 +19,7 @@ internal object LocalToolApprovalPolicy {
     fun requiresConfirmation(toolId: String, arguments: Map<String, String>): Boolean {
         val action = arguments["action"].orEmpty().trim().lowercase()
         return when (toolId) {
+            "workspace_tool_install" -> true
             "workspace_command" -> action !in setOf("capabilities", "preview_status")
             "workspace_build" -> true
             "workspace_files" -> action !in passiveWorkspaceFileActions
@@ -42,6 +43,8 @@ internal object LocalToolApprovalPolicy {
         askEveryCall: Boolean,
         connectorAccessMode: String? = null
     ): Boolean {
+        // Executable downloads always require fresh approval, including in Unrestricted mode.
+        if (toolId == "workspace_tool_install") return true
         if (connectorAccessMode == "never") return false
         if (unrestricted) return false
         if (askEveryCall || toolId == "device_use" || connectorAccessMode == "ask") return true
