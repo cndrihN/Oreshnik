@@ -227,6 +227,10 @@ class OreshnikApplication : Application() {
         ConversationSessionStore(applicationContext, roomStoreMirror)
     }
 
+    internal val taskRunStore: com.cndrih.oreshnik.data.TaskRunStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.cndrih.oreshnik.data.TaskRunStore(applicationContext, roomStoreMirror)
+    }
+
     /** MCP SDK clients live at process scope so account sessions survive Activity recreation. */
     internal val mcpSdkConnectionManager: McpSdkConnectionManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         McpSdkConnectionManager()
