@@ -542,7 +542,7 @@ class MainActivity : AppCompatActivity() {
         agentDatabase = processStorage.agentDatabase
         roomStoreMirror = processStorage.roomStoreMirror
         sessionStore = processStorage.conversationSessionStore
-        taskRunStore = TaskRunStore(this, roomStoreMirror)
+        taskRunStore = processStorage.taskRunStore
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var lastVisibleSwarmState = ""
