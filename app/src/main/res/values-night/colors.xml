@@ -108,5 +108,15 @@
     <color name="md3_scrim">#000000</color>
     <color name="chat_stop_button_background">#1F2025</color>
     <color name="chat_stop_button_icon">#F07871</color>
-    <color name="chat_stop_button_border">#414149</color>
+    <!-- Agent swarm surfaces and progress tracks (dark theme). -->
+    <color name="swarm_panel_surface">#222222</color>
+    <color name="swarm_status_surface">#262626</color>
+    <color name="swarm_tile_surface">#1F1F1F</color>
+    <color name="swarm_chip_surface">#193E78</color>
+    <color name="swarm_divider">#383838</color>
+    <color name="swarm_timeline_line">#355B91</color>
+    <color name="swarm_progress_track">#383838</color>
+    <color name="swarm_success">#47C78C</color>
+    <color name="swarm_error">#FF8A80</color>
+</resources>
 </resources>
