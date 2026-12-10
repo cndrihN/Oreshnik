@@ -193,58 +193,72 @@ class WorkspaceToolInstallTool(context: Context) : AgentTool {
             )
     }
 
-    private suspend fun downloadAndHash(url: URL, destination: File, request: ToolRequest): String {
-        var connection: HttpURLConnection? = null
-        val digest = MessageDigest.getInstance("SHA-256")
-        try {
-            connection = url.openConnection() as? HttpURLConnection
+    private suspend fun downloadAndHash(initialUrl: URL, destination: File, request: ToolRequest): String {
+        var currentUrl = initialUrl
+        for (redirectCount in 0..MAX_REDIRECTS) {
+            require(currentUrl.protocol.equals("https", ignoreCase = true) && isOfficialHost(currentUrl.host)) {
+                "Every download and redirect must remain on an official HTTPS release host."
+            }
+            val connection = currentUrl.openConnection() as? HttpURLConnection
                 ?: throw IOException("The release URL did not produce an HTTP connection.")
-            connection.instanceFollowRedirects = true
-            connection.connectTimeout = CONNECT_TIMEOUT_MS
-            connection.readTimeout = READ_TIMEOUT_MS
-            connection.setRequestProperty("User-Agent", "Oreshnik-Workspace-Tool-Installer/1")
-            connection.connect()
-            val responseCode = connection.responseCode
-            require(responseCode in 200..299) { "Release server returned HTTP " + responseCode + "." }
-            require(connection.url.protocol.equals("https", ignoreCase = true) && isOfficialHost(connection.url.host)) {
-                "The release redirected outside Oreshnik's official HTTPS host allow-list."
-            }
-            val declaredSize = connection.contentLengthLong
-            require(declaredSize <= MAX_DOWNLOAD_BYTES) {
-                "The release exceeds Oreshnik's 128 MB download limit."
-            }
-            var total = 0L
-            connection.inputStream.use { input ->
-                BufferedInputStream(input).use { buffered ->
-                    BufferedOutputStream(FileOutputStream(destination)).use { output ->
-                        val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
-                        while (true) {
-                            currentCoroutineContext().ensureActive()
-                            val read = buffered.read(buffer)
-                            if (read < 0) break
-                            total += read
-                            require(total <= MAX_DOWNLOAD_BYTES) {
-                                "The downloaded release exceeds Oreshnik's size limit."
+            try {
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = CONNECT_TIMEOUT_MS
+                connection.readTimeout = READ_TIMEOUT_MS
+                connection.setRequestProperty("User-Agent", "Oreshnik-Workspace-Tool-Installer/1")
+                connection.connect()
+                val responseCode = connection.responseCode
+                if (responseCode in 300..399) {
+                    require(redirectCount < MAX_REDIRECTS) { "The release URL exceeded the redirect limit." }
+                    val location = connection.getHeaderField("Location")
+                        ?: throw IOException("The release server returned a redirect without a Location header.")
+                    val redirected = URL(currentUrl, location)
+                    require(redirected.protocol.equals("https", ignoreCase = true) && isOfficialHost(redirected.host)) {
+                        "The release redirected outside Oreshnik's official HTTPS host allow-list."
+                    }
+                    currentUrl = redirected
+                    continue
+                }
+                require(responseCode in 200..299) { "Release server returned HTTP " + responseCode + "." }
+                val declaredSize = connection.contentLengthLong
+                require(declaredSize <= MAX_DOWNLOAD_BYTES) {
+                    "The release exceeds Oreshnik's 128 MB download limit."
+                }
+                val digest = MessageDigest.getInstance("SHA-256")
+                var total = 0L
+                connection.inputStream.use { input ->
+                    BufferedInputStream(input).use { buffered ->
+                        BufferedOutputStream(FileOutputStream(destination)).use { output ->
+                            val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val read = buffered.read(buffer)
+                                if (read < 0) break
+                                total += read
+                                require(total <= MAX_DOWNLOAD_BYTES) {
+                                    "The downloaded release exceeds Oreshnik's size limit."
+                                }
+                                digest.update(buffer, 0, read)
+                                output.write(buffer, 0, read)
+                                request.onProgress?.invoke(ToolProgressUpdate(
+                                    "Downloading additional command",
+                                    destination.name.take(80),
+                                    total,
+                                    declaredSize.takeIf { it > 0 },
+                                    newOperation = total == read.toLong()
+                                ))
                             }
-                            digest.update(buffer, 0, read)
-                            output.write(buffer, 0, read)
-                            request.onProgress?.invoke(ToolProgressUpdate(
-                                "Downloading additional command",
-                                destination.name.take(80),
-                                total,
-                                declaredSize.takeIf { it > 0 },
-                                newOperation = total == read.toLong()
-                            ))
+                            output.flush()
                         }
-                        output.flush()
                     }
                 }
+                require(total > 0) { "The release server returned an empty file." }
+                return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
+            } finally {
+                connection.disconnect()
             }
-            require(total > 0) { "The release server returned an empty file." }
-            return digest.digest().joinToString("") { byte -> "%02x".format(byte) }
-        } finally {
-            connection?.disconnect()
         }
+        throw IOException("The release redirect limit was exceeded.")
     }
 
     private fun extractZip(archive: File, stagingRoot: File) {
@@ -316,9 +330,13 @@ class WorkspaceToolInstallTool(context: Context) : AgentTool {
         require(pathValue.isNotBlank() && !pathValue.startsWith("/") && !pathValue.contains('\\')) {
             "Archive and executable paths must be relative."
         }
-        val segments = pathValue.split('/').filter { it.isNotBlank() }
-        require(segments.isNotEmpty() && segments.none { it == "." || it == ".." }) {
+        val rawSegments = pathValue.split('/').filter { it.isNotBlank() }
+        require(rawSegments.none { it == ".." }) {
             "Archive path contains an invalid traversal segment."
+        }
+        val segments = rawSegments.filterNot { it == "." }
+        require(segments.isNotEmpty()) {
+            "Archive path must identify a file or directory inside the runtime folder."
         }
         require(segments.size <= 32 && segments.all { it.length <= 200 && !it.contains(':') }) {
             "Archive path contains an invalid or excessively long component."
@@ -407,6 +425,7 @@ class WorkspaceToolInstallTool(context: Context) : AgentTool {
         private const val MAX_ARCHIVE_ENTRIES = 12_000
         private const val CONNECT_TIMEOUT_MS = 20_000
         private const val READ_TIMEOUT_MS = 45_000
+        private const val MAX_REDIRECTS = 5
         private const val PROBE_TIMEOUT_SECONDS = 25L
         private const val MAX_PROBE_OUTPUT_CHARS = 4_000
         private const val EXECUTABLE_MODE = 493 // 0755
