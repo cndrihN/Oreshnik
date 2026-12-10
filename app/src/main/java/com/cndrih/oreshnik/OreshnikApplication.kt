@@ -16,6 +16,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import com.cndrih.oreshnik.data.AdaptiveResourceManager
+import androidx.room.Room
+import com.cndrih.oreshnik.data.AgentDatabase
+import com.cndrih.oreshnik.data.ConversationSessionStore
+import com.cndrih.oreshnik.data.RoomStoreMirror
+import com.cndrih.oreshnik.data.MIGRATION_1_2
+import com.cndrih.oreshnik.data.MIGRATION_2_3
 import com.cndrih.oreshnik.data.AgentTaskFollowUpGate
 import com.cndrih.oreshnik.data.ChatSubmissionGate
 import com.cndrih.oreshnik.data.AgentTaskProgress
@@ -204,6 +210,27 @@ object AppFileLogger {
 }
 
 class OreshnikApplication : Application() {
+    /**
+     * Conversation storage is process-scoped. Agent tasks can outlive MainActivity, so creating a
+     * second Room connection/mirror/store during Activity recreation can race the still-running
+     * task's writes and expose a stale or incomplete transcript to the newly-created Activity.
+     */
+    internal val agentDatabase: AgentDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+            .build()
+    }
+    internal val roomStoreMirror: RoomStoreMirror by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        RoomStoreMirror(agentDatabase)
+    }
+    internal val conversationSessionStore: ConversationSessionStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        ConversationSessionStore(applicationContext, roomStoreMirror)
+    }
+
+    internal val taskRunStore: com.cndrih.oreshnik.data.TaskRunStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
+        com.cndrih.oreshnik.data.TaskRunStore(applicationContext, roomStoreMirror)
+    }
+
     /** MCP SDK clients live at process scope so account sessions survive Activity recreation. */
     internal val mcpSdkConnectionManager: McpSdkConnectionManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         McpSdkConnectionManager()
