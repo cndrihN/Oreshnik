@@ -4757,12 +4757,20 @@ class MainActivity : AppCompatActivity() {
                             "workspace_command_run" -> argsMap["action"] = "run"
                             "workspace_command_pipeline" -> argsMap["action"] = "pipeline"
                         }
-                        if (taskRequiresSwarm && !swarmCompleted &&
-                            com.cndrih.oreshnik.agents.WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(exposedName, argsMap)
-                        ) {
-                            val gateMessage = "This task requires agent_swarm before project-changing Workspace work. " +
+                        val remoteMutationActionValues = argsMap
+                            .filterKeys { it in setOf("action", "operation", "method", "command", "verb") }
+                            .values.toList()
+                        val connectedToolMutates = binding != null &&
+                            com.cndrih.oreshnik.tools.McpToolRiskPolicy.requiresConfirmation(
+                                binding.tool.name, remoteMutationActionValues, annotatedSensitive = false
+                            )
+                        val requiresSwarmBeforeThisCall =
+                            com.cndrih.oreshnik.agents.WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(exposedName, argsMap) ||
+                                connectedToolMutates
+                        if (taskRequiresSwarm && !swarmCompleted && requiresSwarmBeforeThisCall) {
+                            val gateMessage = "This task requires agent_swarm before project-changing Workspace or connected-tool work. " +
                                 "Call agent_swarm now with at least two independent specialists, wait for all child results, then continue. " +
-                                "Read-only discovery calls may be used first. No project-changing action was executed."
+                                "Read-only Workspace and connector discovery calls may be used first. No mutating action was executed."
                             val gateStep = step("tool", "Blocked $exposedName until required specialist swarm completes")
                             setStepDetail(gateStep, "Mandatory delegation", gateMessage, "Blocked")
                             trace("warning", "Workspace action blocked pending specialist swarm", exposedName.take(100))
