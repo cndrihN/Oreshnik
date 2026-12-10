@@ -159,7 +159,7 @@ class WorkspaceToolInstallTool(context: Context) : AgentTool {
         require(array.length() in 1..24) { "test_args must contain between 1 and 24 arguments." }
         return (0 until array.length()).map { index ->
             val value = array.opt(index)
-            require(value is String && value.length <= 500 && value.indexOf(0) < 0) {
+            require(value is String && value.length <= 500 && value.none { it.code == 0 }) {
                 "Every test_args value must be a string of at most 500 characters."
             }
             value
