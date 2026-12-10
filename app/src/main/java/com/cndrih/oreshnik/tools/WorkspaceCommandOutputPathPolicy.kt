@@ -51,7 +51,7 @@ internal object WorkspaceCommandOutputPathPolicy {
                         index++
                     }
                     short.any { arg.startsWith(it) && arg.length > it.length } -> {
-                        values += arg.drop(2)
+                        values += arg.drop(2).removePrefix("=")
                         index++
                     }
                     else -> index++
@@ -61,6 +61,8 @@ internal object WorkspaceCommandOutputPathPolicy {
         when (command) {
             "jadx", "javac", "d8", "r8", "cmake", "ninja", "make" ->
                 collectOptions(setOf("-d", "-B", "-C"), setOf("--output-dir", "--build", "--directory"))
+            "aapt", "aapt2", "aidl" ->
+                collectOptions(setOf("-o"), setOf("--output", "--out"))
             "apktool" ->
                 collectOptions(setOf("-o"), setOf("--output", "--output-dir"))
             "unzip" ->
@@ -80,9 +82,14 @@ internal object WorkspaceCommandOutputPathPolicy {
             }
             "curl" -> collectOptions(setOf("-o"), setOf("--output"))
             "wget" -> collectOptions(setOf("-O"), setOf("--output-document"))
-            "clang", "clang++", "cc", "c++", "ld.lld", "llvm-link", "zipalign", "apksigner" ->
+            "clang", "clang++", "cc", "c++", "ld.lld", "llvm-link" ->
                 collectOptions(setOf("-o"), setOf("--output"))
-            "cp", "mv", "ln", "install" ->
+            "zipalign" -> args.lastOrNull()?.let(values::add)
+            "apksigner" -> collectOptions(setOf("-o"), setOf("--out", "--output"))
+            "npm" -> collectOptions(emptySet(), setOf("--prefix"))
+            "pip", "pip3" -> collectOptions(emptySet(), setOf("--target", "--prefix", "--root"))
+            "composer" -> collectOptions(emptySet(), setOf("--working-dir", "--working-dir="))
+            "cp", "mv", "ln", "install", "rsync" ->
                 args.lastOrNull()?.takeIf { it != "--" }?.let(values::add)
             "mkdir", "rmdir", "touch", "rm" -> {
                 values += args.filterNot { it.startsWith("-") || it == "--" }
