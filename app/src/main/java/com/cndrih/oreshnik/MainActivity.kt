@@ -7915,6 +7915,24 @@ class MainActivity : AppCompatActivity() {
                     properties.put("content", JSONObject().put("type", "string")
                         .put("description", "Required only for write and stage_write. Omit this field for list, read, mkdir, delete, stage_delete, changes and discard_changes. For write/stage_write, pass the complete UTF-8 contents (maximum 1 MB); an empty string is valid only for an intentionally empty file."))
                 }
+                "workspace_tool_install" -> {
+                    properties.put("name", JSONObject().put("type", "string")
+                        .put("description", "Simple command name by which Workspace will invoke this binary, for example rg or jq."))
+                    properties.put("version", JSONObject().put("type", "string")
+                        .put("description", "Exact upstream release version."))
+                    properties.put("url", JSONObject().put("type", "string")
+                        .put("description", "Direct HTTPS release asset URL on an official allow-listed vendor or release host."))
+                    properties.put("sha256", JSONObject().put("type", "string")
+                        .put("description", "Exact 64-character SHA-256 checksum independently verified from upstream release metadata."))
+                    properties.put("archive_format", JSONObject().put("type", "string")
+                        .put("enum", JSONArray(listOf("raw", "zip", "tar.gz"))))
+                    properties.put("executable_path", JSONObject().put("type", "string")
+                        .put("description", "Relative executable path within the archive. For raw downloads, use the saved filename or omit to use name."))
+                    properties.put("test_args", JSONObject().put("type", "array")
+                        .put("items", JSONObject().put("type", "string"))
+                        .put("minItems", 1).put("maxItems", 24)
+                        .put("description", "Required harmless probe arguments such as [\\"--version\\"]. The binary is registered only if the probe exits successfully."))
+                }
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
                     val attachmentActions = if (imageVerificationOnly) {
@@ -7988,6 +8006,7 @@ class MainActivity : AppCompatActivity() {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
                             "workspace_files" -> JSONArray().put("action")
+                            "workspace_tool_install" -> JSONArray(listOf("name", "version", "url", "sha256", "archive_format", "test_args"))
                             "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
@@ -8196,6 +8215,8 @@ class MainActivity : AppCompatActivity() {
                     "Requested Android action: ${args["action"].orEmpty()} · selector: ${args["selector"].orEmpty()}"
                 toolId == "workspace_command" ->
                     "Run a project command. Action: ${args["action"].orEmpty()}\nProject: ${args["project"].orEmpty()}\nCommand: ${args["command"].orEmpty()}\nArguments: ${args["args"].orEmpty().take(1800)}\nPipeline steps: ${args["steps"].orEmpty().take(2600)}\nStandard input: ${args["stdin"].orEmpty().take(600)}\nThis can execute project code and change files in the selected workspace."
+                toolId == "workspace_tool_install" ->
+                    "Install an executable into Oreshnik's private runtime folder.\\nCommand: ${args["name"].orEmpty()}\\nVersion: ${args["version"].orEmpty()}\\nRelease URL: ${args["url"].orEmpty()}\\nSHA-256: ${args["sha256"].orEmpty()}\\nArchive format: ${args["archive_format"].orEmpty()}\\nExecutable path: ${args["executable_path"].orEmpty()}\\nProbe arguments: ${args["test_args"].orEmpty()}\\nThe release will be downloaded, checksum-verified, ABI-checked and tested before registration. It will not be placed in the project folder."
                 toolId == "workspace_build" ->
                     "Run project build task: ${args["task"].orEmpty()}\nProject: ${args["project"].orEmpty()}\nTimeout: ${args["timeout_seconds"].orEmpty()} seconds\nThis executes project build scripts and may run arbitrary project-defined code."
                 toolId == "workspace_files" ->
@@ -11764,6 +11785,7 @@ class MainActivity : AppCompatActivity() {
             register(workspaceBuildTool)
             workspaceCommandTool = WorkspaceCommandTool(this@MainActivity, workspaceFolderAccess, rootAccessManager)
             register(workspaceCommandTool)
+            register(com.cndrih.oreshnik.tools.WorkspaceToolInstallTool(applicationContext))
             register(com.cndrih.oreshnik.tools.McpProfileManagementTool(mcpStore, mcpAccountStore))
             register(com.cndrih.oreshnik.tools.SkillManagementTool(skillStore, agentProfileStore))
             register(com.cndrih.oreshnik.tools.AgentSwarmTool(
@@ -11928,6 +11950,7 @@ class MainActivity : AppCompatActivity() {
             })
             permissionStore.migrateRegisteredTools(list().map { it.id })
             permissionStore.migrateNewSafeTool("agent_swarm", list().map { it.id })
+            permissionStore.migrateNewSafeTool("workspace_tool_install", list().map { it.id })
         }
     }
 
