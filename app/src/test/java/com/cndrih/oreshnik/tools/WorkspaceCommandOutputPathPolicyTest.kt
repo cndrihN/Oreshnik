@@ -45,6 +45,16 @@ class WorkspaceCommandOutputPathPolicyTest {
     }
 
     @Test
+    fun recognizesAttachedOutputOptions() = withWorkspace { root, project, outside ->
+        assertNotNull(WorkspaceCommandOutputPathPolicy.rejectionReason(
+            "jadx", listOf("-d=" + File(outside, "decompiled").absolutePath, "app.apk"), root, project
+        ))
+        assertNotNull(WorkspaceCommandOutputPathPolicy.rejectionReason(
+            "curl", listOf("-o=" + File(outside, "payload.zip").absolutePath, "https://example.org/payload.zip"), root, project
+        ))
+    }
+
+    @Test
     fun rejectsProjectRootsOutsideWorkspace() = withWorkspace { root, _, outside ->
         assertNotNull(WorkspaceCommandOutputPathPolicy.rejectionReason(
             "mkdir", listOf("build"), root, outside
