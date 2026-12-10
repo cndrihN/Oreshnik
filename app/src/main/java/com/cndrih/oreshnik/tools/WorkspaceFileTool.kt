@@ -23,7 +23,8 @@ class WorkspaceFileTool(
         permissionLabel = "Read and modify files in the selected Oreshnik project folder"
     )
 
-    override suspend fun execute(request: ToolRequest): ToolResult = try {
+    override suspend fun execute(request: ToolRequest): ToolResult {
+        return try {
         val action = request.arguments["action"].orEmpty().trim().lowercase()
         val path = request.arguments["path"].orEmpty()
         if (WorkspaceFileArgumentPolicy.isMissingRequiredPath(action, path)) {
@@ -121,9 +122,10 @@ class WorkspaceFileTool(
     } catch (error: IllegalArgumentException) {
         AppFileLogger.warn("WorkspaceFiles", "Rejected workspace file request: " + (error.message ?: "invalid arguments"))
         ToolResult(false, error.message ?: "Invalid workspace request", "invalid_arguments")
-    } catch (error: Exception) {
-        AppFileLogger.error("WorkspaceFiles", "Workspace file operation failed", error)
-        ToolResult(false, error.message ?: "Workspace operation failed", "workspace_error")
+        } catch (error: Exception) {
+            AppFileLogger.error("WorkspaceFiles", "Workspace file operation failed", error)
+            ToolResult(false, error.message ?: "Workspace operation failed", "workspace_error")
+        }
     }
 
     private fun writeLocalAtomically(target: File, content: String) {
