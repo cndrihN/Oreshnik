@@ -1910,6 +1910,17 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         private const val MAX_PROCESS_LOG_BYTES = 8L * 1024L * 1024L
         private const val MAX_PROGRESS_READ_BYTES = 256L * 1024L
 
+        internal fun isReservedCommandName(name: String): Boolean {
+            val normalized = name.trim().lowercase()
+            return normalized in COMMANDS || normalized in setOf(
+                "sh", "zsh", "env", "su", "sudo", "toybox", "busybox",
+                "sed", "awk", "xargs", "chmod", "chown", "cp", "mv", "rm", "mkdir",
+                "cat", "ls", "pwd", "touch", "grep", "find", "tar", "zip", "unzip",
+                "workspace_command", "workspace_command_run", "workspace_command_pipeline",
+                "workspace_preview_control", "workspace_tool_install", "agent_swarm",
+                "root_shell", "device_use", "browser_use"
+            )
+        }
         private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox", "ffmpeg", "ffprobe")
         private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select", "javac")
         private val NDK_TOOLCHAIN_COMMANDS = setOf(
