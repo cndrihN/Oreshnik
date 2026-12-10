@@ -43,6 +43,32 @@ class WorkspaceFileToolTest {
     }
 
     @Test
+    fun listWithoutPathListsWorkspaceRoot() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tool = WorkspaceFileTool(context)
+        val marker = "root-list-no-path-check.txt"
+        val write = tool.execute(ToolRequest(mapOf(
+            "action" to "write", "path" to marker, "content" to "visible"
+        )))
+        assertTrue(write.output, write.success)
+
+        val list = tool.execute(ToolRequest(mapOf("action" to "list")))
+        assertTrue(list.output, list.success)
+        assertTrue(list.output.contains(marker))
+        tool.execute(ToolRequest(mapOf("action" to "delete", "path" to marker)))
+    }
+
+    @Test
+    fun readWithoutPathReturnsActionableMissingPathError() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val tool = WorkspaceFileTool(context)
+        val result = tool.execute(ToolRequest(mapOf("action" to "read")))
+        assertFalse(result.success)
+        assertTrue(result.errorCode == "missing_path")
+        assertTrue(result.output.contains("requires a non-empty"))
+    }
+
+    @Test
     fun createsNestedDirectoriesAndDeletesOnlyEmptyFolders() = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tool = WorkspaceFileTool(context)
