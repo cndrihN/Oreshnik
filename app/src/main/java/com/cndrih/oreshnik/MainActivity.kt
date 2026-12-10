@@ -7953,7 +7953,7 @@ class MainActivity : AppCompatActivity() {
                     properties.put("test_args", JSONObject().put("type", "array")
                         .put("items", JSONObject().put("type", "string"))
                         .put("minItems", 1).put("maxItems", 24)
-                        .put("description", "Required harmless probe arguments such as [\\"--version\\"]. The binary is registered only if the probe exits successfully."))
+                        .put("description", "Required harmless probe arguments, for example --version. The binary is registered only if the probe exits successfully."))
                 }
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
