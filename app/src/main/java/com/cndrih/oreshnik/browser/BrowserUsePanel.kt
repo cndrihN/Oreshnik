@@ -68,6 +68,10 @@ internal data class BrowserPanelOwner(
     }
 }
 
+internal object BrowserPanelLayoutPolicy {
+    const val VIEWPORT_HEIGHT_DP = 240
+}
+
 @SuppressLint("SetJavaScriptEnabled")
 class BrowserUsePanel(context: Context, private val incognito: Boolean = false) : MaterialCardView(context) {
     private data class Tab(
@@ -195,7 +199,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
             isFocusable = false
             contentDescription = "Browser automation pointer"
         }
-        column.addView(frame, LinearLayout.LayoutParams(-1, dp(420)))
+        column.addView(frame, LinearLayout.LayoutParams(-1, dp(BrowserPanelLayoutPolicy.VIEWPORT_HEIGHT_DP)))
         foldableViews.add(frame)
         status.textSize = 10f
         status.setTextColor(context.getColor(R.color.text_secondary))
@@ -1087,8 +1091,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 if (web.width > 0 && web.height > 0) return@withTimeoutOrNull true
 
                 // Prefer the frame's actual measured dimensions. If the frame has not
-                // completed its own measure pass but its card has a real width, use that
-                // width and the browser's declared 420dp viewport height for one layout pass.
+                // completed its own measure pass, use the compact in-chat viewport height.
                 val displayWidth = resources.displayMetrics.widthPixels.takeIf { it > 0 } ?: dp(412)
                 val fallbackWidth = minOf(dp(412), (displayWidth - dp(24)).coerceAtLeast(dp(280)))
                 val availableWidth = frame.width.takeIf { it > 0 }
@@ -1097,7 +1100,8 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 // A fixed fallback viewport is intentional: some WebView implementations
                 // report 0x0 from the view hierarchy even while the DOM has a live layout.
                 // Use a phone-sized 412x915dp viewport so screenshots remain possible.
-                val availableHeight = frame.height.takeIf { it > 0 } ?: dp(915)
+                val availableHeight = frame.height.takeIf { it > 0 }
+                    ?: dp(BrowserPanelLayoutPolicy.VIEWPORT_HEIGHT_DP)
                 if (availableWidth > 0 && availableHeight > 0) {
                     val widthSpec = View.MeasureSpec.makeMeasureSpec(availableWidth, View.MeasureSpec.EXACTLY)
                     val heightSpec = View.MeasureSpec.makeMeasureSpec(availableHeight, View.MeasureSpec.EXACTLY)
