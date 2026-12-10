@@ -66,21 +66,38 @@ internal object WorkspaceTaskPolicy {
 
     private fun isReadOnlyCommand(command: String, rawArgs: String): Boolean {
         val name = command.trim().lowercase()
-        if (name in READ_ONLY_COMMANDS) return true
-        if (name != "git") return false
         val args = runCatching { JSONArray(rawArgs) }.getOrNull()?.let { array ->
             (0 until array.length()).map { array.optString(it).lowercase() }
         } ?: rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        val subcommand = args.firstOrNull()?.removePrefix("-")
-        return subcommand in READ_ONLY_GIT_SUBCOMMANDS
+
+        if (name == "find") {
+            return args.none { it in FIND_MUTATION_OPTIONS }
+        }
+        if (name in READ_ONLY_COMMANDS) return true
+        if (name != "git") return false
+
+        val subcommandIndex = args.indexOfFirst { !it.startsWith("-") }
+        if (subcommandIndex < 0) return false
+        val subcommand = args[subcommandIndex]
+        val options = args.drop(subcommandIndex + 1)
+        val hasOutputOption = options.any {
+            it == "--output" || it.startsWith("--output=") || it == "-o"
+        }
+        if (hasOutputOption) return false
+        return when (subcommand) {
+            "status", "log", "diff", "show", "rev-parse", "ls-files", "describe", "blame", "shortlog" -> true
+            "branch" -> options.all { it in READ_ONLY_BRANCH_OPTIONS || it.startsWith("--sort=") }
+            "remote" -> options.all { it in setOf("-v", "--verbose") }
+            "tag" -> options.all { it in READ_ONLY_TAG_OPTIONS || it.startsWith("--sort=") }
+            else -> false
+        }
     }
 
+    private val FIND_MUTATION_OPTIONS = setOf("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf")
+    private val READ_ONLY_BRANCH_OPTIONS = setOf("-a", "--all", "-r", "--remotes", "-l", "--list", "--show-current", "-v", "-vv", "--verbose")
+    private val READ_ONLY_TAG_OPTIONS = setOf("-l", "--list", "-n", "-v", "--verbose")
     private val READ_ONLY_COMMANDS = setOf(
-        "pwd", "ls", "dir", "find", "fd", "rg", "grep", "cat", "head", "tail", "file",
+        "pwd", "ls", "dir", "fd", "rg", "grep", "cat", "head", "tail", "file",
         "stat", "du", "df", "which", "whoami", "uname", "date"
-    )
-    private val READ_ONLY_GIT_SUBCOMMANDS = setOf(
-        "status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files",
-        "tag", "describe", "blame", "shortlog"
     )
 }
