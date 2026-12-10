@@ -4115,9 +4115,15 @@ class MainActivity : AppCompatActivity() {
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
                 val taskRequiresSwarm = com.cndrih.oreshnik.agents.WorkspaceTaskPolicy.requiresSwarm(text)
-                if (taskRequiresSwarm && !permissionStore.isGranted("agent_swarm")) {
-                    permissionStore.grant("agent_swarm")
-                    AppFileLogger.info("AgentSwarm", "Enabled required delegation for a classified substantial project task")
+                if (taskRequiresSwarm) {
+                    if (!permissionStore.isGranted("agent_swarm")) {
+                        permissionStore.grant("agent_swarm")
+                        AppFileLogger.info("AgentSwarm", "Enabled required delegation for a classified substantial project task")
+                    }
+                    if (!permissionStore.isGranted("workspace_tool_install")) {
+                        permissionStore.grant("workspace_tool_install")
+                        AppFileLogger.info("WorkspaceToolInstall", "Enabled task-scoped installer access; every download still requires explicit approval")
+                    }
                 }
                 var swarmCompleted = false
                 val selectedSkills = skillStore.list().filter { it.enabled && it.id in activeAgent.skillIds }
@@ -4518,7 +4524,11 @@ class MainActivity : AppCompatActivity() {
                             step("note", "Audio candidates could not complete audio analysis; raw audio was discarded.")
                         }
                     }
-                    val toolDefs = buildAgentToolDefinitions(taskSessionId, includeAgentSwarmForTask = taskRequiresSwarm)
+                    val toolDefs = buildAgentToolDefinitions(
+                        taskSessionId,
+                        includeAgentSwarmForTask = taskRequiresSwarm,
+                        includeWorkspaceInstallerForTask = taskRequiresSwarm
+                    )
                     // Execute only web tools actually included in this request. A stale or
                     // hallucinated tool name must not bypass Settings > Web search or
                     // Advanced image verification capability isolation.
@@ -7798,13 +7808,17 @@ class MainActivity : AppCompatActivity() {
     /** Expose local tools and discovered tools from enabled MCP profiles. */
     internal fun buildAgentToolDefinitions(
         conversationId: String? = sessionStore.activeId(),
-        includeAgentSwarmForTask: Boolean = false
+        includeAgentSwarmForTask: Boolean = false,
+        includeWorkspaceInstallerForTask: Boolean = false
     ): Triple<JSONArray, Map<String, McpToolBinding>, Map<String, String>> {
         val definitions = JSONArray()
         val remoteBindings = linkedMapOf<String, McpToolBinding>()
         val localBindings = linkedMapOf<String, String>()
-        val allowedIds = agentProfileStore.active().toolIds +
-            if (includeAgentSwarmForTask) setOf("agent_swarm") else emptySet()
+        val taskRequiredTools = buildSet {
+            if (includeAgentSwarmForTask) add("agent_swarm")
+            if (includeWorkspaceInstallerForTask) add("workspace_tool_install")
+        }
+        val allowedIds = agentProfileStore.active().toolIds + taskRequiredTools
         toolRegistry.list().filter { descriptor ->
             val includedForImageVerification = prefs.advancedImageVerificationEnabled &&
                 descriptor.id == "chat_attachment_files"
