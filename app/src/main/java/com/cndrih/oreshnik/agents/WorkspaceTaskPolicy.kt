@@ -61,6 +61,13 @@ internal object WorkspaceTaskPolicy {
             arguments["command"].orEmpty(),
             arguments["args"].orEmpty()
         )
+        "browser_use" -> arguments["action"].orEmpty().trim().lowercase() in setOf(
+            "click", "tap", "click_link", "type_text", "fill_field", "select_option",
+            "toggle_checkbox", "submit_form", "sign_in", "download", "download_link"
+        )
+        "root_shell" -> true
+        "device_use" -> arguments["action"].orEmpty().trim().lowercase() !in
+            setOf("read_tree", "find_node", "list_apps", "screenshot", "app_info")
         else -> false
     }
 
