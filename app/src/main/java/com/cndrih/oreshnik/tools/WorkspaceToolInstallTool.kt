@@ -193,7 +193,7 @@ class WorkspaceToolInstallTool(context: Context) : AgentTool {
             )
     }
 
-    private fun downloadAndHash(url: URL, destination: File, request: ToolRequest): String {
+    private suspend fun downloadAndHash(url: URL, destination: File, request: ToolRequest): String {
         var connection: HttpURLConnection? = null
         val digest = MessageDigest.getInstance("SHA-256")
         try {
