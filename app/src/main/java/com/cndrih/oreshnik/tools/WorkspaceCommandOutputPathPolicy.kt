@@ -88,7 +88,7 @@ internal object WorkspaceCommandOutputPathPolicy {
             "apksigner" -> collectOptions(setOf("-o"), setOf("--out", "--output"))
             "npm" -> collectOptions(emptySet(), setOf("--prefix"))
             "pip", "pip3" -> collectOptions(emptySet(), setOf("--target", "--prefix", "--root"))
-            "composer" -> collectOptions(emptySet(), setOf("--working-dir", "--working-dir="))
+            "composer" -> collectOptions(emptySet(), setOf("--working-dir"))
             "cp", "mv", "ln", "install", "rsync" ->
                 args.lastOrNull()?.takeIf { it != "--" }?.let(values::add)
             "mkdir", "rmdir", "touch", "rm" -> {
