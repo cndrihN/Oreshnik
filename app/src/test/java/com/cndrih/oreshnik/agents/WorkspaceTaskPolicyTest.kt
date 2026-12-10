@@ -47,6 +47,29 @@ class WorkspaceTaskPolicyTest {
     }
 
     @Test
+    fun browserDeviceAndRootMutationsRequireSwarmFirst() {
+        listOf("click", "fill_field", "submit_form", "sign_in", "download").forEach { action ->
+            assertTrue(action, WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+                "browser_use", mapOf("action" to action)
+            ))
+        }
+        listOf("screenshot", "inspect", "extract_page").forEach { action ->
+            assertFalse(action, WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+                "browser_use", mapOf("action" to action)
+            ))
+        }
+        assertTrue(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "root_shell", mapOf("command" to "mkdir /data/local/tmp")
+        ))
+        assertTrue(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "device_use", mapOf("action" to "tap", "x" to "10", "y" to "20")
+        ))
+        assertFalse(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "device_use", mapOf("action" to "screenshot")
+        ))
+    }
+
+    @Test
     fun readOnlyGitAndFindCallsAreSeparatedFromMutatingVariants() {
         assertFalse(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
             "workspace_command_run", mapOf("command" to "git", "args" to """["branch","--list"]""")
