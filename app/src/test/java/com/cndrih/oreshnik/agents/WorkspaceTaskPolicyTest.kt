@@ -47,6 +47,25 @@ class WorkspaceTaskPolicyTest {
     }
 
     @Test
+    fun readOnlyGitAndFindCallsAreSeparatedFromMutatingVariants() {
+        assertFalse(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "workspace_command_run", mapOf("command" to "git", "args" to """["branch","--list"]""")
+        ))
+        assertFalse(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "workspace_command_run", mapOf("command" to "git", "args" to """["remote","-v"]""")
+        ))
+        assertTrue(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "workspace_command_run", mapOf("command" to "git", "args" to """["branch","-D","old"]""")
+        ))
+        assertTrue(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "workspace_command_run", mapOf("command" to "git", "args" to """["remote","add","origin","https://example.org/repo"]""")
+        ))
+        assertTrue(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
+            "workspace_command_run", mapOf("command" to "find", "args" to """[".","-delete"]""")
+        ))
+    }
+
+    @Test
     fun projectMutationsAndBuildOperationsRequireSwarmFirst() {
         assertTrue(WorkspaceTaskPolicy.requiresSwarmBeforeWorkspaceExecution(
             "workspace_files", mapOf("action" to "write", "path" to "app/src/Main.kt")
