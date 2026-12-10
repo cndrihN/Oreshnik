@@ -1,0 +1,35 @@
+package com.cndrih.oreshnik.agents
+
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ToolFailureRecoveryGuidanceTest {
+    @Test
+    fun missingWorkspaceFilePathSuggestsCorrectActionSpecificArguments() {
+        val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_files", "missing_path", 1)
+        assertTrue(hint.contains("action=list"))
+        assertTrue(hint.contains("workspace-relative path"))
+    }
+
+    @Test
+    fun missingCommandSuggestsCapabilitiesAndCorrectDirectCommandSchema() {
+        val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_run", "missing_command", 1)
+        assertTrue(hint.contains("capabilities"))
+        assertTrue(hint.contains("command and args as separate fields"))
+    }
+
+    @Test
+    fun missingRuntimeSuggestsVerifiedInstallAndTest() {
+        val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_run", "runtime_missing", 2)
+        assertTrue(hint.contains("workspace_tool_install"))
+        assertTrue(hint.contains("SHA-256"))
+        assertTrue(hint.contains("Do not issue the same call unchanged"))
+    }
+
+    @Test
+    fun repeatedGenericFailureRequiresAnAlternativeDiagnosticStrategy() {
+        val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_pipeline", "command_failed", 4)
+        assertTrue(hint.contains("do not issue the same call unchanged"))
+        assertTrue(hint.contains("different diagnostic or repair strategy"))
+    }
+}
