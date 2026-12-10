@@ -118,4 +118,14 @@
     <color name="chat_stop_button_background">#E9ECF1</color>
     <color name="chat_stop_button_icon">#E66F68</color>
     <color name="chat_stop_button_border">#DDE1E8</color>
+    <!-- Agent swarm surfaces and progress tracks (light theme). -->
+    <color name="swarm_panel_surface">#F0F4FC</color>
+    <color name="swarm_status_surface">#F5F7FA</color>
+    <color name="swarm_tile_surface">#FFFFFF</color>
+    <color name="swarm_chip_surface">#DDE9FF</color>
+    <color name="swarm_divider">#DCE2EC</color>
+    <color name="swarm_timeline_line">#90B9F7</color>
+    <color name="swarm_progress_track">#DDE5F2</color>
+    <color name="swarm_success">#159B55</color>
+    <color name="swarm_error">#C43D3D</color>
 </resources>

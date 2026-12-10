@@ -11,6 +11,7 @@ import android.os.SystemClock
 import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
@@ -49,9 +50,9 @@ class SwarmOrchestrationCardView(
     private val primary by lazy { ContextCompat.getColor(context, R.color.text_primary) }
     private val secondary by lazy { ContextCompat.getColor(context, R.color.text_secondary) }
     private val surface by lazy { ContextCompat.getColor(context, R.color.assistant_message) }
-    private val collaborationSurface by lazy { 0xFFF0F4FC.toInt() }
-    private val green = 0xFF159B55.toInt()
-    private val red = 0xFFC43D3D.toInt()
+    private val collaborationSurface by lazy { ContextCompat.getColor(context, R.color.swarm_panel_surface) }
+    private val green by lazy { ContextCompat.getColor(context, R.color.swarm_success) }
+    private val red by lazy { ContextCompat.getColor(context, R.color.swarm_error) }
 
     init {
         orientation = VERTICAL
@@ -156,7 +157,7 @@ class SwarmOrchestrationCardView(
         return LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER
-            background = roundedBackground(0xFFF5F7FA.toInt(), dp(20).toFloat())
+            background = roundedBackground(ContextCompat.getColor(context, R.color.swarm_status_surface), dp(20).toFloat())
             setPadding(dp(10), dp(6), dp(10), dp(6))
             addView(View(context).apply {
                 setBackgroundColor(tint)
@@ -172,66 +173,86 @@ class SwarmOrchestrationCardView(
     }
 
     private fun buildMetrics(): View {
-        val row = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            background = roundedBackground(0xFFFFFFFF.toInt(), dp(16).toFloat())
-            setPadding(dp(8), dp(8), dp(8), dp(8))
+        val panel = LinearLayout(context).apply {
+            orientation = VERTICAL
+            background = roundedBackground(
+                ContextCompat.getColor(context, R.color.swarm_tile_surface),
+                dp(16).toFloat()
+            )
+            setPadding(dp(12), dp(12), dp(12), dp(12))
         }
         val percent = snapshot.overallProgress
-        val ringFrame = FrameLayout(context)
-        ringFrame.addView(ProgressRingView(context, percent ?: 0), FrameLayout.LayoutParams(dp(94), dp(94)))
-        ringFrame.addView(TextView(context).apply {
-            text = percent?.let { "$it%" } ?: "—"
-            textSize = 22f
+        val progressHeader = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val labels = LinearLayout(context).apply {
+            orientation = VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        labels.addView(TextView(context).apply {
+            text = "Overall Progress"
+            textSize = 13f
             setTextColor(primary)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
-            gravity = Gravity.CENTER
-        }, FrameLayout.LayoutParams(-1, -1))
-        val overall = LinearLayout(context).apply {
-            orientation = VERTICAL
-            gravity = Gravity.CENTER
-            addView(ringFrame, LayoutParams(dp(94), dp(94)))
-            addView(metricCaption("Overall Progress"), LayoutParams(-1, -2).apply { topMargin = dp(2) })
-            addView(metricSubcaption(if (snapshot.status == SwarmOrchestrationStatus.COMPLETED) "All delegated tasks settled" else "Based on settled tasks"), LayoutParams(-1, -2))
-        }
-        row.addView(overall, LayoutParams(0, -2, 1.12f))
-        row.addView(metricDivider(), LayoutParams(dp(1), dp(102)).apply { marginStart = dp(4); marginEnd = dp(4) })
+        }, LayoutParams(-1, -2))
+        labels.addView(metricSubcaption(
+            "${snapshot.completedAgentCount + snapshot.failedAgentCount} of ${snapshot.recruitedAgentCount} agents settled"
+        ), LayoutParams(-1, -2).apply { topMargin = dp(2) })
+        progressHeader.addView(labels, LayoutParams(0, -2, 1f))
+        progressHeader.addView(TextView(context).apply {
+            text = percent?.let { "$it%" } ?: "—"
+            textSize = 22f
+            setTextColor(blue)
+            setTypeface(typeface, android.graphics.Typeface.BOLD)
+            gravity = Gravity.CENTER_VERTICAL or Gravity.END
+        }, LayoutParams(-2, -2))
+        panel.addView(progressHeader, LayoutParams(-1, -2))
 
-        val activeSwarms = metricColumn(
+        panel.addView(
+            ProgressTrackView(context, percent ?: 0, blue),
+            LayoutParams(-1, dp(12)).apply {
+                topMargin = dp(10)
+                bottomMargin = dp(4)
+            }
+        )
+
+        val stats = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        stats.addView(metricColumn(
             icon = "cube",
             value = snapshot.activeSwarmCount.toString(),
             label = "Active Swarms",
             detail = "${snapshot.swarms.size} recruited"
-        )
-        row.addView(activeSwarms, LayoutParams(0, -2, 1f))
-        row.addView(metricDivider(), LayoutParams(dp(1), dp(102)).apply { marginStart = dp(3); marginEnd = dp(3) })
-
+        ), LayoutParams(0, -2, 1f).apply { marginEnd = dp(4) })
+        stats.addView(metricDivider(), LayoutParams(dp(1), dp(76)))
         val agentDetail = "${snapshot.activeAgentCount} active · ${snapshot.completedAgentCount} done · ${snapshot.failedAgentCount} failed · ${snapshot.waitingAgentCount} waiting"
-        val agents = metricColumn(
+        stats.addView(metricColumn(
             icon = "agents",
             value = snapshot.recruitedAgentCount.toString(),
             label = "Agents",
             detail = agentDetail
-        )
-        row.addView(agents, LayoutParams(0, -2, 1.12f))
-        row.addView(metricDivider(), LayoutParams(dp(1), dp(102)).apply { marginStart = dp(3); marginEnd = dp(3) })
-
+        ), LayoutParams(0, -2, 1.15f).apply { marginStart = dp(4); marginEnd = dp(4) })
+        stats.addView(metricDivider(), LayoutParams(dp(1), dp(76)))
         val etaMillis = snapshot.estimatedRemainingMillis()
         val eta = when {
-            snapshot.status == SwarmOrchestrationStatus.COMPLETED || snapshot.status == SwarmOrchestrationStatus.FAILED -> "Finished"
+            snapshot.status == SwarmOrchestrationStatus.COMPLETED ||
+                snapshot.status == SwarmOrchestrationStatus.FAILED -> "Finished"
             etaMillis == null -> "Estimating"
             etaMillis == 0L && snapshot.status == SwarmOrchestrationStatus.RUNNING -> "Finishing"
             etaMillis == 0L -> "Complete"
             else -> "~${formatDuration(etaMillis)}"
         }
-        row.addView(metricColumn(
+        stats.addView(metricColumn(
             icon = "clock",
             value = eta,
             label = "Est. Time",
             detail = if (etaMillis == null) "Awaiting timing data" else "From observed runs"
-        ), LayoutParams(0, -2, 1f))
-        return row
+        ), LayoutParams(0, -2, 1f).apply { marginStart = dp(4) })
+        panel.addView(stats, LayoutParams(-1, -2).apply { topMargin = dp(12) })
+        return panel
     }
 
     private fun metricColumn(icon: String, value: String, label: String, detail: String): View =
@@ -254,7 +275,7 @@ class SwarmOrchestrationCardView(
         }
 
     private fun metricDivider() = View(context).apply {
-        setBackgroundColor(0xFFDCE2EC.toInt())
+        setBackgroundColor(ContextCompat.getColor(context, R.color.swarm_divider))
     }
 
     private fun metricCaption(value: String) = TextView(context).apply {
@@ -278,7 +299,7 @@ class SwarmOrchestrationCardView(
         val panel = LinearLayout(context).apply {
             orientation = VERTICAL
             background = roundedBackground(collaborationSurface, dp(16).toFloat())
-            setPadding(dp(7), dp(7), dp(7), dp(8))
+            setPadding(dp(9), dp(9), dp(9), dp(10))
         }
         val title = TextView(context).apply {
             text = "Swarm Collaboration"
@@ -286,20 +307,17 @@ class SwarmOrchestrationCardView(
             setTextColor(blue)
             setTypeface(typeface, android.graphics.Typeface.BOLD)
             gravity = Gravity.CENTER
-            background = roundedBackground(0xFFDDE9FF.toInt(), dp(18).toFloat())
+            background = roundedBackground(
+                ContextCompat.getColor(context, R.color.swarm_chip_surface),
+                dp(18).toFloat()
+            )
             setPadding(dp(12), dp(5), dp(12), dp(5))
         }
-        panel.addView(title, LayoutParams(-2, -2).apply { gravity = Gravity.CENTER; bottomMargin = dp(7) })
-        val cards = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        snapshot.swarms.forEach { swarm ->
-            cards.addView(buildSwarmTile(swarm), LayoutParams(0, -2, 1f).apply {
-                marginStart = dp(2)
-                marginEnd = dp(2)
-            })
-        }
+        panel.addView(title, LayoutParams(-2, -2).apply {
+            gravity = Gravity.CENTER
+            bottomMargin = dp(8)
+        })
+
         if (snapshot.swarms.isEmpty()) {
             panel.addView(TextView(context).apply {
                 text = "No specialist swarms were recruited"
@@ -309,7 +327,33 @@ class SwarmOrchestrationCardView(
                 setPadding(0, dp(12), 0, dp(12))
             }, LayoutParams(-1, -2))
         } else {
-            panel.addView(cards, LayoutParams(-1, -2))
+            val cards = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.TOP
+            }
+            if (snapshot.swarms.size <= 3) {
+                snapshot.swarms.forEach { swarm ->
+                    cards.addView(buildSwarmTile(swarm), LayoutParams(0, -2, 1f).apply {
+                        marginStart = dp(3)
+                        marginEnd = dp(3)
+                    })
+                }
+                panel.addView(cards, LayoutParams(-1, -2))
+            } else {
+                snapshot.swarms.forEach { swarm ->
+                    cards.addView(buildSwarmTile(swarm), LayoutParams(dp(116), -2).apply {
+                        marginStart = dp(3)
+                        marginEnd = dp(3)
+                    })
+                }
+                val scroll = HorizontalScrollView(context).apply {
+                    isHorizontalScrollBarEnabled = false
+                    clipToPadding = false
+                    setPadding(0, 0, dp(3), 0)
+                    addView(cards, FrameLayout.LayoutParams(-2, -2))
+                }
+                panel.addView(scroll, LayoutParams(-1, -2))
+            }
         }
         return panel
     }
@@ -327,7 +371,7 @@ class SwarmOrchestrationCardView(
         return LinearLayout(context).apply {
             orientation = VERTICAL
             gravity = Gravity.CENTER
-            background = roundedBackground(0xFFFFFFFF.toInt(), dp(14).toFloat())
+            background = roundedBackground(ContextCompat.getColor(context, R.color.swarm_tile_surface), dp(14).toFloat())
             setPadding(dp(3), dp(7), dp(3), dp(7))
             addView(SwarmIconView(context, icon, primary), LayoutParams(dp(28), dp(28)).apply { bottomMargin = dp(3) })
             addView(TextView(context).apply {
@@ -418,7 +462,7 @@ class SwarmOrchestrationCardView(
             }
             val marker = FrameLayout(context)
             if (index < visibleEvents.lastIndex) {
-                marker.addView(View(context).apply { setBackgroundColor(0xFF90B9F7.toInt()) },
+                marker.addView(View(context).apply { setBackgroundColor(ContextCompat.getColor(context, R.color.swarm_timeline_line)) },
                     FrameLayout.LayoutParams(dp(1), dp(26), Gravity.CENTER))
             }
             marker.addView(View(context).apply { background = ovalBackground(blue) },
@@ -519,7 +563,7 @@ private class ProgressRingView(context: Context, private val percent: Int) : Vie
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
         strokeWidth = dp(9).toFloat()
-        color = 0xFFDDE5F2.toInt()
+        color = ContextCompat.getColor(context, R.color.swarm_progress_track)
     }
     private val progress = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -541,7 +585,9 @@ private class ProgressRingView(context: Context, private val percent: Int) : Vie
 }
 
 private class ProgressTrackView(context: Context, private val percent: Int, color: Int) : View(context) {
-    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = 0xFFE1E6EF.toInt() }
+    private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        this.color = ContextCompat.getColor(context, R.color.swarm_progress_track)
+    }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { this.color = color }
     override fun onDraw(canvas: Canvas) {
         val radius = height / 2f
