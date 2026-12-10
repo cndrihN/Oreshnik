@@ -536,11 +536,12 @@ class MainActivity : AppCompatActivity() {
         initializeToolRegistry()
         OreshnikProxySelector.initialize(applicationContext)
         api = OpenAiCompatibleClient(prefs, apiKey = { vault.read(providerProfileStore.activeId()) })
-        agentDatabase = Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-            .build()
-        roomStoreMirror = RoomStoreMirror(agentDatabase)
-        sessionStore = ConversationSessionStore(this, roomStoreMirror)
+        // Reuse one Room database, mirror and session store for the whole process. The agent
+        // execution scope is process-scoped too, so Activity recreation must not fork storage.
+        val processStorage = application as OreshnikApplication
+        agentDatabase = processStorage.agentDatabase
+        roomStoreMirror = processStorage.roomStoreMirror
+        sessionStore = processStorage.conversationSessionStore
         taskRunStore = TaskRunStore(this, roomStoreMirror)
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -570,9 +571,31 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 Log.e("AI-CN-Storage", "Legacy Room import failed; original SharedPreferences data was preserved", error)
             }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    com.cndrih.oreshnik.data.AgentDatabaseDiagnostics(agentDatabase, roomStoreMirror).inspect()
+                }
+            }.onSuccess { health ->
+                AppFileLogger.functionEvent(
+                    "ConversationStore",
+                    "startupDatabaseHealth",
+                    if (health.isHealthy) "HEALTHY" else "DEGRADED",
+                    "sessions=${health.conversations} messages=${health.messages} tasks=${health.taskRuns} " +
+                        "integrity=${health.integrity} foreignKeyViolations=${health.foreignKeyViolations} " +
+                        "legacyImportComplete=${health.legacyImportComplete}"
+                )
+            }.onFailure { error ->
+                AppFileLogger.error("ConversationStore", "Could not inspect Room storage during startup.", error)
+            }
             if (activeTaskJob?.isActive != true) taskRunStore.recoverInterruptedInRoom()
             sessionStore.ensureInitializedInRoom(agentProfileStore.active().id, store.load())
-            val restoredSession = sessionStore.activeFromRoom()
+            val restoredSession = withContext(Dispatchers.IO) { sessionStore.activeFromRoom() }
+            AppFileLogger.functionEvent(
+                "ConversationStore",
+                "restoreActiveSession",
+                if (restoredSession == null) "EMPTY" else "RESTORED",
+                "session=${restoredSession?.id?.take(8).orEmpty()} messages=${restoredSession?.messages?.size ?: 0}"
+            )
             chatProjectId = restoredSession?.id
                 ?.let(projectStore::projectOf)
                 ?.takeIf { projectStore.get(it) != null }
@@ -3509,18 +3532,6 @@ class MainActivity : AppCompatActivity() {
         webPanel.addView(webRow)
         root.addView(webPanel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12) })
 
-        rowPanel("Open browser", null, R.drawable.ic_globe) {
-            // A manually opened browser is session-scoped and remains until the user exits it.
-            // AI-created browsers use a task-specific placeholder timestamp and auto-close.
-            ensureBrowserPanel(
-                BrowserPanelOwner(
-                    sessionId = if (incognito) null else sessionStore.activeId(),
-                    incognito = incognito,
-                    placeholderTimestamp = null
-                )
-            )
-            chat()
-        }
         rowPanel("Memory", "Saved notes and skills", R.drawable.ic_memory) { memories() }
 
         showSheet(dialog, root)
@@ -11255,7 +11266,14 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val connecting = saved.copy(enabled = true)
-        lifecycleScope.launch(if (automaticReconnect) Dispatchers.IO else Dispatchers.Main.immediate) {
+        // Automatic reconnects must not be cancelled when MainActivity is recreated. Manual
+        // connector actions remain Activity-scoped so their dialogs/navigation die with the UI.
+        val connectionScope = if (automaticReconnect) {
+            (application as OreshnikApplication).agentTaskScope
+        } else {
+            lifecycleScope
+        }
+        connectionScope.launch(if (automaticReconnect) Dispatchers.IO else Dispatchers.Main.immediate) {
             val result = runCatching {
                 mcpStore.save(connecting)
                 suspend fun establishConnection() = try {
