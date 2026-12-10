@@ -18,7 +18,7 @@ internal object ToolFailureRecoveryGuidance {
             else -> "Read the exact error and current tool schema, inspect the relevant state with a different read-only diagnostic, correct the arguments or runtime, and verify the result independently."
         }
         val escalation = if (repeatedCount >= 2) {
-            " This failure has repeated; do not issue the same call unchanged. Change the diagnostic or repair strategy, preserve existing files, and continue while the task budget remains."
+            " This failure has repeated; do not issue the same call unchanged. Use a different diagnostic or repair strategy, preserve existing files, and continue while the task budget remains."
         } else {
             " Never claim success until an independent verification confirms it."
         }
