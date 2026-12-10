@@ -350,7 +350,7 @@ class SwarmOrchestrationCardView(
                     isHorizontalScrollBarEnabled = false
                     clipToPadding = false
                     setPadding(0, 0, dp(3), 0)
-                    addView(cards, HorizontalScrollView.LayoutParams(-2, -2))
+                    addView(cards, FrameLayout.LayoutParams(-2, -2))
                 }
                 panel.addView(scroll, LayoutParams(-1, -2))
             }
