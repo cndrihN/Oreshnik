@@ -91,6 +91,9 @@ class WorkspaceInstalledToolStore(context: Context) {
         require(COMMAND_NAME.matches(name)) {
             "Tool name must be a simple command name containing only letters, numbers, dot, underscore or hyphen."
         }
+        require(!WorkspaceCommandTool.isReservedCommandName(name)) {
+            "The name '" + name + "' is reserved by Android/Oreshnik or an existing Workspace command and cannot be overridden."
+        }
     }
 
     private fun resolveRelative(base: File, path: String): File {
