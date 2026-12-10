@@ -105,7 +105,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 else -> resolved[command] != null
             }
         }
-        return (bundledCommands + installedTools.listCommandNames()).distinct().sorted()
+        return (bundledCommands + installedTools.listCommandNames().filter(::isCommandCategoryEnabled)).distinct().sorted()
     }
 
     fun capabilityReport(): String = buildString {
@@ -326,8 +326,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val command = requestedCommand.lowercase()
             commandForDiagnostics = command
-            if (command !in COMMANDS) {
-                return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " + COMMANDS.joinToString(), "unsupported_command")
+            val installedExecutable = installedTools.resolve(command)
+            if (command !in COMMANDS && installedExecutable == null) {
+                return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " +
+                    (COMMANDS + installedTools.listCommandNames()).distinct().joinToString(), "unsupported_command")
             }
             val category = categoryForCommand(command)
             require(category == null || isCategoryEnabled(category)) {
@@ -339,6 +341,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val project = if (relative.isBlank() || relative == ".") root else File(root, relative).canonicalFile
             require(project.path == root.path || project.path.startsWith(root.path + File.separator)) { "Project path escapes the private workspace" }
             require(project.isDirectory) { "Project directory does not exist: " + relative }
+            WorkspaceCommandOutputPathPolicy.rejectionReason(command, args, root, project)?.let { reason ->
+                return@withContext ToolResult(false, reason, "workspace_output_outside_root")
+            }
 
             if (command in BUNDLED_RUNTIME_COMMANDS) {
                 WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
