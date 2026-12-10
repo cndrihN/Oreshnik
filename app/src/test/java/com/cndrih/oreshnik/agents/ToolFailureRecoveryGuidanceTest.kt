@@ -27,6 +27,22 @@ class ToolFailureRecoveryGuidanceTest {
     }
 
     @Test
+    fun installerFailureGuidesChecksumArchiveAbiAndProbeRepair() {
+        val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_tool_install", "tool_install_failed", 2)
+        assertTrue(hint.contains("vendor-published SHA-256"))
+        assertTrue(hint.contains("archive_format"))
+        assertTrue(hint.contains("Android ABI"))
+        assertTrue(hint.contains("test_args"))
+    }
+
+    @Test
+    fun outputOutsideWorkspaceSuggestsRelativeWorkspaceDestination() {
+        val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_run", "workspace_output_outside_root", 1)
+        assertTrue(hint.contains("fixed Workspace root"))
+        assertTrue(hint.contains("relative output path"))
+    }
+
+    @Test
     fun repeatedGenericFailureRequiresAnAlternativeDiagnosticStrategy() {
         val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_pipeline", "command_failed", 4)
         assertTrue(hint.contains("do not issue the same call unchanged"))
