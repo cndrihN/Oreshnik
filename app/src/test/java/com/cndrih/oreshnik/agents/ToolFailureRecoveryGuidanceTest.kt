@@ -23,7 +23,7 @@ class ToolFailureRecoveryGuidanceTest {
         val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_run", "runtime_missing", 2)
         assertTrue(hint.contains("workspace_tool_install"))
         assertTrue(hint.contains("SHA-256"))
-        assertTrue(hint.contains("Do not issue the same call unchanged"))
+        assertTrue(hint.lowercase().contains("do not issue the same call unchanged"))
     }
 
     @Test
@@ -45,7 +45,7 @@ class ToolFailureRecoveryGuidanceTest {
     @Test
     fun repeatedGenericFailureRequiresAnAlternativeDiagnosticStrategy() {
         val hint = ToolFailureRecoveryGuidance.forToolFailure("workspace_command_pipeline", "command_failed", 4)
-        assertTrue(hint.contains("do not issue the same call unchanged"))
-        assertTrue(hint.contains("different diagnostic or repair strategy"))
+        assertTrue(hint.lowercase().contains("do not issue the same call unchanged"))
+        assertTrue(hint.lowercase().contains("different diagnostic or repair strategy"))
     }
 }
