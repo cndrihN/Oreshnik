@@ -4699,7 +4699,7 @@ class MainActivity : AppCompatActivity() {
                                     webArgs.optString("query") + "|" + webOutput
                                 )
                             } else {
-                                repeatedToolFailureGuard.reset()
+                                repeatedToolFailureGuard.reset(exposedName)
                                 0
                             }
                             if (repeatedEmptySearchCount >= repeatedToolFailureGuard.maxConsecutiveIdenticalFailures) {
@@ -4795,6 +4795,12 @@ class MainActivity : AppCompatActivity() {
                                     completedFailureCode = result.errorCode
                                     if (result.success) result.output else "Root error: ${result.output}"
                                 } else "Root command denied or cancelled."
+                            } else if (
+                                localId == "workspace_files" &&
+                                WorkspaceFileArgumentPolicy.isMissingRequiredPath(argsMap["action"], argsMap["path"])
+                            ) {
+                                completedFailureCode = "missing_path"
+                                "Tool error: " + WorkspaceFileArgumentPolicy.missingPathMessage(argsMap["action"])
                             } else if (
                                 localId == "workspace_files" &&
                                 WorkspaceFileArgumentPolicy.isMissingRequiredContent(argsMap["action"], args.opt("content"))
@@ -5060,7 +5066,7 @@ class MainActivity : AppCompatActivity() {
                         val identicalFailureCount = if (eventKind == "error") {
                             repeatedToolFailureGuard.recordFailure(exposedName, completedText, completedFailureCode)
                         } else {
-                            repeatedToolFailureGuard.reset()
+                            repeatedToolFailureGuard.reset(exposedName)
                             0
                         }
                         if (identicalFailureCount >= repeatedToolFailureGuard.maxConsecutiveIdenticalFailures) {
@@ -7648,6 +7654,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         if (localId == "workspace_files" &&
+            WorkspaceFileArgumentPolicy.isMissingRequiredPath(argsMap["action"], argsMap["path"])
+        ) {
+            return ToolResult(false, WorkspaceFileArgumentPolicy.missingPathMessage(argsMap["action"]), "missing_path")
+        }
+        if (localId == "workspace_files" &&
             WorkspaceFileArgumentPolicy.isMissingRequiredContent(argsMap["action"], args.opt("content"))
         ) {
             return ToolResult(false, WorkspaceFileArgumentPolicy.missingContentMessage(argsMap["action"]), "missing_content")
@@ -7869,9 +7880,9 @@ class MainActivity : AppCompatActivity() {
                         "list", "read", "write", "mkdir", "delete", "stage_write", "stage_delete", "changes", "discard_changes"
                     ))).put("description", "Use only the listed actions. list with no path lists the workspace root. Staged changes require user review before applying."))
                     properties.put("path", JSONObject().put("type", "string")
-                        .put("description", "Optional workspace-relative path. Omit or leave empty to list the workspace root. Never use an absolute Android path or ../ traversal. Example: app/src/main/AndroidManifest.xml."))
+                        .put("description", "Required and non-empty for read, write, mkdir, delete, stage_write and stage_delete. Optional for list, changes and discard_changes; omit it or use '.' to list the workspace root. Always use a workspace-relative path, never an absolute Android path or ../ traversal. Example: app/src/main/AndroidManifest.xml."))
                     properties.put("content", JSONObject().put("type", "string")
-                        .put("description", "REQUIRED string on every call. For write or stage_write, pass the complete UTF-8 file contents (maximum 1 MB). For list/read/mkdir/delete/changes/discard_changes, pass an empty string. Do not omit this field; an empty string is valid for a zero-byte file only when using write."))
+                        .put("description", "Required only for write and stage_write. Omit this field for list, read, mkdir, delete, stage_delete, changes and discard_changes. For write/stage_write, pass the complete UTF-8 contents (maximum 1 MB); an empty string is valid only for an intentionally empty file."))
                 }
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
@@ -7945,7 +7956,7 @@ class MainActivity : AppCompatActivity() {
                             "agent_swarm" -> JSONArray().put("tasks")
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
-                            "workspace_files" -> JSONArray(listOf("action", "content"))
+                            "workspace_files" -> JSONArray().put("action")
                             "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
