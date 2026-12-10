@@ -1,23 +1,13 @@
 package com.cndrih.oreshnik.agents
 
 /**
- * Stops an agent task from burning model rounds by repeating the same deterministic tool failure.
- *
- * Failure sequences are tracked per tool. A successful/different tool must not erase another
- * tool's failure history; only a success/reset for that same tool (or an explicit global reset)
- * clears its sequence.
+ * Tracks consecutive failures independently for each tool so recovery hints can become more
+ * specific without imposing a fixed retry cutoff. The task's overall step budget and Stop action
+ * remain the resource/cancellation boundaries.
  */
-internal class RepeatedToolFailureGuard(
-    val maxConsecutiveIdenticalFailures: Int = DEFAULT_MAX_CONSECUTIVE_IDENTICAL_FAILURES
-) {
+internal class RepeatedToolFailureGuard {
     private data class FailureState(val signature: String, val count: Int)
     private val failuresByTool = mutableMapOf<String, FailureState>()
-
-    init {
-        require(maxConsecutiveIdenticalFailures >= 1) {
-            "The repeated-tool-failure limit must be at least one."
-        }
-    }
 
     fun recordFailure(
         toolName: String,
@@ -58,7 +48,6 @@ internal class RepeatedToolFailureGuard(
     }
 
     companion object {
-        const val DEFAULT_MAX_CONSECUTIVE_IDENTICAL_FAILURES = 3
         private const val MAX_SIGNATURE_OUTPUT_CHARS = 500
         private val GENERIC_FAILURE_CODES = setOf("command_failed", "execution_failed")
     }
