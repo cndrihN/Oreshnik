@@ -8,14 +8,13 @@ class RepeatedToolFailureGuardTest {
     fun stopsOnlyAfterThreeConsecutiveIdenticalFailures() {
         val guard = RepeatedToolFailureGuard()
         val error = "Tool error: This direct command request is missing its command field."
-
         assertEquals(1, guard.recordFailure("workspace_command", error))
         assertEquals(2, guard.recordFailure("workspace_command", error))
         assertEquals(3, guard.recordFailure("workspace_command", error))
     }
 
     @Test
-    fun aDifferentFailureStartsANewSequence() {
+    fun aDifferentFailureStartsANewSequenceForTheSameTool() {
         val guard = RepeatedToolFailureGuard()
         assertEquals(1, guard.recordFailure("workspace_command", "missing command"))
         assertEquals(1, guard.recordFailure("workspace_command", "runtime missing"))
@@ -30,11 +29,33 @@ class RepeatedToolFailureGuardTest {
     }
 
     @Test
-    fun resetBreaksTheConsecutiveFailureSequence() {
+    fun resettingAnotherToolDoesNotEraseTheOriginalFailureSequence() {
         val guard = RepeatedToolFailureGuard()
-        assertEquals(1, guard.recordFailure("browser_use", "Tab not ready"))
+        val failure = "Tool error: File does not exist"
+        assertEquals(1, guard.recordFailure("workspace_files", failure))
+        guard.reset("workspace_command_run")
+        assertEquals(2, guard.recordFailure("workspace_files", failure))
+        assertEquals(1, guard.recordFailure("workspace_command_run", "different command failure"))
+    }
+
+    @Test
+    fun resettingOneToolLeavesOtherSequencesIntact() {
+        val guard = RepeatedToolFailureGuard()
+        assertEquals(1, guard.recordFailure("workspace_files", "missing path"))
+        assertEquals(1, guard.recordFailure("workspace_command_run", "bad args"))
+        guard.reset("workspace_files")
+        assertEquals(1, guard.recordFailure("workspace_files", "missing path"))
+        assertEquals(2, guard.recordFailure("workspace_command_run", "bad args"))
+    }
+
+    @Test
+    fun globalResetClearsAllFailureSequences() {
+        val guard = RepeatedToolFailureGuard()
+        assertEquals(1, guard.recordFailure("workspace_files", "missing path"))
+        assertEquals(1, guard.recordFailure("workspace_command_run", "bad args"))
         guard.reset()
-        assertEquals(1, guard.recordFailure("browser_use", "Tab not ready"))
+        assertEquals(1, guard.recordFailure("workspace_files", "missing path"))
+        assertEquals(1, guard.recordFailure("workspace_command_run", "bad args"))
     }
 
     @Test
