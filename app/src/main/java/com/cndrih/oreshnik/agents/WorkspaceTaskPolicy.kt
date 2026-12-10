@@ -72,7 +72,7 @@ internal object WorkspaceTaskPolicy {
 
     private val READ_ONLY_COMMANDS = setOf(
         "pwd", "ls", "dir", "find", "fd", "rg", "grep", "cat", "head", "tail", "file",
-        "stat", "du", "df", "which", "whoami", "uname", "date", "git"
+        "stat", "du", "df", "which", "whoami", "uname", "date"
     )
     private val READ_ONLY_GIT_SUBCOMMANDS = setOf(
         "status", "log", "diff", "show", "branch", "remote", "rev-parse", "ls-files",
