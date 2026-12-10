@@ -9,9 +9,13 @@ class WorkspaceTaskPolicyTest {
     fun projectCreationAndLargeEngineeringTasksRequireSwarm() {
         listOf(
             "Create a new Android app from scratch.",
+            "Build app from these requirements.",
             "Clone this repository and build the application.",
+            "Clone this repo and compile its source.",
             "Build a website with a backend and frontend.",
+            "Create a website for my store.",
             "Decompile this APK and inspect its source.",
+            "Decompile the app and compile a modified APK.",
             "Compile the C++ project and package a release.",
             "Refactor the entire project and migrate the database."
         ).forEach { request ->
