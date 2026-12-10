@@ -1099,7 +1099,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                     ?: fallbackWidth
                 // A fixed fallback viewport is intentional: some WebView implementations
                 // report 0x0 from the view hierarchy even while the DOM has a live layout.
-                // Use a phone-sized 412x915dp viewport so screenshots remain possible.
+                // Keep the fallback aligned with the compact in-chat browser card.
                 val availableHeight = frame.height.takeIf { it > 0 }
                     ?: dp(BrowserPanelLayoutPolicy.VIEWPORT_HEIGHT_DP)
                 if (availableWidth > 0 && availableHeight > 0) {
