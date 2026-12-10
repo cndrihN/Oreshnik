@@ -5,15 +5,20 @@ import org.json.JSONArray
 /** Classifies requests that need coordinated specialist execution before project-changing work. */
 internal object WorkspaceTaskPolicy {
     private val projectTargets = listOf(
-        "project", "repository", "repo", "application", "android app", "apk", "website", "web app",
-        "web application", "backend", "frontend", "full stack", "service", "api", "database",
+        "project", "repository", "repo", "application", "app", "android", "android app", "apk",
+        "website", "web site", "webpage", "site", "web app", "web application", "backend", "frontend",
+        "full stack", "mobile", "service", "api", "database",
         "module", "codebase", "source code", "toolchain", "runtime", "binary", "decompiler",
         "erp", "system", "integration", "package"
     )
     private val substantialActions = listOf(
-        "create", "build", "clone", "decompile", "compile", "implement", "develop", "refactor",
-        "migrate", "upgrade", "rewrite", "integrate", "deploy", "package", "install", "configure",
-        "generate", "scaffold", "port", "audit", "repair", "fix", "test", "release"
+        "create", "creating", "creation", "build", "building", "clone", "cloning",
+        "decompile", "decompiling", "compile", "compiling", "implement", "implementing",
+        "develop", "developing", "refactor", "refactoring", "migrate", "migrating",
+        "upgrade", "upgrading", "rewrite", "rewriting", "integrate", "integrating",
+        "deploy", "deploying", "package", "packaging", "install", "installing",
+        "configure", "configuring", "generate", "generating", "scaffold", "scaffolding",
+        "port", "audit", "repair", "fix", "test", "testing", "release"
     )
     private val explicitLargeTaskMarkers = listOf(
         "from scratch", "end-to-end", "end to end", "full project", "entire project", "whole project",
