@@ -73,6 +73,19 @@ class LocalToolApprovalPolicyTest {
         assertTrue(McpToolRiskPolicy.requiresConfirmation("read", emptyList(), true))
     }    
     @Test
+    fun additionalBinaryInstallationAlwaysRequiresApproval() {
+        assertTrue(LocalToolApprovalPolicy.requiresConfirmation(
+            "workspace_tool_install", mapOf("name" to "rg")
+        ))
+        assertTrue(LocalToolApprovalPolicy.shouldPrompt(
+            "workspace_tool_install",
+            mapOf("name" to "rg", "url" to "https://github.com/example/rg"),
+            unrestricted = true,
+            askEveryCall = false
+        ))
+    }
+
+    @Test
     fun unrestrictedBypassesLocalActionAndConnectorPromptsButNeverDoesNotGrantAccess() {
         assertFalse(LocalToolApprovalPolicy.shouldPrompt(
             "workspace_command", mapOf("action" to "run"),
