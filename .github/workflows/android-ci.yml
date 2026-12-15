@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
   android-build:
@@ -56,23 +56,56 @@ jobs:
         with:
           gradle-version: '8.13'
 
-      - name: Assemble debug APK and run unit tests
-        run: gradle --no-daemon assembleDebug testDebugUnitTest
+      - name: Assemble debug and instrumentation APKs and run unit tests
+        run: gradle --no-daemon assembleDebug testDebugUnitTest assembleDebugAndroidTest
 
-      # Keep CI limited to compilation and unit tests.
-      # Do not add Android emulator or instrumentation tests to this workflow.
+      # Device-level instrumentation execution remains in the Oracle Magisk lab.
+      # This workflow builds a matching instrumentation APK without starting an emulator.
 
-      - name: Prepare Oreshnik debug APK
+      - name: Prepare matching Oreshnik APKs
         if: success()
         run: |
           set -euo pipefail
           cp app/build/outputs/apk/debug/app-debug.apk Oreshnik-debug.apk
+          cp app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk Oreshnik-androidTest.apk
           test -s Oreshnik-debug.apk
+          test -s Oreshnik-androidTest.apk
+          {
+            echo "Application: Oreshnik"
+            echo "Application ID: com.cndrih.oreshnik"
+            echo "Build number: $GITHUB_RUN_NUMBER"
+            echo "Commit: $GITHUB_SHA"
+            echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Debug APK: Oreshnik-debug.apk"
+            echo "Instrumentation APK: Oreshnik-androidTest.apk"
+            echo "The two APKs were built from the same source commit."
+          } > BUILD-INFO.txt
+          sha256sum Oreshnik-debug.apk Oreshnik-androidTest.apk > SHA256SUMS
 
-      - name: Upload debug APK
+      - name: Upload matching APKs as a workflow artifact
         if: success()
         uses: actions/upload-artifact@v4
         with:
-          name: Oreshnik-debug-apk
-          path: Oreshnik-debug.apk
+          name: Oreshnik-matching-instrumentation-apks
+          path: |
+            Oreshnik-debug.apk
+            Oreshnik-androidTest.apk
+            BUILD-INFO.txt
+            SHA256SUMS
           if-no-files-found: error
+
+      - name: Publish matching instrumentation APKs
+        if: github.event_name == 'push' && success()
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: androidtest-${{ github.run_number }}
+          name: Oreshnik Android instrumentation build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: false
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          files: |
+            Oreshnik-debug.apk
+            Oreshnik-androidTest.apk
+            BUILD-INFO.txt
+            SHA256SUMS
