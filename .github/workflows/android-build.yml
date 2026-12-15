@@ -646,11 +646,21 @@ jobs:
         run: |
           set -o pipefail
           gradle :app:copyApksToProjectRoot --stacktrace --info 2>&1 | tee build.log
+      - name: Build Android instrumentation test APK
+        run: |
+          set -euo pipefail
+          gradle :app:assembleDebugAndroidTest --stacktrace --info
+          TEST_APK="app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+          test -s "$TEST_APK"
+          cp "$TEST_APK" Oreshnik-androidTest.apk
+          test -s Oreshnik-androidTest.apk
+          ls -lh Oreshnik-androidTest.apk
       - name: Verify root APK outputs
         run: |
           test -s Oreshnik-debug.apk
           test -s Oreshnik-release-unsigned.apk
-          ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk
+          test -s Oreshnik-androidTest.apk
+          ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk Oreshnik-androidTest.apk
       - name: Sign and verify release APK
         if: github.event_name != 'pull_request'
         env:
@@ -689,6 +699,7 @@ jobs:
           set -euo pipefail
           test -s Oreshnik-debug.apk
           test -s Oreshnik-release.apk
+          test -s Oreshnik-androidTest.apk
           {
             echo "Application: Oreshnik"
             echo "Application ID: com.cndrih.oreshnik"
@@ -699,8 +710,9 @@ jobs:
             echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Debug APK: Oreshnik-debug.apk"
             echo "Release APK: Oreshnik-release.apk (signed with the Oreshnik release certificate)."
+            echo "Instrumentation test APK: Oreshnik-androidTest.apk (debug-signed; pairs with Oreshnik-debug.apk)."
           } > BUILD-INFO.txt
-          sha256sum Oreshnik-debug.apk Oreshnik-release.apk > SHA256SUMS
+          sha256sum Oreshnik-debug.apk Oreshnik-release.apk Oreshnik-androidTest.apk > SHA256SUMS
           ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
       - name: Publish versioned GitHub Release
         if: github.event_name != 'pull_request'
@@ -715,6 +727,7 @@ jobs:
           files: |
             Oreshnik-debug.apk
             Oreshnik-release.apk
+            Oreshnik-androidTest.apk
             BUILD-INFO.txt
             SHA256SUMS
       - name: Package updated source code
@@ -763,6 +776,7 @@ jobs:
           path: |
             Oreshnik-debug.apk
             Oreshnik-release.apk
+            Oreshnik-androidTest.apk
             build.log
             app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
