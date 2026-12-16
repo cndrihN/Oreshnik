@@ -392,6 +392,15 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
+            val stdinBytes = try {
+                WorkspaceCommandInput.encode(request.arguments["stdin"])
+            } catch (error: IllegalArgumentException) {
+                return@withContext ToolResult(
+                    false,
+                    error.message ?: "Standard input exceeds the 1 MiB limit.",
+                    "stdin_too_large"
+                )
+            }
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
             }
@@ -619,6 +628,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 isDaemon = true
                 start()
             }
+            WorkspaceCommandInput.writeAndClose(runningProcess, stdinBytes)
             var reported = 0L
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeout)
             val logReader = RandomAccessFile(logFile, "r")

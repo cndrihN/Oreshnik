@@ -27,6 +27,13 @@ class UbuntuRuntimeSmokeTest {
         val project = File(context.filesDir, "ubuntu-runtime-smoke").apply { mkdirs() }
         val pythonVersion = run(ubuntu, context, project, "python3", listOf("--version"))
         assertTrue("Ubuntu Python is unavailable: $pythonVersion", pythonVersion.contains("Python 3"))
+
+        val stdinPython = run(
+            ubuntu, context, project, "python3", listOf("-"),
+            stdin = "print('ubuntu-stdin-ok')\n"
+        )
+        assertTrue("Python could not execute source passed through stdin: $stdinPython",
+            stdinPython.contains("ubuntu-stdin-ok"))
         val javaVersion = run(ubuntu, context, project, "java", listOf("-version"))
         assertTrue("Ubuntu Java runtime is unavailable: $javaVersion", javaVersion.contains("openjdk") || javaVersion.contains("OpenJDK"))
 
@@ -68,7 +75,8 @@ class UbuntuRuntimeSmokeTest {
         project: File,
         command: String,
         args: List<String>,
-        timeoutSeconds: Long = 120
+        timeoutSeconds: Long = 120,
+        stdin: String? = null
     ): String {
         val output = File(context.cacheDir, "ubuntu-smoke-${System.nanoTime()}.log")
         val process = ProcessBuilder(
@@ -76,6 +84,7 @@ class UbuntuRuntimeSmokeTest {
         ).directory(project).redirectErrorStream(true).redirectOutput(output)
             .apply { ubuntu.configureProot(this) }.start()
 
+        WorkspaceCommandInput.writeAndClose(process, WorkspaceCommandInput.encode(stdin))
         val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
         if (!finished) {
             process.destroyForcibly()
