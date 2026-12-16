@@ -10,4 +10,5 @@
     <item name="nav_settings" type="id"/>
     <item name="nav_code" type="id"/>
     <item name="nav_artifacts" type="id"/>
+    <item name="nav_ubuntu_desktop" type="id"/>
 </resources>
