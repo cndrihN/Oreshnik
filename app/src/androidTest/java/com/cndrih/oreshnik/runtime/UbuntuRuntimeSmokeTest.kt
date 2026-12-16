@@ -36,7 +36,7 @@ class UbuntuRuntimeSmokeTest {
         assertTrue(pythonProcess.contains("child-ok"))
 
         run(ubuntu, context, project, "python3", listOf("-m", "venv", ".venv"))
-        val venvVersion = run(ubuntu, context, project, ".venv/bin/python", listOf("-m", "pip", "--version"))
+        val venvVersion = run(ubuntu, context, project, "python3", listOf("-m", "pip", "--version"))
         assertTrue("Project virtual environment is not functional: $venvVersion", venvVersion.contains("pip"))
 
         run(ubuntu, context, project, "apt-get", listOf("update"), timeoutSeconds = 300)
