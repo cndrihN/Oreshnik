@@ -103,5 +103,12 @@ jobs:
           command -v podman || true
           command -v qemu-system-aarch64 || true
           command -v qemu-system-x86_64 || true
+          echo "===== ANDROID CONTAINER / BINDER SUPPORT ====="
+          grep -i binder /proc/filesystems || true
+          for p in /sys/module/binder_linux /sys/module/binder /dev/binder /dev/binderfs /dev/hwbinder /dev/vndbinder /dev/ashmem /dev/fuse; do
+            if test -e "$p"; then ls -ld "$p"; else echo "missing: $p"; fi
+          done
+          grep -E "CONFIG_ANDROID_BINDER|CONFIG_ANDROID_BINDERFS|CONFIG_ANDROID_BINDER_IPC|CONFIG_ASHMEM" "/boot/config-$(uname -r)" 2>/dev/null || true
+          find "/lib/modules/$(uname -r)" -type f \( -iname '*binder*.ko*' -o -iname '*ashmem*.ko*' \) -print 2>/dev/null | head -30 || true
           echo "===== END DIAGNOSTICS ====="
           REMOTE
