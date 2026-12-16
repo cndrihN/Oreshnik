@@ -92,8 +92,6 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val decompilerRoot = File(root, "decompilers")
         val decompilerReady = !decompilerBundlePresent || (
             decompilerMarker.isFile && decompilerMarker.readText() == decompilerManifest &&
-                File(decompilerRoot, "jadx/bin/jadx").isFile &&
-                File(decompilerRoot, "apktool/apktool_3.0.3.jar").isFile &&
                 File(nativeLibraryDirectory, "libjava_exec.so").canExecute() &&
                 File(decompilerRoot, "$javaRuntimeDirectoryName/bin/java").let { javaHomeLauncher ->
                     javaHomeLauncher.isFile && runCatching {
@@ -327,8 +325,6 @@ class WorkspaceRuntimeInstaller(context: Context) {
     ) {
         val marker = File(root, ".decompilers-installed")
         val destination = File(root, "decompilers")
-        val jadxLauncher = File(destination, "jadx/bin/jadx")
-        val apktoolJar = File(destination, "apktool/apktool_3.0.3.jar")
         val javaHome = File(destination, javaRuntimeDirectoryName)
         val javaHomeLauncher = File(javaHome, "bin/java")
         val javaSmokeWrapper = File(javaHome, "bin/oreshnik-java-wrapper")
@@ -338,7 +334,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         val javaVm = File(javaHome, "lib/server/libjvm.so")
         val javaSharedCpp = File(javaHome, "lib/libc++_shared.so")
         if (archiveUri == null && marker.isFile && marker.readText() == manifest &&
-            jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaLauncher.canExecute() &&
+            javaLauncher.isFile && javaLauncher.canExecute() &&
             javaHomeLauncher.isFile && runCatching { javaHomeLauncher.canonicalFile == javaLauncher.canonicalFile }.getOrDefault(false) &&
             javaSmokeWrapper.isFile && javaSmokeWrapper.readText().contains("ORESHNIK_JAVA_WRAPPER_V1") &&
             javaNativeSharedCpp.isFile && javaNativeSharedCpp.length() > 0L &&
@@ -453,12 +449,6 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 }
             }
 
-            require(File(staging, "jadx/bin/jadx").isFile) {
-                "JADX distribution is missing jadx/bin/jadx"
-            }
-            require(File(staging, "apktool/apktool_3.0.3.jar").isFile) {
-                "Apktool distribution is missing apktool/apktool_3.0.3.jar"
-            }
             val stagedJavaHome = File(staging, javaRuntimeDirectoryName)
             val stagedJava = File(stagedJavaHome, "bin/java")
             val stagedJvm = File(stagedJavaHome, "lib/server/libjvm.so")
@@ -499,8 +489,8 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 if (hadPreviousInstall) backup.renameTo(destination)
                 throw replaceError
             }
-            require(jadxLauncher.isFile && apktoolJar.isFile && javaLauncher.isFile && javaVm.isFile && javaSharedCpp.isFile) {
-                "Java runtime or decompiler distributions could not be installed"
+            require(javaLauncher.isFile && javaVm.isFile && javaSharedCpp.isFile) {
+                "Android OpenJDK runtime could not be installed"
             }
             // ZIP extraction does not preserve POSIX mode bits. Runtime data stays in
             // filesDir and only needs read/search permission; the actual executable is
@@ -604,7 +594,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
             }
             marker.writeText(manifest)
             backup.deleteRecursively()
-            AppFileLogger.info("JavaRuntimeInstaller", "OpenJDK 21 on-device smoke test passed; installed Java, JADX 1.5.7 and Apktool 3.0.3 to ${destination.absolutePath}")
+            AppFileLogger.info("JavaRuntimeInstaller", "OpenJDK 21 on-device smoke test passed; installed Android Java runtime to ${destination.absolutePath}")
         } catch (error: Exception) {
             // Restore the last known-good runtime if a re-import or update fails.
             if (backup.exists()) {
@@ -614,7 +604,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 destination.deleteRecursively()
             }
             AppFileLogger.error("DecompilerInstaller", "JADX/Apktool extraction failed", error)
-            throw IOException("JADX/Apktool extraction failed: " + (error.message ?: error.javaClass.simpleName), error)
+            throw IOException("Android Java runtime extraction failed: " + (error.message ?: error.javaClass.simpleName), error)
         } finally {
             archive.delete()
             staging.deleteRecursively()
