@@ -65,7 +65,9 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" composer --version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" node --version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" npm --version
-          sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" go version
+          GO_BIN="$(sudo chroot "$ROOTFS" /usr/bin/readlink -f /usr/bin/go)"
+          GUEST_GOROOT="$(dirname "$(dirname "$GO_BIN")")"
+          sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" GOROOT="$GUEST_GOROOT" go version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" rustc --version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" cargo --version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffmpeg -version
