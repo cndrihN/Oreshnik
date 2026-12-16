@@ -330,6 +330,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ubuntuRuntime.commandArguments(command, args, project)
                 }
             } else args
+            val commandStartedAt = android.os.SystemClock.elapsedRealtime()
             // Arbitrary external commands may write anywhere inside the selected project.
             // Mark first so launch failures, cancellation and timeouts cannot allow a later pull
             // to replace an unpushed mirror with stale SAF contents.
@@ -448,13 +449,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val output = readLogTail(logFile, MAX_OUTPUT)
             workspaceAccess.syncToSelected()
             if (outputLimitExceeded.get()) {
+                if (useUbuntu) recordUbuntuCommandAudit(ubuntuRuntime, command, relative, null, "output_limit", commandStartedAt)
                 ToolResult(false, command + " exceeded the " + (MAX_PROCESS_LOG_BYTES / (1024 * 1024)) +
                     " MiB output limit and was stopped.\n\n" + output, "command_output_limit")
             } else if (timedOut) {
+                if (useUbuntu) recordUbuntuCommandAudit(ubuntuRuntime, command, relative, null, "timeout", commandStartedAt)
                 AppFileLogger.error("WorkspaceCommand", "$command timed out after $timeout seconds")
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = runningProcess.exitValue()
+                if (useUbuntu) recordUbuntuCommandAudit(ubuntuRuntime, command, relative, code, if (code == 0) "success" else "failed", commandStartedAt)
                 request.onProgress?.invoke(
                     ToolProgressUpdate(
                         title = progressTitle,
@@ -684,6 +688,36 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     /** Uses Android's active network resolver configuration rather than assuming /etc/resolv.conf exists. */
+    private fun recordUbuntuCommandAudit(
+        ubuntu: UbuntuRuntimeManager,
+        command: String,
+        project: String,
+        exitCode: Int?,
+        outcome: String,
+        startedAt: Long
+    ) {
+        runCatching {
+            val directory = ubuntu.persistentLogDirectory.apply { mkdirs() }
+            val file = File(directory, "commands.log")
+            if (file.exists() && file.length() > 2L * 1024L * 1024L) {
+                val previous = File(directory, "commands.log.1")
+                if (previous.exists()) previous.delete()
+                file.renameTo(previous)
+            }
+            val safeCommand = command.filter { it.isLetterOrDigit() || it in "-_." }.take(64)
+            val safeProject = project.replace(Regex("[\\r\\n\\t]"), "_").take(160)
+            val elapsed = (android.os.SystemClock.elapsedRealtime() - startedAt).coerceAtLeast(0L)
+            FileOutputStream(file, true).bufferedWriter().use { writer ->
+                writer.append("ts=").append(System.currentTimeMillis().toString())
+                    .append(" outcome=").append(outcome)
+                    .append(" command=").append(safeCommand)
+                    .append(" project=").append(safeProject)
+                    .append(" exit=").append(exitCode?.toString() ?: "n/a")
+                    .append(" elapsed_ms=").append(elapsed.toString())
+                    .appendLine()
+            }
+        }.onFailure { AppFileLogger.warn("UbuntuRuntime", "Could not persist command audit log: " + (it.message ?: it.javaClass.simpleName)) }
+    }
     private fun resolve(command: String): File? {
         installedTools.resolve(command)?.let { return it }
         return when (command) {
