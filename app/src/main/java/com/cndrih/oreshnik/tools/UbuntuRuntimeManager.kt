@@ -114,7 +114,10 @@ internal class UbuntuRuntimeManager(context: Context) {
                         ?.toLongOrNull()
                 }
             }.getOrNull()
-            val requiredBytes = declaredExpandedBytes?.let { (it * 12L / 10L) + archiveBytes }
+            // OBB data has already been placed by the XAPK installer, so it is
+            // already reflected in usableSpace. Reserve space for the extracted
+            // private rootfs plus a safety margin rather than double-counting OBB.
+            val requiredBytes = declaredExpandedBytes?.let { (it * 12L / 10L) }
                 ?: (archiveBytes * 5L)
             require(runtimeParent.usableSpace >= requiredBytes) {
                 "Not enough private storage to prepare Ubuntu. Required approximately ${requiredBytes / (1024 * 1024)} MiB; available ${runtimeParent.usableSpace / (1024 * 1024)} MiB."
