@@ -760,7 +760,7 @@ class MainActivity : AppCompatActivity() {
                     .setTitle("Workspace setup failed")
                     .setMessage(
                         (error.message ?: "Unknown extraction error") +
-                            "\n\nYou can dismiss this message and continue using the app. Retry setup later from Settings > Extract / repair bundled tools, or save this compressed runtime bundle and import it later."
+                            "\n\nYou can dismiss this message and continue using the app. Open Settings > Ubuntu Linux runtime to inspect the failure and retry runtime preparation."
                     )
                     .setPositiveButton("Retry") { _, _ -> runRuntimeSetupProgress() }
                     .setNegativeButton("Dismiss", null)
@@ -11735,66 +11735,7 @@ class MainActivity : AppCompatActivity() {
     internal var workspacePickerReturnToChat = false
 
     private fun initializeToolRegistry() {
-        toolRegistry = ToolRegistry(permissionStore) { failedToolId, request, originalError ->
-            val repairStartedAt = android.os.SystemClock.elapsedRealtime()
-            AppFileLogger.functionEvent(
-                "ToolRepair", "automaticRecovery", "START",
-                "tool=" + failedToolId + " errorType=" + originalError.javaClass.simpleName
-            )
-            if (!prefs.autoRepairToolsEnabled) {
-                AppFileLogger.info("ToolRepair", "Auto repair disabled; tool=" + failedToolId + " was not replayed")
-                return@ToolRegistry null
-            }
-
-            // Restore bundled executables before rebuilding workspace tools that use them.
-            if (failedToolId in setOf("workspace_command", "workspace_build")) {
-                runCatching {
-                    withContext(Dispatchers.IO) {
-                        WorkspaceRuntimeInstaller(applicationContext).installBundled { name, done, total, eta ->
-                            request.onProgress?.invoke(
-                                com.cndrih.oreshnik.tools.ToolProgressUpdate(
-                                    "Extracting workspace runtimes",
-                                    name.substringAfterLast('/'),
-                                    done.toLong(),
-                                    total.toLong(),
-                                    eta,
-                                    newOperation = done <= 1
-                                )
-                            )
-                        }
-                    }
-                }.onFailure {
-                    AppFileLogger.warn("ToolRepair", "Bundled runtime repair failed for " + failedToolId, it)
-                }
-            }
-
-            // Rebuild only. The failed request is never replayed here: tool approval belongs
-            // to the normal in-app UI boundary, not the registry-recovery path.
-            val replacement = withContext(Dispatchers.Main.immediate) {
-                initializeToolRegistry()
-                toolRegistry.find(failedToolId)
-            }
-            val elapsed = android.os.SystemClock.elapsedRealtime() - repairStartedAt
-            AppFileLogger.functionEvent(
-                "ToolRepair", "registryRebuild", if (replacement == null) "MISSING" else "REBUILT",
-                "tool=" + failedToolId + " durationMs=" + elapsed
-            )
-            if (replacement == null) {
-                com.cndrih.oreshnik.tools.ToolResult(
-                    false,
-                    "Oreshnik rebuilt its local tool registry, but '" + failedToolId +
-                        "' is still unavailable. Open Settings > AI maintenance > AI Repair for diagnostics.",
-                    "tool_repair_missing"
-                )
-            } else {
-                com.cndrih.oreshnik.tools.ToolResult(
-                    false,
-                    "Oreshnik repaired and re-registered '" + failedToolId +
-                        "'. The failed request was not replayed. Retry it only after the normal in-app approval prompt is shown.",
-                    "tool_repaired_not_retried"
-                )
-            }
-        }.apply {
+        toolRegistry = ToolRegistry(permissionStore).apply {
             register(DeviceInfoTool(this@MainActivity))
             register(LocalTimeTool())
             register(DeviceLocationTool(applicationContext))
@@ -12553,7 +12494,7 @@ class MainActivity : AppCompatActivity() {
             "AI maintenance",
             chips = listOf(activeProvider.name, prefs.model.ifBlank { "No model selected" })
         )
-        aiMaintenance.note("Repair and cleanup use the currently selected OpenAI-compatible provider for diagnosis. Local checks and safe bundled-tool recovery happen on-device. The model cannot silently replace the installed APK, bypass Android installation prompts or delete protected user data.")
+        aiMaintenance.note("Oreshnik runs project tools, language runtimes and build utilities inside its persistent Ubuntu ARM64 environment. Android permissions, app updates and protected system data remain controlled by Android.")
         val imageVerificationSwitch = SwitchMaterial(this).apply {
             isChecked = prefs.advancedImageVerificationEnabled
             setOnCheckedChangeListener { _, enabled ->
@@ -12565,26 +12506,6 @@ class MainActivity : AppCompatActivity() {
             "Advanced image verification",
             "Combine local metadata, SHA-256, dHash, rotation-tolerant pHash and color histograms with a working vision model, public candidate-image comparison, web image search and compatible connected MCP image tools. Intended for objects, products, landmarks, artwork and image provenance—not identifying people.",
             trailing = listOf(imageVerificationSwitch)
-        )
-        val autoToolRepairSwitch = SwitchMaterial(this).apply {
-            isChecked = prefs.autoRepairToolsEnabled
-            setOnCheckedChangeListener { _, enabled ->
-                prefs.autoRepairToolsEnabled = enabled
-                AppFileLogger.info("ToolRepair", "Automatic tool repair enabled=$enabled")
-            }
-        }
-        aiMaintenance.row(
-            "AI auto tools repair",
-            "When a local tool is missing or throws/reports a recognized infrastructure failure, rebuild its registration and retry only safe read-only actions once. Mutating actions are never replayed. MCP expired sessions and OAuth authorization failures use their separate reconnect/token-refresh recovery; manual AI Repair runs a full local registry audit.",
-            trailing = listOf(autoToolRepairSwitch)
-        )
-        aiMaintenance.row(
-            "AI Repair",
-            "Check this provider, restore missing bundled tools, validate skills and local data, inspect the installed APK, then ask the selected model to explain any remaining issues.",
-            chip = "Diagnose & repair",
-            onClick = {
-                if (saveSelectedProviderForMaintenance()) runAiRepair()
-            }
         )
         aiMaintenance.row(
             "AI Garbage Cleaner",
@@ -12602,21 +12523,44 @@ class MainActivity : AppCompatActivity() {
 
         val androidSdkManager = AndroidSdkManager(this)
         val androidSdkStatus = androidSdkManager.status()
-        val androidBuild = panel(
-            "Android build environment",
-            chips = listOf(if (androidSdkStatus.installed) "SDK ready" else "SDK not installed")
+        val ubuntuRuntime = com.cndrih.oreshnik.tools.UbuntuRuntimeManager(applicationContext)
+        val linuxRuntime = panel(
+            "Ubuntu Linux runtime",
+            chips = listOf(if (ubuntuRuntime.isInstalled()) "Ubuntu ready" else "Preparing Ubuntu")
         )
-        androidBuild.note("Install Google's official Android SDK platform packages 35/36 and Build Tools 36.0.0 into Oreshnik's private storage. Android/Bionic AAPT2, AIDL, zipalign, split-select and a javac launcher are bundled in the APK. Java source compilation uses Eclipse ECJ 3.46.100 on the bundled Java 21 runtime; D8 and apksigner run as Java tools. This supports Java/Kotlin Android Gradle projects. Native C/C++ artifacts and tool bundles are built in GitHub Actions with Android NDK r30 (30.0.16248370) for arm64-v8a and x86_64; the NDK's Linux-host compiler/CMake tools are not executable on Android, so arbitrary native workspace builds still run on desktop CI.")
-        androidBuild.row(
-            "Android SDK · API 35/36",
+        linuxRuntime.note("Ubuntu is Oreshnik's single Linux command environment. Python/pip, PHP 8.4/Composer, Node.js/npm, Go, Rust, OpenJDK 21, Kotlin, Gradle, Clang/LLVM, SSH/SFTP/FTP, SMB, FFmpeg and Android build tools run inside Ubuntu through PRoot. The SDK/NDK are installed into Ubuntu on demand and are not duplicated inside the APK/OBB. Android VpnService, Frida's Android server and Android logcat remain Android-side integrations.")
+        linuxRuntime.row(
+            "Runtime status",
+            ubuntuRuntime.runtimeDescription(),
+            chip = if (ubuntuRuntime.isInstalled()) "Verified" else "Not ready",
+            onClick = {
+                lifecycleScope.launch {
+                    val details = withContext(Dispatchers.IO) { ubuntuRuntime.runtimeDescription() }
+                    oreshnikAlertDialogBuilder(this@MainActivity)
+                        .setTitle("Ubuntu Linux runtime")
+                        .setMessage(details)
+                        .setPositiveButton("Close", null)
+                        .show()
+                }
+            }
+        )
+        linuxRuntime.row(
+            "Android SDK + Platform Tools",
             androidSdkStatus.message,
-            chip = if (androidSdkStatus.installed) "Verified" else "Install / repair",
+            chip = if (androidSdkStatus.installed) "Installed" else "Install / update",
             onClick = { confirmAndroidSdkInstall() }
         )
-        androidBuild.row(
-            "On-device build support",
-            "On-device: Gradle wrapper + Java 21 + Android Gradle Plugin + Android platforms + Bionic AAPT2/AIDL/zipalign + D8/R8 + apksigner. Native C++: GitHub Actions uses official NDK r30 to cross-compile arm64-v8a and x86_64 artifacts; its Linux-host Clang/CMake tools are not bundled as Android executables.",
-            chip = if (androidSdkStatus.installed) "Ready" else "After SDK setup"
+        linuxRuntime.row(
+            "Runtime diagnostics",
+            "Check Ubuntu packages, SDK/NDK, persistent logs and disk availability.",
+            chip = "Inspect",
+            onClick = { showUbuntuRuntimeDiagnostics() }
+        )
+        linuxRuntime.row(
+            "Ubuntu runtime logs",
+            "View and export command/build logs captured by Oreshnik. Android system logs remain in Android logcat.",
+            chip = "View logs",
+            onClick = { showUbuntuRuntimeLogs() }
         )
 
         // Public proxy discovery is opt-in. A candidate must pass a real HTTPS exit-IP probe from this device.
@@ -13010,17 +12954,6 @@ class MainActivity : AppCompatActivity() {
         })
         device.row("Accessibility permission", "Required only for optional on-screen Device Use automation. Android asks you to enable the service manually.", onClick = {
             startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        })
-        device.row("Import saved decompiler ZIP", "Select a previously saved OpenJDK/JADX/Apktool archive and safely extract it into Oreshnik's private runtime folder.", onClick = {
-            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-                putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/zip", "application/x-zip-compressed"))
-            }
-            startExternalActivityForResult(intent, requestImportDecompilerArchive)
-        })
-        device.row("Extract / repair bundled tools", "Re-check and extract the tools shipped in this APK. Shows file-by-file progress and estimated time.", onClick = {
-            runRuntimeSetupProgress()
         })
         device.row("Diagnostic logs (.txt)", "View app errors and export the private diagnostic log as a text file.", onClick = { showDiagnosticLogs() })
         device.row("Database backup", "Conversations, messages and task history. API keys and secrets are never included.", chip = "Device-local")
