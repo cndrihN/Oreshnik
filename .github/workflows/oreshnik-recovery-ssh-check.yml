@@ -2,6 +2,11 @@ name: Oreshnik Recovery VM SSH Check
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/oreshnik-recovery-ssh-check.yml'
 
 permissions:
   contents: read
