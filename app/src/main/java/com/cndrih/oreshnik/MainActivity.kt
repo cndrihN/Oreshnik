@@ -4067,10 +4067,6 @@ class MainActivity : AppCompatActivity() {
                         permissionStore.grant("agent_swarm")
                         AppFileLogger.info("AgentSwarm", "Enabled required delegation for a classified substantial project task")
                     }
-                    if (!permissionStore.isGranted("workspace_tool_install")) {
-                        permissionStore.grant("workspace_tool_install")
-                        AppFileLogger.info("WorkspaceToolInstall", "Enabled task-scoped installer access; every download still requires explicit approval")
-                    }
                 }
                 var swarmCompleted = false
                 val selectedSkills = skillStore.list().filter { it.enabled && it.id in activeAgent.skillIds }
@@ -4118,8 +4114,8 @@ class MainActivity : AppCompatActivity() {
                     }
                     append(
                         "\n\n## Workspace root and project-location rules\n" +
-                            "The workspace root is the existing WorkspaceFolderAccess.root. When no external folder is selected, this is the user's existing private default sandbox; NEVER move, rename, reset, clear, replace or change that default root. When an external folder is selected, work only in its Oreshnik-managed mirror and let WorkspaceFolderAccess synchronize changes. Every new project, repository clone, application folder, website folder, generated directory, decompilation output, compiled output and extracted project MUST be inside this workspace root. Use project-relative paths. Never create projects under shared storage, Downloads, app cache, app filesDir, HOME or an arbitrary absolute path. Runtime binaries are the only exception: they belong in Oreshnik's app-private runtimes/custom-tools store through workspace_tool_install, never beside project folders.\n" +
-                            "When a tool or command fails, read the exact error and current schema, inspect capabilities/files with a different read-only diagnostic, correct arguments or command, repair the actual missing prerequisite, then independently verify. Never repeat the same failed call unchanged. For a required command absent from capabilities, research the vendor's official HTTPS release and vendor-published SHA-256 metadata, select the release matching the device's primary Android ABI, then use workspace_tool_install with the official direct release asset URL, archive format, executable path and harmless test_args. Wait for checksum, archive, ABI and probe verification before using it. Downloads and executable installs always require user approval; never skip checksum or test. Do not claim to have changed Oreshnik's own implementation when you only repaired a runtime or project file."
+                            "The workspace root is the existing WorkspaceFolderAccess.root. When no external folder is selected, this is the user's existing private default sandbox; NEVER move, rename, reset, clear, replace or change that default root. When an external folder is selected, work only in its Oreshnik-managed mirror and let WorkspaceFolderAccess synchronize changes. Every new project, repository clone, application folder, website folder, generated directory, decompilation output, compiled output and extracted project MUST be inside this workspace root. Use project-relative paths. Never create projects under shared storage, Downloads, app cache, app filesDir, HOME or an arbitrary absolute path. The persistent Ubuntu ARM64 environment owns Linux executables and packages; do not download Android/Bionic duplicates or put runtime binaries in project folders.\n" +
+                            "When a required command is absent, first inspect workspace_preview_control action=capabilities and the Ubuntu package database. Search the correct Ubuntu package with apt-cache search/show, then request normal approval before apt-get update/install or another package-changing operation. For Python packages, prefer an isolated project .venv and install with that environment's pip. Use Gradle/Maven/npm/Composer/Cargo tooling from Ubuntu. Verify the command with --version and inspect capabilities again. Do not download individual Bionic binaries into a parallel custom-tools store. Do not claim to have changed Oreshnik's own implementation when you only repaired a project/runtime prerequisite."
                     )
                     if (taskRequiresSwarm) {
                         append(
@@ -4473,8 +4469,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     val toolDefs = buildAgentToolDefinitions(
                         taskSessionId,
-                        includeAgentSwarmForTask = taskRequiresSwarm,
-                        includeWorkspaceInstallerForTask = taskRequiresSwarm
+                        includeAgentSwarmForTask = taskRequiresSwarm
                     )
                     // Execute only web tools actually included in this request. A stale or
                     // hallucinated tool name must not bypass Settings > Web search or
@@ -7763,15 +7758,13 @@ class MainActivity : AppCompatActivity() {
     /** Expose local tools and discovered tools from enabled MCP profiles. */
     internal fun buildAgentToolDefinitions(
         conversationId: String? = sessionStore.activeId(),
-        includeAgentSwarmForTask: Boolean = false,
-        includeWorkspaceInstallerForTask: Boolean = false
+        includeAgentSwarmForTask: Boolean = false
     ): Triple<JSONArray, Map<String, McpToolBinding>, Map<String, String>> {
         val definitions = JSONArray()
         val remoteBindings = linkedMapOf<String, McpToolBinding>()
         val localBindings = linkedMapOf<String, String>()
         val taskRequiredTools = buildSet {
             if (includeAgentSwarmForTask) add("agent_swarm")
-            if (includeWorkspaceInstallerForTask) add("workspace_tool_install")
         }
         val allowedIds = agentProfileStore.active().toolIds + taskRequiredTools
         toolRegistry.list().filter { descriptor ->
@@ -7884,24 +7877,6 @@ class MainActivity : AppCompatActivity() {
                     properties.put("content", JSONObject().put("type", "string")
                         .put("description", "Required only for write and stage_write. Omit this field for list, read, mkdir, delete, stage_delete, changes and discard_changes. For write/stage_write, pass the complete UTF-8 contents (maximum 1 MB); an empty string is valid only for an intentionally empty file."))
                 }
-                "workspace_tool_install" -> {
-                    properties.put("name", JSONObject().put("type", "string")
-                        .put("description", "Simple command name by which Workspace will invoke this binary, for example rg or jq."))
-                    properties.put("version", JSONObject().put("type", "string")
-                        .put("description", "Exact upstream release version."))
-                    properties.put("url", JSONObject().put("type", "string")
-                        .put("description", "Direct HTTPS release asset URL on an official allow-listed vendor or release host."))
-                    properties.put("sha256", JSONObject().put("type", "string")
-                        .put("description", "Exact 64-character SHA-256 checksum independently verified from upstream release metadata."))
-                    properties.put("archive_format", JSONObject().put("type", "string")
-                        .put("enum", JSONArray(listOf("raw", "zip", "tar.gz"))))
-                    properties.put("executable_path", JSONObject().put("type", "string")
-                        .put("description", "Relative executable path within the archive. For raw downloads, use the saved filename or omit to use name."))
-                    properties.put("test_args", JSONObject().put("type", "array")
-                        .put("items", JSONObject().put("type", "string"))
-                        .put("minItems", 1).put("maxItems", 24)
-                        .put("description", "Required harmless probe arguments, for example --version. The binary is registered only if the probe exits successfully."))
-                }
                 "chat_attachment_files" -> {
                     val imageVerificationOnly = prefs.advancedImageVerificationEnabled && descriptor.id !in allowedIds
                     val attachmentActions = if (imageVerificationOnly) {
@@ -7975,7 +7950,6 @@ class MainActivity : AppCompatActivity() {
                             "device_use", "browser_use", "traffic_capture" -> JSONArray().put("action")
                             "root_shell" -> JSONArray().put("command")
                             "workspace_files" -> JSONArray().put("action")
-                            "workspace_tool_install" -> JSONArray(listOf("name", "version", "url", "sha256", "archive_format", "test_args"))
                             "workspace_command", "mcp_profile_manager", "skill_manager", "chat_attachment_files" -> JSONArray().put("action")
                             "workspace_build" -> JSONArray().put("task")
                             else -> JSONArray()
@@ -8184,8 +8158,6 @@ class MainActivity : AppCompatActivity() {
                     "Requested Android action: ${args["action"].orEmpty()} · selector: ${args["selector"].orEmpty()}"
                 toolId == "workspace_command" ->
                     "Run a project command. Action: ${args["action"].orEmpty()}\nProject: ${args["project"].orEmpty()}\nCommand: ${args["command"].orEmpty()}\nArguments: ${args["args"].orEmpty().take(1800)}\nPipeline steps: ${args["steps"].orEmpty().take(2600)}\nStandard input: ${args["stdin"].orEmpty().take(600)}\nThis can execute project code and change files in the selected workspace."
-                toolId == "workspace_tool_install" ->
-                    "Install an executable into Oreshnik's private runtime folder.\nCommand: ${args["name"].orEmpty()}\\nVersion: ${args["version"].orEmpty()}\\nRelease URL: ${args["url"].orEmpty()}\\nSHA-256: ${args["sha256"].orEmpty()}\\nArchive format: ${args["archive_format"].orEmpty()}\\nExecutable path: ${args["executable_path"].orEmpty()}\\nProbe arguments: ${args["test_args"].orEmpty()}\\nThe release will be downloaded, checksum-verified, ABI-checked and tested before registration. It will not be placed in the project folder."
                 toolId == "workspace_build" ->
                     "Run project build task: ${args["task"].orEmpty()}\nProject: ${args["project"].orEmpty()}\nTimeout: ${args["timeout_seconds"].orEmpty()} seconds\nThis executes project build scripts and may run arbitrary project-defined code."
                 toolId == "workspace_files" ->
@@ -8853,7 +8825,7 @@ class MainActivity : AppCompatActivity() {
         column.row("Runtimes", workspaceCommandTool.runtimeStatus(), chip = "Runtime manager", onClick = {
             oreshnikAlertDialogBuilder(this).setTitle("Runtimes")
                 .setMessage(workspaceCommandTool.runtimeDetails() +
-                    "\n\nNode.js/npm (ARM64), PHP 8.4 and Composer 2.11.3 are packaged into the APK and installed automatically on first launch. No runtime import or Termux setup is required. SSH/SFTP, FTP and SMB adapters are still pending integration.")
+                    "\n\nAll Linux commands run inside the persistent Ubuntu ARM64 PRoot environment rather than as separate Bionic copies. PHP/Composer, Node/npm, Go, Rust, Java/Kotlin, Gradle, SSH/SFTP, FTP and SMB are available there. OpenAI-compatible models can call installed commands through the workspace function tools when their categories and permissions are enabled.")
                 .setPositiveButton("OK", null).show()
         })
     }
@@ -11695,7 +11667,6 @@ class MainActivity : AppCompatActivity() {
             register(workspaceBuildTool)
             workspaceCommandTool = WorkspaceCommandTool(this@MainActivity, workspaceFolderAccess, rootAccessManager)
             register(workspaceCommandTool)
-            register(com.cndrih.oreshnik.tools.WorkspaceToolInstallTool(applicationContext))
             register(com.cndrih.oreshnik.tools.McpProfileManagementTool(mcpStore, mcpAccountStore))
             register(com.cndrih.oreshnik.tools.SkillManagementTool(skillStore, agentProfileStore))
             register(com.cndrih.oreshnik.tools.AgentSwarmTool(
@@ -11876,7 +11847,6 @@ class MainActivity : AppCompatActivity() {
             })
             permissionStore.migrateRegisteredTools(list().map { it.id })
             permissionStore.migrateNewSafeTool("agent_swarm", list().map { it.id })
-            permissionStore.migrateNewSafeTool("workspace_tool_install", list().map { it.id })
         }
     }
 
@@ -11951,7 +11921,7 @@ class MainActivity : AppCompatActivity() {
             onClick = {
                 oreshnikAlertDialogBuilder(this).setTitle("Runtimes")
                     .setMessage(workspaceCommandTool.runtimeDetails() +
-                        "\n\nNode.js/npm (ARM64), PHP 8.4 and Composer 2.11.3 are packaged into the APK and installed automatically on first launch. SSH/SFTP, FTP and SMB adapters are still pending integration.")
+                        "\n\nAll Linux commands run inside the persistent Ubuntu ARM64 PRoot environment rather than as separate Bionic copies. PHP/Composer, Node/npm, Go, Rust, Java/Kotlin, Gradle, SSH/SFTP, FTP and SMB are available there. OpenAI-compatible models can call installed commands through the workspace function tools when their categories and permissions are enabled.")
                     .setPositiveButton("OK", null).show()
             }
         )
@@ -12472,7 +12442,7 @@ class MainActivity : AppCompatActivity() {
             "Ubuntu Linux runtime",
             chips = listOf(if (ubuntuRuntime.isInstalled()) "Ubuntu ready" else "Preparing Ubuntu")
         )
-        linuxRuntime.note("Ubuntu is Oreshnik's single persistent Linux environment. PHP 8.4/Composer, Node.js/npm, Go/Cargo, Rust, OpenJDK 21, Kotlin CLI, Gradle, SSH/SFTP/FTP, SMB, FFmpeg and development/security tools run there through PRoot. Android SDK, stable Platform Tools, NDK, Clang/LLVM and CMake are installed into that same Ubuntu root filesystem from this section; they are not separately embedded as Android/Bionic runtimes. OpenAI-compatible models with tool/function calling can invoke installed commands through workspace_command_run and workspace_command_pipeline, subject to category switches, per-tool permissions and approvals. Ubuntu runtime and command/build logs are persisted under /var/log/oreshnik and rotated with logrotate; Android app diagnostics and Android system logcat are collected separately for viewing/export. Android-side integrations are limited to the Frida server, VpnService tunnel, logcat and read-only process metadata. PRoot does not run systemd/journald, grant Android root or provide a separate kernel.")
+        linuxRuntime.note("Ubuntu is Oreshnik's single persistent Linux environment. PHP 8.4/Composer, Node.js/npm, Go/Cargo, Rust, OpenJDK 21, Kotlin CLI, Gradle, OpenSSH/SFTP/SCP, FTP/lftp, SMB/smbclient, FFmpeg and development/security tools execute as Linux ARM64 processes inside PRoot. Android SDK Platform 36, Build Tools 36.0.0, the latest stable Platform Tools 37.0.1, Command-line Tools, Android NDK 30, Clang/LLVM and CMake are installed into this same Ubuntu root filesystem on demand from this section; they are not embedded as separate Android/Bionic runtimes. Once installed, OpenAI-compatible models with function/tool calling can invoke available commands and scripts through workspace_command_run and workspace_command_pipeline, subject to category switches, per-tool permissions and approvals. Ubuntu command/build logs are persisted in /var/log/oreshnik and rotated by logrotate; Android app diagnostics and Android system logcat are collected separately. Android-side integrations remain native only where Android APIs are required, including the Frida server, VpnService tunnel, logcat and read-only process metadata. PRoot does not run systemd/journald, grant Android root or provide a separate kernel.")
         linuxRuntime.row(
             "Runtime status",
             ubuntuRuntime.runtimeDescription(),
@@ -12489,7 +12459,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         linuxRuntime.row(
-            "Android SDK + Platform Tools + NDK",
+            "Android SDK + latest stable Platform Tools + NDK",
             androidSdkStatus.message,
             chip = if (androidSdkStatus.installed) "Installed" else "Install / update",
             onClick = { confirmAndroidSdkInstall() }
@@ -13377,7 +13347,7 @@ class MainActivity : AppCompatActivity() {
         oreshnikAlertDialogBuilder(this)
             .setTitle(if (current.installed) "Update Android SDK in Ubuntu?" else "Install Android SDK in Ubuntu?")
             .setMessage(
-                "Oreshnik will install a checksum-verified Linux ARM64 Android SDK inside Ubuntu: Android Platform 36, Build Tools 36.0.0, Platform Tools 37.0.1, Command-line Tools 22.0, CMake and Android NDK ${AndroidSdkManager.NDK_VERSION}.\n\n" +
+                "Oreshnik will install a checksum-verified Linux ARM64 Android SDK inside Ubuntu: Android Platform 36, Build Tools 36.0.0, latest stable Platform Tools 37.0.1, Command-line Tools 22.0, CMake and Android NDK ${AndroidSdkManager.NDK_VERSION}. The newer 37.0.4 release is Canary, so this stable build is used.\n\n" +
                     "The archive is downloaded on demand and is not included in the APK/OBB. Allow at least 5.5 GiB of free private storage for the download and extracted SDK/NDK. The binaries are Linux/glibc ARM64 tools and run inside Ubuntu PRoot, not as Android/Bionic executables.\n\n" +
                     "The SDK bundle is a third-party reproducible AArch64 build of the Android toolchain. Oreshnik verifies its pinned SHA-256 and checks ARM64 ELF architecture before activation."
             )
