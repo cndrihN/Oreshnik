@@ -173,6 +173,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
         var log: File? = null
+        var ubuntuRuntimeForCleanup: UbuntuRuntimeManager? = null
         var ubuntuPackageLockAcquired = false
         var ndkToolchainStartedAt = 0L
         var commandForDiagnostics = ""
@@ -269,6 +270,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val command = requestedCommand.lowercase()
             commandForDiagnostics = command
             val ubuntuRuntime = UbuntuRuntimeManager(app)
+            ubuntuRuntimeForCleanup = ubuntuRuntime
             if (ubuntuRuntime.isBundledPayloadPresent() && !ubuntuRuntime.isInstalled()) {
                 ubuntuRuntime.installBundled { name, done, total, eta ->
                     request.onProgress?.invoke(
@@ -754,7 +756,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 // A failed or interrupted APT/dpkg/pip transaction can still have changed files.
                 // Drop the command index before releasing the transaction lock so the next
                 // capability lookup sees the actual, recoverable package state.
-                runCatching { ubuntuRuntime.invalidateCommandInventory() }
+                runCatching { ubuntuRuntimeForCleanup?.invalidateCommandInventory() }
                     .onFailure { AppFileLogger.warn("UbuntuRuntime", "Could not invalidate the command inventory after a package transaction: ${it.message}") }
                 UBUNTU_PACKAGE_MANAGER_MUTEX.unlock()
             }

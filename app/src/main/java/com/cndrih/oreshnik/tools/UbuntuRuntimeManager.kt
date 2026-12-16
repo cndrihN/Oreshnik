@@ -5,7 +5,6 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.system.Os
 import com.cndrih.oreshnik.AppFileLogger
-import com.cndrih.oreshnik.BuildConfig
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.BufferedInputStream
 import java.io.File
@@ -35,10 +34,13 @@ internal class UbuntuRuntimeManager(context: Context) {
     private val prootLoader = File(nativeLibraryDirectory, "libproot-loader.so")
     private val resolverFile = File(app.cacheDir, "ubuntu-resolv.conf")
 
-    private fun obbFile(): File = File(
-        app.obbDir,
-        "main.${BuildConfig.VERSION_CODE}.${app.packageName}.obb"
-    )
+    @Suppress("DEPRECATION")
+    private fun obbFile(): File {
+        // Read the installed package version so the OBB name stays aligned with the
+        // APK without depending on generated BuildConfig sources.
+        val versionCode = app.packageManager.getPackageInfo(app.packageName, 0).versionCode
+        return File(app.obbDir, "main.$versionCode.${app.packageName}.obb")
+    }
 
     private fun expectedSha256(): String {
         val value = app.assets.open("ubuntu-runtime.sha256").bufferedReader().use { it.readText() }
@@ -123,7 +125,7 @@ internal class UbuntuRuntimeManager(context: Context) {
                         val entry = tar.nextTarEntry ?: break
                         entries++
                         require(entries <= maxEntries) { "Ubuntu OBB contains too many filesystem entries." }
-                        val rawName = entry.name.replace('\\\\', '/').removePrefix("./").trimEnd('/')
+                        val rawName = entry.name.replace('\\', '/').removePrefix("./").trimEnd('/')
                         if (rawName.isBlank()) continue
                         val relative = java.nio.file.Paths.get(rawName).normalize()
                         require(!relative.isAbsolute && relative.none { it.toString() == ".." }) {
@@ -142,7 +144,7 @@ internal class UbuntuRuntimeManager(context: Context) {
                                 directoryModes += output to (entry.mode and 0x1ff)
                             }
                             entry.isSymbolicLink -> {
-                                val linkName = entry.linkName.replace('\\\\', '/')
+                                val linkName = entry.linkName.replace('\\', '/')
                                 if (!linkName.startsWith('/')) {
                                     val resolvedLink = outputPath.parent.resolve(linkName).normalize()
                                     require(resolvedLink.startsWith(rootPath)) {
@@ -154,7 +156,7 @@ internal class UbuntuRuntimeManager(context: Context) {
                                 Os.symlink(linkName, output.absolutePath)
                             }
                             entry.isLink -> {
-                                val linkName = entry.linkName.replace('\\\\', '/')
+                                val linkName = entry.linkName.replace('\\', '/')
                                 val targetRelative = java.nio.file.Paths.get(linkName.removePrefix("./")).normalize()
                                 require(!targetRelative.isAbsolute && targetRelative.none { it.toString() == ".." }) {
                                     "Unsafe Ubuntu runtime hard link: ${entry.name} -> $linkName"
