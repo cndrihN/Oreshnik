@@ -17,16 +17,21 @@ internal object LocalToolApprovalPolicy {
      * or modify APT trust configuration always need fresh approval, including in Unrestricted mode.
      */
     private fun requiresMandatoryPackageReview(toolId: String, arguments: Map<String, String>): Boolean {
-        if (toolId != "workspace_command" || arguments["action"].orEmpty().trim().lowercase() != "run") return false
+        if (toolId != "workspace_command") return false
+
+        val action = arguments["action"].orEmpty().trim().lowercase()
+        if (action !in setOf("run", "pipeline")) return false
 
         val command = arguments["command"].orEmpty().substringAfterLast('/').trim().lowercase()
         val rawArgs = arguments["args"].orEmpty()
+        val stepsText = arguments["steps"].orEmpty()
+        val operationText = "$command $rawArgs $stepsText"
+
         fun hasArgument(token: String): Boolean =
             Regex("(?i)(^|[^a-z0-9_-])" + Regex.escape(token) + "([^a-z0-9_-]|$)")
                 .containsMatchIn(rawArgs)
-        val shellText = command + " " + rawArgs
-        val highRiskVerbs = setOf("remove", "purge", "autoremove", "full-upgrade", "dist-upgrade")
 
+        val highRiskVerbs = setOf("remove", "purge", "autoremove", "full-upgrade", "dist-upgrade")
         val directPackageMutation = when (command) {
             "apt", "apt-get" -> highRiskVerbs.any(::hasArgument)
             "dpkg" -> setOf("--remove", "--purge", "-r", "-p").any(::hasArgument)
@@ -38,18 +43,37 @@ internal object LocalToolApprovalPolicy {
             else -> false
         }
 
+        // Package operations invoked through bash/sh, Python child processes or shell pipelines
+        // are reviewed just like direct commands. These expressions are intentionally
+        // conservative: a false positive asks the user to approve; a false negative could
+        // silently remove packages from the persistent Ubuntu userspace.
+        val shellPackageRemoval = Regex(
+            """(?is)\bapt(?:-get)?\s+[^;&|]*?\b(?:remove|purge|autoremove|full-upgrade|dist-upgrade)\b|\bdpkg\s+[^;&|]*?(?:--remove|--purge|(?:^|\s)-r(?:\s|$)|(?:^|\s)-P(?:\s|$))|\bpip3?\s+[^;&|]*?\buninstall\b|\bpython3?\s+-m\s+pip3?\s+[^;&|]*?\buninstall\b|\bnpm\s+[^;&|]*?\buninstall\b|\bcomposer\s+(?:global\s+)?[^;&|]*?\bremove\b|\b(?:apt-key|add-apt-repository)\b"""
+        ).containsMatchIn(operationText)
 
-        // Catch common shell-mediated destructive package operations and APT trust changes.
-        val shellRemoval = Regex(
-            """(?i)\bapt(?:-get)?\s+[^\n;&|]*?\b(?:remove|purge|autoremove|full-upgrade|dist-upgrade)\b|\bdpkg\s+[^\n;&|]*?(?:--remove|--purge|(?:^|\s)-r(?:\s|$)|(?:^|\s)-P(?:\s|$))|\b(?:apt-key|add-apt-repository)\b"""
-        ).containsMatchIn(shellText)
+        // Pipeline arguments are serialized JSON. Require both a package-manager command
+        // and a destructive package verb in the steps payload; this catches command+args
+        // pairs even when the pipeline invokes a shell child rather than a top-level tool.
+        val pipelinePackageManager = action == "pipeline" && Regex(
+            """(?i)["']command["']\s*:\s*["'](?:apt|apt-get|dpkg|pip|pip3|python|python3|npm|composer|apt-key|add-apt-repository)["']"""
+        ).containsMatchIn(stepsText)
+        val pipelineDestructiveOperation = action == "pipeline" && Regex(
+            """(?i)["'](?:remove|purge|autoremove|full-upgrade|dist-upgrade|uninstall|--remove|--purge|-r|-p)["']"""
+        ).containsMatchIn(stepsText)
+        val pipelineTrustChange = action == "pipeline" && Regex(
+            """(?i)\b(?:apt-key|add-apt-repository)\b|/etc/apt/(?:sources\.list|sources\.list\.d|trusted\.gpg)|/usr/share/keyrings/"""
+        ).containsMatchIn(stepsText)
+        val pipelineHighRisk = (pipelinePackageManager && pipelineDestructiveOperation) || pipelineTrustChange
+
         val aptTrustPath = listOf(
             "/etc/apt/sources.list", "/etc/apt/sources.list.d/",
             "/etc/apt/trusted.gpg", "/usr/share/keyrings/"
-        ).any { shellText.contains(it, ignoreCase = true) }
-        val trustMutation = aptTrustPath && Regex("""(?i)\b(?:tee|sed\s+-i|cp|mv|rm|install|gpg)\b|>\s*/etc/apt/""")
-            .containsMatchIn(shellText)
-        return shellRemoval || trustMutation
+        ).any { operationText.contains(it, ignoreCase = true) }
+        val trustMutation = aptTrustPath && Regex(
+            """(?i)\b(?:tee|sed\s+-i|cp|mv|rm|install|gpg)\b|>\s*/etc/apt/"""
+        ).containsMatchIn(operationText)
+
+        return directPackageMutation || shellPackageRemoval || pipelineHighRisk || trustMutation
     }
 
     /**

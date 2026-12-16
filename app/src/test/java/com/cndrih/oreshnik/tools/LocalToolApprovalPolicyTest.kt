@@ -170,6 +170,34 @@ class LocalToolApprovalPolicyTest {
     }
 
     @Test
+    fun shellAndPipelinePackageRemovalsAlwaysRequireFreshApproval() {
+        val shellRequests = listOf(
+            mapOf("action" to "run", "command" to "bash", "args" to """["-lc","pip uninstall package"]"""),
+            mapOf("action" to "run", "command" to "sh", "args" to """["-c","npm uninstall -g package"]"""),
+            mapOf("action" to "run", "command" to "bash", "args" to """["-lc","composer remove vendor/package"]"""),
+            mapOf("action" to "run", "command" to "bash", "args" to """["-lc","python3 -m pip uninstall package"]""")
+        )
+        shellRequests.forEach { args ->
+            assertTrue(args.toString(), LocalToolApprovalPolicy.shouldPrompt(
+                "workspace_command", args, unrestricted = true, askEveryCall = false
+            ))
+        }
+
+        val pipelineRequests = listOf(
+            mapOf("action" to "pipeline", "steps" to """[{"command":"apt-get","args":["purge","-y","package"]}]"""),
+            mapOf("action" to "pipeline", "steps" to """[{"command":"dpkg","args":["--remove","package"]}]"""),
+            mapOf("action" to "pipeline", "steps" to """[{"command":"python3","args":["-m","pip","uninstall","package"]}]"""),
+            mapOf("action" to "pipeline", "steps" to """[{"command":"bash","args":["-lc","apt-get autoremove -y"]}]"""),
+            mapOf("action" to "pipeline", "steps" to """[{"command":"apt-key","args":["add","key.gpg"]}]""")
+        )
+        pipelineRequests.forEach { args ->
+            assertTrue(args.toString(), LocalToolApprovalPolicy.shouldPrompt(
+                "workspace_command", args, unrestricted = true, askEveryCall = false
+            ))
+        }
+    }
+
+    @Test
     fun routineUbuntuPackageMaintenanceFollowsConfiguredApprovalMode() {
         listOf(
             mapOf("action" to "run", "command" to "apt", "args" to """["update"]"""),
