@@ -156,7 +156,7 @@ if (("${#OPTIONAL_PACKAGES[@]}" > 0)); then
   sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${OPTIONAL_PACKAGES[@]}"
 fi
 
-# Ship reproducible upstream Java CLI tools in Ubuntu when a Noble package is
+# Ship reproducible upstream Java CLI tools in Ubuntu when a Resolute package is
 # unavailable. These are Linux-independent Java archives, not Android binaries.
 TOOL_CACHE="$RUNNER_TEMP/oreshnik-linux-cli-tools"
 rm -rf "$TOOL_CACHE"
