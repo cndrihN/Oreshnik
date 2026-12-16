@@ -580,13 +580,16 @@ class MainActivity : AppCompatActivity() {
             shell()
             chat()
             handleLaunchIntent(intent)
+            // Start bundled Ubuntu/Android runtime preparation on the first app launch as
+            // well as subsequent launches. This runs in a process-scoped IO coordinator and
+            // does not block or change the first-run UI.
+            com.cndrih.oreshnik.tools.RuntimeInstallCoordinator.ensureInstalled(
+                applicationContext,
+                currentRuntimeBuildVersion()
+            )
             if (!prefs.firstRunSetupComplete) {
                 showFirstRunSetup()
             } else {
-                com.cndrih.oreshnik.tools.RuntimeInstallCoordinator.ensureInstalled(
-                    applicationContext,
-                    currentRuntimeBuildVersion()
-                )
                 // Restore live MCP sessions off the UI thread. Connection attempts are separately
                 // throttled and time-bounded inside connectMcp so slow servers cannot stall navigation.
                 withContext(Dispatchers.IO) {
