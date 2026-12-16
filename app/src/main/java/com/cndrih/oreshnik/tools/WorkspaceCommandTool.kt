@@ -91,19 +91,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         val ubuntuCommands = ubuntu.availableCommandNames(1200).filter(::isCommandCategoryEnabled)
         val ubuntuAdapters = if (ubuntu.isCommandAvailable("rizin") &&
             isCommandCategoryEnabled("binsider")) listOf("binsider") else emptyList()
-        val nativeCommands = COMMANDS.filter { command ->
-            isCommandCategoryEnabled(command) && when {
-                command in PROCESS_INSPECTION_COMMANDS -> true
-                command == "remote-tool" -> isCategoryEnabled("network") &&
-                    (ubuntu.isCommandAvailable("ssh") || resolve("ssh") != null)
-                command == "grep" || command == "file" -> true
-                command == "git" -> true // Eclipse JGit is an in-process adapter, not a child executable.
-                command == "frida-server" -> resolve(command)?.let { it.isFile && it.canExecute() } == true
-                command in ANDROID_NATIVE_COMMANDS -> resolve(command)?.let { it.isFile && it.canExecute() } == true
-                else -> false
-            }
-        }
-        return (nativeCommands + ubuntuCommands + ubuntuAdapters +
+        val androidCommands = ANDROID_NATIVE_COMMANDS.filter { command ->
+            isCommandCategoryEnabled(command) &&
+                resolve(command)?.let { it.isFile && it.canExecute() } == true
+        } + PROCESS_INSPECTION_COMMANDS
+        return (androidCommands + ubuntuCommands +
             installedTools.listCommandNames().filter(::isCommandCategoryEnabled))
             .distinct().sorted()
     }
@@ -124,9 +116,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun runtimeStatus(): String = buildString {
         appendLine(UbuntuRuntimeManager(app).runtimeDescription())
-        appendLine("Android-native integrations: " +
+        appendLine("Android-only integrations: " +
             ANDROID_NATIVE_COMMANDS.filter { resolve(it)?.canExecute() == true }
-                .joinToString(", ").ifBlank { "only required native launchers" })
+                .joinToString(", ").ifBlank { "none detected" })
         appendLine("User-installed tools: " +
             installedTools.listCommandNames().joinToString(", ").ifBlank { "none" })
     }
@@ -209,14 +201,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                             )
                         )
                     }
-                }
-                WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
-                    request.onProgress?.invoke(
-                        ToolProgressUpdate(
-                            "Extracting retained Android runtimes", name.substringAfterLast('/'),
-                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
-                        )
-                    )
                 }
                 invalidateRuntimeCommandCache()
                 return@withContext ToolResult(true, capabilityReport())
@@ -303,17 +287,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 return@withContext ToolResult(false, reason, "workspace_output_outside_root")
             }
 
-            if (command in BUNDLED_RUNTIME_COMMANDS) {
-                WorkspaceRuntimeInstaller(app).installBundled { name, done, total, eta ->
-                    request.onProgress?.invoke(
-                        ToolProgressUpdate(
-                            "Extracting workspace runtimes", name.substringAfterLast('/'),
-                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
-                        )
-                    )
-                }
-                invalidateRuntimeCommandCache()
-            }
             if (command == "find" && args.isNotEmpty() && !args.first().startsWith("-")) {
                 val basePath = runCatching { File(args.first()).canonicalPath }.getOrNull()
                 val sharedRoot = runCatching { File("/storage/emulated/0").canonicalPath }.getOrDefault("/storage/emulated/0")
@@ -406,11 +379,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
             }
-            if (command == "remote-tool") {
-                return@withContext executeRemoteTool(project, args, timeout)
-            }
-            if (command == "grep") return@withContext runEmbeddedGrep(project, args)
-            if (command == "file") return@withContext runFileInspection(project, args)
             if (command == "frida-server") {
                 val manager = rootAccessManager
                     ?: return@withContext ToolResult(false, "Root access manager is unavailable.", "root_unavailable")
@@ -440,24 +408,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             WorkspaceCommandArgumentPolicy.missingSmaliSubcommand(command, args)?.let { message ->
                 return@withContext ToolResult(false, message, "subcommand_required")
             }
-            val resolvedFastCommand = resolve(command)
-            val hasFastAndroidExecutable = resolvedFastCommand?.let { it.isFile && it.canExecute() } == true
+            // Ubuntu is the single Linux execution environment. Only Android host
+            // integrations and read-only process inspection bypass PRoot.
             val useUbuntu = ubuntuCommandAvailable &&
-                !hasFastAndroidExecutable &&
                 command !in ANDROID_NATIVE_COMMANDS &&
-                command !in PROCESS_INSPECTION_COMMANDS &&
-                command !in setOf("grep", "file", "remote-tool", "frida-server")
+                command !in PROCESS_INSPECTION_COMMANDS
             if (useUbuntu && ubuntuRuntime.isPackageManagerMutation(command, args)) {
                 UBUNTU_PACKAGE_MANAGER_MUTEX.lock()
                 ubuntuPackageLockAcquired = true
             }
-            val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
-            val executable = when {
-                useUbuntu -> ubuntuRuntime.prootExecutable()
-                WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args) -> resolve("htop")
-                command in JAVA_LAUNCHER_COMMANDS -> javaExecutable.takeIf { it.isFile && it.canExecute() }
-                else -> resolve(command)
-            }
+            val executable = if (useUbuntu) ubuntuRuntime.prootExecutable() else resolve(command)
             if (executable == null) {
                 AppFileLogger.warn("WorkspaceCommand", "Requested runtime command is unavailable: command=$command action=$action appAbi=${Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"}")
                 return@withContext ToolResult(
@@ -466,51 +426,13 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "runtime_missing"
                 )
             }
-            var commandArgs = if (useUbuntu) {
+            val commandArgs = if (useUbuntu) {
                 if (command == "binsider") {
                     ubuntuRuntime.commandArguments("rizin", listOf("-q", "-c", "iI; iS; iE; izz") + args, project)
                 } else {
                     ubuntuRuntime.commandArguments(command, args, project)
                 }
-            } else when (command) {
-                "kotlinc" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
-                    "-cp", File(kotlinHome, "lib/*").absolutePath,
-                    "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler") + args
-                "kotlin" -> listOf("-Djava.awt.headless=true", "-Dkotlin.home=${kotlinHome.absolutePath}", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
-                    "-cp", File(kotlinHome, "lib/*").absolutePath,
-                    "org.jetbrains.kotlin.runner.Main") + args
-                "java" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}") + args
-                "npm" -> listOf(File(runtimeRoot, "node/lib/node_modules/npm/bin/npm-cli.js").absolutePath) + args
-                "npx" -> listOf(File(runtimeRoot, "node/lib/node_modules/npm/bin/npx-cli.js").absolutePath) + args
-                "jadx" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
-                    "-cp", File(runtimeRoot, "decompilers/jadx/lib/*").absolutePath,
-                    "jadx.cli.JadxCLI") + args
-                "apktool" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
-                    "-jar", File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").absolutePath) + args
-                "apksigner" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
-                    "-cp", File(findAndroidSdkRoot()!!, "build-tools/36.0.0/lib/apksigner.jar").absolutePath,
-                    "com.android.apksigner.ApkSignerTool") + args
-                "d8" -> listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
-                    "-cp", File(findAndroidSdkRoot()!!, "build-tools/36.0.0/lib/d8.jar").absolutePath,
-                    "com.android.tools.r8.D8") + args
-                "r8" -> {
-                    val sdk = findAndroidSdkRoot()!!
-                    val jar = File(sdk, "build-tools/36.0.0/lib/r8.jar").takeIf { it.isFile }
-                        ?: File(sdk, "build-tools/36.0.0/lib/d8.jar")
-                    listOf("-Djava.awt.headless=true", "-Xmx1024m", "-XX:ActiveProcessorCount=4",
-                        "-cp", jar.absolutePath, "com.android.tools.r8.R8") + args
-                }
-                "clang" -> androidClangArguments(command) + args
-                "clang++" -> androidClangArguments(command) + listOf("-stdlib=libc++") + args
-                "smali" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
-                    "-jar", File(runtimeRoot, "security-tools/reverse/smali.jar").absolutePath) + args
-                "baksmali" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
-                    "-jar", File(runtimeRoot, "security-tools/reverse/baksmali.jar").absolutePath) + args
-                "dexdump" -> listOf("-Djava.awt.headless=true", "-Xmx512m", "-XX:ActiveProcessorCount=4",
-                    "-jar", File(runtimeRoot, "security-tools/reverse/baksmali.jar").absolutePath, "dump") + args
-                "binsider" -> listOf("-q", "-c", "iI; iS; iE; izz") + args
-                else -> args
-            }
+            } else args
             if (WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args)) {
                 commandArgs = WorkspaceCommandArgumentPolicy.htopBatchArguments(args)
             }
