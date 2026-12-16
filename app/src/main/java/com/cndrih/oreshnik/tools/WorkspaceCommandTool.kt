@@ -127,6 +127,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         var ubuntuPackageLockAcquired = false
         try {
             workspaceAccess.syncFromSelected()
+            val relativeProject = request.arguments["project"].orEmpty().trim()
+            val workspaceRoot = workspace.canonicalFile
+            val project = if (relativeProject.isBlank() || relativeProject == ".") {
+                workspaceRoot
+            } else {
+                File(workspaceRoot, relativeProject).canonicalFile
+            }
+            require(project.path == workspaceRoot.path ||
+                project.path.startsWith(workspaceRoot.path + File.separator)) {
+                "Project path escapes the selected workspace."
+            }
+            require(project.isDirectory) {
+                "The selected project folder does not exist inside the current Oreshnik workspace."
+            }
+            val relative = if (project.path == workspaceRoot.path) "" else project.relativeTo(workspaceRoot).path
             val requestedAction = request.arguments["action"].orEmpty().trim().lowercase()
             val action = requestedAction.ifBlank {
                 when {
