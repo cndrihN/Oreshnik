@@ -21,26 +21,23 @@ internal object LocalToolApprovalPolicy {
 
         val command = arguments["command"].orEmpty().substringAfterLast('/').trim().lowercase()
         val rawArgs = arguments["args"].orEmpty()
-        val parsedArgs = Regex("\\\"((?:\\\\.|[^\\\"\\\\])*)\\\"")
-            .findAll(rawArgs)
-            .map { it.groupValues[1].replace("\\\\\"", "\\\"").replace("\\\\\\", "\\\\") }
-            .toList()
-            .ifEmpty { rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() } }
-        val normalized = parsedArgs.map { it.trim().lowercase() }
-        val shellText = (listOf(command) + parsedArgs).joinToString(" ")
+        fun hasArgument(token: String): Boolean =
+            Regex("(?i)(^|[^a-z0-9_-])" + Regex.escape(token) + "([^a-z0-9_-]|$)")
+                .containsMatchIn(rawArgs)
+        val shellText = command + " " + rawArgs
         val highRiskVerbs = setOf("remove", "purge", "autoremove", "full-upgrade", "dist-upgrade")
 
         val directPackageMutation = when (command) {
-            "apt", "apt-get" -> normalized.any { it in highRiskVerbs }
-            "dpkg" -> normalized.any { it in setOf("--remove", "--purge", "-r", "-p") }
-            "pip", "pip3" -> "uninstall" in normalized
-            "python", "python3" -> normalized.take(2) == listOf("-m", "pip") && "uninstall" in normalized.drop(2)
-            "npm" -> "uninstall" in normalized
-            "composer" -> "remove" in normalized || (normalized.firstOrNull() == "global" && normalized.drop(1).any { it in setOf("remove", "update") })
+            "apt", "apt-get" -> highRiskVerbs.any(::hasArgument)
+            "dpkg" -> setOf("--remove", "--purge", "-r", "-p").any(::hasArgument)
+            "pip", "pip3" -> hasArgument("uninstall")
+            "python", "python3" -> hasArgument("-m") && hasArgument("pip") && hasArgument("uninstall")
+            "npm" -> hasArgument("uninstall")
+            "composer" -> hasArgument("remove") || (hasArgument("global") && hasArgument("update"))
             "apt-key", "add-apt-repository" -> true
             else -> false
         }
-        if (directPackageMutation) return true
+
 
         // Catch common shell-mediated destructive package operations and APT trust changes.
         val shellRemoval = Regex(
