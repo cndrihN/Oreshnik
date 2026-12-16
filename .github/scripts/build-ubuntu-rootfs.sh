@@ -264,7 +264,17 @@ sudo find "$ROOTFS" -type f -name '*.pyc' -delete
 # Preserve package inventory and a first-boot health record inside Ubuntu.
 sudo chroot "$ROOTFS" dpkg-query -W -f='${binary:Package}=${Version}\n' | sudo tee "$ROOTFS/var/lib/oreshnik-packages.initial.txt" >/dev/null
 sudo mkdir -p "$ROOTFS/var/lib/oreshnik"
-sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Pip: $(/opt/oreshnik-python-tools/bin/pip --version)" "Java: $(java -version 2>&1 | head -n1)" "Javac: $(javac -version 2>&1)" "Gradle: $(gradle --version | grep -m1 Gradle)" "Git: $(git --version)" "APT: $(apt --version | head -n1)" "Architecture: $(dpkg --print-architecture)" > /var/lib/oreshnik/runtime-info.txt'
+GUEST_JAVA_HOME="/usr/lib/jvm/java-21-openjdk-arm64"
+# Do not inherit JAVA_HOME from the GitHub runner. Its host Temurin path is not
+# present inside this Ubuntu guest. Use a clean guest-only environment and avoid
+# login-shell profile leakage during the Java/Gradle health check.
+sudo chroot "$ROOTFS" /usr/bin/env -i \
+  HOME=/root \
+  PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+  JAVA_HOME="$GUEST_JAVA_HOME" \
+  JDK_HOME="$GUEST_JAVA_HOME" \
+  LD_LIBRARY_PATH="$GUEST_JAVA_HOME/lib:$GUEST_JAVA_HOME/lib/server:$GUEST_JAVA_HOME/lib/jli" \
+  bash -c 'printf "%s\\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Pip: $(/opt/oreshnik-python-tools/bin/pip --version)" "Java: $(java -version 2>&1 | head -n1)" "Javac: $(javac -version 2>&1)" "Gradle: $(gradle --version | grep -m1 Gradle)" "Git: $(git --version)" "APT: $(apt --version | head -n1)" "Architecture: $(dpkg --print-architecture)" > /var/lib/oreshnik/runtime-info.txt'
 
 # The root filesystem archive must contain empty pseudo-filesystem mount points,
 # never the host runner's live /proc, /sys or /dev contents.
