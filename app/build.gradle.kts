@@ -18,9 +18,7 @@ android {
     }
     packaging {
         jniLibs {
-            // Extract the bundled PIE Node executable into nativeLibraryDir so Android grants execute permissions.
             useLegacyPackaging = true
-            keepDebugSymbols += setOf("**/libnode_exec.so", "**/libjava_exec.so", "**/libexec_*.so")
         }
     }
 
