@@ -146,44 +146,83 @@ jobs:
           test -n "$VERSION_NAME"
           test -n "$MIN_SDK"
           test -n "$TARGET_SDK"
-          OBB_NAME="main.${VERSION_CODE}.${PACKAGE}.obb"
+
+          # Android supports a main + patch expansion pair. Keep each OBB below
+          # 2 GB while preserving the original single gzip/tar byte stream.
+          EXPECTED_PARTS="$(sed -n 's/^archive_parts=//p' ubuntu-runtime/ubuntu-runtime.properties | head -n1)"
+          test "$EXPECTED_PARTS" -ge 1
+          test "$EXPECTED_PARTS" -le 2
+          SPLIT_DIR="$RUNNER_TEMP/ubuntu-obb-parts"
           XAPK_ROOT="$RUNNER_TEMP/Oreshnik-xapk"
-          rm -rf "$XAPK_ROOT"
-          mkdir -p "$XAPK_ROOT/Android/obb/$PACKAGE"
+          rm -rf "$SPLIT_DIR" "$XAPK_ROOT"
+          mkdir -p "$SPLIT_DIR" "$XAPK_ROOT/Android/obb/$PACKAGE"
+          split -b 1800M -d -a 2 ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz "$SPLIT_DIR/part."
+          mapfile -t PARTS < <(find "$SPLIT_DIR" -maxdepth 1 -type f -name 'part.*' | sort)
+          test "${#PARTS[@]}" -eq "$EXPECTED_PARTS"
+          ACTUAL_ROOTFS_SHA="$(cat "${PARTS[@]}" | sha256sum | awk '{print $1}')"
+          EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < ubuntu-runtime/ubuntu-runtime.sha256)"
+          [[ "$ACTUAL_ROOTFS_SHA" == "$EXPECTED_ROOTFS_SHA" ]]
+
+          MAIN_OBB_NAME="main.${VERSION_CODE}.${PACKAGE}.obb"
+          PATCH_OBB_NAME="patch.${VERSION_CODE}.${PACKAGE}.obb"
+          cp "${PARTS[0]}" "$XAPK_ROOT/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
+          if [[ "${#PARTS[@]}" -eq 2 ]]; then
+            cp "${PARTS[1]}" "$XAPK_ROOT/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
+          fi
+          for obb in "$XAPK_ROOT/Android/obb/$PACKAGE/"*.obb; do
+            OBB_BYTES="$(stat -c '%s' "$obb")"
+            test "$OBB_BYTES" -lt 2000000000
+            ls -lh "$obb"
+          done
+
           APK_NAME="${PACKAGE}.apk"
           cp apks/Oreshnik-debug.apk "$XAPK_ROOT/$APK_NAME"
-          cp ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME"
-          APK_BYTES="$(stat -c '%s' "$XAPK_ROOT/$APK_NAME")"
-          OBB_BYTES="$(stat -c '%s' "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME")"
-          TOTAL_SIZE=$((APK_BYTES + OBB_BYTES))
-          cat > "$XAPK_ROOT/manifest.json" <<EOF
-          {
-            "xapk_version": 1,
-            "package_name": "$PACKAGE",
-            "name": "Oreshnik",
-            "version_code": $VERSION_CODE,
-            "version_name": "$VERSION_NAME",
-            "min_sdk_version": $MIN_SDK,
-            "target_sdk_version": $TARGET_SDK,
-            "total_size": $TOTAL_SIZE,
-            "expansions": [
-              {
-                "file": "Android/obb/$PACKAGE/$OBB_NAME",
-                "install_location": "EXTERNAL_STORAGE",
-                "install_path": "Android/obb/$PACKAGE/$OBB_NAME"
-              }
-            ]
+          python3 - "$XAPK_ROOT" "$PACKAGE" "$VERSION_CODE" "$VERSION_NAME" "$MIN_SDK" "$TARGET_SDK" <<'PY'
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          root = Path(sys.argv[1])
+          package, version_code, version_name, min_sdk, target_sdk = sys.argv[2:]
+          obb_dir = root / "Android" / "obb" / package
+          obbs = sorted(obb_dir.glob("*.obb"), key=lambda p: 0 if p.name.startswith("main.") else 1)
+          if not obbs or len(obbs) > 2 or not obbs[0].name.startswith("main."):
+              raise SystemExit("Expected one main OBB and optionally one patch OBB.")
+          apk = root / f"{package}.apk"
+          total_size = apk.stat().st_size + sum(path.stat().st_size for path in obbs)
+          manifest = {
+              "xapk_version": 1,
+              "package_name": package,
+              "name": "Oreshnik",
+              "version_code": int(version_code),
+              "version_name": version_name,
+              "min_sdk_version": int(min_sdk),
+              "target_sdk_version": int(target_sdk),
+              "total_size": total_size,
+              "expansions": [
+                  {
+                      "file": str(path.relative_to(root)).replace(os.sep, "/"),
+                      "install_location": "EXTERNAL_STORAGE",
+                      "install_path": str(path.relative_to(root)).replace(os.sep, "/"),
+                  }
+                  for path in obbs
+              ],
           }
-          EOF
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n")
+          PY
           (cd "$XAPK_ROOT" && zip -0qr "$GITHUB_WORKSPACE/Oreshnik-ubuntu-runtime.xapk" .)
           test -s Oreshnik-ubuntu-runtime.xapk
           unzip -tq Oreshnik-ubuntu-runtime.xapk
-          unzip -p Oreshnik-ubuntu-runtime.xapk "Android/obb/$PACKAGE/$OBB_NAME" | sha256sum
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
-          echo "obb_name=$OBB_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$APK_NAME" "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME"
+          echo "main_obb_name=$MAIN_OBB_NAME" >> "$GITHUB_OUTPUT"
+          if [[ "${#PARTS[@]}" -eq 2 ]]; then
+            echo "patch_obb_name=$PATCH_OBB_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "patch_obb_name=" >> "$GITHUB_OUTPUT"
+          fi
+          ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$APK_NAME"
           sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS
-
       - name: Upload complete XAPK and build evidence
         uses: actions/upload-artifact@v4
         with:
@@ -192,6 +231,7 @@ jobs:
             Oreshnik-ubuntu-runtime.xapk
             XAPK-SHA256SUMS
             ubuntu-runtime/ubuntu-runtime.properties
+            ubuntu-runtime/ubuntu-runtime.sha256
             apks/Oreshnik-androidTest.apk
           if-no-files-found: error
           retention-days: 30
@@ -233,6 +273,7 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS \
+            ubuntu-runtime/ubuntu-runtime.sha256 \
             apks/Oreshnik-androidTest.apk \
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
@@ -243,7 +284,8 @@ jobs:
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
           UPSTREAM_RUN: ${{ github.run_id }}
-          OBB_NAME: ${{ steps.package.outputs.obb_name }}
+          MAIN_OBB_NAME: ${{ steps.package.outputs.main_obb_name }}
+          PATCH_OBB_NAME: ${{ steps.package.outputs.patch_obb_name }}
         run: |
           set -euo pipefail
           ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
@@ -261,9 +303,17 @@ jobs:
           sha256sum -c XAPK-SHA256SUMS
           unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
           test -s "$EXTRACT_DIR/$PACKAGE.apk"
-          test -s "$EXTRACT_DIR/Android/obb/$PACKAGE/$OBB_NAME"
+          test -s "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
+          ROOTFS_PARTS=("$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME")
+          if [[ -n "$PATCH_OBB_NAME" ]]; then
+            test -s "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
+            ROOTFS_PARTS+=("$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME")
+          fi
+          ACTUAL_ROOTFS_SHA="$(cat "${ROOTFS_PARTS[@]}" | sha256sum | awk '{print $1}')"
+          EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
+          [[ "$ACTUAL_ROOTFS_SHA" == "$EXPECTED_ROOTFS_SHA" ]]
           python3 -m json.tool "$EXTRACT_DIR/manifest.json" > "$REPORT/xapk-manifest.json"
-          echo "XAPK SHA256 verified." | tee "$REPORT/deployment.txt"
+          echo "XAPK and concatenated main/patch OBB SHA256 verified." | tee "$REPORT/deployment.txt"
 
           echo "===== Check Android 16 container ====="
           sudo docker inspect oreshnik-android16 --format 'container={{.State.Status}} restarting={{.State.Restarting}}' | tee -a "$REPORT/deployment.txt"
@@ -291,8 +341,12 @@ jobs:
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
           adb -s "$D" install "$EXTRACT_DIR/$PACKAGE.apk"
           adb -s "$D" shell mkdir -p "/sdcard/Android/obb/$PACKAGE"
-          adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$OBB_NAME"
-          adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$OBB_NAME" | tee "$REPORT/obb-install.txt"
+          adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
+          adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME" | tee "$REPORT/obb-install.txt"
+          if [[ -n "$PATCH_OBB_NAME" ]]; then
+            adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
+            adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME" | tee -a "$REPORT/obb-install.txt"
+          fi
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-androidTest.apk"
           adb -s "$D" shell pm path "$PACKAGE" | tee "$REPORT/package-path.txt"
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" | tee "$REPORT/instrumentation-package.txt"
