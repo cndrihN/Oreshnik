@@ -1,6 +1,13 @@
 name: Android build
 
 on:
+  workflow_call:
+    inputs:
+      include_ubuntu_runtime:
+        description: "Build APK with the bundled Ubuntu PRoot bridge and OBB metadata."
+        required: false
+        type: boolean
+        default: false
   push:
     branches: [main]
     paths-ignore:
@@ -36,14 +43,10 @@ jobs:
         with:
           fetch-depth: 0
       - name: Normalize APK names on existing releases
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/normalize-release-apk-assets.sh
-      - name: Set up Python 3.13 for Chaquopy
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
@@ -411,28 +414,12 @@ jobs:
           BUNDLE=/tmp/oreshnik-decompiler-bundle
           ASSET_DIR=app/src/main/assets/decompilers
           rm -rf "$BUNDLE"
-          mkdir -p "$BUNDLE/jadx" "$BUNDLE/apktool" "$ASSET_DIR"
+          mkdir -p "$BUNDLE/java-21-openjdk" "$BUNDLE/java-21-openjdk-x86_64" "$ASSET_DIR"
           NDK_SYSROOT_LIB="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr/lib"
           ARM64_LIBCXX="$NDK_SYSROOT_LIB/aarch64-linux-android/libc++_shared.so"
           X86_64_LIBCXX="$NDK_SYSROOT_LIB/x86_64-linux-android/libc++_shared.so"
           test -s "$ARM64_LIBCXX"
           test -s "$X86_64_LIBCXX"
-
-          JADx_ZIP=/tmp/jadx-1.5.7.zip
-          curl -fL --retry 3 "https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip" -o "$JADx_ZIP"
-          echo "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3  $JADx_ZIP" | sha256sum -c -
-          mkdir -p /tmp/oreshnik-jadx
-          unzip -q "$JADx_ZIP" -d /tmp/oreshnik-jadx
-          JADx_LAUNCHER="$(find /tmp/oreshnik-jadx -type f -path '*/bin/jadx' -print -quit)"
-          test -n "$JADx_LAUNCHER"
-          JADx_ROOT="${JADx_LAUNCHER%/bin/jadx}"
-          test -s "$JADx_ROOT/bin/jadx"
-          cp -a "$JADx_ROOT/." "$BUNDLE/jadx/"
-
-          APKTOOL_JAR=/tmp/apktool_3.0.3.jar
-          curl -fL --retry 3 "https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar" -o "$APKTOOL_JAR"
-          echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  $APKTOOL_JAR" | sha256sum -c -
-          cp "$APKTOOL_JAR" "$BUNDLE/apktool/apktool_3.0.3.jar"
 
           # Standalone OpenJDK 21 runtime cross-built for Android/Bionic ARM64.
           # This build has no Termux prefix or sibling-library dependency.
@@ -515,30 +502,25 @@ jobs:
           Oreshnik Android Java execution bridge
           OpenJDK 21: Android/Bionic ARM64 and x86_64 headless JREs, source-built by Project-crafting/openjdk-android-hostcraft.
           No Termux installation, Termux prefix, root access, or external Java app is required.
-          JADX 1.5.7: Apache-2.0; official distribution from skylot/jadx.
-          Apktool 3.0.3: Apache-2.0; official executable JAR from iBotPeaches/Apktool.
-          Runtime and tools are extracted into app-private files/runtimes/decompilers.
+          Runtime is extracted into app-private files/runtimes/decompilers.
+          JADX, Apktool, Smali/Baksmali and reverse-engineering tools are provided by Ubuntu.
           Each JRE includes the matching Android NDK r30 libc++_shared.so beside its native libraries.
           CLI launchers are started by Oreshnik's workspace command runner using this JRE.
           The runtime is headless; GUI/X11 Java applications are not supported.
           Official sources:
           https://github.com/Project-crafting/openjdk-android-hostcraft/releases/tag/openjdk-2026.11.01-0456
-          https://github.com/skylot/jadx/releases/tag/v1.5.7
-          https://github.com/iBotPeaches/Apktool/releases/tag/v3.0.3
           EOF
-          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJAVA_RUNTIME_LIBCXX=Android NDK r30 libc++_shared.so for ARM64 and x86_64\nJADX=1.5.7\nJADX_SHA256=1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3\nAPKTOOL=3.0.3\nAPKTOOL_SHA256=dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423\n' > "$ASSET_DIR/manifest.txt"
+          printf 'JAVA_RUNTIME=OpenJDK 21 Android ARM64 + x86_64 (HostCraft)\nJAVA_RUNTIME_ARM64_SHA256=c08cfde14f20ea23df983389beb525e556585dad467f434315a2094d2add3f2f\nJAVA_RUNTIME_X86_64_SHA256=461592a74366f9f9dd0dc1f6bfc44fd266c2df3e54ed1775ab6e51939cbcd267\nJAVA_RUNTIME_LIBCXX=Android NDK r30 libc++_shared.so for ARM64 and x86_64\n' > "$ASSET_DIR/manifest.txt"
           (cd "$BUNDLE" && zip -qr "$GITHUB_WORKSPACE/$ASSET_DIR/decompilers.zip" .)
           unzip -l "$ASSET_DIR/decompilers.zip" | tail -n 12
           test -s "$ASSET_DIR/decompilers.zip"
           unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fx "java-21-openjdk/lib/libc++_shared.so" >/dev/null
           unzip -Z1 "$ASSET_DIR/decompilers.zip" | grep -Fx "java-21-openjdk-x86_64/lib/libc++_shared.so" >/dev/null
           ls -lh "$ASSET_DIR/decompilers.zip"
-      - name: Bundle verified Android ARM64 Radare2 and decompiler plugins
-        run: bash .github/scripts/bundle-radare2.sh
-      - name: Bundle headless reverse-engineering and security assessment tools
+      - name: Bundle Android-specific Frida server
         env:
           GITHUB_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/bundle-headless-tools.sh
+        run: bash .github/scripts/bundle-frida-server.sh
       - name: Stage native command executables in Android native library storage
         run: |
           set -euo pipefail
@@ -600,48 +582,49 @@ jobs:
           MACHINE="AArch64"
           mkdir -p "$NATIVE"
 
-          # Extract the complete pinned Radare2 payload before staging its launcher.
-          # The r2 entry in this archive may be a symlink; tar -xO can therefore
-          # produce an empty stream even when the archive member is present.
-          R2_ARCHIVE="app/src/main/assets/runtimes/$ABI/radare2/r2.tar.gz"
-          if [ -s "$R2_ARCHIVE" ]; then
-            R2_STAGE_DIR="/tmp/oreshnik-r2-stage"
-            rm -rf "$R2_STAGE_DIR"
-            mkdir -p "$R2_STAGE_DIR"
-            echo "Radare2 launcher archive entry:"
-            tar -tvzf "$R2_ARCHIVE" radare2/bin/r2
-            tar -xzf "$R2_ARCHIVE" -C "$R2_STAGE_DIR"
-            R2_EXEC="$R2_STAGE_DIR/radare2/bin/r2"
-            if [ -L "$R2_EXEC" ]; then
-              echo "Radare2 launcher symlink: $(readlink "$R2_EXEC")"
-            fi
-            R2_EXEC="$(readlink -f "$R2_EXEC" 2>/dev/null || true)"
-            if [ -z "$R2_EXEC" ] || [ ! -s "$R2_EXEC" ]; then
-              echo "::error::Radare2 launcher was not extracted as a non-empty file"
-              find "$R2_STAGE_DIR" -maxdepth 5 -type f -o -type l | sort | head -n 100
-              exit 1
-            fi
-            stage_elf "$R2_EXEC" libexec_r2.so "$MACHINE" "$NATIVE"
-          fi
-
-          # Stage native headless security executables; their data/libraries remain in assets.
-          SECURITY_ZIP="app/src/main/assets/security-tools.zip"
-          if [ -s "$SECURITY_ZIP" ]; then
-            rm -rf /tmp/oreshnik-security-stage
-            mkdir -p /tmp/oreshnik-security-stage
-            unzip -q "$SECURITY_ZIP" -d /tmp/oreshnik-security-stage
-            echo "Security bundle native executable inventory:"
-            find /tmp/oreshnik-security-stage -type f \( -name rizin -o -name frida-server -o -name nuclei -o -name httpx -o -name subfinder -o -name gobuster -o -name ffuf \) -print
-            stage_elf /tmp/oreshnik-security-stage/rizin/bin/rizin libexec_sec_rizin.so "$MACHINE" "$NATIVE"
-            for tool in frida-server nuclei httpx subfinder gobuster ffuf; do
-              stage_elf "/tmp/oreshnik-security-stage/bin/$tool" "libexec_sec_${tool}.so" "$MACHINE" "$NATIVE"
-            done
+          # Frida server remains an Android-specific, explicitly root-enabled service.
+          FRIDA_ZIP="app/src/main/assets/frida-server.zip"
+          if [ -s "$FRIDA_ZIP" ]; then
+            rm -rf /tmp/oreshnik-frida-stage
+            mkdir -p /tmp/oreshnik-frida-stage
+            unzip -q "$FRIDA_ZIP" -d /tmp/oreshnik-frida-stage
+            stage_elf /tmp/oreshnik-frida-stage/bin/frida-server libexec_sec_frida-server.so "$MACHINE" "$NATIVE"
           fi
 
           echo "Staged native launchers:"
           ls -lh "$NATIVE"/lib*exec.so
       - name: Bundle verified Android/Bionic ARM64 Clang 21.1.8 with NDK r30 sysroot
         run: bash .github/scripts/bundle-android-clang-toolchain.sh
+      - name: Download bundled Ubuntu ARM64 root filesystem
+        if: inputs.include_ubuntu_runtime
+        uses: actions/download-artifact@v4
+        with:
+          name: oreshnik-ubuntu-arm64-rootfs
+          path: ubuntu-runtime
+      - name: Stage verified Android PRoot bridge and Ubuntu metadata
+        if: inputs.include_ubuntu_runtime
+        run: |
+          set -euo pipefail
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
+          PROOT_URL="https://github.com/ahmed-alnassif/proot/releases/download/v26.10.08-a179d3e/proot-aarch64.zip"
+          curl -fL --retry 4 --retry-all-errors "$PROOT_URL" -o "$RUNNER_TEMP/proot-aarch64.zip"
+          echo "d621d71fb68bf07accbada37ffc4208cf4a963eed70916ee68f848cbd9555cc3  $RUNNER_TEMP/proot-aarch64.zip" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/proot-package"
+          unzip -q "$RUNNER_TEMP/proot-aarch64.zip" -d "$RUNNER_TEMP/proot-package"
+          PROOT_BIN="$(find "$RUNNER_TEMP/proot-package" -type f -name proot -print -quit)"
+          PROOT_LOADER="$(find "$RUNNER_TEMP/proot-package" -type f -name loader -print -quit)"
+          test -n "$PROOT_BIN" && test -n "$PROOT_LOADER"
+          readelf -h "$PROOT_BIN" | grep -q AArch64
+          readelf -h "$PROOT_LOADER" | grep -q AArch64
+          cp "$PROOT_BIN" app/src/main/jniLibs/arm64-v8a/libproot_exec.so
+          cp "$PROOT_LOADER" app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          chmod 755 app/src/main/jniLibs/arm64-v8a/libproot_exec.so app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          cp ubuntu-runtime/ubuntu-runtime.sha256 app/src/main/assets/ubuntu-runtime.sha256
+          cp ubuntu-runtime/ubuntu-runtime.properties app/src/main/assets/ubuntu-runtime.properties
+          test -s app/src/main/assets/ubuntu-runtime.sha256
+          test -s app/src/main/assets/ubuntu-runtime.properties
+          mkdir -p app/src/main/assets/third-party
+          curl -fL https://raw.githubusercontent.com/termux/proot/master/COPYING -o app/src/main/assets/third-party/PROOT-GPL-2.0.txt
       - name: Build APKs and copy to repository root
         run: |
           set -o pipefail
@@ -662,7 +645,7 @@ jobs:
           test -s Oreshnik-androidTest.apk
           ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk Oreshnik-androidTest.apk
       - name: Sign and verify release APK
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
           ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
           ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
@@ -694,7 +677,7 @@ jobs:
           "$APKSIGNER" verify --verbose --print-certs Oreshnik-release.apk | tee signing-verification.txt
           test -s Oreshnik-release.apk
       - name: Prepare versioned APK release assets
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           set -euo pipefail
           test -s Oreshnik-debug.apk
@@ -715,7 +698,7 @@ jobs:
           sha256sum Oreshnik-debug.apk Oreshnik-release.apk Oreshnik-androidTest.apk > SHA256SUMS
           ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
       - name: Publish versioned GitHub Release
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
@@ -731,7 +714,7 @@ jobs:
             BUILD-INFO.txt
             SHA256SUMS
       - name: Package updated source code
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -761,7 +744,7 @@ jobs:
           ls -lh Oreshnik-updated-source.zip
       - name: Upload updated source ZIP
         continue-on-error: true
-        if: github.event_name != 'pull_request'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: actions/upload-artifact@v4
         with:
           name: Oreshnik-updated-source
