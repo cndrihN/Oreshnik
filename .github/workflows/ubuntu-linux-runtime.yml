@@ -36,16 +36,23 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/python3 --version
           sudo chroot "$ROOTFS" /usr/bin/apt --version
           sudo chroot "$ROOTFS" /usr/bin/git --version
-          JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
-          test -s "$ROOTFS$JAVA_HOME/lib/libjli.so"
-          test -s "$ROOTFS$JAVA_HOME/lib/server/libjvm.so"
-          sudo chroot "$ROOTFS" /usr/bin/env \
-            JAVA_HOME="$JAVA_HOME" \
-            JDK_HOME="$JAVA_HOME" \
-            LD_LIBRARY_PATH="$JAVA_HOME/lib:$JAVA_HOME/lib/server" \
-            /usr/bin/java -version
-          sudo chroot "$ROOTFS" /usr/bin/env JAVA_HOME="$JAVA_HOME" JDK_HOME="$JAVA_HOME" /usr/bin/javac -version
-          sudo chroot "$ROOTFS" /usr/bin/env JAVA_HOME="$JAVA_HOME" JDK_HOME="$JAVA_HOME" /usr/local/bin/gradle --version
+          GUEST_JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
+          GUEST_PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          GUEST_LD_LIBRARY_PATH="$GUEST_JAVA_HOME/lib:$GUEST_JAVA_HOME/lib/server:$GUEST_JAVA_HOME/lib/jli"
+          test -s "$ROOTFS$GUEST_JAVA_HOME/lib/libjli.so"
+          test -s "$ROOTFS$GUEST_JAVA_HOME/lib/server/libjvm.so"
+          run_guest_java() {
+            sudo chroot "$ROOTFS" /usr/bin/env -i \
+              HOME=/root \
+              PATH="$GUEST_PATH" \
+              JAVA_HOME="$GUEST_JAVA_HOME" \
+              JDK_HOME="$GUEST_JAVA_HOME" \
+              LD_LIBRARY_PATH="$GUEST_LD_LIBRARY_PATH" \
+              "$@"
+          }
+          run_guest_java /usr/bin/java -version
+          run_guest_java /usr/bin/javac -version
+          run_guest_java /usr/local/bin/gradle --version
           sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python --version
           for command in bash python python3 pip pip3 apt apt-get apt-cache dpkg dpkg-query git curl java javac gradle jadx apktool smali baksmali rizin radare2 nikto nuclei httpx subfinder gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
             if ! sudo chroot "$ROOTFS" /usr/bin/env PATH=/opt/oreshnik-python-tools/bin:/usr/local/bin:/usr/bin:/bin bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
