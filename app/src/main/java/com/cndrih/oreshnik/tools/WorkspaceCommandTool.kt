@@ -89,6 +89,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun availableCommands(): List<String> {
         val ubuntu = UbuntuRuntimeManager(app)
         val ubuntuCommands = ubuntu.availableCommandNames(1200).filter(::isCommandCategoryEnabled)
+        val ubuntuAdapters = if (ubuntu.isCommandAvailable("rizin") &&
+            isCommandCategoryEnabled("binsider")) listOf("binsider") else emptyList()
         val nativeCommands = COMMANDS.filter { command ->
             isCommandCategoryEnabled(command) && when {
                 command in PROCESS_INSPECTION_COMMANDS -> true
@@ -100,7 +102,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 else -> false
             }
         }
-        return (nativeCommands + ubuntuCommands +
+        return (nativeCommands + ubuntuCommands + ubuntuAdapters +
             installedTools.listCommandNames().filter(::isCommandCategoryEnabled))
             .distinct().sorted()
     }
@@ -278,7 +280,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 invalidateRuntimeCommandCache()
             }
             val installedExecutable = installedTools.resolve(command)
-            val ubuntuCommandAvailable = ubuntuRuntime.isCommandAvailable(command)
+            val ubuntuCommandAvailable = ubuntuRuntime.isCommandAvailable(command) ||
+                (command == "binsider" && ubuntuRuntime.isCommandAvailable("rizin"))
             if (command !in COMMANDS && installedExecutable == null && !ubuntuCommandAvailable) {
                 return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " +
                     (COMMANDS + installedTools.listCommandNames()).distinct().joinToString(), "unsupported_command")
@@ -452,7 +455,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 )
             }
             var commandArgs = if (useUbuntu) {
-                ubuntuRuntime.commandArguments(command, args, project)
+                if (command == "binsider") {
+                    ubuntuRuntime.commandArguments("rizin", listOf("-q", "-c", "iI; iS; iE; izz") + args, project)
+                } else {
+                    ubuntuRuntime.commandArguments(command, args, project)
+                }
             } else when (command) {
                 "kotlinc" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
@@ -1779,13 +1786,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
         )
         private val SECURITY_NETWORK_TOOLS = setOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf")
-        private val HEADLESS_BUNDLE_COMMANDS = setOf(
-            "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax",
-            "frida-server", "binsider", "smali", "baksmali", "dexdump",
-            "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
-            "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
-        )
-        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "node", "npm", "npx", "r2", "radare2", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
+        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "frida-server", "node", "npm", "npx", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
             "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
             "llvm-as", "llvm-dis", "llvm-link", "ffmpeg", "ffprobe")
         private const val MAX_OUTPUT = 64000
