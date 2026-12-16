@@ -31,7 +31,7 @@ class ProjectStore(context: Context) {
     private val prefs = context.getSharedPreferences("projects_v1", Context.MODE_PRIVATE)
 
     fun list(): List<Project> = runCatching {
-        val array = JSONArray(prefs.getString(KEY_PROJECTS, "[]"))
+        val array = JSONArray(prefs.getString(KEY_PROJECTS, "[]") ?: "[]")
         (0 until array.length()).map { parse(array.getJSONObject(it)) }
     }.getOrDefault(emptyList())
 
