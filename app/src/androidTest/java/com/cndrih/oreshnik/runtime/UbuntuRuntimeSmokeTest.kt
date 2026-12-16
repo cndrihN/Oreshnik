@@ -3,6 +3,7 @@ package com.cndrih.oreshnik.runtime
 import android.content.Context
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.cndrih.oreshnik.tools.AndroidSdkManager
 import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import com.cndrih.oreshnik.tools.WorkspaceCommandInput
 import org.junit.Assert.assertTrue
@@ -10,6 +11,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.runBlocking
 
 @RunWith(AndroidJUnit4::class)
 class UbuntuRuntimeSmokeTest {
@@ -41,6 +43,53 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu JDK compiler is unavailable: $javacVersion", javacVersion.contains("javac 21"))
         val gradleVersion = run(ubuntu, context, project, "gradle", listOf("--version"), timeoutSeconds = 120)
         assertTrue("Ubuntu Gradle 9.9.4 is unavailable: $gradleVersion", gradleVersion.contains("Gradle 9.9.4"))
+
+        // These are all Linux ARM64 userspace runtimes, not Android/Bionic app bundles.
+        val php = run(ubuntu, context, project, "php", listOf("--version"))
+        assertTrue("PHP 8.4 is unavailable inside Ubuntu: $php", php.contains("PHP 8.4"))
+        val composer = run(ubuntu, context, project, "composer", listOf("--version"))
+        assertTrue("Composer is unavailable inside Ubuntu: $composer", composer.contains("Composer version 2.11.3"))
+        val node = run(ubuntu, context, project, "node", listOf("--version"))
+        assertTrue("Node.js runtime is unavailable inside Ubuntu: $node", node.contains("v26.13.1"))
+        val npm = run(ubuntu, context, project, "npm", listOf("--version"))
+        assertTrue("npm runtime is unavailable inside Ubuntu: $npm", npm.contains("12.2.3"))
+        val go = run(ubuntu, context, project, "go", listOf("version"))
+        assertTrue("Go toolchain is unavailable inside Ubuntu: $go", go.contains("linux/arm64"))
+        val rust = run(ubuntu, context, project, "rustc", listOf("--version"))
+        assertTrue("Rust compiler is unavailable inside Ubuntu: $rust", rust.contains("rustc"))
+        val cargo = run(ubuntu, context, project, "cargo", listOf("--version"))
+        assertTrue("Cargo is unavailable inside Ubuntu: $cargo", cargo.contains("cargo"))
+        val kotlin = run(ubuntu, context, project, "kotlinc", listOf("-version"), timeoutSeconds = 60)
+        assertTrue("Kotlin CLI is unavailable inside Ubuntu: $kotlin", kotlin.contains("2.4.21"))
+        val ssh = run(ubuntu, context, project, "ssh", listOf("-V"))
+        assertTrue("OpenSSH client is unavailable inside Ubuntu: $ssh", ssh.contains("OpenSSH"))
+        val lftp = run(ubuntu, context, project, "lftp", listOf("--version"))
+        assertTrue("FTP/lftp client is unavailable inside Ubuntu: $lftp", lftp.contains("lftp"))
+        val smb = run(ubuntu, context, project, "smbclient", listOf("--version"))
+        assertTrue("SMB client is unavailable inside Ubuntu: $smb", smb.contains("Version"))
+        val ffmpeg = run(ubuntu, context, project, "ffmpeg", listOf("-version"))
+        assertTrue("FFmpeg is unavailable inside Ubuntu: $ffmpeg", ffmpeg.contains("ffmpeg version"))
+        val logrotate = run(ubuntu, context, project, "logrotate", listOf("--version"))
+        assertTrue("Linux logrotate is unavailable inside Ubuntu: $logrotate", logrotate.contains("logrotate"))
+
+        // Install the Linux/AArch64 Android SDK in the same persistent Ubuntu rootfs.
+        // This is deliberately not embedded in the APK or the multi-part OBB payload.
+        val sdk = runBlocking { AndroidSdkManager(context).installOrUpdate() }
+        assertTrue("Android SDK install did not verify: ${sdk.message}", sdk.installed)
+        assertTrue("Expected stable Android Platform Tools 37.0.1: ${sdk.message}",
+            sdk.message.contains("Platform Tools 37.0.1"))
+        val adb = run(ubuntu, context, project, "adb", listOf("version"))
+        assertTrue("Ubuntu Android ADB must be Platform Tools 37.0.1: $adb", adb.contains("37.0.1"))
+        val fastboot = run(ubuntu, context, project, "fastboot", listOf("--version"))
+        assertTrue("Ubuntu Android fastboot is unavailable: $fastboot", fastboot.contains("37.0.1"))
+        val sdkmanager = run(ubuntu, context, project, "sdkmanager", listOf("--version"), timeoutSeconds = 90)
+        assertTrue("Ubuntu Android SDK command-line tools are unavailable: $sdkmanager", sdkmanager.contains("22.0"))
+        val aapt2 = run(ubuntu, context, project, "aapt2", listOf("version"))
+        assertTrue("Ubuntu Android Build Tools aapt2 is unavailable: $aapt2", aapt2.contains("Android Asset Packaging Tool"))
+        val clang = run(ubuntu, context, project, "clang", listOf("--version"))
+        assertTrue("Ubuntu Android NDK Clang is unavailable: $clang", clang.contains("clang version"))
+        val cmake = run(ubuntu, context, project, "cmake", listOf("--version"))
+        assertTrue("Ubuntu Android SDK CMake is unavailable: $cmake", cmake.contains("cmake version 4.1.2"))
 
         File(project, "OreshnikJdkSmoke.java").writeText(
             "public class OreshnikJdkSmoke { public static void main(String[] args) { System.out.print(\"ubuntu-jdk-ok\"); } }"
