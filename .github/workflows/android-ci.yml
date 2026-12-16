@@ -59,7 +59,7 @@ jobs:
       - name: Assemble debug and instrumentation APKs and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest assembleDebugAndroidTest
 
-      # Device-level instrumentation execution remains in the Oracle Magisk lab.
+      # Device-level instrumentation execution is handled by the dedicated Ubuntu VM runner.
       # This workflow builds a matching instrumentation APK without starting an emulator.
 
       - name: Prepare matching Oreshnik APKs
