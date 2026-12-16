@@ -306,6 +306,10 @@ jobs:
           REMOTE_PATH="/tmp/oreshnik-oracle-android16-$UPSTREAM_RUN.sh"
           cat > "$REMOTE_SCRIPT" <<'REMOTE_SCRIPT_CONTENT'
           set -euo pipefail
+          D=127.0.0.1:5555
+          PACKAGE=com.cndrih.oreshnik
+          RELEASE_DIR="/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN"
+          EXTRACT_DIR="$RELEASE_DIR/xapk"
           REPORT="/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN"
           mkdir -p "$EXTRACT_DIR" "$REPORT"
           : > "$REPORT/execution-status.txt"
