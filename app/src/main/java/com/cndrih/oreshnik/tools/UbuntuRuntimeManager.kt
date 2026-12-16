@@ -11,9 +11,11 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.SequenceInputStream
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.MessageDigest
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
@@ -36,13 +38,24 @@ internal class UbuntuRuntimeManager(context: Context) {
     val persistentLogDirectory: File = File(app.filesDir, "logs/ubuntu").apply { mkdirs() }
     val androidSdkRoot: File = File(rootfs, "opt/android-sdk")
 
-    @Suppress("DEPRECATION")
-    private fun obbFile(): File {
-        // Read the installed package version so the OBB name stays aligned with the
-        // APK without depending on generated BuildConfig sources.
+    private fun obbFiles(): List<File> {
+        // Android expansion files are limited to main + patch. Both files contain
+        // consecutive bytes of one gzip/tar stream and are verified as one archive.
+        @Suppress("DEPRECATION")
         val versionCode = app.packageManager.getPackageInfo(app.packageName, 0).versionCode
-        return File(app.obbDir, "main.$versionCode.${app.packageName}.obb")
+        val parts = app.assets.open("ubuntu-runtime.properties").bufferedReader().useLines { lines ->
+            lines.firstOrNull { it.startsWith("archive_parts=") }
+                ?.substringAfter('=')
+                ?.toIntOrNull()
+        } ?: 1 // Backward-compatible with older one-file runtime bundles.
+        require(parts in 1..2) { "The bundled Ubuntu runtime declares an unsupported OBB part count: $parts." }
+        val main = File(app.obbDir, "main.$versionCode.${app.packageName}.obb")
+        val patch = File(app.obbDir, "patch.$versionCode.${app.packageName}.obb")
+        return if (parts == 1) listOf(main) else listOf(main, patch)
     }
+
+    private fun combinedObbInputStream(files: List<File>): SequenceInputStream =
+        SequenceInputStream(Collections.enumeration(files.map(::FileInputStream)))
 
     private fun expectedSha256(): String {
         val value = app.assets.open("ubuntu-runtime.sha256").bufferedReader().use { it.readText() }
@@ -53,8 +66,7 @@ internal class UbuntuRuntimeManager(context: Context) {
 
     fun isBundledPayloadPresent(): Boolean =
         Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
-            obbFile().isFile &&
-            runCatching { expectedSha256() }.isSuccess
+            runCatching { obbFiles().all { it.isFile && it.length() > 0L } && expectedSha256().isNotBlank() }.getOrDefault(false)
 
     fun isInstalled(): Boolean {
         val expected = runCatching { expectedSha256() }.getOrNull() ?: return false
@@ -83,11 +95,12 @@ internal class UbuntuRuntimeManager(context: Context) {
                 return "Ubuntu ARM64 runtime is already prepared and ready."
             }
 
-            val archive = obbFile()
-            require(archive.isFile && archive.length() > 0L) {
-                "Ubuntu runtime OBB is missing. Install the complete Oreshnik XAPK so its APK and OBB are installed together."
+            val archives = obbFiles()
+            require(archives.all { it.isFile && it.length() > 0L }) {
+                "One or more Ubuntu runtime OBB expansion files are missing. Install the complete Oreshnik XAPK so its APK and main/patch OBB files are installed together."
             }
-            val actual = sha256(archive)
+            val archiveBytes = archives.sumOf { it.length() }
+            val actual = sha256(archives)
             require(actual == expected) {
                 "Ubuntu runtime OBB integrity check failed. Expected $expected but received $actual."
             }
@@ -101,8 +114,8 @@ internal class UbuntuRuntimeManager(context: Context) {
                         ?.toLongOrNull()
                 }
             }.getOrNull()
-            val requiredBytes = declaredExpandedBytes?.let { (it * 12L / 10L) + archive.length() }
-                ?: (archive.length() * 5L)
+            val requiredBytes = declaredExpandedBytes?.let { (it * 12L / 10L) + archiveBytes }
+                ?: (archiveBytes * 5L)
             require(runtimeParent.usableSpace >= requiredBytes) {
                 "Not enough private storage to prepare Ubuntu. Required approximately ${requiredBytes / (1024 * 1024)} MiB; available ${runtimeParent.usableSpace / (1024 * 1024)} MiB."
             }
@@ -115,13 +128,13 @@ internal class UbuntuRuntimeManager(context: Context) {
             val startNanos = System.nanoTime()
             val extractedBytes = AtomicLong(0L)
             var entries = 0
-            val maxExpandedBytes = 7L * 1024L * 1024L * 1024L
+            val maxExpandedBytes = 12L * 1024L * 1024L * 1024L
             val maxEntries = 250_000
             val rootPath = staging.toPath().toAbsolutePath().normalize()
             val directoryModes = mutableListOf<Pair<File, Int>>()
             try {
                 TarArchiveInputStream(
-                    BufferedInputStream(GZIPInputStream(BufferedInputStream(FileInputStream(archive)), 128 * 1024))
+                    BufferedInputStream(GZIPInputStream(BufferedInputStream(combinedObbInputStream(archives)), 128 * 1024))
                 ).use { tar ->
                     while (true) {
                         val entry = tar.nextTarEntry ?: break
@@ -195,7 +208,7 @@ internal class UbuntuRuntimeManager(context: Context) {
                         if (entries % 250 == 0) {
                             val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
                             val bytes = extractedBytes.get()
-                            val estimatedTotal = maxOf(bytes, archive.length() * 3L)
+                            val estimatedTotal = maxOf(bytes, archiveBytes * 3L)
                             val eta = if (bytes > 0) ((estimatedTotal - bytes).coerceAtLeast(0L) * elapsedMs / bytes).coerceAtMost(86_400_000L) else 0L
                             onProgress?.invoke(entry.name, entries, maxEntries, eta)
                         }
@@ -236,7 +249,7 @@ internal class UbuntuRuntimeManager(context: Context) {
                 onProgress?.invoke("Ubuntu ARM64 runtime prepared", entries, entries, 0L)
                 AppFileLogger.info(
                     "UbuntuRuntime",
-                    "Prepared Ubuntu ARM64 userspace: archiveBytes=${archive.length()} extractedBytes=${extractedBytes.get()} entries=$entries sha256=$expected"
+                    "Prepared Ubuntu ARM64 userspace: archiveBytes=$archiveBytes obbParts=${archives.size} extractedBytes=${extractedBytes.get()} entries=$entries sha256=$expected"
                 )
                 return "Ubuntu ARM64 runtime installed and verified. Extracted ${extractedBytes.get() / (1024 * 1024)} MiB across $entries entries."
             } catch (error: Exception) {
@@ -454,9 +467,9 @@ internal class UbuntuRuntimeManager(context: Context) {
         }
     }
 
-    private fun sha256(file: File): String {
+    private fun sha256(files: List<File>): String {
         val digest = MessageDigest.getInstance("SHA-256")
-        FileInputStream(file).use { input ->
+        combinedObbInputStream(files).use { input ->
             val buffer = ByteArray(128 * 1024)
             while (true) {
                 val count = input.read(buffer)
