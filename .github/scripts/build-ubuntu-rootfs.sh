@@ -50,9 +50,9 @@ exit 101
 EOF
 sudo chmod 755 "$ROOTFS/usr/sbin/policy-rc.d"
 
-# debootstrap's minimal seed can leave only the main component enabled. The
-# development, networking, Python and security packages used by Oreshnik are in
-# Ubuntu Universe/Multiverse, so install the supported Noble pockets explicitly.
+# debootstrap's minimal seed can leave only the main component enabled.
+# Oreshnik's development, networking, Python and security packages use the full
+# Ubuntu 26.04 Resolute pockets, including Universe and Multiverse.
 sudo rm -f "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources"
 sudo tee "$ROOTFS/etc/apt/sources.list" >/dev/null <<EOF
 deb [arch=arm64] $MIRROR $RELEASE main restricted universe multiverse
@@ -67,11 +67,10 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   tar gzip xz-utils zstd unzip zip p7zip-full bzip2 \
   curl wget ca-certificates openssl git openssh-client rsync jq sqlite3 \
   dnsutils iproute2 iputils-ping netcat-openbsd socat procps psmisc strace ltrace \
-  build-essential make cmake ninja-build pkg-config binutils clang lld llvm \
+  build-essential make pkg-config binutils \
   python3 python3-venv python3-pip python3-dev python3-setuptools python3-wheel \
   golang-go rustc cargo \
   lftp smbclient libsmbclient \
-  adb fastboot \
   logrotate bsdutils lsof ffmpeg \
   openjdk-21-jdk-headless
 
@@ -342,8 +341,17 @@ sudo tar --numeric-owner --owner=0 --group=0 --hard-dereference --xattrs --acls 
 
 sha256sum "$OUTPUT/ubuntu-arm64-rootfs.tar.gz" | awk '{print $1}' > "$OUTPUT/ubuntu-runtime.sha256"
 sudo du -sh "$ROOTFS" "$OUTPUT/ubuntu-arm64-rootfs.tar.gz"
-test "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" -lt 2000000000
-printf 'compressed_bytes=%s\n' "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" > "$OUTPUT/ubuntu-runtime.properties"
+ARCHIVE_BYTES="$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")"
+# Android expansion files are kept below the 2 GB per-file limit. The XAPK
+# workflow splits the byte-identical gzip stream across main/patch OBB files.
+OBB_PART_BYTES=$((1800 * 1024 * 1024))
+ARCHIVE_PARTS=$(((ARCHIVE_BYTES + OBB_PART_BYTES - 1) / OBB_PART_BYTES))
+if (( ARCHIVE_PARTS < 1 || ARCHIVE_PARTS > 2 )); then
+  echo "::error::Ubuntu rootfs archive is ${ARCHIVE_BYTES} bytes and needs ${ARCHIVE_PARTS} OBB parts; only main + patch are supported."
+  exit 1
+fi
+printf 'compressed_bytes=%s\n' "$ARCHIVE_BYTES" > "$OUTPUT/ubuntu-runtime.properties"
+printf 'archive_parts=%s\n' "$ARCHIVE_PARTS" >> "$OUTPUT/ubuntu-runtime.properties"
 printf 'expanded_bytes=%s\n' "$(sudo du -sb "$ROOTFS" | awk '{print $1}')" >> "$OUTPUT/ubuntu-runtime.properties"
-printf 'rootfs=Ubuntu 24.04 LTS ARM64\narchitecture=arm64\npython=Ubuntu python3\njava=OpenJDK 21 JDK\ngradle=Gradle 9.9.4\npackage_manager=APT/dpkg\n' >> "$OUTPUT/ubuntu-runtime.properties"
+printf 'rootfs=Ubuntu 26.04 LTS ARM64\narchitecture=arm64\npython=Ubuntu python3\njava=OpenJDK 21 JDK\ngradle=Gradle 9.9.4\npackage_manager=APT/dpkg\nandroid_sdk=installed separately inside Ubuntu from Settings\n' >> "$OUTPUT/ubuntu-runtime.properties"
 cat "$OUTPUT/ubuntu-runtime.properties"
