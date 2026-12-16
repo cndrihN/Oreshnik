@@ -54,7 +54,7 @@ jobs:
           run_guest_java /usr/bin/javac -version
           run_guest_java /usr/local/bin/gradle --version
           sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python --version
-          GUEST_PATH=/opt/oreshnik-python-tools/bin:/usr/local/bin:/usr/bin:/bin
+          GUEST_PATH=/opt/oreshnik-python-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
           for command in bash sh python python3 pip pip3 apt apt-get apt-cache dpkg dpkg-query git curl             php composer node npm npx go rustc cargo ffmpeg ffprobe             java javac gradle kotlinc kotlin ssh lftp smbclient logrotate             jadx apktool smali baksmali dexdump rizin radare2 nikto nuclei httpx subfinder             gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
             if ! sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
               echo "::error::Ubuntu runtime is missing required command: $command"
@@ -71,8 +71,12 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffmpeg -version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffprobe -version
           sudo chroot "$ROOTFS" test -x /usr/local/bin/oreshnik-log
+          sudo chroot "$ROOTFS" test -x /usr/sbin/logrotate
+          sudo chroot "$ROOTFS" /usr/sbin/logrotate --version
           sudo chroot "$ROOTFS" test -s /etc/logrotate.d/oreshnik
           sudo chroot "$ROOTFS" test -d /var/log/oreshnik
+          sudo chroot "$ROOTFS" /usr/local/bin/oreshnik-log "CI Ubuntu logging smoke test"
+          sudo chroot "$ROOTFS" /usr/bin/grep -F "CI Ubuntu logging smoke test" /var/log/oreshnik/runtime.log
           sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W bash python3 python3-venv python3-pip             openjdk-21-jdk-headless golang-go rustc cargo php8.4-cli ffmpeg logrotate
           gzip -t ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
           sha256sum -c <(printf '%s  %s\n' "$(cat ubuntu-runtime/ubuntu-runtime.sha256)" ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz)
