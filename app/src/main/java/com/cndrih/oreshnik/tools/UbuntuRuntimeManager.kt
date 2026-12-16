@@ -1,0 +1,348 @@
+package com.cndrih.oreshnik.tools
+
+import android.content.Context
+import android.net.ConnectivityManager
+import android.os.Build
+import android.system.Os
+import com.cndrih.oreshnik.AppFileLogger
+import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
+import java.io.BufferedInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
+
+/**
+ * Owns the bundled Ubuntu userspace and its Android PRoot bridge.
+ *
+ * The XAPK carries the OBB. The OBB is treated as an immutable distribution archive;
+ * executable files are prepared once in app-private storage and never executed in-place
+ * from shared expansion storage.
+ */
+internal class UbuntuRuntimeManager(context: Context) {
+    private val app = context.applicationContext
+    val rootfs: File = File(app.filesDir, "runtimes/ubuntu")
+    private val marker = File(rootfs, ".oreshnik-runtime-ready")
+    private val nativeLibraryDirectory = File(app.applicationInfo.nativeLibraryDir)
+    private val proot = File(nativeLibraryDirectory, "libproot_exec.so")
+    private val prootLoader = File(nativeLibraryDirectory, "libproot-loader.so")
+    private val installLock = File(app.filesDir, "ubuntu-runtime-install.lock")
+    private val resolverFile = File(app.cacheDir, "ubuntu-resolv.conf")
+
+    private fun obbFile(): File = File(
+        app.obbDir,
+        "main.${BuildConfig.VERSION_CODE}.${app.packageName}.obb"
+    )
+
+    private fun expectedSha256(): String {
+        val value = app.assets.open("ubuntu-runtime.sha256").bufferedReader().use { it.readText() }
+            .trim().substringBefore(' ').lowercase(Locale.ROOT)
+        require(value.matches(Regex("[a-f0-9]{64}"))) { "The bundled Ubuntu runtime checksum is invalid." }
+        return value
+    }
+
+    fun isBundledPayloadPresent(): Boolean =
+        Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
+            obbFile().isFile &&
+            runCatching { expectedSha256() }.isSuccess
+
+    fun isInstalled(): Boolean {
+        val expected = runCatching { expectedSha256() }.getOrNull() ?: return false
+        return marker.isFile && runCatching { marker.readText().trim() == expected }.getOrDefault(false) &&
+            File(rootfs, "usr/bin/env").isFile &&
+            File(rootfs, "usr/bin/python3").let { it.isFile || Files.isSymbolicLink(it.toPath()) } &&
+            File(rootfs, "bin/bash").let { it.isFile || Files.isSymbolicLink(it.toPath()) } &&
+            proot.isFile && proot.canExecute() && prootLoader.isFile && prootLoader.canExecute()
+    }
+
+    fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
+        require(Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a") {
+            "The bundled Ubuntu userspace currently supports Android ARM64 devices only."
+        }
+        require(proot.isFile && proot.canExecute()) {
+            "The Android PRoot executable is missing from the APK native-library directory."
+        }
+        require(prootLoader.isFile && prootLoader.canExecute()) {
+            "The Android PRoot loader is missing from the APK native-library directory."
+        }
+
+        synchronized(installLock) {
+            val expected = expectedSha256()
+            if (isInstalled()) {
+                onProgress?.invoke("Ubuntu runtime already prepared", 1, 1, 0L)
+                return "Ubuntu ARM64 runtime is already prepared and ready."
+            }
+
+            val archive = obbFile()
+            require(archive.isFile && archive.length() > 0L) {
+                "Ubuntu runtime OBB is missing. Install the complete Oreshnik XAPK so its APK and OBB are installed together."
+            }
+            val actual = sha256(archive)
+            require(actual == expected) {
+                "Ubuntu runtime OBB integrity check failed. Expected $expected but received $actual."
+            }
+
+            val runtimeParent = rootfs.parentFile ?: error("Ubuntu runtime parent directory is unavailable.")
+            runtimeParent.mkdirs()
+            val staging = File(runtimeParent, "ubuntu.installing").apply {
+                deleteRecursively()
+                mkdirs()
+            }
+            val backup = File(runtimeParent, "ubuntu.previous")
+            val startNanos = System.nanoTime()
+            val extractedBytes = AtomicLong(0L)
+            var entries = 0
+            val maxExpandedBytes = 7L * 1024L * 1024L * 1024L
+            val maxEntries = 250_000
+            val rootPath = staging.toPath().toAbsolutePath().normalize()
+            val directoryModes = mutableListOf<Pair<File, Int>>()
+            try {
+                TarArchiveInputStream(
+                    BufferedInputStream(GZIPInputStream(BufferedInputStream(FileInputStream(archive)), 128 * 1024))
+                ).use { tar ->
+                    while (true) {
+                        val entry = tar.nextTarEntry ?: break
+                        entries++
+                        require(entries <= maxEntries) { "Ubuntu OBB contains too many filesystem entries." }
+                        val rawName = entry.name.replace('\\\\', '/').removePrefix("./").trimEnd('/')
+                        if (rawName.isBlank()) continue
+                        val relative = java.nio.file.Paths.get(rawName).normalize()
+                        require(!relative.isAbsolute && relative.none { it.toString() == ".." }) {
+                            "Unsafe Ubuntu runtime archive path: ${entry.name}"
+                        }
+                        val outputPath = rootPath.resolve(relative).normalize()
+                        require(outputPath.startsWith(rootPath)) {
+                            "Ubuntu runtime archive entry escapes its destination: ${entry.name}"
+                        }
+                        val output = outputPath.toFile()
+                        requireNoSymlinkParents(rootPath, outputPath.parent)
+
+                        when {
+                            entry.isDirectory -> {
+                                output.mkdirs()
+                                directoryModes += output to (entry.mode and 0x1ff)
+                            }
+                            entry.isSymbolicLink -> {
+                                val linkName = entry.linkName.replace('\\\\', '/')
+                                if (!linkName.startsWith('/')) {
+                                    val resolvedLink = outputPath.parent.resolve(linkName).normalize()
+                                    require(resolvedLink.startsWith(rootPath)) {
+                                        "Ubuntu runtime symbolic link escapes its root: ${entry.name} -> $linkName"
+                                    }
+                                }
+                                output.parentFile?.mkdirs()
+                                if (Files.exists(outputPath) || Files.isSymbolicLink(outputPath)) Files.delete(outputPath)
+                                Os.symlink(linkName, output.absolutePath)
+                            }
+                            entry.isLink -> {
+                                val linkName = entry.linkName.replace('\\\\', '/')
+                                val targetRelative = java.nio.file.Paths.get(linkName.removePrefix("./")).normalize()
+                                require(!targetRelative.isAbsolute && targetRelative.none { it.toString() == ".." }) {
+                                    "Unsafe Ubuntu runtime hard link: ${entry.name} -> $linkName"
+                                }
+                                val target = rootPath.resolve(targetRelative).normalize()
+                                require(target.startsWith(rootPath) && Files.isRegularFile(target)) {
+                                    "Ubuntu runtime hard-link target is unavailable: ${entry.name} -> $linkName"
+                                }
+                                output.parentFile?.mkdirs()
+                                Os.link(target.toString(), output.absolutePath)
+                            }
+                            entry.isFile -> {
+                                output.parentFile?.mkdirs()
+                                require(!Files.isSymbolicLink(outputPath)) {
+                                    "Ubuntu archive attempts to replace an existing symbolic link: ${entry.name}"
+                                }
+                                FileOutputStream(output).use { stream ->
+                                    val buffer = ByteArray(64 * 1024)
+                                    while (true) {
+                                        val count = tar.read(buffer)
+                                        if (count < 0) break
+                                        val total = extractedBytes.addAndGet(count.toLong())
+                                        require(total <= maxExpandedBytes) {
+                                            "Ubuntu runtime expands beyond the supported 7 GiB safety limit."
+                                        }
+                                        stream.write(buffer, 0, count)
+                                    }
+                                }
+                                Os.chmod(output.absolutePath, entry.mode and 0x1ff)
+                            }
+                            else -> throw IOException("Unsupported special file in Ubuntu runtime: ${entry.name}")
+                        }
+
+                        if (entries % 250 == 0) {
+                            val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+                            val bytes = extractedBytes.get()
+                            val estimatedTotal = maxOf(bytes, archive.length() * 3L)
+                            val eta = if (bytes > 0) ((estimatedTotal - bytes).coerceAtLeast(0L) * elapsedMs / bytes).coerceAtMost(86_400_000L) else 0L
+                            onProgress?.invoke(entry.name, entries, maxEntries, eta)
+                        }
+                    }
+                }
+
+                directoryModes.asReversed().forEach { (directory, mode) ->
+                    if (directory.isDirectory && mode != 0) Os.chmod(directory.absolutePath, mode)
+                }
+                val tmp = File(staging, "tmp")
+                tmp.mkdirs()
+                Os.chmod(tmp.absolutePath, 0x3ff) // 01777
+                File(staging, "root").mkdirs()
+                File(staging, "root/.cache").mkdirs()
+                File(staging, "root/.local").mkdirs()
+
+                require(File(staging, "usr/bin/env").isFile &&
+                    (File(staging, "usr/bin/python3").isFile || Files.isSymbolicLink(File(staging, "usr/bin/python3").toPath())) &&
+                    (File(staging, "bin/bash").isFile || Files.isSymbolicLink(File(staging, "bin/bash").toPath()))) {
+                    "Ubuntu root filesystem is incomplete; required shell, env or Python files are missing."
+                }
+
+                if (backup.exists()) backup.deleteRecursively()
+                if (rootfs.exists() && !rootfs.renameTo(backup)) {
+                    throw IOException("Unable to preserve the previous Ubuntu runtime for rollback.")
+                }
+                if (!staging.renameTo(rootfs)) {
+                    if (backup.exists()) backup.renameTo(rootfs)
+                    throw IOException("Unable to activate the newly extracted Ubuntu runtime.")
+                }
+                File(rootfs, ".oreshnik-runtime-ready").writeText(expected)
+                backup.deleteRecursively()
+                onProgress?.invoke("Ubuntu ARM64 runtime prepared", entries, entries, 0L)
+                AppFileLogger.info(
+                    "UbuntuRuntime",
+                    "Prepared Ubuntu ARM64 userspace: archiveBytes=${archive.length()} extractedBytes=${extractedBytes.get()} entries=$entries sha256=$expected"
+                )
+                return "Ubuntu ARM64 runtime installed and verified. Extracted ${extractedBytes.get() / (1024 * 1024)} MiB across $entries entries."
+            } catch (error: Exception) {
+                staging.deleteRecursively()
+                if (!rootfs.exists() && backup.exists()) backup.renameTo(rootfs)
+                AppFileLogger.error("UbuntuRuntime", "Ubuntu runtime extraction failed", error)
+                throw IOException("Unable to prepare the bundled Ubuntu runtime: ${error.message ?: error.javaClass.simpleName}", error)
+            } finally {
+                if (backup.exists() && rootfs.exists()) backup.deleteRecursively()
+            }
+        }
+    }
+
+    fun isCommandAvailable(command: String): Boolean {
+        if (!isInstalled() || !command.matches(Regex("[A-Za-z0-9_.+@-]{1,96}"))) return false
+        val locations = listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin")
+        return locations.any { relative ->
+            val candidate = File(rootfs, "$relative/$command")
+            candidate.isFile || runCatching { Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(false)
+        }
+    }
+
+    fun commandArguments(command: String, args: List<String>, project: File): List<String> {
+        require(isInstalled()) { "Ubuntu is not prepared. Run workspace_command capabilities to initialize it." }
+        require(isCommandAvailable(command)) { "Ubuntu command '$command' is not installed." }
+        refreshResolverFile()
+        val guestArgs = args.map { argument ->
+            argument.replace(project.canonicalPath, "/workspace")
+        }
+        val path = listOf(
+            "/workspace/.venv/bin",
+            "/workspace/node_modules/.bin",
+            "/workspace/vendor/bin",
+            "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"
+        ).joinToString(":")
+        return listOf(
+            "--kill-on-exit",
+            "--link2symlink",
+            "-0",
+            "-r", rootfs.absolutePath,
+            "-b", "/dev/null:/dev/null",
+            "-b", "/dev/zero:/dev/zero",
+            "-b", "/dev/urandom:/dev/urandom",
+            "-b", "/proc:/proc",
+            "-b", resolverFile.absolutePath + ":/etc/resolv.conf",
+            "-b", project.canonicalPath + ":/workspace",
+            "-w", "/workspace",
+            "/usr/bin/env",
+            "HOME=/root",
+            "USER=root",
+            "LOGNAME=root",
+            "TMPDIR=/tmp",
+            "PATH=$path",
+            "LANG=C.UTF-8",
+            "TERM=dumb",
+            "DEBIAN_FRONTEND=noninteractive",
+            "APT_LISTCHANGES_FRONTEND=none",
+            command
+        ) + guestArgs
+    }
+
+    fun configureProot(processBuilder: ProcessBuilder) {
+        processBuilder.environment()["PROOT_LOADER"] = prootLoader.absolutePath
+        processBuilder.environment()["PROOT_TMP_DIR"] = File(app.cacheDir, "proot-tmp").apply { mkdirs() }.absolutePath
+        processBuilder.environment().remove("LD_LIBRARY_PATH")
+        processBuilder.environment().remove("LD_PRELOAD")
+    }
+
+    fun invalidateCommandInventory() {
+        // Resolution checks only the small Ubuntu PATH directories, so package-manager
+        // mutations become visible immediately without recursively scanning the rootfs.
+        AppFileLogger.info("UbuntuRuntime", "Ubuntu command inventory refreshed after package operation.")
+    }
+
+    fun runtimeDescription(): String {
+        if (!isInstalled()) return "Ubuntu ARM64: not prepared; install the complete XAPK to provide its OBB."
+        val release = File(rootfs, "etc/os-release").takeIf { it.isFile }?.readLines()
+            ?.firstOrNull { it.startsWith("PRETTY_NAME=") }?.substringAfter('=')?.trim('"')
+            ?: "Ubuntu ARM64"
+        val python = if (isCommandAvailable("python3")) "Python: available" else "Python: missing"
+        val packageTools = listOf("apt", "apt-get", "dpkg", "pip", "pip3", "npm", "composer")
+            .filter(::isCommandAvailable)
+        val security = listOf("jadx", "apktool", "smali", "baksmali", "rizin", "radare2",
+            "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch",
+            "wafw00f", "commix", "xsstrike").filter(::isCommandAvailable)
+        return buildString {
+            appendLine("$release · ARM64 userspace via PRoot")
+            appendLine(python)
+            appendLine("Package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
+            appendLine("APK/reverse-engineering/web-scanning tools: ${security.joinToString(", ").ifBlank { "installable from Ubuntu package sources" }}")
+            appendLine("APT operations update the writable Ubuntu userspace and persist across Oreshnik restarts.")
+            append("Ubuntu is user-space only; systemd and Android kernel upgrades are not provided.")
+        }
+    }
+
+    private fun refreshResolverFile() {
+        val connectivity = app.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+        val network = connectivity?.activeNetwork
+        val servers = network?.let { connectivity.getLinkProperties(it)?.dnsServers }.orEmpty()
+            .filterNot { it.isAnyLocalAddress || it.isMulticastAddress }
+            .mapNotNull { it.hostAddress }
+        val content = servers.ifEmpty { listOf("1.1.1.1", "8.8.8.8") }
+            .joinToString("\n") { "nameserver $it" } + "\n"
+        if (!resolverFile.isFile || resolverFile.readText() != content) resolverFile.writeText(content)
+    }
+
+    private fun requireNoSymlinkParents(root: Path, parent: Path?) {
+        if (parent == null) return
+        var current = root
+        val relative = root.relativize(parent.normalize())
+        for (segment in relative) {
+            current = current.resolve(segment)
+            if (Files.exists(current) && Files.isSymbolicLink(current)) {
+                throw IOException("Ubuntu archive places an entry beneath a symbolic-link directory: $current")
+            }
+        }
+    }
+
+    private fun sha256(file: File): String {
+        val digest = MessageDigest.getInstance("SHA-256")
+        FileInputStream(file).use { input ->
+            val buffer = ByteArray(128 * 1024)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        return digest.digest().joinToString("") { "%02x".format(it) }
+    }
+}
