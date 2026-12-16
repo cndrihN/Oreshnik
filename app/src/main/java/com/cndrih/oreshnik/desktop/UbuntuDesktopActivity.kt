@@ -81,7 +81,7 @@ class UbuntuDesktopActivity : AppCompatActivity() {
             return
         }
         UbuntuDesktopService.start(this)
-        status.text = "Preparing XFCE desktop and secure local VNC session…"
+        status.text = "Preparing XFCE desktop and local VNC session…"
         // Service may already have opened the gateway before this Activity registered.
         Thread {
             repeat(40) {
