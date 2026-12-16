@@ -296,8 +296,6 @@ class MainActivity : AppCompatActivity() {
     internal val requestImportSession = 6102
     internal val requestExportDatabase = 6104
     internal val requestExportDiagnostics = 6121
-    internal val requestSaveDecompilerArchive = 6122
-    internal val requestImportDecompilerArchive = 6123
     internal val requestImportDatabase = 6105
     internal val requestExportSkills = 6106
     internal val requestImportSkills = 6107
@@ -1082,52 +1080,6 @@ class MainActivity : AppCompatActivity() {
                 output.bufferedWriter().use { it.write(AppFileLogger.latestText(5000)) }
                 toast("Diagnostic log exported")
             }.onFailure { AppFileLogger.error("Diagnostics", "Log export failed", it); toast("Log export failed: ${it.message}") } }
-            return
-        }
-        if (requestCode == requestSaveDecompilerArchive) {
-            if (resultCode == RESULT_OK) data?.data?.let { uri ->
-                lifecycleScope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            WorkspaceRuntimeInstaller(applicationContext).exportDecompilerArchive(uri)
-                        }
-                    }.onSuccess {
-                        oreshnikAlertDialogBuilder(this@MainActivity)
-                            .setTitle("Decompiler ZIP saved")
-                            .setMessage(
-                                "The compressed OpenJDK/JADX/Apktool bundle was saved. To install it later, open Settings > Import saved decompiler ZIP and select this file. Oreshnik will validate it and extract the files into:\n\n" +
-                                    File(applicationContext.filesDir, "runtimes/decompilers").absolutePath +
-                                    "\n\nNo manual access to protected Android/data folders or root permission is needed. The fixed app build must include libjava_exec.so in its APK."
-                            )
-                            .setPositiveButton("OK", null)
-                            .show()
-                    }.onFailure {
-                        AppFileLogger.error("RuntimeInstaller", "Decompiler ZIP export failed", it)
-                        toast("Could not save decompiler ZIP: ${it.message}")
-                    }
-                }
-            }
-            return
-        }
-        if (requestCode == requestImportDecompilerArchive) {
-            if (resultCode == RESULT_OK) data?.data?.let { uri ->
-                lifecycleScope.launch {
-                    runCatching {
-                        withContext(Dispatchers.IO) {
-                            WorkspaceRuntimeInstaller(applicationContext).importDecompilerArchive(uri)
-                        }
-                    }.onSuccess { message ->
-                        oreshnikAlertDialogBuilder(this@MainActivity)
-                            .setTitle("Decompiler runtime imported")
-                            .setMessage(message + "\n\nOpen Settings > Extract / repair bundled tools to complete the remaining workspace setup.")
-                            .setPositiveButton("OK", null)
-                            .show()
-                    }.onFailure {
-                        AppFileLogger.error("RuntimeInstaller", "Saved decompiler ZIP import failed", it)
-                        toast("Decompiler ZIP import failed: ${it.message}")
-                    }
-                }
-            }
             return
         }
         if (requestCode == requestDictation) {
@@ -12988,33 +12940,64 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showUbuntuRuntimeLogs() {
-        val ubuntu = com.cndrih.oreshnik.tools.UbuntuRuntimeManager(applicationContext)
-        val guestLog = File(ubuntu.persistentLogDirectory, "runtime.log")
-        val commandLog = File(ubuntu.persistentLogDirectory, "commands.log")
-        val text = buildString {
-            appendLine("Ubuntu runtime log")
-            appendLine("Path: §{guestLog.absolutePath}")
-            appendLine(if (guestLog.isFile) guestLog.readLines().takeLast(250).joinToString("\n") else "No guest runtime log entries yet.")
-            appendLine()
-            appendLine("Command execution log")
-            appendLine(if (commandLog.isFile) commandLog.readLines().takeLast(250).joinToString("\n") else "No command log entries yet.")
-            appendLine()
-            appendLine("Android application diagnostics")
-            appendLine(AppFileLogger.latestText(160).takeLast(12000))
-        }
-        oreshnikAlertDialogBuilder(this).setTitle("Ubuntu & Android runtime logs")
-            .setMessage(text.takeLast(28000))
-            .setNeutralButton("Share logs") { _, _ ->
-                val share = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, "Oreshnik Ubuntu runtime logs")
-                    putExtra(Intent.EXTRA_TEXT, text.takeLast(80000))
-                }
-                startExternalActivity(Intent.createChooser(share, "Share Oreshnik runtime logs"))
+        lifecycleScope.launch {
+            val text = withContext(Dispatchers.IO) {
+                val ubuntu = com.cndrih.oreshnik.tools.UbuntuRuntimeManager(applicationContext)
+                val guestLog = File(ubuntu.persistentLogDirectory, "runtime.log")
+                val commandLog = File(ubuntu.persistentLogDirectory, "commands.log")
+                val androidLogcat = collectAndroidLogcat()
+                buildString {
+                    appendLine("Ubuntu runtime log")
+                    appendLine("Path: ${guestLog.absolutePath}")
+                    appendLine(if (guestLog.isFile) guestLog.readLines().takeLast(250).joinToString("\n") else "No guest runtime log entries yet.")
+                    appendLine()
+                    appendLine("Command execution log")
+                    appendLine(if (commandLog.isFile) commandLog.readLines().takeLast(250).joinToString("\n") else "No command log entries yet.")
+                    appendLine()
+                    appendLine("Android system logcat (last 300 lines)")
+                    appendLine(androidLogcat)
+                    appendLine()
+                    appendLine("Oreshnik application diagnostics")
+                    appendLine(AppFileLogger.latestText(160).takeLast(12000))
+                }.takeLast(42000)
             }
-            .setPositiveButton("Close", null)
-            .show()
+            oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Ubuntu & Android runtime logs")
+                .setMessage(text)
+                .setNeutralButton("Share logs") { _, _ ->
+                    val share = Intent(Intent.ACTION_SEND).apply {
+                        type = "text/plain"
+                        putExtra(Intent.EXTRA_SUBJECT, "Oreshnik Ubuntu and Android system logs")
+                        putExtra(Intent.EXTRA_TEXT, text.takeLast(80000))
+                    }
+                    startExternalActivity(Intent.createChooser(share, "Share Oreshnik runtime logs"))
+                }
+                .setPositiveButton("Close", null)
+                .show()
+        }
     }
+
+    private fun collectAndroidLogcat(): String {
+        val output = File(cacheDir, "oreshnik-logcat-${System.currentTimeMillis()}.txt")
+        return try {
+            val process = ProcessBuilder("/system/bin/logcat", "-d", "-t", "300")
+                .redirectErrorStream(true)
+                .redirectOutput(output)
+                .start()
+            if (!process.waitFor(8, java.util.concurrent.TimeUnit.SECONDS)) {
+                process.destroy()
+                if (process.isAlive) process.destroyForcibly()
+                "Android logcat collection timed out."
+            } else {
+                output.takeIf { it.isFile }?.readText()?.takeLast(20_000).orEmpty()
+                    .ifBlank { "No Android logcat output was returned; Android may restrict the requested buffer." }
+            }
+        } catch (error: Exception) {
+            "Android logcat is unavailable: ${error.javaClass.simpleName}: ${error.message.orEmpty().take(180)}"
+        } finally {
+            output.delete()
+        }
+    }
+
 
     internal fun showDiagnosticLogs() {
         oreshnikAlertDialogBuilder(this).setTitle("Oreshnik diagnostic logs")
@@ -13456,7 +13439,7 @@ class MainActivity : AppCompatActivity() {
             }
             .show()
     }
-    private fun selectedRepairClient(): Pair<ProviderProfile, OpenAiCompatibleClient>? {
+    private fun selectedProviderClient(): Pair<ProviderProfile, OpenAiCompatibleClient>? {
         val provider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
         if (provider.model.isBlank()) return null
         return provider to OpenAiCompatibleClient(prefs, { vault.read(provider.id) }, provider.baseUrl)
@@ -13479,284 +13462,8 @@ class MainActivity : AppCompatActivity() {
         else -> "$bytes bytes"
     }
 
-    internal fun runAiRepair() {
-        if (activeTaskJob?.isActive == true) {
-            AppFileLogger.functionEvent("AiRepair", "runAiRepair", "SKIPPED", "reason=agent_task_active")
-            toast("Let the current AI task finish before running AI Repair.")
-            return
-        }
-        val selected = selectedRepairClient()
-        if (selected == null) {
-            AppFileLogger.functionEvent("AiRepair", "runAiRepair", "REJECTED", "reason=no_provider")
-            toast("Configure a model for the selected provider before running AI Repair")
-            return
-        }
-        val repairStartedAt = android.os.SystemClock.elapsedRealtime()
-        val (provider, client) = selected
-        AppFileLogger.functionEvent("AiRepair", "runAiRepair", "START", "localChecks=runtime,registry,database,skills,apk,artifacts aiReview=true")
-        val progress = oreshnikAlertDialogBuilder(this)
-            .setTitle("AI Repair · ${provider.name}")
-            .setMessage("Checking provider connection, bundled tools, project runtimes, saved skills, local data and installed APK integrity…")
-            .setCancelable(false)
-            .create()
-        progress.show()
-        lifecycleScope.launch {
-            val result = runCatching {
-                val runtimeStartedAt = android.os.SystemClock.elapsedRealtime()
-                AppFileLogger.functionEvent("AiRepair", "runtimeRepair", "START")
-                val runtimeInstall = runCatching {
-                    withContext(Dispatchers.IO) {
-                        com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller(applicationContext).installBundled()
-                    }
-                }.getOrElse {
-                    if (it is CancellationException) throw it
-                    "Runtime repair failed: ${it.message ?: "unknown error"}"
-                }
-                AppFileLogger.functionEvent(
-                    "AiRepair", "runtimeRepair",
-                    if (runtimeInstall.startsWith("Runtime repair failed:")) "FAILED" else "SUCCESS",
-                    "resultChars=" + runtimeInstall.length +
-                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - runtimeStartedAt)
-                )
-                val requiredLocalToolIds = setOf(
-                    "device_info", "local_time", "location_context", "calendar_read", "device_use",
-                    "traffic_capture", "browser_use", "root_shell", "workspace_files",
-                    "chat_attachment_files", "android_layout_preview", "workspace_build",
-                    "workspace_command", "mcp_profile_manager", "skill_manager"
-                )
-                var registryAudit = runCatching {
-                    initializeToolRegistry()
-                    toolRegistry.audit(requiredLocalToolIds)
-                }.getOrElse { error ->
-                    AppFileLogger.error("AiRepair", "Initial local tool registry rebuild failed.", error)
-                    com.cndrih.oreshnik.tools.ToolRegistryAudit(emptyList(), requiredLocalToolIds.sorted(), listOf(error.javaClass.simpleName))
-                }
-                AppFileLogger.functionEvent(
-                    "AiRepair", "registryAudit",
-                    if (registryAudit.healthy) "HEALTHY" else "NEEDS_REPAIR",
-                    "registeredCount=" + registryAudit.registeredIds.size +
-                        " missingCount=" + registryAudit.missingRequiredIds.size +
-                        " invalidCount=" + registryAudit.invalidDescriptors.size
-                )
-                // A second, independent rebuild is attempted only when the audit found a registration defect.
-                if (!registryAudit.healthy) {
-                    registryAudit = runCatching {
-                        initializeToolRegistry()
-                        toolRegistry.audit(requiredLocalToolIds)
-                    }.getOrElse { error ->
-                        AppFileLogger.error("AiRepair", "Second local tool registry repair attempt failed.", error)
-                        registryAudit.copy(invalidDescriptors = (registryAudit.invalidDescriptors + error.javaClass.simpleName).distinct())
-                    }
-                }
-                AppFileLogger.functionEvent(
-                    "AiRepair", "registryRepair", if (registryAudit.healthy) "VERIFIED" else "INCOMPLETE",
-                    "registeredCount=" + registryAudit.registeredIds.size +
-                        " missingCount=" + registryAudit.missingRequiredIds.size +
-                        " invalidCount=" + registryAudit.invalidDescriptors.size
-                )
-                val registryRepair = if (registryAudit.healthy) {
-                    "Verified healthy: ${registryAudit.registeredIds.size} registered local tools; all ${requiredLocalToolIds.size} required tools present."
-                } else {
-                    "Repair incomplete: missing=${registryAudit.missingRequiredIds.joinToString().ifBlank { "none" }}; invalid=${registryAudit.invalidDescriptors.joinToString().ifBlank { "none" }}."
-                }
-                val artifactScanResult = runCatching {
-                    scanArtifacts()
-                    artifactStore.list().size
-                }.getOrElse { artifactStore.list().size }
-                val databaseResult = runCatching {
-                    withContext(Dispatchers.IO) {
-                        AgentDatabaseDiagnostics(agentDatabase, roomStoreMirror).inspect()
-                    }
-                }
-                val database = databaseResult.getOrNull()
-                val databaseError = databaseResult.exceptionOrNull()?.message
-                val appInfo = packageManager.getPackageInfo(
-                    packageName,
-                    if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
-                )
-                val apk = File(appInfo.applicationInfo?.sourceDir.orEmpty())
-                val signatures = if (Build.VERSION.SDK_INT >= 28) {
-                    appInfo.signingInfo?.apkContentsSigners?.toList().orEmpty()
-                } else appInfo.signatures?.toList().orEmpty()
-                val certificateHashes = signatures.mapNotNull { signature ->
-                    runCatching {
-                        java.security.MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
-                            .joinToString("") { byte -> "%02X".format(byte) }
-                    }.getOrNull()
-                }
-                val apkHash = if (apk.isFile) withContext(Dispatchers.IO) {
-                    runCatching {
-                        val digest = java.security.MessageDigest.getInstance("SHA-256")
-                        apk.inputStream().buffered().use { input ->
-                            val buffer = ByteArray(64 * 1024)
-                            while (true) {
-                                val count = input.read(buffer)
-                                if (count < 0) break
-                                digest.update(buffer, 0, count)
-                            }
-                        }
-                        digest.digest().joinToString("") { byte -> "%02X".format(byte) }
-                    }.getOrDefault("unavailable")
-                } else "not-readable"
-                val skillRepair = runCatching {
-                    withContext(Dispatchers.IO) { skillStore.repairStorage() }
-                }.getOrElse {
-                    SkillRepairResult(skillStore.list().size, 0, 0, null, "Skill repair failed: ${it.message ?: "unknown error"}")
-                }
-                val skillCount = skillStore.list().size
-                val catalogueProbe = com.cndrih.oreshnik.skills.ProfessionalSkillCatalog
-                    .search("Android", "Mobile Development", 0, 3)
-                val categories = listOf("developer", "apk_reverse", "network", "storage", "memory_debug", "security_audit")
-                    .associateWith { prefs.isToolCategoryEnabled(it) }
-                val runtimeStatus = runCatching { workspaceCommandTool.runtimeStatus() }
-                    .getOrElse { "Runtime status unavailable: ${it.message ?: "unknown error"}" }
-                val report = JSONObject()
-                    .put("app", JSONObject()
-                        .put("package", packageName)
-                        .put("versionName", appInfo.versionName ?: "unknown")
-                        .put("versionCode", if (Build.VERSION.SDK_INT >= 28) appInfo.longVersionCode else appInfo.versionCode.toLong())
-                        .put("apkPresent", apk.isFile)
-                        .put("apkSizeBytes", if (apk.isFile) apk.length() else 0L)
-                        .put("apkSha256", apkHash)
-                        .put("apkSignerSha256", JSONArray(certificateHashes)))
-                    .put("database", database?.let {
-                        JSONObject()
-                            .put("integrity", it.integrity)
-                            .put("schemaVersion", it.schemaVersion)
-                            .put("conversations", it.conversations)
-                            .put("messages", it.messages)
-                            .put("taskRuns", it.taskRuns)
-                            .put("foreignKeyViolations", it.foreignKeyViolations)
-                    } ?: JSONObject().put("error", databaseError ?: "Database diagnostics unavailable"))
-                    .put("skills", JSONObject()
-                        .put("savedSkillCount", skillCount)
-                        .put("repairedEntries", skillRepair.repairedEntries)
-                        .put("skippedCorruptEntries", skillRepair.skippedEntries)
-                        .put("backupPath", skillRepair.backupPath ?: JSONObject.NULL)
-                        .put("repairError", skillRepair.error ?: JSONObject.NULL)
-                        .put("generatedMobileAndroidSkillProbeCount", catalogueProbe.size))
-                    .put("tools", JSONObject()
-                        .put("registeredCount", toolRegistry.list().size)
-                        .put("enabledAgentToolIds", JSONArray(agentProfileStore.active().toolIds.sorted()))
-                        .put("categories", JSONObject(categories as Map<*, *>))
-                        .put("runtimeStatus", runtimeStatus))
-                    .put("androidBuildEnvironment", AndroidSdkManager(this@MainActivity).status().let {
-                        JSONObject()
-                            .put("installed", it.installed)
-                            .put("status", it.message)
-                            .put("sdkRoot", it.root.absolutePath)
-                            .put("missing", JSONArray(it.missing))
-                            .put("nativeNdkSupported", it.nativeNdkSupported)
-                    })
-                    .put("artifactCount", artifactScanResult)
-                    .put("runtimeInstallerResult", runtimeInstall)
-                    .put("toolRegistryRepair", registryRepair)
-                    .put("toolRegistryAudit", JSONObject()
-                        .put("healthy", registryAudit.healthy)
-                        .put("registeredIds", JSONArray(registryAudit.registeredIds))
-                        .put("missingRequiredIds", JSONArray(registryAudit.missingRequiredIds))
-                        .put("invalidDescriptors", JSONArray(registryAudit.invalidDescriptors)))
-                    .put("databaseHealthError", databaseError ?: JSONObject.NULL)
-                    .put("recentRedactedLogs", AppFileLogger.latestText(100).takeLast(10000))
-                    .toString(2)
-                AppFileLogger.functionEvent(
-                    "AiRepair", "localDiagnostics", "COMPLETE",
-                    "registryHealthy=" + registryAudit.healthy +
-                        " skillCount=" + skillCount +
-                        " artifactCount=" + artifactScanResult +
-                        " databaseAvailable=" + (database != null) +
-                        " apkPresent=" + apk.isFile
-                )
-                val promptMessages = JSONArray()
-                    .put(JSONObject().put("role", "system").put("content",
-                        "You are Oreshnik AI Repair running against the currently selected provider. Analyze the supplied on-device diagnostic report. Separate verified findings from hypotheses. Give precise, minimal, reversible repair steps. The local bundled-runtime repair and tool re-registration have already been performed. Do not claim you installed, replaced, re-signed or modified the APK; Android does not allow an app to replace its own installed package silently. Do not suggest deleting user conversations, saved skills, API credentials, MCP credentials, project files, attachments or app databases. If data is corrupt, recommend backup before any destructive action. Clearly mark anything that requires a user-approved app update/reinstall."))
-                    .put(JSONObject().put("role", "user").put("content",
-                        "Review this completed local repair and diagnostic report for provider ${provider.name} / model ${provider.model}:\n\n$report"))
-                val aiStartedAt = android.os.SystemClock.elapsedRealtime()
-                AppFileLogger.functionEvent("AiRepair", "providerAnalysis", "START")
-                val ai = runCatching {
-                    val response = withContext(Dispatchers.IO) {
-                        client.completeWithTools(promptMessages, JSONArray(), provider.model, provider.reasoningEffort)
-                    }
-                    assistantContent(response).ifBlank { "The selected model returned an empty diagnostic analysis." }
-                }.onSuccess {
-                    AppFileLogger.functionEvent(
-                        "AiRepair", "providerAnalysis", "SUCCESS",
-                        "responseChars=" + it.length +
-                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - aiStartedAt)
-                    )
-                }.getOrElse { error ->
-                    if (error is CancellationException) throw error
-                    AppFileLogger.warn("AiRepair", "Provider analysis failed type=" + error.javaClass.simpleName)
-                    AppFileLogger.functionEvent(
-                        "AiRepair", "providerAnalysis", "FAILED",
-                        "errorType=" + error.javaClass.simpleName +
-                            " durationMs=" + (android.os.SystemClock.elapsedRealtime() - aiStartedAt)
-                    )
-                    "The selected provider could not complete the AI analysis: ${error.message ?: "unknown provider error"}. Local diagnostic and repair steps above still ran."
-                }
-                val apkSummary = if (apk.isFile) "${formatStorageBytes(apk.length())} · APK SHA-256: ${apkHash.take(16)}… · signer fingerprints: ${certificateHashes.size}" else "Installed APK path is not readable"
-                buildString {
-                    appendLine("Selected provider: ${provider.name} · ${provider.model}")
-                    appendLine("Bundled runtime repair: $runtimeInstall")
-                    appendLine("Tool registry: $registryRepair")
-                    appendLine("Registered local tools: ${registryAudit.registeredIds.size}; required set: ${requiredLocalToolIds.size}; audit healthy: ${registryAudit.healthy}")
-                    if (registryAudit.missingRequiredIds.isNotEmpty()) appendLine("Missing tool IDs: ${registryAudit.missingRequiredIds.joinToString()}")
-                    if (registryAudit.invalidDescriptors.isNotEmpty()) appendLine("Invalid descriptors: ${registryAudit.invalidDescriptors.joinToString()}")
-                    appendLine("Saved skills: $skillCount · recovered entries: ${skillRepair.repairedEntries} · skipped corrupt: ${skillRepair.skippedEntries} · catalogue probe: ${catalogueProbe.size}")
-                    skillRepair.error?.let { appendLine("Skill repair note: $it") }
-                    skillRepair.backupPath?.let { appendLine("Skill backup: $it") }
-                    appendLine("Database: ${database?.integrity ?: "not verified"} · foreign-key violations: ${database?.foreignKeyViolations ?: "unknown"}")
-                    databaseError?.let { appendLine("Database diagnostics: $it") }
-                    appendLine("Installed APK: $apkSummary")
-                    appendLine("Project artifacts indexed: ${artifactStore.list().size}")
-                    appendLine()
-                    appendLine("AI diagnostic:")
-                    append(ai)
-                    appendLine()
-                    append("APK update note: AI Repair cannot replace the currently running installed APK. Use a signed, verified release and confirm its installation through Android.")
-                }
-            }
-            progress.dismiss()
-            result.onSuccess { report ->
-                AppFileLogger.functionEvent(
-                    "AiRepair", "runAiRepair", "SUCCESS",
-                    "reportChars=" + report.length +
-                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - repairStartedAt)
-                )
-                oreshnikAlertDialogBuilder(this@MainActivity)
-                    .setTitle("AI Repair report")
-                    .setMessage(report)
-                    .setPositiveButton("Close", null)
-                    .setNeutralButton("Open releases") { _, _ ->
-                        openUrl("https://github.com/cndrihN/Oreshnik/releases/latest")
-                    }
-                    .show()
-            }.onFailure { error ->
-                if (error is CancellationException) {
-                    AppFileLogger.functionEvent(
-                        "AiRepair", "runAiRepair", "CANCELLED",
-                        "durationMs=" + (android.os.SystemClock.elapsedRealtime() - repairStartedAt)
-                    )
-                    throw error
-                }
-                AppFileLogger.warn("AiRepair", "AI Repair failed type=" + error.javaClass.simpleName)
-                AppFileLogger.functionEvent(
-                    "AiRepair", "runAiRepair", "FAILED",
-                    "errorType=" + error.javaClass.simpleName +
-                        " durationMs=" + (android.os.SystemClock.elapsedRealtime() - repairStartedAt)
-                )
-                oreshnikAlertDialogBuilder(this@MainActivity)
-                    .setTitle("AI Repair incomplete")
-                    .setMessage("Local repair or selected-provider analysis failed: ${error.message ?: "Unknown error"}\n\nCheck the provider connection and diagnostic logs. No APK replacement or destructive user-data cleanup was attempted.")
-                    .setPositiveButton("OK", null)
-                    .show()
-            }
-        }
-    }
-
     internal fun runAiGarbageCleaner() {
-        val selected = selectedRepairClient()
+        val selected = selectedProviderClient()
         if (selected == null) {
             AppFileLogger.functionEvent("AiGarbageCleaner", "run", "REJECTED", "reason=no_provider")
             toast("Configure a model for the selected provider before running AI Garbage Cleaner")
