@@ -51,8 +51,7 @@ object RuntimeInstallCoordinator {
                     check(ubuntu.isInstalled()) {
                         "Ubuntu runtime extraction did not complete successfully."
                     }
-                    val androidRuntimeResult = WorkspaceRuntimeInstaller(app).installBundled()
-                    val result = "$ubuntuResult; $androidRuntimeResult"
+                    val result = ubuntuResult
                     prefs.edit()
                         .putString("runtime_install_success_version", buildVersion)
                         .putString("runtime_install_state", "complete")
