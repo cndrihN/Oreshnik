@@ -545,9 +545,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val logFile = log ?: File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log").also { log = it }
             logFile.parentFile?.mkdirs()
             check(logFile.createNewFile()) { "Unable to create the workspace command output log." }
+            // Keep stdin as a pipe so Python, shells and other Ubuntu tools can
+            // receive request-provided input. WorkspaceCommandInput closes the pipe
+            // immediately (including for empty input), giving commands a reliable EOF.
             process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project)
-                .redirectInput(ProcessBuilder.Redirect.from(File("/dev/null")))
                 .redirectErrorStream(true)
                 .apply {
                     environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2").absolutePath else home.absolutePath
