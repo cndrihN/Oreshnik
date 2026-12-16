@@ -15,10 +15,10 @@ jobs:
       - name: Validate required repository secrets
         shell: bash
         env:
-          SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
-          SSH_USER: ${{ secrets.ORESHNIK_RECOVERY_USER }}
-          SSH_PORT: ${{ secrets.ORESHNIK_RECOVERY_PORT }}
-          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_RECOVERY_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
@@ -28,7 +28,7 @@ jobs:
             fi
           done
           if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]]; then
-            echo "::error::ORESHNIK_RECOVERY_PORT must be numeric."
+            echo "::error::ORESHNIK_VM_PORT must be numeric."
             exit 1
           fi
           if [[ "$SSH_PORT" != "22" ]]; then
@@ -39,8 +39,8 @@ jobs:
       - name: Configure key and verify pinned ED25519 host fingerprint
         shell: bash
         env:
-          SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
-          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_RECOVERY_SSH_PRIVATE_KEY }}
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
         run: |
           set -euo pipefail
           install -d -m 700 "$HOME/.ssh"
@@ -64,9 +64,9 @@ jobs:
       - name: Test SSH authentication and remote OS
         shell: bash
         env:
-          SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
-          SSH_USER: ${{ secrets.ORESHNIK_RECOVERY_USER }}
-          SSH_PORT: ${{ secrets.ORESHNIK_RECOVERY_PORT }}
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
         run: |
           set -euo pipefail
           trap 'rm -f "$RUNNER_TEMP/oreshnik-recovery-key" "$RUNNER_TEMP/oreshnik-recovery-known-hosts"' EXIT
