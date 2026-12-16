@@ -137,7 +137,8 @@ class TrafficCaptureManager(
      * UsageStats returns bucketed aggregate UID byte counts, not per-flow or per-domain ownership.
      * The OS may omit partial buckets or deny this source until the user grants Usage Access.
      */
-    @Suppress("DEPRECATION") // NetworkStatsManager.querySummary still requires legacy ConnectivityManager network type IDs.\n    private suspend fun perAppUsageReport(
+    @Suppress("DEPRECATION") // NetworkStatsManager.querySummary still requires legacy ConnectivityManager network type IDs.
+    private suspend fun perAppUsageReport(
         packageNamesByUid: Map<Int, List<String>> = emptyMap()
     ): String = withContext(Dispatchers.IO) {
         if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.M) {
