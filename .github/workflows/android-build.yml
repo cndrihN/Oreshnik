@@ -56,11 +56,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      # CI host packages used to compile/package the Android app. Workspace SDK/NDK runtimes are installed separately inside Ubuntu on device.
-      - name: Install CI Android SDK platform, Build Tools and Platform Tools
+      # Minimal CI-host SDK only: the app's own APK build needs platform 36 and Build Tools.
+      # Workspace ADB/fastboot, SDK command-line tools, NDK and Clang are installed inside Ubuntu on device.
+      - name: Install CI-host Android Platform 36 and Build Tools 36.0.0
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Run Android unit tests for runtime and package approval
         run: gradle --no-daemon testDebugUnitTest --stacktrace
@@ -71,7 +72,7 @@ jobs:
           echo "Disk before cleanup:"
           df -h /
           # GitHub's Ubuntu image contains large SDKs/toolchains not used by this build.
-          # Keep Android SDK platform 36, Build Tools 36.0.0, Platform Tools and JDK for APK packaging.
+          # Keep only Android SDK platform 36, Build Tools 36.0.0 and JDK for APK packaging.
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /opt/ghc
           sudo rm -rf /usr/local/share/powershell
