@@ -78,6 +78,16 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu system log was not persisted to the app-private log mount.",
             guestLog.isFile && guestLog.readText().contains(logMarker))
 
+        // Confirm that logrotate is actually invoked by the logger, not just installed.
+        guestLog.writeBytes(ByteArray(10 * 1024 * 1024 + 1) { 'x'.code.toByte() })
+        val rotationMarker = "ubuntu-runtime-log-rotation-${System.currentTimeMillis()}"
+        run(ubuntu, context, project, "oreshnik-log", listOf(rotationMarker))
+        val rotatedLog = File(ubuntu.persistentLogDirectory, "runtime.log.1")
+        assertTrue("Ubuntu runtime log did not rotate after exceeding 10 MiB.",
+            rotatedLog.isFile && rotatedLog.readText().contains(rotationMarker))
+        assertTrue("The active Ubuntu runtime log was not truncated after rotation.",
+            guestLog.isFile && guestLog.length() < 1024L)
+
         // Install the Linux/AArch64 Android SDK in the same persistent Ubuntu rootfs.
         // This is deliberately not embedded in the APK or the multi-part OBB payload.
         val sdk = runBlocking { AndroidSdkManager(context).installOrUpdate() }
