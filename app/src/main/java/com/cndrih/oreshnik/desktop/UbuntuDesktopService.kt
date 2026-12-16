@@ -85,7 +85,7 @@ class UbuntuDesktopService : Service() {
                         if ! pgrep -f '[X]vnc :1' >/dev/null 2>&1; then
                           tigervncserver :1 -localhost yes -SecurityTypes None -geometry 1280x720 -depth 24
                         fi
-                        exec websockify --web=/usr/share/novnc 6080 127.0.0.1:5901
+                        exec websockify --host=127.0.0.1 --web=/usr/share/novnc 6080 127.0.0.1:5901
                     """.trimIndent()
                     val args = manager.commandArguments("bash", listOf("-c", script), filesDir)
                     desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
