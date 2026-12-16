@@ -554,9 +554,9 @@ jobs:
             for report in execution-status.txt remote-execution.log device-info.txt obb-install.txt package-path.txt instrumentation-package.txt oreshnik-launch.png foreground-activity.txt instrumentation.txt logcat.txt relevant-logcat.txt; do
               test -s "$REPORT_DIR/$report" || { echo "::error::Missing required Oracle test evidence: $report"; exit 1; }
             done
-            grep -Eq 'OK \\([1-9][0-9]* tests?\\)' "$REPORT_DIR/instrumentation.txt"
+            grep -Eq 'OK \([1-9][0-9]* tests?\)' "$REPORT_DIR/instrumentation.txt"
           fi
-          find "$REPORT_DIR" -maxdepth 1 -type f -printf '%f %s bytes\\n' | sort
+          find "$REPORT_DIR" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 
       - name: Upload Oracle Android 16 test report
         if: always()
