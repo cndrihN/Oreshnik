@@ -1,9 +1,9 @@
 package com.cndrih.oreshnik.tools
 
 import android.content.Context
+import com.cndrih.oreshnik.AppFileLogger
 import com.cndrih.oreshnik.OreshnikApplication
 import com.cndrih.oreshnik.data.AdaptiveResourceManager
-import android.os.Build
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -16,26 +16,26 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 /**
- * Runs a small allow-list of Gradle tasks in a selected project under the private workspace.
- * Project build scripts are executable code, so this tool is opt-in and requires its own grant.
+ * Gradle builds run in the same Ubuntu PRoot environment exposed to the OpenAI-compatible
+ * workspace command tools. The SDK, NDK, JDK and Gradle are Linux/ARM64 packages inside
+ * Ubuntu; none of these are duplicated as Android/Bionic command bundles.
  */
-class WorkspaceBuildTool(context: Context, private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)) : AgentTool {
+class WorkspaceBuildTool(
+    context: Context,
+    private val workspaceAccess: WorkspaceFolderAccess = WorkspaceFolderAccess(context)
+) : AgentTool {
     private val appContext = context.applicationContext
     private val resourceManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         (appContext as? OreshnikApplication)?.adaptiveResourceManager ?: AdaptiveResourceManager(appContext)
     }
     private val root = workspaceAccess.root
-    private val runtimeRoot = File(appContext.filesDir, "runtimes")
-    private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64")
-        "decompilers/java-21-openjdk-x86_64" else "decompilers/java-21-openjdk")
-    private val gradleHome = File(appContext.filesDir, "gradle-user-home").apply { mkdirs() }
     private val activeProcess = AtomicReference<Process?>(null)
     @Volatile var onProgress: ((String) -> Unit)? = null
 
     override val descriptor = ToolDescriptor(
         id = "workspace_build",
         name = "Workspace build and test runner",
-        description = "Run an allow-listed Gradle task in the selected Android/Gradle project only. Laravel/PHP projects are not Gradle projects: use workspace_command_run with command=composer and args=[\"install\", \"--no-scripts\"] (or [\"create-project\", \"laravel/laravel\", \"project-name\", \"--no-scripts\"]) and run Artisan through command=php. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, dependencies, signingReport, sourceSets), project (optional relative workspace folder), android_sdk (optional absolute SDK root), timeout_seconds (1–900; defaults to 600). Uses the bundled Android/Bionic OpenJDK 21 runtime, Eclipse ECJ 3.46.100 Java compiler, and Oreshnik's app-managed Android SDK (platforms 35/36, Bionic AAPT2/AIDL/zipalign, D8 and apksigner) when installed. Java/Kotlin Android projects are supported on-device. Oreshnik's native C/C++ components and Android command-line tool bundles are cross-compiled in GitHub Actions with the official Android NDK r30 (30.0.16248370) for arm64-v8a and x86_64. The Linux-host NDK compiler/CMake executables are not runnable as Android/Bionic apps, so arbitrary externalNativeBuild/ndk-build workspace projects must use the desktop CI builder. Gradle scripts execute code; run only trusted projects.",
+        description = "Run an allow-listed Gradle task inside the selected project, using Oreshnik's persistent Ubuntu ARM64 Linux runtime. Arguments: task (required; tasks, clean, test, testDebugUnitTest, testReleaseUnitTest, check, lint, lintDebug, lintRelease, build, assembleDebug, assembleRelease, bundleDebug, bundleRelease, dependencies, signingReport, sourceSets), project (optional relative workspace folder), timeout_seconds (1–900; defaults to 600). Ubuntu supplies OpenJDK 21, Gradle, Kotlin, Android Platform 36, Build Tools 36.0.0, Platform Tools, CMake and Android NDK/Clang. For Android Gradle projects, install or update Android SDK + Platform Tools in Settings > Ubuntu Linux runtime first. Native C/C++ externalNativeBuild and ndk-build are supported when the Ubuntu SDK/NDK has been installed. Project Gradle scripts execute code; run only trusted projects.",
         permissionLabel = "Execute Gradle build scripts and tests inside the selected project folder"
     )
 
@@ -46,23 +46,24 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var log: File? = null
         var process: Process? = null
-        var gradleInitScript: File? = null
         try {
             workspaceAccess.syncFromSelected()
-            require(request.arguments["action"].orEmpty().ifBlank { "run" } == "run") { "Supported action: run" }
+            require(request.arguments["action"].orEmpty().ifBlank { "run" } == "run") {
+                "Supported action: run"
+            }
             val task = request.arguments["task"].orEmpty().ifBlank { "tasks" }
-            require(task in ALLOWED_TASKS) { "Task is not allowed. Choose: ${ALLOWED_TASKS.joinToString()}" }
+            require(task in ALLOWED_TASKS) {
+                "Task is not allowed. Choose: ${ALLOWED_TASKS.joinToString()}"
+            }
             val projectPath = request.arguments["project"].orEmpty().trim()
             val base = root.canonicalFile
             val project = if (projectPath.isBlank()) base else File(base, projectPath).canonicalFile
             require(project.path == base.path || project.path.startsWith(base.path + File.separator)) {
-                "Project path escapes the workspace"
+                "Project path escapes the workspace."
             }
-            require(project.isDirectory) { "Project directory does not exist" }
-            val wrapper = File(project, "gradlew").canonicalFile
-            require(wrapper.path.startsWith(base.path + File.separator) || wrapper.parentFile == base) {
-                "Gradle wrapper resolves outside the workspace"
-            }
+            require(project.isDirectory) { "Project directory does not exist." }
+
+            val wrapper = File(project, "gradlew")
             val hasGradleDefinition = listOf(
                 "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"
             ).any { File(project, it).isFile }
@@ -75,98 +76,65 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             )?.let { message ->
                 return@withContext ToolResult(false, message, "not_a_gradle_project_or_wrapper_missing")
             }
-            val androidSdk = findAndroidSdk(request.arguments["android_sdk"].orEmpty(), project)
-            if (androidSdk == null && usesAndroidGradlePlugin(project)) {
+
+            val ubuntu = UbuntuRuntimeManager(appContext)
+            if (!ubuntu.isInstalled()) {
+                if (ubuntu.isBundledPayloadPresent()) {
+                    ubuntu.installBundled { name, done, total, eta ->
+                        request.onProgress?.invoke(
+                            ToolProgressUpdate(
+                                "Preparing Ubuntu Linux runtime", name.substringAfterLast('/'),
+                                done.toLong(), total.toLong(), eta, newOperation = done <= 1
+                            )
+                        )
+                    }
+                }
+            }
+            if (!ubuntu.isInstalled()) {
                 return@withContext ToolResult(
                     false,
-                    "The app-managed Android SDK is not installed or failed verification. Open Settings > Android build environment and install/repair Android platforms 35/36 and Build Tools 36.0.0 before building this Android project.",
+                    "Ubuntu Linux runtime is not ready. Install the complete Oreshnik XAPK with its OBB, then open Settings > Ubuntu Linux runtime.",
+                    "ubuntu_runtime_missing"
+                )
+            }
+
+            val usesAndroid = usesAndroidGradlePlugin(project)
+            val sdkStatus = AndroidSdkManager(appContext).status()
+            if (usesAndroid && !sdkStatus.installed) {
+                return@withContext ToolResult(
+                    false,
+                    "The Android SDK/NDK is not installed or failed verification inside Ubuntu. Open Settings > Ubuntu Linux runtime > Android SDK + Platform Tools and install/update the SDK before building this Android project. ${sdkStatus.message}",
                     "android_sdk_missing"
                 )
             }
-            if (androidSdk != null && usesNativeNdkBuild(project)) {
-                return@withContext ToolResult(
-                    false,
-                    "This project uses C/C++ externalNativeBuild or ndk-build. Oreshnik's on-device SDK contains Android/Bionic resource, AIDL, DEX and signing tools, but not a runnable Android NDK Clang/CMake host toolchain. Use the GitHub Actions/desktop CI build runner for this project.",
-                    "native_ndk_unavailable"
-                )
+            if (usesAndroid) AndroidSdkManager(appContext).configureGradleAapt2()
+
+            val command = if (wrapper.isFile) {
+                "bash" to listOf("./gradlew", "--no-daemon", "--console=plain", task)
+            } else {
+                "gradle" to listOf("--no-daemon", "--console=plain", task)
             }
-            val nativeJava = File(appContext.applicationInfo.nativeLibraryDir, "libjava_exec.so")
-            val jdkReady = File(javaHome, "bin/java").isFile &&
-                File(javaHome, "lib/modules").isFile && nativeJava.isFile && nativeJava.canExecute()
-            if (androidSdk != null && !jdkReady) {
-                return@withContext ToolResult(
-                    false,
-                    "The Android SDK is installed, but the bundled Android Java 21 runtime is missing or incomplete. Run Oreshnik's bundled workspace runtime repair before building.",
-                    "android_java_runtime_missing"
-                )
-            }
+            val processArgs = ubuntu.commandArguments(command.first, command.second, project)
             log = File(appContext.cacheDir, "workspace-gradle-${UUID.randomUUID()}.log")
-            // Always disable the daemon so cancellation and timeout bound the actual build process.
-            val gradleCommand = mutableListOf("sh", wrapper.absolutePath, "--no-daemon")
-            if (androidSdk != null) {
-                val javacLauncher = File(appContext.applicationInfo.nativeLibraryDir, "libexec_android_javac.so")
-                require(javacLauncher.isFile && javacLauncher.canExecute()) {
-                    "The APK is missing the Android/Bionic javac launcher required for Java-source Android projects."
-                }
-                require(File(androidSdk, "build-tools/36.0.0/lib/ecj.jar").isFile) {
-                    "The app-managed SDK is missing the Eclipse Java compiler (ECJ). Repair Android build environment in Settings."
-                }
-                gradleInitScript = File(appContext.cacheDir, "oreshnik-android-sdk-java-compiler.init.gradle").apply {
-                    writeText(
-                        "allprojects {\n" +
-                            "  tasks.withType(org.gradle.api.tasks.compile.JavaCompile).configureEach {\n" +
-                            "    options.fork = true\n" +
-                            "    options.forkOptions.executable = \"${javacLauncher.absolutePath}\"\n" +
-                            "  }\n" +
-                            "}\n"
-                    )
-                }
-                gradleCommand += listOf("--init-script", gradleInitScript!!.absolutePath)
-            }
-            gradleCommand += task
-            val builder = ProcessBuilder(gradleCommand)
+            log.parentFile?.mkdirs()
+            log.createNewFile()
+            val builder = ProcessBuilder(listOf(ubuntu.prootExecutable().absolutePath) + processArgs)
                 .directory(project)
                 .redirectErrorStream(true)
                 .redirectOutput(log)
-            builder.environment().apply {
-                put("HOME", File(appContext.filesDir, "runtime-home").absolutePath)
-                put("GRADLE_USER_HOME", gradleHome.absolutePath)
-                put("ANDROID_USER_HOME", File(appContext.filesDir, ".android").apply { mkdirs() }.absolutePath)
-                if (jdkReady) {
-                    put("JAVA_HOME", javaHome.absolutePath)
-                    put("PATH", javaHome.resolve("bin").absolutePath + File.pathSeparator +
-                        appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
-                    put("LD_LIBRARY_PATH", listOf(
-                        appContext.applicationInfo.nativeLibraryDir,
-                        javaHome.resolve("lib").absolutePath,
-                        javaHome.resolve("lib/server").absolutePath,
-                        javaHome.resolve("lib/jli").absolutePath,
-                        get("LD_LIBRARY_PATH").orEmpty()
-                    ).filter { it.isNotBlank() }.joinToString(File.pathSeparator))
-                    put("TMPDIR", appContext.cacheDir.absolutePath)
-                }
-                if (androidSdk != null) {
-                    AndroidSdkManager(appContext).configureGradleAapt2()
-                    put("ANDROID_HOME", androidSdk.absolutePath)
-                    put("ANDROID_SDK_ROOT", androidSdk.absolutePath)
-                    put("ANDROID_USER_HOME", File(appContext.filesDir, ".android").apply { mkdirs() }.absolutePath)
-                    put("PATH", androidSdk.resolve("build-tools/36.0.0").absolutePath + File.pathSeparator +
-                        androidSdk.resolve("platform-tools").absolutePath + File.pathSeparator +
-                        appContext.applicationInfo.nativeLibraryDir + File.pathSeparator + get("PATH").orEmpty())
-                }
-            }
-            resourceManager.configureChildProcess(builder.environment(), "gradle", gradleCommand, forceHeavyTask = true)
-            request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Starting Gradle · " + task, newOperation = true))
-            // Gradle can mutate build outputs before the final sync call. Persist the guard before
-            // launch so exceptions/cancellation cannot make the next pre-build pull destructive.
+            resourceManager.configureChildProcess(builder.environment(), "gradle", processArgs, forceHeavyTask = true)
+            ubuntu.configureProot(builder)
+
+            request.onProgress?.invoke(
+                ToolProgressUpdate(progressTitle(task), "Starting Gradle in Ubuntu · ${task}", newOperation = true)
+            )
             workspaceAccess.markLocalChangesPending()
             process = builder.start()
-            request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Gradle is preparing project tasks…"))
             activeProcess.set(process)
-            var reportedLength = 0L
-            var outputLimitExceeded = false
             val timeoutSeconds = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 900) ?: TIMEOUT_SECONDS
             val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(timeoutSeconds)
+            var reportedLength = 0L
+            var outputLimitExceeded = false
             while (process.isAlive && System.nanoTime() < deadline) {
                 delay(POLL_INTERVAL_MS)
                 if (WorkspaceBuildOutputPolicy.exceedsOutputLimit(log.length())) {
@@ -185,7 +153,7 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                     request.onProgress?.invoke(
                         ToolProgressUpdate(
                             title = progressTitle(task),
-                            detail = taskLine?.let { "Gradle task " + it } ?: "Gradle is processing project tasks…",
+                            detail = taskLine?.let { "Gradle task ${it}" } ?: "Gradle is processing project tasks…",
                             completedUnits = percent,
                             totalUnits = percent?.let { 100L }
                         )
@@ -197,48 +165,62 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
             if (timedOut) terminateProcessTree(process)
             val output = readLogTail(log, MAX_OUTPUT_CHARS)
             workspaceAccess.syncToSelected()
-            val environment = "Android build environment: Java=" + (if (jdkReady) javaHome.absolutePath else "bundled Java 21 runtime not installed/complete") +
-                "; Android SDK=" + (androidSdk?.absolutePath ?: "not detected (Android Gradle Plugin builds will fail until an SDK is installed or configured)") +
-                "; ADB=" + (if (androidSdk?.resolve("platform-tools/adb")?.isFile == true) "available" else "not detected")
+            val sdkSummary = if (usesAndroid) {
+                "Android SDK/NDK: ${sdkStatus.message}"
+            } else {
+                "Android SDK/NDK: not required for this project"
+            }
             if (outputLimitExceeded) {
                 request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Build stopped after exceeding the 12 MiB output safety limit."))
-                ToolResult(false, "Gradle produced more than 12 MiB of output. Its process tree was stopped to protect app storage.\n$environment\n\n$output", "build_output_limit")
+                ToolResult(false, "Gradle produced more than 12 MiB of output. Its process tree was stopped to protect app storage.\n${sdkSummary}\n\n${output}", "build_output_limit")
             } else if (timedOut) {
                 request.onProgress?.invoke(ToolProgressUpdate(progressTitle(task), "Build timed out and its process tree was stopped."))
-                ToolResult(false, "Gradle task timed out after $timeoutSeconds seconds and its process tree was stopped.\n$environment\n\n$output", "build_timeout")
+                ToolResult(false, "Gradle task timed out after ${timeoutSeconds} seconds and its process tree was stopped.\n${sdkSummary}\n\n${output}", "build_timeout")
             } else {
                 val code = process.exitValue()
+                val elapsed = log?.let { it.lastModified() } ?: 0L
+                AppFileLogger.functionEvent(
+                    "WorkspaceBuild", "gradle", if (code == 0) "SUCCESS" else "FAILED",
+                    "task=$task exitCode=$code outputChars=${output.length}"
+                )
                 request.onProgress?.invoke(
                     ToolProgressUpdate(
                         title = progressTitle(task),
-                        detail = if (code == 0) "Gradle finished successfully." else "Gradle ended with exit code " + code + ".",
+                        detail = if (code == 0) "Gradle finished successfully inside Ubuntu." else "Gradle ended with exit code $code.",
                         completedUnits = if (code == 0) 100L else null,
                         totalUnits = if (code == 0) 100L else null
                     )
                 )
-                ToolResult(code == 0, "Project: ${projectPath.ifBlank { "." }}\nTask: $task\nExit code: $code\n$environment\n\n$output",
-                    if (code == 0) null else "build_failed")
+                ToolResult(
+                    code == 0,
+                    "Project: ${projectPath.ifBlank { "." }}\nTask: $task\nExit code: $code\nRuntime: Ubuntu ARM64 / OpenJDK 21 / Gradle\n${sdkSummary}\n\n${output}",
+                    if (code == 0) null else "build_failed"
+                )
             }
         } catch (cancelled: CancellationException) {
             activeProcess.get()?.let(::terminateProcessTree)
             throw cancelled
         } catch (error: Exception) {
-            ToolResult(false, error.message ?: "Build runner failed", "build_runner_error")
+            ToolResult(false, error.message ?: "Ubuntu Gradle build runner failed.", "build_runner_error")
         } finally {
             process?.let { running ->
                 if (running.isAlive) runCatching { terminateProcessTree(running) }
             }
             if (workspaceAccess.hasPendingLocalChanges) {
                 runCatching { workspaceAccess.syncToSelected() }
-                    .onFailure { com.cndrih.oreshnik.AppFileLogger.error("WorkspaceBuild", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }
+                    .onFailure {
+                        AppFileLogger.error(
+                            "WorkspaceBuild",
+                            "Deferred linked-folder push failed; local changes remain preserved in the mirror.",
+                            it
+                        )
+                    }
             }
             activeProcess.compareAndSet(process, null)
             log?.delete()
-            gradleInitScript?.delete()
         }
     }
 
-    /** Read only newly appended bytes; never reload the complete Gradle log during polling. */
     private fun readLogDelta(file: File, offset: Long): Pair<String, Long> = runCatching {
         RandomAccessFile(file, "r").use { reader ->
             val end = reader.length()
@@ -263,39 +245,25 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
                 reader.readFully(bytes)
                 String(bytes, StandardCharsets.UTF_8).takeLast(maxChars)
             }
-        }.getOrElse { "(unable to read Gradle output: " + (it.message ?: "unknown error") + ")" }
+        }.getOrElse { "(unable to read Gradle output: ${it.message ?: "unknown error"})" }
     }
 
-    /** Descendant cleanup uses app-UID-visible PID/PPID pairs; it does not require root. */
     private fun terminateProcessTree(process: Process) =
         WorkspaceProcessTreeTerminator.terminate(process)
 
-    private fun findAndroidSdk(requestedPath: String, project: File): File? {
-        AndroidSdkManager(appContext).status()
-        val candidates = buildList {
-            if (requestedPath.isNotBlank()) add(File(requestedPath))
-            System.getenv("ANDROID_HOME")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            System.getenv("ANDROID_SDK_ROOT")?.takeIf { it.isNotBlank() }?.let { add(File(it)) }
-            add(File(appContext.filesDir, "android-sdk"))
-            appContext.getExternalFilesDir(null)?.let { add(File(it, "android-sdk")) }
-            add(File(root, ".android-sdk"))
-            add(File(project, ".android-sdk"))
-            add(File("/sdcard/Android", "Sdk"))
-            add(File("/storage/emulated/0/Android", "Sdk"))
-            add(File("/opt/android-sdk"))
-            add(File("/usr/local/lib/android/sdk"))
-        }
-        return candidates.asSequence().mapNotNull { candidate ->
-            runCatching { candidate.canonicalFile }.getOrNull()
-        }.distinctBy { it.path }.firstOrNull { sdk ->
-            AndroidSdkManager.isCompleteSdk(sdk)
+    private fun usesAndroidGradlePlugin(project: File): Boolean {
+        val buildScripts = project.walkTopDown().maxDepth(4)
+            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
+        return buildScripts.any { file ->
+            runCatching {
+                val script = file.readText()
+                script.contains("com.android.application") ||
+                    script.contains("com.android.library") ||
+                    script.contains("com.android.test") ||
+                    script.contains("com.android.tools.build:gradle")
+            }.getOrDefault(false)
         }
     }
-
-    private fun gradleBuildScripts(project: File): List<File> =
-        project.walkTopDown().maxDepth(4)
-            .filter { it.isFile && (it.name == "build.gradle" || it.name == "build.gradle.kts") }
-            .toList()
 
     private fun progressTitle(task: String): String = when {
         task.startsWith("assemble", true) || task.startsWith("bundle", true) -> "Packaging Android application"
@@ -307,30 +275,11 @@ class WorkspaceBuildTool(context: Context, private val workspaceAccess: Workspac
         else -> "Running Gradle task"
     }
 
-    private fun usesNativeNdkBuild(project: File): Boolean =
-        gradleBuildScripts(project).any { file ->
-            runCatching {
-                Regex("externalNativeBuild|ndkBuild", RegexOption.IGNORE_CASE).containsMatchIn(file.readText())
-            }.getOrDefault(false)
-        }
-
-    private fun usesAndroidGradlePlugin(project: File): Boolean =
-        gradleBuildScripts(project).any { file ->
-            runCatching {
-                val text = file.readText()
-                text.contains("com.android.application") ||
-                    text.contains("com.android.library") ||
-                    text.contains("com.android.test") ||
-                    text.contains("com.android.tools.build:gradle")
-            }.getOrDefault(false)
-        }
-
     companion object {
         private val ALLOWED_TASKS = setOf(
             "tasks", "clean", "test", "testDebugUnitTest", "testReleaseUnitTest", "check",
             "lint", "lintDebug", "lintRelease", "build", "assembleDebug", "assembleRelease",
-            "bundleDebug", "bundleRelease", "dependencies",
-            "signingReport", "sourceSets"
+            "bundleDebug", "bundleRelease", "dependencies", "signingReport", "sourceSets"
         )
         private const val TIMEOUT_SECONDS = 600L
         private const val POLL_INTERVAL_MS = 400L
