@@ -14,7 +14,7 @@ import kotlinx.coroutines.launch
  * MainActivity is recreated for light/dark mode changes. This coordinator is intentionally
  * independent of any Activity lifecycle so extraction continues across those recreations
  * without starting a second installer. A process death during "running" is resumed on the
- * next launch. A recorded failure is left for the explicit Settings > repair action.
+ * next launch. A recorded failure is left for the explicit Ubuntu Linux runtime Settings.
  */
 object RuntimeInstallCoordinator {
     private val lock = Any()
@@ -60,7 +60,7 @@ object RuntimeInstallCoordinator {
                     AppFileLogger.info("RuntimeInstaller", "Automatic runtime setup completed for $buildVersion: $result")
                 } catch (error: Exception) {
                     prefs.edit().putString("runtime_install_state", "failed").apply()
-                    AppFileLogger.error("RuntimeInstaller", "Automatic bundled runtime setup failed for $buildVersion; use Settings > Extract / repair bundled tools to retry", error)
+                    AppFileLogger.error("RuntimeInstaller", "Automatic bundled runtime setup failed for $buildVersion; open Settings > Ubuntu Linux runtime to retry preparation", error)
                 } finally {
                     synchronized(lock) {
                         if (activeVersion == buildVersion) {
