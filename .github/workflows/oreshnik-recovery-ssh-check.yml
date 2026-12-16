@@ -19,44 +19,47 @@ jobs:
           SSH_USER: ${{ secrets.ORESHNIK_RECOVERY_USER }}
           SSH_PORT: ${{ secrets.ORESHNIK_RECOVERY_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_RECOVERY_SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.ORESHNIK_RECOVERY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          missing=()
-          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY SSH_KNOWN_HOSTS; do
-            if [[ -z "${!name:-}" ]]; then missing+=("$name"); fi
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            if [[ -z "${!name:-}" ]]; then
+              echo "::error::Missing required value for $name. Add the corresponding ORESHNIK_RECOVERY_* repository secret."
+              exit 1
+            fi
           done
-          if (( ${#missing[@]} )); then
-            echo "::error::Missing GitHub Actions repository secrets: ${missing[*]}"
-            echo "Add the ORESHNIK_RECOVERY_* secrets listed in the repository setup instructions."
-            exit 1
-          fi
           if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]]; then
             echo "::error::ORESHNIK_RECOVERY_PORT must be numeric."
             exit 1
           fi
+          if [[ "$SSH_PORT" != "22" ]]; then
+            echo "::error::This pinned host-key check currently expects SSH port 22."
+            exit 1
+          fi
 
-      - name: Configure pinned SSH identity and host key
+      - name: Configure key and verify pinned ED25519 host fingerprint
         shell: bash
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
           SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_RECOVERY_SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.ORESHNIK_RECOVERY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
           install -d -m 700 "$HOME/.ssh"
           KEY_FILE="$RUNNER_TEMP/oreshnik-recovery-key"
           HOSTS_FILE="$RUNNER_TEMP/oreshnik-recovery-known-hosts"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOSTS_FILE"
-          chmod 600 "$KEY_FILE" "$HOSTS_FILE"
-          ssh-keygen -F "$SSH_HOST" -f "$HOSTS_FILE" >/dev/null || {
-            echo "::error::The known_hosts secret does not contain an entry for ORESHNIK_RECOVERY_HOST."
+          chmod 600 "$KEY_FILE"
+          ssh-keyscan -T 10 -t ed25519 -p 22 "$SSH_HOST" 2>/dev/null > "$HOSTS_FILE"
+          test -s "$HOSTS_FILE" || { echo "::error::Could not retrieve the SSH host key."; exit 1; }
+          ACTUAL_FINGERPRINT="$(ssh-keygen -lf "$HOSTS_FILE" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED_FINGERPRINT="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          if [[ "$ACTUAL_FINGERPRINT" != "$EXPECTED_FINGERPRINT" ]]; then
+            echo "::error::SSH host-key fingerprint mismatch. Refusing connection."
+            echo "Expected: $EXPECTED_FINGERPRINT"
+            echo "Received: $ACTUAL_FINGERPRINT"
             exit 1
-          }
-          echo "Pinned host-key fingerprints:"
-          ssh-keygen -lf "$HOSTS_FILE"
-          echo "SSH identity and host-key pin configured."
+          fi
+          chmod 600 "$HOSTS_FILE"
+          echo "SSH ED25519 host key matches the supplied fingerprint."
 
       - name: Test SSH authentication and remote OS
         shell: bash
