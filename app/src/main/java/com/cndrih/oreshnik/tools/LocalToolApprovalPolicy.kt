@@ -1,7 +1,5 @@
 package com.cndrih.oreshnik.tools
 
-import org.json.JSONArray
-
 /**
  * Confirmation policy for enabled tools whose arguments can mutate a local project,
  * change a remote website, or persist data on the device.
@@ -23,12 +21,11 @@ internal object LocalToolApprovalPolicy {
 
         val command = arguments["command"].orEmpty().substringAfterLast('/').trim().lowercase()
         val rawArgs = arguments["args"].orEmpty()
-        val parsedArgs = runCatching {
-            val array = JSONArray(rawArgs)
-            (0 until array.length()).map { array.optString(it) }
-        }.getOrElse {
-            rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        }
+        val parsedArgs = Regex("\\\"((?:\\\\.|[^\\\"\\\\])*)\\\"")
+            .findAll(rawArgs)
+            .map { it.groupValues[1].replace("\\\\\"", "\\\"").replace("\\\\\\", "\\\\") }
+            .toList()
+            .ifEmpty { rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() } }
         val normalized = parsedArgs.map { it.trim().lowercase() }
         val shellText = (listOf(command) + parsedArgs).joinToString(" ")
         val highRiskVerbs = setOf("remove", "purge", "autoremove", "full-upgrade", "dist-upgrade")
