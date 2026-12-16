@@ -74,18 +74,47 @@ sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.go
   go install github.com/projectdiscovery/httpx/cmd/httpx@v1.12.0
 sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
   go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.16.0
+sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install github.com/OJ/gobuster/v3@v3.8.2
+sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install github.com/ffuf/ffuf/v2@v2.3.0
 
-# Retain the existing scanner coverage where a distro package is not available.
-# Python packages are isolated from Ubuntu's externally-managed system interpreter.
+# Python tools run only inside Ubuntu and use a dedicated venv. Nothing is embedded
+# into the Android APK and project dependencies stay isolated from system Python.
 sudo chroot "$ROOTFS" /usr/bin/env python3 -m venv /opt/oreshnik-python-tools
 sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/pip install --no-cache-dir \
   'dirsearch==0.4.3' 'wafw00f==2.3.1' 'requests==2.32.5'
-if [ -d "$ROOTFS/usr/share/sqlmap" ]; then
-  sudo ln -sfn /usr/share/sqlmap/sqlmap.py "$ROOTFS/usr/local/bin/sqlmap"
-fi
-if [ -d "$ROOTFS/usr/share/dirsearch" ]; then
-  sudo ln -sfn /usr/share/dirsearch/dirsearch.py "$ROOTFS/usr/local/bin/dirsearch"
-fi
+sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/pip install --no-cache-dir \
+  'terminaltables==3.1.10' 'fuzzywuzzy==0.18.0' 'tld==0.13.1'
+sudo chroot "$ROOTFS" /usr/bin/env bash -lc '
+  set -e
+  mkdir -p /opt/oreshnik-tools
+  if ! command -v commix >/dev/null 2>&1; then
+    git clone --depth 1 https://github.com/commixproject/commix.git /opt/oreshnik-tools/commix
+  fi
+  if ! command -v xsstrike >/dev/null 2>&1; then
+    git clone --depth 1 https://github.com/s0md3v/XSStrike.git /opt/oreshnik-tools/xsstrike
+    /opt/oreshnik-python-tools/bin/pip install --no-cache-dir -r /opt/oreshnik-tools/xsstrike/requirements.txt
+  fi
+'
+sudo tee "$ROOTFS/usr/local/bin/dirsearch" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/dirsearch "$@"
+EOF
+sudo tee "$ROOTFS/usr/local/bin/wafw00f" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/wafw00f "$@"
+EOF
+sudo tee "$ROOTFS/usr/local/bin/commix" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/python /opt/oreshnik-tools/commix/commix.py "$@"
+EOF
+sudo tee "$ROOTFS/usr/local/bin/xsstrike" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/python /opt/oreshnik-tools/xsstrike/xsstrike.py "$@"
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/dirsearch" "$ROOTFS/usr/local/bin/wafw00f" \
+  "$ROOTFS/usr/local/bin/commix" "$ROOTFS/usr/local/bin/xsstrike"
 
 # An Android app cannot run Ubuntu systemd services. Avoid service auto-starts and
 # provide an explicit harmless diagnostic stub for scripts that probe systemctl.
