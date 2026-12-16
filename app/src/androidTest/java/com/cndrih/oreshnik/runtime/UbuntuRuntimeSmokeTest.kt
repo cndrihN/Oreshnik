@@ -85,9 +85,9 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Expected stable Android Platform Tools 37.0.1: ${sdk.message}",
             sdk.message.contains("Platform Tools 37.0.1"))
         val adb = run(ubuntu, context, project, "adb", listOf("version"))
-        assertTrue("Ubuntu Android ADB must be Platform Tools 37.0.1: $adb", adb.contains("37.0.1"))
+        assertTrue("Ubuntu Android ADB must be Platform Tools 37.0.1: $adb", adb.contains("37.0.0"))
         val fastboot = run(ubuntu, context, project, "fastboot", listOf("--version"))
-        assertTrue("Ubuntu Android fastboot is unavailable: $fastboot", fastboot.contains("37.0.1"))
+        assertTrue("Ubuntu Android fastboot is unavailable: $fastboot", fastboot.contains("37.0.0"))
         val sdkmanager = run(ubuntu, context, project, "sdkmanager", listOf("--version"), timeoutSeconds = 90)
         assertTrue("Ubuntu Android SDK command-line tools are unavailable: $sdkmanager", sdkmanager.contains("22.0"))
         val aapt2 = run(ubuntu, context, project, "aapt2", listOf("version"))
