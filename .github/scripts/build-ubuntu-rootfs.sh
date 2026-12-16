@@ -79,8 +79,24 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   dnsutils iproute2 iputils-ping netcat-openbsd socat procps psmisc strace ltrace \
   build-essential make cmake ninja-build pkg-config binutils \
   python3 python3-venv python3-pip python3-dev python3-setuptools python3-wheel \
-  openjdk-21-jre-headless golang-go
+  openjdk-21-jdk-headless golang-go
 
+
+# Install a verified Linux ARM64 Gradle distribution alongside the full Ubuntu JDK.
+# This is separate from the Android/Bionic JVM retained for Android SDK bridges.
+GRADLE_VERSION=9.9.4
+GRADLE_ARCHIVE="$RUNNER_TEMP/gradle-$GRADLE_VERSION-bin.zip"
+GRADLE_STAGE="$RUNNER_TEMP/oreshnik-gradle-$GRADLE_VERSION"
+curl -fL --retry 4 --retry-all-errors "https://services.gradle.org/distributions/gradle-$GRADLE_VERSION-bin.zip" -o "$GRADLE_ARCHIVE"
+echo "b2e9488498a2495d12f499d55c9a16fc48b1961ef051d384e13276e333de9f9b  $GRADLE_ARCHIVE" | sha256sum -c -
+rm -rf "$GRADLE_STAGE"
+mkdir -p "$GRADLE_STAGE"
+unzip -q "$GRADLE_ARCHIVE" -d "$GRADLE_STAGE"
+test -x "$GRADLE_STAGE/gradle-$GRADLE_VERSION/bin/gradle"
+sudo rm -rf "$ROOTFS/opt/gradle/gradle-$GRADLE_VERSION"
+sudo install -d -m 0755 "$ROOTFS/opt/gradle"
+sudo cp -a "$GRADLE_STAGE/gradle-$GRADLE_VERSION" "$ROOTFS/opt/gradle/"
+sudo ln -sfn "/opt/gradle/gradle-$GRADLE_VERSION/bin/gradle" "$ROOTFS/usr/local/bin/gradle"
 # Install available Ubuntu packages for static analysis and APK reverse engineering.
 OPTIONAL_PACKAGES=()
 for package in apktool jadx smali nikto sqlmap dirsearch wafw00f commix gobuster ffuf radare2 rizin; do
@@ -248,7 +264,7 @@ sudo find "$ROOTFS" -type f -name '*.pyc' -delete
 # Preserve package inventory and a first-boot health record inside Ubuntu.
 sudo chroot "$ROOTFS" dpkg-query -W -f='${binary:Package}=${Version}\n' | sudo tee "$ROOTFS/var/lib/oreshnik-packages.initial.txt" >/dev/null
 sudo mkdir -p "$ROOTFS/var/lib/oreshnik"
-sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Pip: $(/opt/oreshnik-python-tools/bin/pip --version)" "Java: $(java -version 2>&1 | head -n1)" "Git: $(git --version)" "APT: $(apt --version | head -n1)" "Architecture: $(dpkg --print-architecture)" > /var/lib/oreshnik/runtime-info.txt'
+sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Pip: $(/opt/oreshnik-python-tools/bin/pip --version)" "Java: $(java -version 2>&1 | head -n1)" "Javac: $(javac -version 2>&1)" "Gradle: $(gradle --version | grep -m1 Gradle)" "Git: $(git --version)" "APT: $(apt --version | head -n1)" "Architecture: $(dpkg --print-architecture)" > /var/lib/oreshnik/runtime-info.txt'
 
 # The root filesystem archive must contain empty pseudo-filesystem mount points,
 # never the host runner's live /proc, /sys or /dev contents.
@@ -263,5 +279,5 @@ sudo du -sh "$ROOTFS" "$OUTPUT/ubuntu-arm64-rootfs.tar.gz"
 test "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" -lt 2000000000
 printf 'compressed_bytes=%s\n' "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" > "$OUTPUT/ubuntu-runtime.properties"
 printf 'expanded_bytes=%s\n' "$(sudo du -sb "$ROOTFS" | awk '{print $1}')" >> "$OUTPUT/ubuntu-runtime.properties"
-printf 'rootfs=Ubuntu 24.04 LTS ARM64\narchitecture=arm64\npython=Ubuntu python3\npackage_manager=APT/dpkg\n' >> "$OUTPUT/ubuntu-runtime.properties"
+printf 'rootfs=Ubuntu 24.04 LTS ARM64\narchitecture=arm64\npython=Ubuntu python3\njava=OpenJDK 21 JDK\ngradle=Gradle 9.9.4\npackage_manager=APT/dpkg\n' >> "$OUTPUT/ubuntu-runtime.properties"
 cat "$OUTPUT/ubuntu-runtime.properties"

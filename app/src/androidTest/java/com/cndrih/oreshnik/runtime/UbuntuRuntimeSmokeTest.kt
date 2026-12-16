@@ -37,6 +37,18 @@ class UbuntuRuntimeSmokeTest {
             stdinPython.contains("ubuntu-stdin-ok"))
         val javaVersion = run(ubuntu, context, project, "java", listOf("-version"))
         assertTrue("Ubuntu Java runtime is unavailable: $javaVersion", javaVersion.contains("openjdk") || javaVersion.contains("OpenJDK"))
+        val javacVersion = run(ubuntu, context, project, "javac", listOf("-version"))
+        assertTrue("Ubuntu JDK compiler is unavailable: $javacVersion", javacVersion.contains("javac 21"))
+        val gradleVersion = run(ubuntu, context, project, "gradle", listOf("--version"), timeoutSeconds = 120)
+        assertTrue("Ubuntu Gradle 9.9.4 is unavailable: $gradleVersion", gradleVersion.contains("Gradle 9.9.4"))
+
+        File(project, "OreshnikJdkSmoke.java").writeText(
+            "public class OreshnikJdkSmoke { public static void main(String[] args) { System.out.print(\"ubuntu-jdk-ok\"); } }"
+        )
+        run(ubuntu, context, project, "javac", listOf("OreshnikJdkSmoke.java"))
+        val javaCompileResult = run(ubuntu, context, project, "java", listOf("OreshnikJdkSmoke"))
+        assertTrue("Ubuntu Java source compilation/execution failed: $javaCompileResult",
+            javaCompileResult.contains("ubuntu-jdk-ok"))
 
         val pythonProcess = run(
             ubuntu, context, project, "python3",
