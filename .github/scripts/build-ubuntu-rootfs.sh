@@ -45,6 +45,16 @@ deb [arch=arm64] $MIRROR $RELEASE-backports main restricted universe multiverse
 deb [arch=arm64] $MIRROR $RELEASE-security main restricted universe multiverse
 EOF
 
+# Rizin's official Open Build Service repository publishes a signed Ubuntu 24.04
+# ARM64 package. Keep its signing key scoped to this one repository.
+curl -fL --retry 4 --retry-all-errors \
+  https://download.opensuse.org/repositories/home:/RizinOrg/xUbuntu_24.04/Release.key \
+  -o "$RUNNER_TEMP/rizin-obs.asc"
+sudo install -D -m 0644 "$RUNNER_TEMP/rizin-obs.asc" "$ROOTFS/usr/share/keyrings/rizin-obs.asc"
+sudo tee "$ROOTFS/etc/apt/sources.list.d/rizin.list" >/dev/null <<'EOF'
+deb [arch=arm64 signed-by=/usr/share/keyrings/rizin-obs.asc] https://download.opensuse.org/repositories/home:/RizinOrg/xUbuntu_24.04/ /
+EOF
+
 sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
   bash dash coreutils findutils grep sed gawk diffutils file less nano vim-tiny \
