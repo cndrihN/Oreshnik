@@ -946,7 +946,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 "sed", "awk", "xargs", "chmod", "chown", "cp", "mv", "rm", "mkdir",
                 "cat", "ls", "pwd", "touch", "grep", "find", "tar", "zip", "unzip",
                 "workspace_command", "workspace_command_run", "workspace_command_pipeline",
-                "workspace_preview_control", "agent_swarm",
+                "workspace_preview_control", "workspace_tool_install", "agent_swarm",
                 "root_shell", "device_use", "browser_use"
             )
         }
