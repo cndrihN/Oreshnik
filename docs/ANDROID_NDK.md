@@ -1,27 +1,37 @@
-# Oreshnik Android NDK / C++ toolchain
+# Android SDK and NDK in Ubuntu
 
-## Official toolchain
+Oreshnik has one Linux ARM64 execution environment for model-accessible development tools: Ubuntu 26.04 through PRoot on the Android device.
 
-Oreshnik's native CI toolchain uses Android NDK r30 LTS, version `30.0.16248370`, with CMake and Clang from the official Android SDK package.
+## On-device workspace toolchain
 
-Supported artifact ABIs:
-- `arm64-v8a` (Android ARM64 / AArch64)
-- `x86_64` (Android x86_64)
+Open Settings → Ubuntu Linux runtime → Android SDK + Platform Tools + NDK to install or update the verified Linux/AArch64 SDK in the same persistent Ubuntu root filesystem:
 
-The app Gradle configuration pins the same NDK version. Oreshnik's JNI native library uses C++20.
+- Android Platform 36
+- Android Build Tools 36.0.0
+- Android Platform Tools 37.0.1 (verified Linux/AArch64 stable package)
+- Android Command-line Tools 22.0
+- Android NDK r30 (30.0.16248370)
+- Clang/Clang++, LLD and LLVM utilities from that NDK
+- CMake 4.1.2 and Ninja 1.12.1
 
-## What runs where
+The SDK download is checksum-verified and extracted into /opt/android-sdk inside Ubuntu. It is a separate, on-demand install because the NDK/SDK adds several gigabytes; it is not duplicated in APK native libraries or in the base XAPK rootfs. PATH links expose adb, fastboot, sdkmanager, aapt, aapt2, aidl, zipalign, apksigner, d8, ndk-build, clang, clang++, llvm-*, cmake and ninja to workspace_command_run and workspace_command_pipeline. OpenJDK 21 and Gradle 9.9.4 run in that same Ubuntu environment.
 
-- Oreshnik's own C/C++ JNI library is built by Gradle/Android externalNativeBuild in CI with official Android NDK r30.
-- GitHub Actions packages the Android/Bionic ARM64 Clang 21.1.8 frontend, LLD and LLVM binutils from signed Termux stable packages. Repository metadata is signature-verified using the pinned official Termux automatic-builds key and each downloaded package is checked against its signed SHA-256.
-- The on-device compiler uses the official NDK r30 Android sysroot and Clang resource headers. The executable compiler is an Android/AArch64 Bionic ELF placed in APK native-library storage, not a Linux-host NDK executable.
-- Chat and Workspace can call `clang`, `clang++`, `ld.lld`, and the bundled LLVM assembler, archive, object inspection and symbol tools with the target set to `aarch64-linux-android26` by default.
-- Gradle `externalNativeBuild` / `ndk-build` integration remains on GitHub Actions/desktop CI. The Android Gradle plugin's Linux-host CMake/NDK integration executables are not bundled as Bionic tools.
+The model can therefore build Android Gradle projects using assembleDebug, bundleDebug, lint, tests, and native C/C++ externalNativeBuild or ndk-build tasks on supported ARM64 devices, provided network access or Gradle caches are available. Android SDK installation/update is a separate Settings action and does not require rebuilding the APK.
 
-## AI / chat guidance
+Platform Tools 37.0.1 is currently the latest stable, checksum-verified Linux/AArch64 package in the SDK distribution used by Oreshnik. Android Developer release notes also list newer 37.0.3/37.0.4 revisions on the Canary track; Oreshnik does not silently replace its stable ARM64 tools with unverified Canary binaries. The downloaded stable SDK archive is version-pinned and verified before install.
 
-The `workspace_command` tool exposes only compiler utilities that are present and verified on the device. It may use direct Clang commands to compile ARM64 Android C/C++ source in the selected project folder. For full Android Gradle projects that use `externalNativeBuild` or `ndk-build`, the assistant must use the CI build runner and verify its artifact rather than claiming the on-device command-line compiler provides the complete Linux-host Android NDK environment.
+## Building Oreshnik itself
 
-## Verify outputs
+The app's Gradle configuration does not pin or invoke an Android NDK/CMake toolchain. Oreshnik packages its already-built Android JNI libraries through jniLibs, and its active app build uses the CI host's Android SDK Platform 36 and Build Tools 36.0.0 to produce APKs. GitHub Actions uses JDK 17. Platform Tools may be present on the host for device/test jobs, but the Android NDK and CMake are no longer downloaded as separate app-build dependencies.
 
-The CI workflow must install the pinned NDK, build each requested ABI, verify ELF architecture, and upload the resulting APK/tool artifacts. A source change or successful source ZIP alone is not proof that native compilation passed.
+The on-device Ubuntu NDK is for workspace projects; it is not needed to compile the Oreshnik Android application itself.
+
+## ABI and root boundaries
+
+The on-device SDK archive is Linux/AArch64 and therefore requires an ARM64 Android device. It does not run on x86_64 Android. The base Ubuntu runtime currently targets ARM64.
+
+PRoot presents a Linux userspace, not a new kernel or a privileged Android root shell. ADB, Fastboot, SDK/NDK compilers and build tools run as Ubuntu userspace commands. Android-only host integrations such as Frida server, VpnService, logcat and read-only process inspection remain on the Android side. Actual privileged Android access continues to require the separate, user-authorized su flow; PRoot UID 0 is not MagiskSU.
+
+## Validation
+
+The Android instrumentation smoke test prepares Ubuntu and checks the Linux toolchain, Java/Kotlin/Gradle, PHP/Composer, Node/npm, Go/Rust, SSH/SFTP/FTP/SMB, FFmpeg, persistent log output, APT package installation, Android Platform Tools, SDK Build Tools, NDK Clang and CMake. These runtime checks run on the Android 16 ARM64 test device; successful CI compilation alone is not represented as proof of on-device execution.
