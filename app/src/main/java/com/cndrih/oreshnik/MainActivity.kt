@@ -1374,6 +1374,7 @@ class MainActivity : AppCompatActivity() {
             R.id.nav_tools -> tools()
             R.id.nav_skills -> skills()
             R.id.nav_settings -> settings()
+            R.id.nav_ubuntu_desktop -> startExternalActivity(Intent(this, com.cndrih.oreshnik.desktop.UbuntuDesktopActivity::class.java))
             else -> AppFileLogger.warn("Navigation", "navigateTo received unknown destination id=$itemId")
         }
         markDrawer(itemId)
@@ -1796,6 +1797,7 @@ class MainActivity : AppCompatActivity() {
         addDrawerItem("Agents", R.drawable.ic_agent, R.id.nav_agents)
         addDrawerItem("Sessions", R.drawable.ic_session, R.id.nav_sessions)
         addDrawerItem("Skills & memory", R.drawable.ic_auto_awesome, R.id.nav_skills)
+        addDrawerItem("Ubuntu desktop", R.drawable.ic_build, R.id.nav_ubuntu_desktop)
         addDrawerItem("Settings", R.drawable.ic_settings_line, R.id.nav_settings)
         // The app opens in Chat; subsequent navigation updates the highlight through markDrawer().
         markDrawer(R.id.nav_chat)
