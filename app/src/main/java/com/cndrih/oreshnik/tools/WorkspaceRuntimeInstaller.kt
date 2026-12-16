@@ -155,9 +155,10 @@ class WorkspaceRuntimeInstaller(context: Context) {
             composerEntryPoint.isFile && composerEntryPoint.canRead() &&
             composerAutoloader.isFile && composerAutoloader.canRead() &&
             nodeReady && networkReady && radare2Ready && decompilerReady && securityToolsReady && kotlinReady && ndkReady && mediaReady) {
+            removeMigratedLinuxTools()
             onProgress?.invoke("Workspace runtimes already extracted", 1, 1, 0L)
-            AppFileLogger.info("RuntimeInstaller", "Bundled runtimes already installed for $abi")
-            return "Bundled runtimes already installed for $abi: $manifest"
+            AppFileLogger.info("RuntimeInstaller", "Bundled native Android runtimes already installed for $abi")
+            return "Bundled native Android runtimes already installed for $abi: $manifest"
         }
 
         val staging = File(app.cacheDir, "runtime-assets-$abi").apply { deleteRecursively(); mkdirs() }
@@ -252,8 +253,9 @@ class WorkspaceRuntimeInstaller(context: Context) {
                 .replace(Regex("(?m)^sys_temp_dir\\s*=.*$"), "sys_temp_dir = \"" + temp.absolutePath + "\"")
             phpIni.writeText(modifiedIni)
             marker.writeText(installManifest)
-            AppFileLogger.info("RuntimeInstaller", "Installed APK-bundled runtimes for $abi: $installManifest")
-            return "Installed APK-bundled runtimes for $abi: $installManifest"
+            removeMigratedLinuxTools()
+            AppFileLogger.info("RuntimeInstaller", "Installed retained Android-native runtimes for $abi: $installManifest")
+            return "Installed retained Android-native runtimes for $abi: $installManifest"
         } catch (error: Exception) {
             AppFileLogger.error("RuntimeInstaller", "Bundled runtime installation failed for $abi", error)
             if (hasNdkToolchainAssets) {
@@ -869,6 +871,23 @@ class WorkspaceRuntimeInstaller(context: Context) {
         } finally {
             staging.deleteRecursively()
             archive.delete()
+        }
+    }
+
+    private fun removeMigratedLinuxTools() {
+        // These packages now live exclusively in the bundled Ubuntu userspace. Remove
+        // stale copies left by older APK releases to prevent resolver fallback/duplication.
+        listOf(
+            File(root, "security-tools"),
+            File(root, "python"),
+            File(root, "radare2"),
+            File(root, "decompilers/jadx"),
+            File(root, "decompilers/apktool"),
+            File(app.filesDir, "radare2"),
+            File(app.filesDir, "r2work")
+        ).forEach { old -> if (old.exists()) old.deleteRecursively() }
+        listOf(".security-tools-installed", ".radare2-installed").forEach { name ->
+            File(root, name).delete()
         }
     }
 
