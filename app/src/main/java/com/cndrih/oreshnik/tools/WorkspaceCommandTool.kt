@@ -89,130 +89,59 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         categoryForCommand(command)?.let { isCategoryEnabled(it) } ?: true
 
     fun availableCommands(): List<String> {
-        val resolved = runtimeCommands()
-        val bundledCommands = COMMANDS.filter { command ->
+        val ubuntu = UbuntuRuntimeManager(app)
+        val ubuntuCommands = ubuntu.availableCommandNames(1200).filter(::isCommandCategoryEnabled)
+        val nativeCommands = COMMANDS.filter { command ->
             isCommandCategoryEnabled(command) && when {
                 command in PROCESS_INSPECTION_COMMANDS -> true
-                command == "remote-tool" -> isCategoryEnabled("network") && resolved["ssh"] != null
-                command == "git" -> true
-                command == "python" || command == "python3" -> true
-                command == "pip" || command == "pip3" -> isEmbeddedPipAvailable()
-                command == "php" -> isEmbeddedPhpAvailable()
-                command == "composer" -> isEmbeddedComposerAvailable()
-                command in PYTHON_SECURITY_TOOLS -> isHeadlessToolAvailable(command)
-                command in HEADLESS_BUNDLE_COMMANDS -> hasSecurityToolsAsset()
+                command == "remote-tool" -> isCategoryEnabled("network") &&
+                    (ubuntu.isCommandAvailable("ssh") || resolve("ssh") != null)
                 command == "grep" || command == "file" -> true
-                else -> resolved[command] != null
+                command == "frida-server" -> resolve(command)?.let { it.isFile && it.canExecute() } == true
+                command in ANDROID_NATIVE_COMMANDS -> resolve(command)?.let { it.isFile && it.canExecute() } == true
+                else -> false
             }
         }
-        return (bundledCommands + installedTools.listCommandNames().filter(::isCommandCategoryEnabled)).distinct().sorted()
+        return (nativeCommands + ubuntuCommands +
+            installedTools.listCommandNames().filter(::isCommandCategoryEnabled))
+            .distinct().sorted()
     }
 
     fun capabilityReport(): String = buildString {
-        appendLine("Commands callable through Oreshnik on this device (standalone, built-in and embedded adapters):")
-        appendLine(availableCommands().joinToString(", ").ifBlank { "No external commands are currently available." })
+        appendLine("Oreshnik workspace command capability report")
+        appendLine("Available commands: " + availableCommands().joinToString(", ").ifBlank { "none" })
         appendLine()
-        appendLine("Embedded Python: python/python3 run through Chaquopy inside Oreshnik. They are not standalone shell/PATH executables; call them directly with workspace_command_run, not from bash/nohup child processes. pip/pip3 are exposed only when the bundled pip module is present; they are also direct-tool only.")
-        append(runtimeDetails())
+        appendLine(UbuntuRuntimeManager(app).runtimeDescription())
         appendLine()
-        val headless = listOf("rizin", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "smali", "baksmali", "dexdump", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
-        appendLine("Headless reverse engineering/security tools available: " + headless.joinToString().ifBlank { "none" })
-        appendLine("Read-only process inspection: " + PROCESS_INSPECTION_COMMANDS.filter { it in availableCommands() }.joinToString().ifBlank { "disabled by category or unavailable" })
-        appendLine("Remote bridge: Pwndbg (GDB batch), WPScan, Nikto and Frida client via SSH to a user-managed Linux host.")
-        append("Authorized target scope: " + authorizedSecurityTargets().joinToString().ifBlank { "not configured; security tools are blocked" })
+        appendLine("Embedded Python: removed. Python, pip, virtual environments and subprocesses execute inside Ubuntu.")
+        appendLine("APK analysis, reverse-engineering and web-scanning tools use the Ubuntu command environment.")
+        appendLine("APT/dpkg and supported language package managers are available through workspace_command_run.")
+        appendLine("Package mutations require confirmation; process cancellation and output limits remain managed by Oreshnik.")
+        append("Authorized security target scope: " +
+            authorizedSecurityTargets().joinToString(", ").ifBlank { "not configured; active security tests are blocked" })
     }
 
-    fun runtimeStatus(): String {
-        val available = runtimeCommands().filterValues { it != null }.keys.toMutableSet()
-        val bundled = mutableListOf("CPython 3.13 · embedded Chaquopy runner (not a standalone shell executable)", "Git · Eclipse JGit 7.8.1 · embedded", "grep · built-in", "file inspection · built-in")
-        if (isEmbeddedPipAvailable()) bundled += "pip · embedded Chaquopy adapter (direct tool only)"
-        if (isEmbeddedPhpAvailable()) bundled += "PHP 8.4 · embedded in Oreshnik (direct tool only)"
-        else bundled += "PHP unavailable · bundled php.ini/libphp.so/JNI runtime not complete for this install"
-        if (isEmbeddedComposerAvailable()) bundled += "Composer 2.11.3 · embedded PHP source adapter (direct tool only)"
-        else bundled += "Composer unavailable · check Composer entrypoint/autoloader and embedded PHP runtime"
-        if ("node" in available) bundled += "Node.js · bundled"
-        if ("npm" in available) bundled += "npm/npx · bundled"
-        if ("clang" in available && "clang++" in available) bundled += "Android/Bionic Clang 21.1.8 + LLVM tools · ARM64 · NDK r30 sysroot"
-        if ("ssh" in available && "sftp" in available && "scp" in available) bundled += "SSH/SFTP/SCP · bundled"
-        if ("curl" in available) bundled += "FTP/FTPS via curl · bundled"
-        if ("smb2-ls" in available && "smb2-cp" in available) bundled += "SMB2/3 · bundled"
-        val mediaFfmpeg = File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffmpeg.so")
-        val mediaFfprobe = File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffprobe.so")
-        if (mediaFfmpeg.canExecute() && mediaFfprobe.canExecute()) {
-            bundled += "FFmpeg 9.1 + FFprobe 9.1 · Android/Bionic · local video/audio conversion and probing"
-        }
-        if (isRadare2Available()) bundled += "Radare2 6.2.6 + r2ghidra/r2dec · bundled"
-        if (isHeadlessToolAvailable("rizin")) bundled += "Rizin · Android ARM64"
-        if (isHeadlessToolAvailable("binsider")) bundled += "Binsider headless static-analysis bridge · Rizin"
-        if (isHeadlessToolAvailable("frida-server")) bundled += "Frida server · Android ARM64 (root required)"
-        if (isHeadlessToolAvailable("smali") && isHeadlessToolAvailable("baksmali")) bundled += "Smali/Baksmali · Java CLI"
-        val goTools = listOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf").filter { isHeadlessToolAvailable(it) }
-        if (goTools.isNotEmpty()) bundled += "Go security/recon · " + goTools.joinToString(", ")
-        val pythonTools = listOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }
-        if (pythonTools.isNotEmpty()) bundled += "Python security tools · " + pythonTools.joinToString(", ")
-        if (File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) bundled += "OpenJDK 21 · Android/Bionic"
-        if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) bundled += "Kotlin CLI 2.4.21 · compiler and runner"
-        if ("gradle" in available) bundled += "Gradle CLI · installed"
-        if ("jadx" in available && "apktool" in available) bundled += "JADX 1.5.7 + Apktool 3.0.3 · Java CLI ready"
-        findAndroidSdkRoot()?.let { sdk ->
-            bundled += "Android SDK API 35/36 + Build Tools 36.0.0 · Android/Bionic"
-            if (File(sdk, "build-tools/36.0.0/lib/apksigner.jar").isFile) bundled += "apksigner · Java CLI"
-            if (File(sdk, "build-tools/36.0.0/lib/d8.jar").isFile) bundled += "D8/R8 · Java CLI"
-            if (File(sdk, "build-tools/36.0.0/lib/ecj.jar").isFile) bundled += "ECJ 3.46.100 · Java compiler"
-        }
-        val extras = listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { it in available }
-        if (extras.isNotEmpty()) bundled += "Bionic CLI · " + extras.joinToString(", ")
-        return bundled.distinct().joinToString(" · ")
+    fun runtimeStatus(): String = buildString {
+        appendLine(UbuntuRuntimeManager(app).runtimeDescription())
+        appendLine("Android-native integrations: " +
+            ANDROID_NATIVE_COMMANDS.filter { resolve(it)?.canExecute() == true }
+                .joinToString(", ").ifBlank { "only required native launchers" })
+        appendLine("User-installed tools: " +
+            installedTools.listCommandNames().joinToString(", ").ifBlank { "none" })
     }
 
-    private fun unavailableRuntimeDescription(command: String): String = when (command) {
-        in EMBEDDED_PYTHON_COMMANDS ->
-            "embedded Chaquopy runtime; invoke directly through workspace_command_run (not a child-shell executable)"
-        "php" -> if (isEmbeddedPhpAvailable()) "embedded PHP 8.4 adapter; invoke directly through workspace_command_run (not a child-shell executable)" else "embedded PHP native runtime or configuration is missing"
-        "composer" -> if (isEmbeddedComposerAvailable()) "embedded Composer PHP source; invoke directly through workspace_command_run (not a child-shell executable)" else "Composer source/autoloader or embedded PHP runtime is missing"
-        "git" -> "embedded Eclipse JGit; invoke directly through workspace_command_run"
-        "grep", "file" -> "built-in workspace command; invoke directly through workspace_command_run"
-        else -> "not installed or not executable for this device ABI"
+    fun runtimeDetails(): String = buildString {
+        val ubuntu = UbuntuRuntimeManager(app)
+        appendLine(ubuntu.runtimeDescription())
+        appendLine("Ubuntu root: " + ubuntu.rootfs.absolutePath)
+        appendLine("Android ABI: " + (Build.SUPPORTED_ABIS.firstOrNull() ?: "unknown"))
+        appendLine("Android-native command adapters: " +
+            ANDROID_NATIVE_COMMANDS.filter { resolve(it)?.canExecute() == true }.joinToString(", ").ifBlank { "none detected" })
+        appendLine("Custom installed tools: " +
+            installedTools.listCommandNames().joinToString(", ").ifBlank { "none" })
+        appendLine("Security target scope: " +
+            authorizedSecurityTargets().joinToString(", ").ifBlank { "not configured" })
     }
-
-    fun runtimeDetails(): String = runtimeCommands().entries.joinToString("\n") { entry ->
-        entry.key + ": " + (entry.value?.absolutePath ?: unavailableRuntimeDescription(entry.key))
-    } + "\nGit: embedded Eclipse JGit 7.8.1 (pure Java; HTTPS and local repositories)" +
-        "\nPython: CPython 3.13 via embedded Chaquopy API; direct Oreshnik tool only, not available as child-shell python3" +
-        "\nPip: " + (if (isEmbeddedPipAvailable()) "25.3 bundled in the app-private Chaquopy package path; direct Oreshnik tool only" else "not bundled; python -m pip and pip/pip3 are unavailable") +
-        "\nRadare2: " + (if (isRadare2Available()) "6.2.6 with r2ghidra/r2dec plugins and libr_main.so verified" else "not installed or missing required libr_main.so runtime library") +
-        "\nRizin: " + (if (isHeadlessToolAvailable("rizin")) "Android ARM64 portable CLI" else "not installed") +
-        "\nFrida: " + (if (isHeadlessToolAvailable("frida-server")) "Android ARM64 server bundled; root required; local Frida client not bundled" else "not installed") +
-        "\nSmali/Baksmali: " + (if (isHeadlessToolAvailable("smali") && isHeadlessToolAvailable("baksmali")) "3.0.10 headless Java CLI" else "not installed") +
-        "\nGo scanners: " + listOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf").filter { isHeadlessToolAvailable(it) }.joinToString(", ") +
-        "\nPython scanners: " + listOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike").filter { isHeadlessToolAvailable(it) }.joinToString(", ") +
-        "\nSecurity target scope: " + authorizedSecurityTargets().joinToString(", ").ifBlank { "not configured" } +
-        "\nJava: " + (if (File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "OpenJDK 21 Android/Bionic (APK-extracted launcher)" else "not installed") +
-        "\nKotlin CLI: " + (if (File(kotlinHome, "lib/kotlin-compiler.jar").isFile) "2.4.21 compiler and runner (standalone distribution)" else "not installed") +
-        "\nAndroid SDK: " + (findAndroidSdkRoot()?.let { it.absolutePath + " · API 35/36 · Build Tools 36.0.0 · Android/Bionic" } ?: "not installed; install from Settings > Android build environment") +
-        "\nAndroid Java compiler: Eclipse ECJ 3.46.100 via Android/Bionic launcher" +
-        "\nAndroid ARM64 C/C++: " + (if ("clang" in availableCommands()) "Clang 21.1.8 + LLVM binutils with NDK r30 sysroot (direct compiler tools); Gradle externalNativeBuild/CMake integration remains CI-only." else "Clang toolchain not installed for this ABI; use desktop CI.") +
-        "\nGradle externalNativeBuild/ndk-build: desktop CI only" +
-        "\nJADX/Apktool: " + (if (File(runtimeRoot, "decompilers/jadx/bin/jadx").isFile && File(runtimeRoot, "decompilers/apktool/apktool_3.0.3.jar").isFile && File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so").canExecute()) "JADX 1.5.7 CLI + Apktool 3.0.3 CLI ready" else "not installed") +
-        "\nOptional ARM64 tools verified (cross-checked against current command resolution): " + verifiedOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
-        "\nOptional ARM64 tools listed but not currently executable: " + unavailableOptionalArm64Tools().joinToString(", ").ifBlank { "none" } +
-        "\nOptional ARM64 tools skipped: " + File(runtimeRoot, "network/skipped-tools.txt").takeIf { it.isFile }?.readText()?.trim().orEmpty().ifBlank { "none" } +
-        "\nFile inspection: built-in (magic signatures; project-confined paths)" +
-        "\nPHP: " + (if (isEmbeddedPhpAvailable()) "embedded PHP 8.4 runtime verified (Android API 28+)" else "unavailable: PHP config/native PHP library/JNI runtime missing") +
-        "\nComposer: " + (if (isEmbeddedComposerAvailable()) "Composer 2.11.3 PHP source entrypoint + autoloader verified; invoke as workspace_command_run command=composer (not via shell PATH)" else "unavailable: missing Composer source/autoloader or embedded PHP runtime") +
-        "\nNode.js/npm: " + (if (File(app.applicationInfo.nativeLibraryDir, "libnode_exec.so").isFile) "Node.js 26.13.1 for Android ARM by Towartz (ARM64; APK-extracted)" else "not bundled for this ABI") +
-        "\nSSH/SFTP/SCP: " + (if (File(runtimeRoot, "network/bin/ssh").isFile) "OpenSSH Android client binaries" else "not bundled") +
-        "\nFTP/FTPS: " + (if (File(runtimeRoot, "network/bin/curl").isFile) "curl FTP/FTPS client (use ftp:// or ftps:// URLs)" else "not bundled") +
-        "\nSMB2/3: " + (if (File(runtimeRoot, "network/bin/smb2-ls").isFile && File(runtimeRoot, "network/bin/smb2-cp").isFile) "libsmb2 CLI (smb2-ls/smb2-cp)" else "not bundled") +
-        "\nFFmpeg/FFprobe: " + (if (
-            File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffmpeg.so").canExecute() &&
-            File(app.applicationInfo.nativeLibraryDir, "libexec_media_ffprobe.so").canExecute()
-        ) {
-            File(runtimeRoot, "media/manifest.txt").takeIf { it.isFile }?.readText()?.lineSequence()?.firstOrNull { it.startsWith("FFmpeg=") } ?: "installed"
-        } else "not installed") +
-        "\nAdditional Bionic utilities: " + listOf("7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "aapt2", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool").filter { File(app.applicationInfo.nativeLibraryDir, "libexec_net_" + it + ".so").canExecute() }.joinToString(", ") +
-        "\nThird-party runtime credits: Towartz (GPL-3.0 with additional terms), OpenSSH (BSD-style), curl (curl license), libsmb2 (LGPL-2.1; smb2-cp GPL-3.0), npm CLI (Artistic-2.0), PHPAndro (BSD-2-Clause), Composer (MIT)" +
-        "\nApp runtime folder: " + runtimeRoot.absolutePath
 
     private fun declaredOptionalArm64Tools(): List<String> {
         val manifest = File(runtimeRoot, "network/available-tools.txt")
