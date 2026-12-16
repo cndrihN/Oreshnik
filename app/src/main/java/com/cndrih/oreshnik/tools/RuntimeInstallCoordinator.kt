@@ -42,7 +42,14 @@ object RuntimeInstallCoordinator {
             activeVersion = buildVersion
             activeJob = scope.launch {
                 try {
-                    val result = WorkspaceRuntimeInstaller(app).installBundled()
+                    val ubuntu = UbuntuRuntimeManager(app)
+                    val ubuntuResult = if (ubuntu.isBundledPayloadPresent()) {
+                        ubuntu.installBundled()
+                    } else {
+                        "Ubuntu OBB is not present; complete XAPK installation is required."
+                    }
+                    val androidRuntimeResult = WorkspaceRuntimeInstaller(app).installBundled()
+                    val result = "$ubuntuResult; $androidRuntimeResult"
                     prefs.edit()
                         .putString("runtime_install_success_version", buildVersion)
                         .putString("runtime_install_state", "complete")
