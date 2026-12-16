@@ -20,13 +20,13 @@ concurrency:
 jobs:
   ubuntu-rootfs:
     name: Build Ubuntu ARM64 userspace and toolchain
-    runs-on: ubuntu-24.04-arm
+    runs-on: ubuntu-26.04-arm
     timeout-minutes: 150
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Build Ubuntu 24.04 ARM64 root filesystem
+      - name: Build Ubuntu 26.04 ARM64 root filesystem
         run: bash .github/scripts/build-ubuntu-rootfs.sh
 
       - name: Validate Ubuntu commands, Python, security tools and package database
