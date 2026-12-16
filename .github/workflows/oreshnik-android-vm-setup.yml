@@ -1,0 +1,145 @@
+name: Provision Oreshnik Android Test VM
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/oreshnik-android-vm-setup.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  provision:
+    name: Install Android container prerequisites and launch Android 16 ARM64
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Validate VM secrets
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* secret for $name"; exit 1; }
+          done
+          [[ "$SSH_PORT" == "22" ]] || { echo "::error::Only SSH port 22 is supported."; exit 1; }
+
+      - name: Pin VM SSH host key
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p 22 "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          test -s "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-vm-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::VM host key changed; refusing SSH."; exit 1; }
+          echo "Pinned VM host identity verified."
+
+      - name: Install host dependencies, load Android Binder, and prepare workspace
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"' EXIT
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          export DEBIAN_FRONTEND=noninteractive
+          echo "===== Installing Ubuntu host packages ====="
+          sudo apt-get update
+          sudo apt-get install -y docker.io adb openjdk-17-jdk-headless git curl jq python3 python3-venv python3-pip unzip xz-utils lzip ca-certificates
+          sudo systemctl enable --now docker
+          sudo usermod -aG docker "$USER" || true
+          docker --version
+          adb version
+          java -version
+
+          echo "===== Checking Android Binder kernel support ====="
+          grep -E 'CONFIG_ANDROID_BINDER_IPC|CONFIG_ANDROID_BINDERFS|CONFIG_ANDROID_BINDER_DEVICES|CONFIG_COMPAT' "/boot/config-$(uname -r)" || true
+          modinfo -p binder_linux
+          if ! grep -q '^binder_linux ' /proc/modules; then
+            sudo modprobe binder_linux devices="binder,hwbinder,vndbinder"
+          fi
+          echo binder_linux | sudo tee /etc/modules-load.d/oreshnik-binder.conf >/dev/null
+          printf '%s\n' 'options binder_linux devices="binder,hwbinder,vndbinder"' | sudo tee /etc/modprobe.d/oreshnik-binder.conf >/dev/null
+          ls -l /dev/binder /dev/hwbinder /dev/vndbinder
+          test -e /dev/binder
+          test -e /dev/hwbinder
+          test -e /dev/vndbinder
+
+          echo "===== Prepare Oreshnik workspace ====="
+          sudo install -d -o "$USER" -g "$USER" -m 0755 /opt/oreshnik
+          if [ ! -d /opt/oreshnik/source/.git ]; then
+            git clone --depth 1 https://github.com/cndrihN/Oreshnik.git /opt/oreshnik/source
+          else
+            git -C /opt/oreshnik/source fetch --depth 1 origin main
+            git -C /opt/oreshnik/source reset --hard origin/main
+          fi
+          git -C /opt/oreshnik/source log -1 --oneline
+          sudo install -d -m 0755 /opt/oreshnik/redroid-data/android16
+
+          echo "===== Pull Android 16 ARM64 64-bit-only image ====="
+          sudo docker pull redroid/redroid:16.0.0_64only-latest
+          IMAGE_ARCH="$(sudo docker image inspect redroid/redroid:16.0.0_64only-latest --format '{{.Os}}/{{.Architecture}}')"
+          echo "Android image platform: $IMAGE_ARCH"
+          [[ "$IMAGE_ARCH" == "linux/arm64" ]] || { echo "::error::Expected linux/arm64 Android image, got $IMAGE_ARCH"; exit 1; }
+
+          echo "===== Launch private Android 16 test device ====="
+          if sudo docker container inspect oreshnik-android16 >/dev/null 2>&1; then
+            sudo docker rm -f oreshnik-android16
+          fi
+          sudo docker run -d \
+            --name oreshnik-android16 \
+            --restart unless-stopped \
+            --privileged \
+            --memory 12g \
+            --cpus 2 \
+            -v /opt/oreshnik/redroid-data/android16:/data \
+            -p 127.0.0.1:5555:5555 \
+            redroid/redroid:16.0.0_64only-latest \
+            androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1
+          echo "Container created:"
+          sudo docker ps --filter name=oreshnik-android16
+          echo "===== Wait for local ADB ====="
+          for attempt in $(seq 1 90); do
+            if adb connect 127.0.0.1:5555 >/dev/null 2>&1 && adb -s 127.0.0.1:5555 get-state 2>/dev/null | grep -q device; then
+              break
+            fi
+            if [ "$attempt" -eq 90 ]; then
+              echo "::error::Android did not become available over local ADB."
+              sudo docker logs --tail 250 oreshnik-android16 || true
+              exit 1
+            fi
+            sleep 5
+          done
+          adb -s 127.0.0.1:5555 root || true
+          sleep 3
+          echo "===== Android device properties ====="
+          adb -s 127.0.0.1:5555 shell getprop ro.build.version.release
+          adb -s 127.0.0.1:5555 shell getprop ro.build.version.sdk
+          adb -s 127.0.0.1:5555 shell getprop ro.product.cpu.abi
+          adb -s 127.0.0.1:5555 shell id
+          adb -s 127.0.0.1:5555 shell getprop ro.build.type
+          echo "===== VM storage and container health ====="
+          df -h /
+          sudo docker inspect oreshnik-android16 --format 'State={{.State.Status}} Restarting={{.State.Restarting}}'
+          sudo docker logs --tail 80 oreshnik-android16
+          echo "===== Provisioning complete ====="
+          REMOTE
