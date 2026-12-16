@@ -73,6 +73,15 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffmpeg -version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffprobe -version
           sudo chroot "$ROOTFS" test -s /usr/share/novnc/vnc.html
+          sudo chroot "$ROOTFS" /usr/bin/env bash -c '
+            set -euo pipefail
+            if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
+            elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
+            else echo "::error::TigerVNC password utility is missing"; exit 1; fi
+            printf "%s\\n" "ci-pass" | "$VNC_PASSWD" -f > /tmp/oreshnik-vnc-passwd
+            test -s /tmp/oreshnik-vnc-passwd
+            rm -f /tmp/oreshnik-vnc-passwd
+          '
           sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W tigervnc-standalone-server novnc websockify dbus-x11 xfce4-session
           sudo chroot "$ROOTFS" test -x /usr/local/bin/oreshnik-log
           sudo chroot "$ROOTFS" test -x /usr/sbin/logrotate
