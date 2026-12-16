@@ -36,17 +36,15 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/python3 --version
           sudo chroot "$ROOTFS" /usr/bin/apt --version
           sudo chroot "$ROOTFS" /usr/bin/git --version
-          sudo chroot "$ROOTFS" /usr/bin/node --version
-          sudo chroot "$ROOTFS" /usr/bin/php --version
           sudo chroot "$ROOTFS" /usr/bin/java -version
           sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python --version
-          for command in bash python3 pip apt apt-get dpkg git curl node npm php composer java jadx apktool smali baksmali rizin radare2 nikto nuclei httpx subfinder gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
+          for command in bash python python3 pip pip3 apt apt-get apt-cache dpkg dpkg-query git curl java jadx apktool smali baksmali rizin radare2 nikto nuclei httpx subfinder gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
             if ! sudo chroot "$ROOTFS" /usr/bin/env PATH=/opt/oreshnik-python-tools/bin:/usr/local/bin:/usr/bin:/bin bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
               echo "::error::Ubuntu runtime is missing required command: $command"
               exit 1
             fi
           done
-          sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W bash python3 nodejs php-cli
+          sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W bash python3 python3-venv python3-pip openjdk-21-jre-headless
           gzip -t ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
           sha256sum -c <(printf '%s  %s\n' "$(cat ubuntu-runtime/ubuntu-runtime.sha256)" ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz)
 
