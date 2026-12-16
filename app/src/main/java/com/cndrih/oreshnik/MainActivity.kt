@@ -12472,7 +12472,7 @@ class MainActivity : AppCompatActivity() {
             "Ubuntu Linux runtime",
             chips = listOf(if (ubuntuRuntime.isInstalled()) "Ubuntu ready" else "Preparing Ubuntu")
         )
-        linuxRuntime.note("Ubuntu is Oreshnik's single Linux command environment. Python/pip, PHP 8.4/Composer, Node.js/npm, Go, Rust, OpenJDK 21, Kotlin, Gradle, Clang/LLVM, SSH/SFTP/FTP, SMB, FFmpeg and Android build tools run inside Ubuntu through PRoot. The SDK/NDK are installed into Ubuntu on demand and are not duplicated inside the APK/OBB. Android VpnService, Frida's Android server and Android logcat remain Android-side integrations.")
+        linuxRuntime.note("Ubuntu is Oreshnik's single persistent Linux environment. PHP 8.4/Composer, Node.js/npm, Go/Cargo, Rust, OpenJDK 21, Kotlin CLI, Gradle, SSH/SFTP/FTP, SMB, FFmpeg and development/security tools run there through PRoot. Android SDK, stable Platform Tools, NDK, Clang/LLVM and CMake are installed into that same Ubuntu root filesystem from this section; they are not separately embedded as Android/Bionic runtimes. OpenAI-compatible models with tool/function calling can invoke installed commands through workspace_command_run and workspace_command_pipeline, subject to category switches, per-tool permissions and approvals. Android-side integrations are limited to the Frida server, VpnService tunnel, logcat and read-only process metadata. PRoot does not grant Android root or run a separate kernel.")
         linuxRuntime.row(
             "Runtime status",
             ubuntuRuntime.runtimeDescription(),
@@ -12489,7 +12489,7 @@ class MainActivity : AppCompatActivity() {
             }
         )
         linuxRuntime.row(
-            "Android SDK + Platform Tools",
+            "Android SDK + Platform Tools + NDK",
             androidSdkStatus.message,
             chip = if (androidSdkStatus.installed) "Installed" else "Install / update",
             onClick = { confirmAndroidSdkInstall() }
@@ -12805,12 +12805,12 @@ class MainActivity : AppCompatActivity() {
                 .apply()
         }
         val categories = listOf(
-            Triple("memory_debug", "Memory & process debugging", "GDB, gdbserver, strace, ltrace, pmap, pagemon, process monitors and read-only proc-maps/proc-smaps/proc-status inspection"),
-            Triple("apk_reverse", "APK & reverse engineering", "Rizin, Radare2, JADX, Apktool, Frida server, Smali/Baksmali, DEX inspection"),
-            Triple("network", "Network & traffic diagnostics", "SSH, FTP, SMB, curl, DNS, sockets, packet inspection and the local HTTP utility"),
+            Triple("memory_debug", "Memory & process debugging", "Ubuntu process utilities, strace/ltrace, process monitors, Android logcat and read-only proc-maps/proc-smaps/proc-status inspection"),
+            Triple("apk_reverse", "APK & reverse engineering", "Ubuntu Rizin/Radare2, JADX, Apktool, Smali/Baksmali and DEX inspection, plus the Android-side Frida server"),
+            Triple("network", "Network & traffic diagnostics", "Ubuntu OpenSSH/SFTP/SCP, FTP/lftp, SMB/smbclient, curl/wget, DNS, sockets and local HTTP utilities"),
             Triple("security_audit", "Security assessment", "Nuclei, httpx, Subfinder, Gobuster, FFUF, SQLMap, Dirsearch, Wafw00f, Commix and XSStrike; authorized targets only"),
             Triple("storage", "Storage & filesystem", "Archives (7zz, tar, zip), file search, compression, disk usage, SQLite and transfers"),
-            Triple("developer", "Developer runtimes", "Python, PHP, Node.js, Kotlin CLI, Gradle, Composer, Git, grep/ripgrep, shell, editors and Android build tools")
+            Triple("developer", "Developer runtimes", "Ubuntu Python, PHP 8.4/Composer, Node.js/npm, Go, Rust/Cargo, OpenJDK 21, Kotlin CLI, Gradle, Clang/LLVM, Git and Android SDK/NDK build tools")
         )
         categories.forEach { (id, title, description) ->
             val toggle = SwitchMaterial(this).apply {
@@ -13406,7 +13406,7 @@ class MainActivity : AppCompatActivity() {
                 dialog.show()
                 lifecycleScope.launch {
                     val result = runCatching {
-                        manager.installOrRepair { stage, done, total ->
+                        manager.installOrUpdate { stage, done, total ->
                             runOnUiThread {
                                 if (!isFinishing && dialog.isShowing) {
                                     status.text = stage
