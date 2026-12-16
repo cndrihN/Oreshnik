@@ -15,7 +15,7 @@ mkdir -p "$ROOTFS" "$OUTPUT"
 
 sudo debootstrap --arch=arm64 --variant=minbase --include=apt,ca-certificates,locales,nano,procps,ncurses-base "$RELEASE" "$ROOTFS" "$MIRROR"
 
-cat > "$ROOTFS/etc/apt/apt.conf.d/90oreshnik-noninteractive" <<'EOF'
+sudo tee "$ROOTFS/etc/apt/apt.conf.d/90oreshnik-noninteractive" >/dev/null <<'EOF'
 Dpkg::Options {
   "--force-confdef";
   "--force-confold";
@@ -27,7 +27,7 @@ Acquire::http::Timeout "30";
 Acquire::https::Timeout "30";
 EOF
 
-cat > "$ROOTFS/usr/sbin/policy-rc.d" <<'EOF'
+sudo tee "$ROOTFS/usr/sbin/policy-rc.d" >/dev/null <<'EOF'
 #!/bin/sh
 # Ubuntu services must not start automatically inside Oreshnik's PRoot userspace.
 exit 101
