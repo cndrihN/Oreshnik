@@ -72,14 +72,14 @@ class AndroidSdkManager(context: Context) {
         if (!File(sdkRoot, "platform-tools/source.properties").isFile) missing += "Platform Tools metadata"
         val ready = missing.isEmpty() && markerMatches()
         val message = if (ready) {
-            "Ready · Android 36 · Build Tools 36.0.0 · Platform Tools 37.0.1 · NDK $NDK_VERSION · Linux AArch64"
+            "Ready · Android 36 · Build Tools 36.0.0 · Platform Tools 37.0.1 stable · NDK $NDK_VERSION · CMake 4.1.2 · Linux AArch64"
         } else {
             "Not installed / incomplete · " + (if (missing.isEmpty()) listOf("SDK integrity marker") else missing).joinToString()
         }
         return Status(ready, message, sdkRoot, if (platform.isFile) listOf("36") else emptyList(), missing)
     }
 
-    suspend fun installOrRepair(onProgress: ((String, Long, Long) -> Unit)? = null): Status =
+    suspend fun installOrUpdate(onProgress: ((String, Long, Long) -> Unit)? = null): Status =
         withContext(Dispatchers.IO) {
             require(!BuildAbi.isUnsupported(app)) {
                 "The bundled Linux AArch64 Android SDK is supported on ARM64 Android devices only."
