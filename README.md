@@ -94,7 +94,7 @@ The project currently includes or packages these runtime components:
 
 | Runtime | Integration | Notes |
 | --- | --- | --- |
-| Python | CPython 3.13 via Chaquopy | pip support; package compatibility depends on Android wheels |
+| Python | Ubuntu 24.04 ARM64 userspace via PRoot, bundled in the XAPK OBB | System Python/pip, project virtual environments, subprocesses and APT-managed dependencies; no Chaquopy runtime |
 | Node.js | Node.js 26.13.1 / npm 12.2.3 | Android/Bionic ARM64 build |
 | PHP | PHP 8.4 Android runtime | ARM64 and x86_64; execution enabled on Android API 28+ |
 | Composer | Composer 2.11.3 PHAR | Runs through the embedded PHP runtime |
@@ -103,6 +103,16 @@ The project currently includes or packages these runtime components:
 | Android SDK | App-managed official platforms 35/36 + Build Tools 36.0.0 | Bionic AAPT/AAPT2/AIDL/zipalign/javac plus ECJ, D8/R8 and apksigner; installed from Settings |
 
 Runtime support is architecture- and Android-version-dependent. The on-device SDK build tools require Android API 30 or newer and a supported `arm64-v8a` or `x86_64` APK. The packaged Node runtime remains ARM64-only. Oreshnik does not require Termux for the runtimes described above. It does not bundle Android NDK Clang/CMake host executables, platform-tools/ADB, emulator images or system images. Do not assume desktop Linux binaries or optional command-line utilities are available on every device.
+
+### Ubuntu Linux runtime and package administration
+
+The Oreshnik XAPK contains the Android APK and the matching Ubuntu ARM64 root filesystem in its OBB expansion payload. A compatible XAPK installer places both together; Oreshnik verifies the OBB checksum and prepares a writable private copy on first launch. No separate Ubuntu download, tool download or manual extraction is required. The bundled filesystem is distributed as data and is not executed directly from shared OBB storage.
+
+Ubuntu 24.04 runs as a user-space environment through PRoot on the Android kernel. It supplies Python 3, pip, virtual environments, Node/PHP/Java command-line dependencies where included, development utilities, APK analysis, reverse-engineering and web-scanning tools. JADX, Apktool, Smali/Baksmali, Rizin/Radare2 and the migrated scanners run from Ubuntu rather than duplicate Android command bundles. The Android-specific Frida server and essential Android/Bionic integrations remain native.
+
+The AI can inspect, search, install, upgrade and remove Ubuntu packages using APT/dpkg and the supported language package managers through the normal workspace command interface. Package updates are persistent inside the Ubuntu root filesystem and do not require rebuilding the APK. Package-manager operations are serialized; package output and exit status are checked. Destructive operations such as purging packages, full distribution upgrades, changing trusted repositories/signing keys, or removing critical dependencies require explicit user approval. Ubuntu release upgrades and Android OS/kernel upgrades are separate operations and are not performed by a normal `apt upgrade`.
+
+PRoot's root identity is userspace emulation, not Android root. Host-level privileged Android operations continue to use Oreshnik's separate root-permission flow when genuine `su` access is present. The Ubuntu environment does not provide systemd service management or replace the Android kernel.
 
 ### Reverse engineering and process inspection
 

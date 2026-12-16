@@ -1781,7 +1781,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         private val UBUNTU_ONLY_COMMANDS = setOf(
             "python", "python3", "pip", "pip3", "apt", "apt-get", "apt-cache", "dpkg", "dpkg-query",
             "jadx", "apktool", "smali", "baksmali", "dexdump",
-            "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax",
+            "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf",
             "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
         )

@@ -268,15 +268,14 @@ internal class UbuntuRuntimeManager(context: Context) {
     }
 
     fun isPackageManagerMutation(command: String, args: List<String>): Boolean {
-        val mutationVerbs = setOf(
+        val aptMutationVerbs = setOf(
             "update", "upgrade", "full-upgrade", "dist-upgrade", "install", "reinstall",
-            "remove", "purge", "autoremove", "autoclean", "clean", "uninstall", "ci",
-            "link", "require", "global"
+            "remove", "purge", "autoremove", "autoclean", "clean"
         )
         val dpkgActions = setOf("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
         val normalized = args.map { it.trim().lowercase(Locale.ROOT) }
         return when (command) {
-            "apt", "apt-get" -> normalized.any { it in mutationVerbs.take(9).toSet() }
+            "apt", "apt-get" -> normalized.any { it in aptMutationVerbs }
             "dpkg" -> normalized.any { it in dpkgActions }
             "pip", "pip3" -> normalized.any { it in setOf("install", "uninstall") }
             "npm" -> normalized.any { it in setOf("install", "uninstall", "update", "ci", "link") }

@@ -110,8 +110,12 @@ jobs:
           PACKAGE="com.cndrih.oreshnik"
           VERSION_CODE="$(grep -E 'versionCode[[:space:]]*=' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+' | head -n1)"
           VERSION_NAME="$(grep -E 'versionName[[:space:]]*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*["\x27]([^"\x27]+)["\x27].*/\1/')"
+          MIN_SDK="$(sed -nE 's/^[[:space:]]*minSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          TARGET_SDK="$(sed -nE 's/^[[:space:]]*targetSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
           test -n "$VERSION_CODE"
           test -n "$VERSION_NAME"
+          test -n "$MIN_SDK"
+          test -n "$TARGET_SDK"
           OBB_NAME="main.${VERSION_CODE}.${PACKAGE}.obb"
           XAPK_ROOT="$RUNNER_TEMP/Oreshnik-xapk"
           rm -rf "$XAPK_ROOT"
@@ -125,8 +129,8 @@ jobs:
             "name": "Oreshnik",
             "version_code": $VERSION_CODE,
             "version_name": "$VERSION_NAME",
-            "min_sdk_version": 26,
-            "target_sdk_version": 36,
+            "min_sdk_version": $MIN_SDK,
+            "target_sdk_version": $TARGET_SDK,
             "expansions": [
               {
                 "file": "Android/obb/$PACKAGE/$OBB_NAME",
