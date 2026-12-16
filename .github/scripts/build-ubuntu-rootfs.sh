@@ -72,6 +72,7 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   golang-go rustc cargo \
   lftp smbclient libsmbclient \
   logrotate bsdutils lsof ffmpeg \
+  tigervnc-standalone-server novnc websockify dbus-x11 xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal \
   openjdk-21-jdk-headless
 
 # PHP is installed as a normal Ubuntu ARM64 CLI runtime, not an Android/JNI library.
