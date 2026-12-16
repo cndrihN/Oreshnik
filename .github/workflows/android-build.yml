@@ -56,22 +56,22 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.13'
-      # CI-only SDK/NDK: used to compile Oreshnik's own JNI libraries. These packages are NOT copied into the APK or OBB.
-      - name: Install CI Android SDK and NDK build dependencies
+      # CI host packages used to compile/package the Android app. Workspace SDK/NDK runtimes are installed separately inside Ubuntu on device.
+      - name: Install CI Android SDK platform, Build Tools and Platform Tools
         run: |
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0' 'ndk;30.0.16248370' 'cmake;3.22.1'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platform-tools' 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Run Android unit tests for runtime and package approval
         run: gradle --no-daemon testDebugUnitTest --stacktrace
 
-      - name: Reclaim runner disk space for Android native compilation
+      - name: Reclaim runner disk space for Android APK packaging
         run: |
           set -euo pipefail
           echo "Disk before cleanup:"
           df -h /
           # GitHub's Ubuntu image contains large SDKs/toolchains not used by this build.
-          # Keep Android SDK platform 36, Build Tools 36.0.0, NDK r30, CMake and JDK for Oreshnik's native build.
+          # Keep Android SDK platform 36, Build Tools 36.0.0, Platform Tools and JDK for APK packaging.
           sudo rm -rf /usr/share/dotnet
           sudo rm -rf /opt/ghc
           sudo rm -rf /usr/local/share/powershell
