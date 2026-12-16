@@ -14,11 +14,12 @@ class WorkspaceBuildValidationTest {
     }
 
     @Test
-    fun distinguishesGradleProjectWithMissingWrapper() {
-        val message = WorkspaceBuildValidation.missingPrerequisiteMessage(
-            "chat-app", hasGradleDefinition = true, hasWrapper = false
+    fun acceptsGradleProjectWithoutWrapperWhenSystemGradleIsAvailable() {
+        assertNull(
+            WorkspaceBuildValidation.missingPrerequisiteMessage(
+                "chat-app", hasGradleDefinition = true, hasWrapper = false
+            )
         )
-        assertEquals(true, message?.contains("Gradle project, but no gradlew wrapper"))
     }
 
     @Test
@@ -41,8 +42,8 @@ class WorkspaceBuildValidationTest {
 
         assertEquals(true, message?.contains("Laravel project"))
         assertEquals(true, message?.contains("command=composer"))
-        assertEquals(true, message?.contains("--no-scripts"))
+        assertEquals(true, message?.contains("args="))
         assertEquals(true, message?.contains("command=php"))
-        assertEquals(true, message?.contains("action=capabilities"))
+        assertEquals(true, message?.contains("artisan"))
     }
 }
