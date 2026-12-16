@@ -255,8 +255,21 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             val command = requestedCommand.lowercase()
             commandForDiagnostics = command
+            val ubuntuRuntime = UbuntuRuntimeManager(app)
+            if (ubuntuRuntime.isBundledPayloadPresent() && !ubuntuRuntime.isInstalled()) {
+                ubuntuRuntime.installBundled { name, done, total, eta ->
+                    request.onProgress?.invoke(
+                        ToolProgressUpdate(
+                            "Preparing Ubuntu Linux runtime", name.substringAfterLast('/'),
+                            done.toLong(), total.toLong(), eta, newOperation = done <= 1
+                        )
+                    )
+                }
+                invalidateRuntimeCommandCache()
+            }
             val installedExecutable = installedTools.resolve(command)
-            if (command !in COMMANDS && installedExecutable == null) {
+            val ubuntuCommandAvailable = ubuntuRuntime.isCommandAvailable(command)
+            if (command !in COMMANDS && installedExecutable == null && !ubuntuCommandAvailable) {
                 return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " +
                     (COMMANDS + installedTools.listCommandNames()).distinct().joinToString(), "unsupported_command")
             }
@@ -365,20 +378,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             }
             val timeout = request.arguments["timeout_seconds"]?.toLongOrNull()?.coerceIn(1, 600) ?: 300L
-            if (command == "bash") {
-                val shellText = args.joinToString(" ")
-                val gitInvocation = Regex(
-                    "\\bgit\\s+(init|clone|status|add|commit|log|branch|checkout|switch|diff|remote|fetch|pull|push|config|reset|rm|tag|rev-parse|show)\\b",
-                    RegexOption.IGNORE_CASE
-                ).containsMatchIn(shellText)
-                if (gitInvocation) {
-                    return@withContext ToolResult(
-                        false,
-                        "Git is embedded in Oreshnik and cannot be launched from bash. Call workspace_command with action=run, command=git, and pass the Git subcommand as the first args item (for example args=[\"status\"]).",
-                        "embedded_git_direct_only"
-                    )
-                }
-            }
             if (command in PROCESS_INSPECTION_COMMANDS) {
                 return@withContext runProcessInspection(command, args)
             }
@@ -404,39 +403,24 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "Binsider analysis accepts one existing file inside the selected project folder."
                 }
             }
-            if (command in PYTHON_SECURITY_TOOLS) {
-                if (!WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
-                    validateAuthorizedSecurityTarget(command, args)
-                }
-                workspaceAccess.markLocalChangesPending()
-                val result = runBundledPythonTool(command, project, args, timeout)
-                workspaceAccess.syncToSelected()
-                return@withContext result
+            if (command in PYTHON_SECURITY_TOOLS &&
+                !WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
+                validateAuthorizedSecurityTarget(command, args)
             }
             if (command in SECURITY_NETWORK_TOOLS &&
                 !WorkspaceSecurityTargetPolicy.isInformationalInvocation(command, args)) {
                 validateAuthorizedSecurityTarget(command, args)
             }
-            if (command in EMBEDDED_PYTHON_COMMANDS) {
-                workspaceAccess.markLocalChangesPending()
-                val result = runEmbeddedPython(command, project, args, timeout, request.arguments["stdin"].orEmpty())
-                workspaceAccess.syncToSelected()
-                return@withContext result
-            }
-            if (command == "php" || command == "composer") {
-                workspaceAccess.markLocalChangesPending()
-                val result = runEmbeddedPhp(command, project, args, timeout)
-                workspaceAccess.syncToSelected()
-                return@withContext result
-            }
-            if (command == "git") {
-                return@withContext runEmbeddedGit(project, args)
-            }
             WorkspaceCommandArgumentPolicy.missingSmaliSubcommand(command, args)?.let { message ->
                 return@withContext ToolResult(false, message, "subcommand_required")
             }
+            val useUbuntu = ubuntuCommandAvailable &&
+                command !in ANDROID_NATIVE_COMMANDS &&
+                command !in PROCESS_INSPECTION_COMMANDS &&
+                command !in setOf("grep", "file", "remote-tool", "frida-server")
             val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
             val executable = when {
+                useUbuntu -> ubuntuRuntime.prootExecutable()
                 WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args) -> resolve("htop")
                 command in JAVA_LAUNCHER_COMMANDS -> javaExecutable.takeIf { it.isFile && it.canExecute() }
                 else -> resolve(command)
@@ -449,7 +433,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     "runtime_missing"
                 )
             }
-            var commandArgs = when (command) {
+            var commandArgs = if (useUbuntu) {
+                ubuntuRuntime.commandArguments(command, args, project)
+            } else when (command) {
                 "kotlinc" -> listOf("-Djava.awt.headless=true", "-Duser.home=${home.absolutePath}", "-Djava.io.tmpdir=${app.cacheDir.absolutePath}", "-Djansi.passthrough=true", "-Djansi.mode=strip", "-Xmx1536m", "-XX:ActiveProcessorCount=4",
                     "-cp", File(kotlinHome, "lib/*").absolutePath,
                     "org.jetbrains.kotlin.cli.jvm.K2JVMCompiler") + args
@@ -572,6 +558,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     environment()["TERM"] = "dumb"
                     request.arguments["input_file"]?.takeIf { it.isNotBlank() }?.let { environment()["ORESHNIK_PREVIOUS_OUTPUT_FILE"] = it }
                     resourceManager.configureChildProcess(environment(), command, commandArgs)
+                    if (useUbuntu) ubuntuRuntime.configureProot(this)
                 }.start()
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Process started · monitoring operation…"))
             val runningProcess = process ?: error("Process failed to start.")
@@ -668,6 +655,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = runningProcess.exitValue()
+                if (useUbuntu && code == 0 && ubuntuRuntime.isPackageManagerMutation(command, args)) {
+                    ubuntuRuntime.invalidateCommandInventory()
+                }
                 request.onProgress?.invoke(
                     ToolProgressUpdate(
                         title = progressTitle,
