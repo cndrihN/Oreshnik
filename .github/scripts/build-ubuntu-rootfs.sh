@@ -309,7 +309,10 @@ printf '%s %s\n' "$(date -Is)" "$*" >> "$logfile"
 # PRoot has no systemd timer/cron daemon. Rotate automatically on log writes
 # once the persistent app-private log reaches the configured 10 MiB threshold.
 if [ "$(wc -c < "$logfile")" -ge 10485760 ]; then
-    logrotate -s "$logdir/logrotate.status" /etc/logrotate.d/oreshnik >/dev/null 2>&1 || true
+    # logrotate is installed by Ubuntu under /usr/sbin, outside a minimal PATH.
+    if [ -x /usr/sbin/logrotate ]; then
+        /usr/sbin/logrotate -s "$logdir/logrotate.status" /etc/logrotate.d/oreshnik >/dev/null 2>&1 || true
+    fi
 fi
 EOF
 sudo chmod 0755 "$ROOTFS/usr/local/bin/oreshnik-log"
