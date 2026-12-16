@@ -139,4 +139,49 @@ class LocalToolApprovalPolicyTest {
         ))
     }
 
+
+    @Test
+    fun destructiveUbuntuPackageOperationsAlwaysRequireFreshApproval() {
+        fun request(command: String, vararg args: String) = mapOf(
+            "action" to "run",
+            "command" to command,
+            "args" to JSONArray(args.toList()).toString()
+        )
+
+        listOf(
+            request("apt", "purge", "old-package"),
+            request("apt-get", "remove", "-y", "package"),
+            request("apt-get", "autoremove", "-y"),
+            request("apt", "full-upgrade", "-y"),
+            request("apt-get", "dist-upgrade", "-y"),
+            request("dpkg", "--purge", "package"),
+            request("dpkg", "-r", "package"),
+            request("pip", "uninstall", "package"),
+            request("python3", "-m", "pip", "uninstall", "package"),
+            request("npm", "uninstall", "-g", "package"),
+            request("composer", "global", "remove", "vendor/package"),
+            request("add-apt-repository", "ppa:example/ppa"),
+            request("bash", "-lc", "apt-get purge -y package")
+        ).forEach { args ->
+            assertTrue(args.toString(), LocalToolApprovalPolicy.shouldPrompt(
+                "workspace_command", args, unrestricted = true, askEveryCall = false
+            ))
+        }
+    }
+
+    @Test
+    fun routineUbuntuPackageMaintenanceFollowsConfiguredApprovalMode() {
+        listOf(
+            mapOf("action" to "run", "command" to "apt", "args" to JSONArray(listOf("update")).toString()),
+            mapOf("action" to "run", "command" to "apt", "args" to JSONArray(listOf("upgrade", "-y")).toString()),
+            mapOf("action" to "run", "command" to "pip", "args" to JSONArray(listOf("install", "requests")).toString())
+        ).forEach { args ->
+            assertFalse(LocalToolApprovalPolicy.shouldPrompt(
+                "workspace_command", args, unrestricted = true, askEveryCall = false
+            ))
+            assertTrue(LocalToolApprovalPolicy.shouldPrompt(
+                "workspace_command", args, unrestricted = false, askEveryCall = false
+            ))
+        }
+    }
 }
