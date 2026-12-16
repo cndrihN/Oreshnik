@@ -358,7 +358,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             ?.firstOrNull { it.startsWith("PRETTY_NAME=") }?.substringAfter('=')?.trim('"')
             ?: "Ubuntu ARM64"
         val python = if (isCommandAvailable("python3")) "Python: available" else "Python: missing"
-        val packageTools = listOf("apt", "apt-get", "dpkg", "pip", "pip3", "npm", "composer")
+        val packageTools = listOf("apt", "apt-get", "apt-cache", "dpkg", "dpkg-query", "pip", "pip3")
             .filter(::isCommandAvailable)
         val security = listOf("jadx", "apktool", "smali", "baksmali", "rizin", "radare2",
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch",
@@ -366,7 +366,8 @@ internal class UbuntuRuntimeManager(context: Context) {
         return buildString {
             appendLine("$release · ARM64 userspace via PRoot")
             appendLine(python)
-            appendLine("Package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
+            appendLine("Ubuntu package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
+            appendLine("Android-native runtimes retained separately: Node.js/npm and PHP/Composer adapters")
             appendLine("APK/reverse-engineering/web-scanning tools: ${security.joinToString(", ").ifBlank { "installable from Ubuntu package sources" }}")
             appendLine("APT operations update the writable Ubuntu userspace and persist across Oreshnik restarts.")
             append("Ubuntu is user-space only; systemd and Android kernel upgrades are not provided.")
