@@ -307,8 +307,8 @@ object WebSearch {
             val call = http.newCall(request)
             cont.invokeOnCancellation { call.cancel() }
             call.enqueue(object : Callback {
-                override fun onFailure(call: Call, error: IOException) {
-                    if (cont.isActive) cont.resumeWithException(error)
+                override fun onFailure(call: Call, e: IOException) {
+                    if (cont.isActive) cont.resumeWithException(e)
                 }
 
                 override fun onResponse(call: Call, response: Response) {
