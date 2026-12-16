@@ -77,13 +77,68 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   tar gzip xz-utils zstd unzip zip p7zip-full bzip2 \
   curl wget ca-certificates openssl git openssh-client rsync jq sqlite3 \
   dnsutils iproute2 iputils-ping netcat-openbsd socat procps psmisc strace ltrace \
-  build-essential make cmake ninja-build pkg-config binutils \
+  build-essential make cmake ninja-build pkg-config binutils clang lld llvm \
   python3 python3-venv python3-pip python3-dev python3-setuptools python3-wheel \
-  openjdk-21-jdk-headless golang-go
+  golang-go rustc cargo \
+  lftp smbclient smbclient libsmbclient \
+  adb fastboot \
+  logrotate bsdutils lsof \
+  openjdk-21-jdk-headless
+
+# PHP is installed as a normal Ubuntu ARM64 CLI runtime, not an Android/JNI library.
+# Keep the third-party signing key scoped to the PHP package repository.
+curl -fL --retry 4 --retry-all-errors https://packages.sury.org/php/apt.gpg \
+  -o "$RUNNER_TEMP/php-sury.asc"
+sudo install -D -m 0644 "$RUNNER_TEMP/php-sury.asc" "$ROOTFS/usr/share/keyrings/php-sury.asc"
+sudo tee "$ROOTFS/etc/apt/sources.list.d/php-sury.list" >/dev/null <<'EOF'
+deb [arch=arm64 signed-by=/usr/share/keyrings/php-sury.asc] https://packages.sury.org/php/ noble main
+EOF
+sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
+sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  php8.4-cli php8.4-curl php8.4-mbstring php8.4-xml php8.4-zip php8.4-sqlite3 \
+  php8.4-mysql php8.4-gd php8.4-intl php8.4-bcmath php8.4-readline php8.4-opcache
+
+# Install a pinned ARM64 Node.js distribution; it includes npm and npx.
+NODE_VERSION=26.13.1
+NODE_ARCHIVE="$RUNNER_TEMP/node-v$NODE_VERSION-linux-arm64.tar.xz"
+curl -fL --retry 4 --retry-all-errors \
+  "https://nodejs.org/dist/v$NODE_VERSION/node-v$NODE_VERSION-linux-arm64.tar.xz" -o "$NODE_ARCHIVE"
+curl -fL --retry 4 --retry-all-errors \
+  "https://nodejs.org/dist/v$NODE_VERSION/SHASUMS256.txt" -o "$RUNNER_TEMP/node-SHASUMS256.txt"
+NODE_SHA256="$(awk -v f="node-v$NODE_VERSION-linux-arm64.tar.xz" '$2 == f {print $1}' "$RUNNER_TEMP/node-SHASUMS256.txt")"
+test "${#NODE_SHA256}" -eq 64
+echo "$NODE_SHA256  $NODE_ARCHIVE" | sha256sum -c -
+sudo install -d -m 0755 "$ROOTFS/opt/node"
+sudo tar -xJf "$NODE_ARCHIVE" -C "$ROOTFS/opt/node" --strip-components=1
+for command in node npm npx; do
+  sudo ln -sfn "/opt/node/bin/$command" "$ROOTFS/usr/local/bin/$command"
+done
+
+# Composer runs as a normal PHP CLI process and supports child PHP processes.
+COMPOSER_VERSION=2.11.3
+COMPOSER_SHA256=04f8b003da4e3a2459056591fbfebd02b4dc3e5adeb158616b90cf55a65113ec
+curl -fL --retry 4 --retry-all-errors \
+  "https://getcomposer.org/download/$COMPOSER_VERSION/composer.phar" -o "$RUNNER_TEMP/composer.phar"
+echo "$COMPOSER_SHA256  $RUNNER_TEMP/composer.phar" | sha256sum -c -
+sudo install -D -m 0644 "$RUNNER_TEMP/composer.phar" "$ROOTFS/usr/local/lib/composer/composer.phar"
+sudo tee "$ROOTFS/usr/local/bin/composer" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/bin/php /usr/local/lib/composer/composer.phar "$@"
+EOF
+sudo chmod 0755 "$ROOTFS/usr/local/bin/composer"
+
+# Kotlin CLI is a JVM tool and runs with the Ubuntu OpenJDK 21 JDK.
+KOTLIN_ARCHIVE="$RUNNER_TEMP/kotlin-compiler-2.4.21.zip"
+curl -fL --retry 4 --retry-all-errors \
+  https://github.com/JetBrains/kotlin/releases/download/v2.4.21/kotlin-compiler-2.4.21.zip -o "$KOTLIN_ARCHIVE"
+echo "7cc140e76daf416a0424a5557f99afd7ca89ebd463ea1101261e3e01c33e75cd  $KOTLIN_ARCHIVE" | sha256sum -c -
+sudo install -d -m 0755 "$ROOTFS/opt/kotlin"
+sudo unzip -q "$KOTLIN_ARCHIVE" -d "$ROOTFS/opt/kotlin"
+sudo ln -sfn /opt/kotlin/kotlinc/bin/kotlinc "$ROOTFS/usr/local/bin/kotlinc"
+sudo ln -sfn /opt/kotlin/kotlinc/bin/kotlin "$ROOTFS/usr/local/bin/kotlin"
 
 
-# Install a verified Linux ARM64 Gradle distribution alongside the full Ubuntu JDK.
-# This is separate from the Android/Bionic JVM retained for Android SDK bridges.
+# Install Gradle in the Ubuntu Linux runtime alongside the full Ubuntu JDK.
 GRADLE_VERSION=9.9.4
 GRADLE_ARCHIVE="$RUNNER_TEMP/gradle-$GRADLE_VERSION-bin.zip"
 GRADLE_STAGE="$RUNNER_TEMP/oreshnik-gradle-$GRADLE_VERSION"
@@ -170,18 +225,6 @@ sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/
 sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
   go install -ldflags="-s -w" github.com/ffuf/ffuf/v2@v2.3.0
 
-# Go is required only to compile the pinned ARM64 scanner tools. Build them with
-# CGO disabled, then remove the large Go SDK and build caches from the shipped rootfs.
-sudo chroot "$ROOTFS" /usr/bin/env bash -lc '
-  set -e
-  mapfile -t go_packages < <(dpkg-query -W -f="\${binary:Package}\n" "golang*" "golang-*" 2>/dev/null || true)
-  if (( ${#go_packages[@]} )); then
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y "${go_packages[@]}"
-    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
-  fi
-  rm -rf /root/.cache/go-build /root/go/pkg/mod/cache /usr/share/gocode
-'
-
 # Python tools run only inside Ubuntu and use a dedicated venv. Nothing is embedded
 # into the Android APK and project dependencies stay isolated from system Python.
 sudo chroot "$ROOTFS" /usr/bin/env python3 -m venv /opt/oreshnik-python-tools
@@ -247,7 +290,26 @@ exit 1
 EOF
 sudo chmod 755 "$ROOTFS/usr/local/bin/oreshnik-service-status"
 sudo chmod 1777 "$ROOTFS/tmp"
-sudo mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/run" "$ROOTFS/workspace" "$ROOTFS/root/.cache"
+sudo mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/run" "$ROOTFS/workspace" "$ROOTFS/root/.cache" "$ROOTFS/var/log/oreshnik" "$ROOTFS/opt/android-sdk"
+sudo chmod 0755 "$ROOTFS/var/log/oreshnik" "$ROOTFS/opt/android-sdk"
+sudo tee "$ROOTFS/etc/logrotate.d/oreshnik" >/dev/null <<'EOF'
+/var/log/oreshnik/*.log {
+    size 10M
+    rotate 5
+    compress
+    missingok
+    notifempty
+    copytruncate
+}
+EOF
+sudo tee "$ROOTFS/usr/local/bin/oreshnik-log" >/dev/null <<'EOF'
+#!/bin/sh
+set -eu
+logfile=/var/log/oreshnik/runtime.log
+mkdir -p /var/log/oreshnik
+printf '%s [%s] %s\\n' "$(date -Is)" "$" "$*" >> "$logfile"
+EOF
+sudo chmod 0755 "$ROOTFS/usr/local/bin/oreshnik-log"
 
 # Force a regular resolver file in the guest; the app binds an Android-network-aware
 # resolver file to this location when a command starts.
