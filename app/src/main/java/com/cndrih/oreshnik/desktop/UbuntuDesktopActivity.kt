@@ -4,6 +4,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.widget.Toast
 import android.os.Bundle
 import android.view.View
 import android.view.WindowManager
@@ -23,6 +26,7 @@ class UbuntuDesktopActivity : AppCompatActivity() {
     private lateinit var webView: WebView
     private lateinit var status: TextView
     private lateinit var progress: ProgressBar
+    private lateinit var credentialHint: TextView
     private var ready = false
 
     private val desktopReceiver = object : BroadcastReceiver() {
@@ -32,6 +36,7 @@ class UbuntuDesktopActivity : AppCompatActivity() {
                     ready = true
                     status.visibility = View.GONE
                     progress.visibility = View.GONE
+                    showVncCredential()
                     webView.loadUrl(DESKTOP_URL)
                 }
                 UbuntuDesktopService.ACTION_FAILED -> showError(
@@ -67,6 +72,23 @@ class UbuntuDesktopActivity : AppCompatActivity() {
         root.addView(webView, FrameLayout.LayoutParams(-1, -1))
         root.addView(progress, FrameLayout.LayoutParams(48, 48, android.view.Gravity.CENTER))
         root.addView(status, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+        credentialHint = TextView(this).apply {
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 13f
+            setPadding(18, 12, 18, 12)
+            setBackgroundColor(0xDD101216.toInt())
+            visibility = View.GONE
+            setOnClickListener {
+                val password = getSharedPreferences("ubuntu_desktop_credentials", Context.MODE_PRIVATE)
+                    .getString("vnc_password", null)
+                if (!password.isNullOrBlank()) {
+                    (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                        .setPrimaryClip(ClipData.newPlainText("Ubuntu VNC password", password))
+                    Toast.makeText(this@UbuntuDesktopActivity, "VNC password copied", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        root.addView(credentialHint, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.CENTER_HORIZONTAL))
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -95,6 +117,7 @@ class UbuntuDesktopActivity : AppCompatActivity() {
                             ready = true
                             status.visibility = View.GONE
                             progress.visibility = View.GONE
+                            showVncCredential()
                             webView.loadUrl(DESKTOP_URL)
                         }
                     }
@@ -106,6 +129,13 @@ class UbuntuDesktopActivity : AppCompatActivity() {
                 if (!ready && !isFinishing) showError("Ubuntu desktop is taking too long to start. Check Ubuntu runtime logs in Settings.")
             }
         }.start()
+    }
+
+    private fun showVncCredential() {
+        val password = getSharedPreferences("ubuntu_desktop_credentials", Context.MODE_PRIVATE)
+            .getString("vnc_password", null) ?: return
+        credentialHint.text = "VNC password: $password  •  Tap to copy"
+        credentialHint.visibility = View.VISIBLE
     }
 
     private fun showError(message: String) {
