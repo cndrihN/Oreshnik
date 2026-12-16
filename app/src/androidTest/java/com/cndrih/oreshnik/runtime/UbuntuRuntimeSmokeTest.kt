@@ -27,6 +27,8 @@ class UbuntuRuntimeSmokeTest {
         val project = File(context.filesDir, "ubuntu-runtime-smoke").apply { mkdirs() }
         val pythonVersion = run(ubuntu, context, project, "python3", listOf("--version"))
         assertTrue("Ubuntu Python is unavailable: $pythonVersion", pythonVersion.contains("Python 3"))
+        val javaVersion = run(ubuntu, context, project, "java", listOf("-version"))
+        assertTrue("Ubuntu Java runtime is unavailable: $javaVersion", javaVersion.contains("openjdk") || javaVersion.contains("OpenJDK"))
 
         val pythonProcess = run(
             ubuntu, context, project, "python3",
@@ -36,15 +38,25 @@ class UbuntuRuntimeSmokeTest {
         assertTrue(pythonProcess.contains("child-ok"))
 
         run(ubuntu, context, project, "python3", listOf("-m", "venv", ".venv"))
+        val venvPrefix = run(ubuntu, context, project, "python3", listOf("-c", "import sys; print(sys.prefix)"))
+        assertTrue("Python did not activate the project virtual environment: $venvPrefix",
+            venvPrefix.contains("/workspace/.venv"))
         val venvVersion = run(ubuntu, context, project, "python3", listOf("-m", "pip", "--version"))
         assertTrue("Project virtual environment is not functional: $venvVersion", venvVersion.contains("pip"))
 
         run(ubuntu, context, project, "apt-get", listOf("update"), timeoutSeconds = 300)
-        run(ubuntu, context, project, "apt-get", listOf("-s", "upgrade"), timeoutSeconds = 180)
+        run(ubuntu, context, project, "apt-get",
+            listOf("upgrade", "-y", "--no-install-recommends"), timeoutSeconds = 600)
         run(ubuntu, context, project, "apt-get",
             listOf("install", "-y", "--no-install-recommends", "tree"), timeoutSeconds = 240)
         val treeVersion = run(ubuntu, context, project, "tree", listOf("--version"))
         assertTrue("APT-installed command was not executable: $treeVersion", treeVersion.contains("tree"))
+        val jadxVersion = run(ubuntu, context, project, "jadx", listOf("--version"), timeoutSeconds = 90)
+        assertTrue("Ubuntu JADX decompiler is missing: $jadxVersion", jadxVersion.contains("1.5.7") || jadxVersion.contains("jadx"))
+        val apktoolVersion = run(ubuntu, context, project, "apktool", listOf("--version"), timeoutSeconds = 90)
+        assertTrue("Ubuntu Apktool is missing: $apktoolVersion", apktoolVersion.contains("3.0.3") || apktoolVersion.contains("2.7.0"))
+        val rizinVersion = run(ubuntu, context, project, "rizin", listOf("-v"), timeoutSeconds = 60)
+        assertTrue("Ubuntu Rizin reverse-engineering tool is unavailable: $rizinVersion", rizinVersion.isNotBlank())
         val niktoVersion = run(ubuntu, context, project, "nikto", listOf("-Version"), timeoutSeconds = 60)
         assertTrue("Ubuntu Nikto scanner is missing: $niktoVersion", niktoVersion.contains("Nikto"))
         run(ubuntu, context, project, "apt-get", listOf("remove", "-y", "tree"), timeoutSeconds = 180)

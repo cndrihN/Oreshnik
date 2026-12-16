@@ -26,7 +26,9 @@ object RuntimeInstallCoordinator {
         val app = context.applicationContext
         val prefs = app.getSharedPreferences("agent_settings", Context.MODE_PRIVATE)
         synchronized(lock) {
-            if (prefs.getString("runtime_install_success_version", "").orEmpty() == buildVersion) return
+            val ubuntu = UbuntuRuntimeManager(app)
+            if (prefs.getString("runtime_install_success_version", "").orEmpty() == buildVersion &&
+                ubuntu.isInstalled()) return
             if (activeJob?.isActive == true && activeVersion == buildVersion) return
 
             val attempted = prefs.getString("runtime_install_attempt_version", "").orEmpty()
@@ -42,11 +44,12 @@ object RuntimeInstallCoordinator {
             activeVersion = buildVersion
             activeJob = scope.launch {
                 try {
-                    val ubuntu = UbuntuRuntimeManager(app)
-                    val ubuntuResult = if (ubuntu.isBundledPayloadPresent()) {
-                        ubuntu.installBundled()
-                    } else {
-                        "Ubuntu OBB is not present; complete XAPK installation is required."
+                    check(ubuntu.isBundledPayloadPresent()) {
+                        "Ubuntu runtime OBB is missing. Install the complete Oreshnik XAPK so its APK and OBB are installed together."
+                    }
+                    val ubuntuResult = ubuntu.installBundled()
+                    check(ubuntu.isInstalled()) {
+                        "Ubuntu runtime extraction did not complete successfully."
                     }
                     val androidRuntimeResult = WorkspaceRuntimeInstaller(app).installBundled()
                     val result = "$ubuntuResult; $androidRuntimeResult"

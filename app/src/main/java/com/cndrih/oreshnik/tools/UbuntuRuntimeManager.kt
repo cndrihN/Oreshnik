@@ -282,6 +282,11 @@ internal class UbuntuRuntimeManager(context: Context) {
             "composer" -> normalized.firstOrNull() in setOf("install", "update", "require", "remove", "global")
             "python", "python3" -> normalized.take(2).let { it.size == 2 && it[0] == "-m" && it[1] in setOf("pip", "pip3") } &&
                 normalized.drop(2).any { it in setOf("install", "uninstall") }
+            "bash", "sh" -> {
+                val script = args.joinToString(" ")
+                Regex("""(?i)\bapt(?:-get)?\s+(?:update|upgrade|full-upgrade|dist-upgrade|install|reinstall|remove|purge|autoremove|autoclean|clean)\b|\bdpkg\s+(?:-i|--install|-r|--remove|-P|--purge|--unpack|--configure)\b|\bpip3?\s+(?:install|uninstall)\b|\bpython3?\s+-m\s+pip3?\s+(?:install|uninstall)\b""")
+                    .containsMatchIn(script)
+            }
             else -> false
         }
     }
@@ -331,6 +336,9 @@ internal class UbuntuRuntimeManager(context: Context) {
             "TERM=dumb",
             "DEBIAN_FRONTEND=noninteractive",
             "APT_LISTCHANGES_FRONTEND=none",
+            "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64",
+            "JDK_HOME=/usr/lib/jvm/java-21-openjdk-arm64",
+            "LD_LIBRARY_PATH=/usr/lib/jvm/java-21-openjdk-arm64/lib:/usr/lib/jvm/java-21-openjdk-arm64/lib/server",
             command
         ) + guestArgs
     }

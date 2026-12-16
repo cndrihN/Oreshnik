@@ -36,7 +36,14 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/python3 --version
           sudo chroot "$ROOTFS" /usr/bin/apt --version
           sudo chroot "$ROOTFS" /usr/bin/git --version
-          sudo chroot "$ROOTFS" /usr/bin/java -version
+          JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
+          test -s "$ROOTFS$JAVA_HOME/lib/libjli.so"
+          test -s "$ROOTFS$JAVA_HOME/lib/server/libjvm.so"
+          sudo chroot "$ROOTFS" /usr/bin/env \
+            JAVA_HOME="$JAVA_HOME" \
+            JDK_HOME="$JAVA_HOME" \
+            LD_LIBRARY_PATH="$JAVA_HOME/lib:$JAVA_HOME/lib/server" \
+            /usr/bin/java -version
           sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python --version
           for command in bash python python3 pip pip3 apt apt-get apt-cache dpkg dpkg-query git curl java jadx apktool smali baksmali rizin radare2 nikto nuclei httpx subfinder gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
             if ! sudo chroot "$ROOTFS" /usr/bin/env PATH=/opt/oreshnik-python-tools/bin:/usr/local/bin:/usr/bin:/bin bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
