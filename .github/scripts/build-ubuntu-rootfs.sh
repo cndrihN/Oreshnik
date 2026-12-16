@@ -305,7 +305,7 @@ logfile="$logdir/runtime.log"
 mkdir -p "$logdir"
 touch "$logfile"
 chmod 600 "$logfile"
-printf '%s [%s] %s\\n' "$(date -Is)" "$" "$*" >> "$logfile"
+printf '%s %s\n' "$(date -Is)" "$*" >> "$logfile"
 # PRoot has no systemd timer/cron daemon. Rotate automatically on log writes
 # once the persistent app-private log reaches the configured 10 MiB threshold.
 if [ "$(wc -c < "$logfile")" -ge 10485760 ]; then
