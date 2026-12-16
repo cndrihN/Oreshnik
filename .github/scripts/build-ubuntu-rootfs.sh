@@ -290,6 +290,7 @@ sudo tee "$ROOTFS/etc/logrotate.d/oreshnik" >/dev/null <<'EOF'
     size 10M
     rotate 5
     compress
+    delaycompress
     missingok
     notifempty
     copytruncate
@@ -298,9 +299,18 @@ EOF
 sudo tee "$ROOTFS/usr/local/bin/oreshnik-log" >/dev/null <<'EOF'
 #!/bin/sh
 set -eu
-logfile=/var/log/oreshnik/runtime.log
-mkdir -p /var/log/oreshnik
+umask 077
+logdir=/var/log/oreshnik
+logfile="$logdir/runtime.log"
+mkdir -p "$logdir"
+touch "$logfile"
+chmod 600 "$logfile"
 printf '%s [%s] %s\\n' "$(date -Is)" "$" "$*" >> "$logfile"
+# PRoot has no systemd timer/cron daemon. Rotate automatically on log writes
+# once the persistent app-private log reaches the configured 10 MiB threshold.
+if [ "$(wc -c < "$logfile")" -ge 10485760 ]; then
+    logrotate -s "$logdir/logrotate.status" /etc/logrotate.d/oreshnik >/dev/null 2>&1 || true
+fi
 EOF
 sudo chmod 0755 "$ROOTFS/usr/local/bin/oreshnik-log"
 
