@@ -408,7 +408,7 @@ jobs:
       - name: Build LGPL FFmpeg 9.1 for Android ARM64 and x86_64
         run: bash .github/scripts/build-ffmpeg-android.sh
 
-      - name: Bundle JADX and Apktool archives for first-run extraction
+      - name: Bundle Android OpenJDK 21 runtime for native JVM integrations
         run: |
           set -euo pipefail
           BUNDLE=/tmp/oreshnik-decompiler-bundle
