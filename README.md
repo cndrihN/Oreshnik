@@ -150,7 +150,7 @@ Oreshnik does not bypass Android permission prompts or user approval requirement
 | Target SDK | 35 |
 | Compile SDK | 36 |
 | Application ID | `com.cndrih.oreshnik` |
-| Version | `0.1.1` |
+| Version | `0.1.2` |
 | Main language | Kotlin |
 | Java compatibility | Java 17 |
 | Configured native ABIs | `arm64-v8a`, `x86_64` |
