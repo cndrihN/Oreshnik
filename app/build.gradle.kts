@@ -1,4 +1,4 @@
-plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("com.google.devtools.ksp"); id("com.chaquo.python") }
+plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id("com.google.devtools.ksp") }
 android {
     namespace = "com.cndrih.oreshnik"
     compileSdk = 36
@@ -57,7 +57,6 @@ android {
 
 kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
-chaquopy { defaultConfig { version = "3.13" } }
 
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 

@@ -1,0 +1,75 @@
+package com.cndrih.oreshnik.runtime
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+@RunWith(AndroidJUnit4::class)
+class UbuntuRuntimeSmokeTest {
+    @Test
+    fun bundledUbuntuRunsPythonAndCanManagePackages() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ubuntu = UbuntuRuntimeManager(context)
+
+        assertTrue(
+            "Install the XAPK containing the Ubuntu OBB before running this test.",
+            ubuntu.isBundledPayloadPresent()
+        )
+        ubuntu.installBundled()
+        assertTrue("Ubuntu userspace did not become ready.", ubuntu.isInstalled())
+
+        val project = File(context.filesDir, "ubuntu-runtime-smoke").apply { mkdirs() }
+        val pythonVersion = run(ubuntu, context, project, "python3", listOf("--version"))
+        assertTrue("Ubuntu Python is unavailable: $pythonVersion", pythonVersion.contains("Python 3"))
+
+        val pythonProcess = run(
+            ubuntu, context, project, "python3",
+            listOf("-c", "import subprocess,sys; print(sys.version_info.major); print(subprocess.check_output(['/usr/bin/env','bash','-lc','printf child-ok'], text=True))")
+        )
+        assertTrue(pythonProcess.contains("3"))
+        assertTrue(pythonProcess.contains("child-ok"))
+
+        run(ubuntu, context, project, "python3", listOf("-m", "venv", ".venv"))
+        val venvVersion = run(ubuntu, context, project, ".venv/bin/python", listOf("-m", "pip", "--version"))
+        assertTrue("Project virtual environment is not functional: $venvVersion", venvVersion.contains("pip"))
+
+        run(ubuntu, context, project, "apt-get", listOf("update"), timeoutSeconds = 300)
+        run(ubuntu, context, project, "apt-get", listOf("-s", "upgrade"), timeoutSeconds = 180)
+        run(ubuntu, context, project, "apt-get",
+            listOf("install", "-y", "--no-install-recommends", "tree"), timeoutSeconds = 240)
+        val treeVersion = run(ubuntu, context, project, "tree", listOf("--version"))
+        assertTrue("APT-installed command was not executable: $treeVersion", treeVersion.contains("tree"))
+        run(ubuntu, context, project, "apt-get", listOf("remove", "-y", "tree"), timeoutSeconds = 180)
+    }
+
+    private fun run(
+        ubuntu: UbuntuRuntimeManager,
+        context: Context,
+        project: File,
+        command: String,
+        args: List<String>,
+        timeoutSeconds: Long = 120
+    ): String {
+        val output = File(context.cacheDir, "ubuntu-smoke-${System.nanoTime()}.log")
+        val process = ProcessBuilder(
+            listOf(ubuntu.prootExecutable().absolutePath) + ubuntu.commandArguments(command, args, project)
+        ).directory(project).redirectErrorStream(true).redirectOutput(output)
+            .apply { ubuntu.configureProot(this) }.start()
+
+        val finished = process.waitFor(timeoutSeconds, TimeUnit.SECONDS)
+        if (!finished) {
+            process.destroyForcibly()
+            throw AssertionError("$command timed out after $timeoutSeconds seconds")
+        }
+        val result = output.takeIf { it.isFile }?.readText().orEmpty()
+        output.delete()
+        assertTrue("$command failed with exit ${process.exitValue()}: $result", process.exitValue() == 0)
+        return result
+    }
+}
