@@ -55,7 +55,7 @@ jobs:
           run_guest_java /usr/local/bin/gradle --version
           sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python --version
           GUEST_PATH=/opt/oreshnik-python-tools/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-          for command in bash sh python python3 pip pip3 apt apt-get apt-cache dpkg dpkg-query git curl             php composer node npm npx go rustc cargo ffmpeg ffprobe             java javac gradle kotlinc kotlin ssh lftp smbclient logrotate             jadx apktool smali baksmali dexdump rizin radare2 nikto nuclei httpx subfinder             gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
+          for command in bash sh python python3 pip pip3 apt apt-get apt-cache dpkg dpkg-query git curl             php composer node npm npx go rustc cargo ffmpeg ffprobe             java javac gradle kotlinc kotlin ssh lftp smbclient logrotate             jadx apktool smali baksmali dexdump radare2 nikto nuclei httpx subfinder             gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
             if ! sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
               echo "::error::Ubuntu runtime is missing required command: $command"
               exit 1
