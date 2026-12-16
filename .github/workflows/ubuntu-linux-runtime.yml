@@ -206,7 +206,7 @@ jobs:
                   for path in obbs
               ],
           }
-          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\\n")
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
           (cd "$XAPK_ROOT" && zip -0qr "$GITHUB_WORKSPACE/Oreshnik-ubuntu-runtime.xapk" .)
           test -s Oreshnik-ubuntu-runtime.xapk
@@ -288,7 +288,7 @@ jobs:
           ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-            "$SSH_USER@$SSH_HOST" "UPSTREAM_RUN='$UPSTREAM_RUN' OBB_NAME='$OBB_NAME' bash -s" <<'REMOTE'
+            "$SSH_USER@$SSH_HOST" "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' bash -s" <<'REMOTE'
           set -euo pipefail
           D=127.0.0.1:5555
           PACKAGE=com.cndrih.oreshnik
