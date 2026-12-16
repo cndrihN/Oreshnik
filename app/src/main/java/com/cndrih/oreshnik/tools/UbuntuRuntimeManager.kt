@@ -140,7 +140,7 @@ internal class UbuntuRuntimeManager(context: Context) {
                     BufferedInputStream(GZIPInputStream(BufferedInputStream(combinedObbInputStream(archives)), 128 * 1024))
                 ).use { tar ->
                     while (true) {
-                        val entry = tar.nextTarEntry ?: break
+                        val entry = tar.nextEntry ?: break
                         entries++
                         require(entries <= maxEntries) { "Ubuntu OBB contains too many filesystem entries." }
                         val rawName = entry.name.replace('\\', '/').removePrefix("./").trimEnd('/')
