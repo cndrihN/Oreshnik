@@ -161,9 +161,8 @@ Some optional runtime features have higher Android-version or architecture requi
 
 ### Prerequisites
 
-- Android Studio with Android SDK Platform 36.
+- Android Studio with Android SDK Platform 36 and Build Tools 36.0.0.
 - JDK 17.
-- Android NDK `30.0.16248370` (the version pinned in `app/build.gradle.kts`).
 - Gradle and Android Gradle Plugin versions configured by the project.
 - Internet access to resolve Gradle and Maven dependencies on the first build.
 
