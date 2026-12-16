@@ -72,7 +72,7 @@ class ProjectStore(context: Context) {
     // ---- chat <-> project links ----
     @Synchronized
     private fun links(): Map<String, String> = runCatching {
-        val json = JSONObject(prefs.getString(KEY_LINKS, "{}"))
+        val json = JSONObject(prefs.getString(KEY_LINKS, "{}") ?: "{}")
         json.keys().asSequence().associateWith { json.getString(it) }
     }.getOrDefault(emptyMap())
 
