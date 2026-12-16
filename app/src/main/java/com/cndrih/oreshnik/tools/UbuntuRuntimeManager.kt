@@ -91,6 +91,19 @@ internal class UbuntuRuntimeManager(context: Context) {
 
             val runtimeParent = rootfs.parentFile ?: error("Ubuntu runtime parent directory is unavailable.")
             runtimeParent.mkdirs()
+            val declaredExpandedBytes = runCatching {
+                app.assets.open("ubuntu-runtime.properties").bufferedReader().useLines { lines ->
+                    lines.firstOrNull { it.startsWith("expanded_bytes=") }
+                        ?.substringAfter('=')
+                        ?.toLongOrNull()
+                }
+            }.getOrNull()
+            val requiredBytes = declaredExpandedBytes?.let { (it * 12L / 10L) + archive.length() }
+                ?: (archive.length() * 5L)
+            require(runtimeParent.usableSpace >= requiredBytes) {
+                "Not enough private storage to prepare Ubuntu. Required approximately ${requiredBytes / (1024 * 1024)} MiB; available ${runtimeParent.usableSpace / (1024 * 1024)} MiB."
+            }
+
             val staging = File(runtimeParent, "ubuntu.installing").apply {
                 deleteRecursively()
                 mkdirs()
@@ -202,15 +215,20 @@ internal class UbuntuRuntimeManager(context: Context) {
                     "Ubuntu root filesystem is incomplete; required shell, env or Python files are missing."
                 }
 
+                // Write the integrity marker before activation so the new runtime is never
+                // visible as ready until every extraction and permission step has completed.
+                File(staging, ".oreshnik-runtime-ready").writeText(expected)
                 if (backup.exists()) backup.deleteRecursively()
-                if (rootfs.exists() && !rootfs.renameTo(backup)) {
+                val hadPreviousRuntime = rootfs.exists()
+                if (hadPreviousRuntime && !rootfs.renameTo(backup)) {
                     throw IOException("Unable to preserve the previous Ubuntu runtime for rollback.")
                 }
                 if (!staging.renameTo(rootfs)) {
-                    if (backup.exists()) backup.renameTo(rootfs)
+                    if (backup.exists() && !backup.renameTo(rootfs)) {
+                        throw IOException("Unable to activate Ubuntu and restore the previous runtime.")
+                    }
                     throw IOException("Unable to activate the newly extracted Ubuntu runtime.")
                 }
-                File(rootfs, ".oreshnik-runtime-ready").writeText(expected)
                 backup.deleteRecursively()
                 onProgress?.invoke("Ubuntu ARM64 runtime prepared", entries, entries, 0L)
                 AppFileLogger.info(
@@ -220,11 +238,16 @@ internal class UbuntuRuntimeManager(context: Context) {
                 return "Ubuntu ARM64 runtime installed and verified. Extracted ${extractedBytes.get() / (1024 * 1024)} MiB across $entries entries."
             } catch (error: Exception) {
                 staging.deleteRecursively()
-                if (!rootfs.exists() && backup.exists()) backup.renameTo(rootfs)
+                // If activation failed after moving the old runtime aside, restore it.
+                if (!rootfs.exists() && backup.exists()) {
+                    if (!backup.renameTo(rootfs)) {
+                        AppFileLogger.error("UbuntuRuntime", "Ubuntu runtime rollback could not restore the previous rootfs.")
+                    }
+                }
                 AppFileLogger.error("UbuntuRuntime", "Ubuntu runtime extraction failed", error)
                 throw IOException("Unable to prepare the bundled Ubuntu runtime: ${error.message ?: error.javaClass.simpleName}", error)
             } finally {
-                if (backup.exists() && rootfs.exists()) backup.deleteRecursively()
+                if (backup.exists() && isInstalled()) backup.deleteRecursively()
             }
         }
     }
