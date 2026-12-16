@@ -433,30 +433,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     ubuntuRuntime.commandArguments(command, args, project)
                 }
             } else args
-            if (WorkspaceCommandArgumentPolicy.shouldUseHtopForBatchTop(command, args)) {
-                commandArgs = WorkspaceCommandArgumentPolicy.htopBatchArguments(args)
-            }
-            if (command == "dig") {
-                commandArgs = WorkspaceDnsResolver.withSystemResolver(commandArgs, activeNetworkDnsServers())
-            }
             // Arbitrary external commands may write anywhere inside the selected project.
             // Mark first so launch failures, cancellation and timeouts cannot allow a later pull
             // to replace an unpushed mirror with stale SAF contents.
             workspaceAccess.markLocalChangesPending()
             log = File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log")
-            val path = listOf(
-                nativeCommandPath().path,
-                // PHP and Composer are embedded adapters and deliberately are not exposed as child-shell binaries.
-                javaHome.resolve("bin").path, File(runtimeRoot, "node/bin").path,
-                File(app.applicationInfo.nativeLibraryDir).path,
-                File(runtimeRoot, "network/bin").path,
-                File(runtimeRoot, "media/bin").path,
-                File(kotlinHome, "bin").path,
-                File(app.filesDir, "radare2/bin").path, File(runtimeRoot, "security-tools/bin").path, File(runtimeRoot, "security-tools/rizin/bin").path,
-                File(project, "node_modules/.bin").path, File(project, "vendor/bin").path,
-                installedTools.executableDirectories().map { it.absolutePath }.joinToString(File.pathSeparator),
-                System.getenv("PATH").orEmpty()
-            ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
+            val path = if (useUbuntu) "/system/bin:/system/xbin" else
+                installedTools.executableDirectories().joinToString(File.pathSeparator) + File.pathSeparator +
+                    "/system/bin:/system/xbin"
             ndkToolchainStartedAt = android.os.SystemClock.elapsedRealtime()
             if (command in NDK_TOOLCHAIN_COMMANDS) {
                 AppFileLogger.functionEvent("NdkToolchain", "execute", "START",
@@ -474,50 +458,16 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 .directory(project)
                 .redirectErrorStream(true)
                 .apply {
-                    environment()["HOME"] = if (command == "r2" || command == "radare2") File(app.filesDir, "radare2").absolutePath else home.absolutePath
-                    environment()["TMPDIR"] = app.cacheDir.absolutePath
-                    environment()["PATH"] = path
-                    // Child commands launched from bash/npm/build scripts need the same verified
-                    // bundled JDK and Node executables as direct workspace_command invocations.
-                    if (File(javaHome, "bin/java").exists()) {
-                        environment()["JAVA_HOME"] = javaHome.absolutePath
-                        environment()["JDK_HOME"] = javaHome.absolutePath
-                    }
-                    if (command in NDK_TOOLCHAIN_COMMANDS) {
-                        val ndkRoot = File(runtimeRoot, "ndk")
-                        environment()["ORESHNIK_NDK_HOME"] = ndkRoot.absolutePath
-                        environment()["ANDROID_SYSROOT"] = File(ndkRoot, "sysroot").absolutePath
-                        environment()["ANDROID_API_LEVEL"] = "26"
-                    }
-                    if (command in JAVA_LAUNCHER_COMMANDS || command == "gradle" || command == "javac") {
-                        environment()["JAVA_HOME"] = javaHome.absolutePath
-                        if (command == "javac") environment()["ANDROID_HOME"] =
-                            findAndroidSdkRoot()?.absolutePath.orEmpty()
-                    }
-                    if (command in setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider")) {
-                        environment()["RZ_PREFIX"] = File(runtimeRoot, "security-tools/rizin").absolutePath
-                    }
-                    environment()["LD_LIBRARY_PATH"] = listOf(
-                        File(app.applicationInfo.nativeLibraryDir).path,
-                        javaHome.resolve("lib").path, javaHome.resolve("lib/server").path, javaHome.resolve("lib/jli").path,
-                        File(runtimeRoot, "lib").path, File(runtimeRoot, "lib64").path, File(runtimeRoot, "network/lib").path, File(runtimeRoot, "security-tools/rizin/lib").path, File(runtimeRoot, "security-tools/rizin/lib64").path,
-                        File(app.filesDir, "radare2/lib").path, File(app.filesDir, "libs").path,
-                        installedTools.libraryDirectories().map { it.absolutePath }.joinToString(File.pathSeparator),
-                        if (command == "r2" || command == "radare2") radare2LibraryDirectories().map { it.absolutePath }.joinToString(File.pathSeparator) else "",
-                        System.getenv("LD_LIBRARY_PATH").orEmpty()
-                    ).filter { it.isNotBlank() }.joinToString(File.pathSeparator)
-                    environment()["COMPOSER_HOME"] = File(home, ".composer").apply { mkdirs() }.absolutePath
-                    environment()["npm_config_cache"] = File(home, ".npm").apply { mkdirs() }.absolutePath
-                    environment()["npm_package_config_node_gyp_nodedir"] = File(runtimeRoot, "node").absolutePath
-                    if (command == "r2" || command == "radare2") {
-                        environment()["R2_PREFIX"] = File(app.filesDir, "radare2").absolutePath
-                        environment()["R2_LIBR_PLUGINS"] = File(app.filesDir, "r2work/radare2/plugins").absolutePath
-                        environment()["R2_LIBDIR"] = File(app.filesDir, "radare2/lib").absolutePath
-                        environment()["R2_DATDIR"] = File(app.filesDir, "r2work/radare2").absolutePath
+                    if (!useUbuntu) {
+                        environment()["HOME"] = home.absolutePath
+                        environment()["TMPDIR"] = app.cacheDir.absolutePath
+                        environment()["PATH"] = path
+                        environment()["TERM"] = "dumb"
                     }
                     environment()["PYTHONNOUSERSITE"] = "1"
-                    environment()["TERM"] = "dumb"
-                    request.arguments["input_file"]?.takeIf { it.isNotBlank() }?.let { environment()["ORESHNIK_PREVIOUS_OUTPUT_FILE"] = it }
+                    request.arguments["input_file"]?.takeIf { it.isNotBlank() }?.let {
+                        environment()["ORESHNIK_PREVIOUS_OUTPUT_FILE"] = it
+                    }
                     resourceManager.configureChildProcess(environment(), command, commandArgs)
                     if (useUbuntu) ubuntuRuntime.configureProot(this)
                 }.start()
@@ -1685,8 +1635,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     }
 
     companion object {
-        private val GIT_RUNTIME_MUTEX = Mutex()
-        private val PHP_RUNTIME_MUTEX = Mutex()
         private val UBUNTU_PACKAGE_MANAGER_MUTEX = Mutex()
         /** Shared across tool instances so preview status/stop and duplicate starts see one registry. */
         private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
@@ -1708,30 +1656,30 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 "root_shell", "device_use", "browser_use"
             )
         }
-        private val COMMANDS = listOf("remote-tool", "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "java", "jadx", "apktool", "binsider", "smali", "baksmali", "dexdump", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "frida-server", "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "nikto", "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "split-select", "javac", "apksigner", "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "sh", "apt", "apt-get", "apt-cache", "dpkg", "dpkg-query", "gradle", "r2", "radare2", "grep", "ssh", "sftp", "ftp", "curl", "smb2-ls", "smb2-cp", "scp", "7zz", "bash", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "file", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "git", "wget", "tar", "zip", "unzip", "sqlite3", "jq", "make", "cmake", "ninja", "busybox", "ffmpeg", "ffprobe")
-        private val ANDROID_SDK_NATIVE_COMMANDS = setOf("aapt", "aapt2", "aidl", "zipalign", "split-select")
-        private val NDK_TOOLCHAIN_COMMANDS = setOf(
-            "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
-            "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
-            "llvm-as", "llvm-dis", "llvm-link"
+        private val COMMANDS = listOf(
+            "kotlinc", "kotlin", "proc-maps", "proc-smaps", "proc-status", "logcat", "frida-server",
+            "java", "javac", "jadx", "apktool", "smali", "baksmali", "dexdump", "binsider",
+            "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax",
+            "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "nikto", "sqlmap", "dirsearch",
+            "wafw00f", "commix", "xsstrike", "aapt", "aapt2", "aidl", "zipalign", "apksigner",
+            "d8", "r8", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip",
+            "llvm-objcopy", "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings",
+            "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link", "python", "python3", "pip",
+            "pip3", "php", "composer", "node", "npm", "npx", "go", "rustc", "cargo", "rustup",
+            "sh", "bash", "apt", "apt-get", "apt-cache", "dpkg", "dpkg-query", "gradle",
+            "r2", "radare2", "rizin", "grep", "file", "git", "ssh", "sftp", "ftp", "curl",
+            "smb2-ls", "smb2-cp", "smbclient", "lftp", "scp", "adb", "fastboot", "sdkmanager",
+            "7zz", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel",
+            "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat",
+            "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser",
+            "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top",
+            "tmux", "xcp", "gdb", "gdbserver", "bpftool", "wget", "tar", "zip", "unzip",
+            "sqlite3", "jq", "make", "cmake", "ninja", "busybox", "ffmpeg", "ffprobe"
         )
-        private val RIZIN_COMMAND_ALIASES = setOf("rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax")
+        private val ANDROID_NATIVE_COMMANDS = setOf("frida-server", "logcat")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
-        private val JAVA_LAUNCHER_COMMANDS = setOf("java", "kotlinc", "kotlin", "apksigner", "d8", "r8")
         private val PYTHON_SECURITY_TOOLS = setOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike")
-        private val UBUNTU_ONLY_COMMANDS = setOf(
-            "python", "python3", "pip", "pip3", "apt", "apt-get", "apt-cache", "dpkg", "dpkg-query",
-            "bash", "sh", "java", "javac", "gradle",
-            "jadx", "apktool", "smali", "baksmali", "dexdump",
-            "r2", "radare2", "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
-            "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "nikto",
-            "sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike"
-        )
-        private val ANDROID_NATIVE_COMMANDS = COMMANDS.toSet() - UBUNTU_ONLY_COMMANDS
         private val SECURITY_NETWORK_TOOLS = setOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf")
-        private val BUNDLED_RUNTIME_COMMANDS = setOf("remote-tool", "kotlinc", "kotlin", "java", "frida-server", "node", "npm", "npx", "php", "composer", "ssh", "sftp", "scp", "ftp", "curl", "smb2-ls", "smb2-cp", "7zz", "bash", "sqlite3", "jq", "rsync", "dig", "openssl", "rg", "nano", "vim", "htop", "strace", "stunnel", "xz", "zstd", "gawk", "find", "fd", "xxd", "ncat", "socat", "bvi", "bmore", "bat", "bc", "btop", "cpio", "darkhttpd", "dog", "dua", "dust", "eza", "funzip", "fuser", "ltrace", "ngrep", "nmon", "pagemon", "pgrep", "pmap", "procs", "pstree", "ps", "top", "tmux", "xcp", "gdb", "gdbserver", "bpftool", "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy",
-            "llvm-objdump", "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer",
-            "llvm-as", "llvm-dis", "llvm-link", "ffmpeg", "ffprobe")
         private const val MAX_OUTPUT = 64000
     }
 }
