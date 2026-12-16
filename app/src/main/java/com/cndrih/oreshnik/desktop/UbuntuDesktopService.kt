@@ -18,6 +18,7 @@ import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -79,11 +80,23 @@ class UbuntuDesktopService : Service() {
                     xstartup.parentFile?.mkdirs()
                     xstartup.writeText("#!/bin/sh\nexec dbus-run-session -- startxfce4\n")
                     xstartup.setExecutable(true, false)
+                    val credentials = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                    val vncPassword = credentials.getString(KEY_VNC_PASSWORD, null)
+                        ?: buildString(8) {
+                            val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+                            val random = SecureRandom()
+                            repeat(8) { append(alphabet[random.nextInt(alphabet.length)]) }
+                        }.also { credentials.edit().putString(KEY_VNC_PASSWORD, it).apply() }
                     val script = """
                         set -eu
                         mkdir -p /root/.vnc
+                        if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
+                        elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
+                        else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
+                        printf '%s\\n' '$vncPassword' | "$VNC_PASSWD" -f > /root/.vnc/passwd
+                        chmod 600 /root/.vnc/passwd
                         if ! pgrep -f '[X]vnc :1' >/dev/null 2>&1; then
-                          tigervncserver :1 -localhost yes -SecurityTypes None -geometry 1280x720 -depth 24
+                          tigervncserver :1 -localhost yes -SecurityTypes VncAuth -PasswordFile /root/.vnc/passwd -geometry 1280x720 -depth 24
                         fi
                         exec websockify --host=127.0.0.1 --web=/usr/share/novnc 6080 127.0.0.1:5901
                     """.trimIndent()
@@ -150,6 +163,8 @@ class UbuntuDesktopService : Service() {
         const val EXTRA_ERROR = "error"
         private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
         private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
         private const val NOTIFICATION_ID = 740202
 
         fun start(context: Context) {
