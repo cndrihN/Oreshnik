@@ -114,7 +114,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         appendLine("Embedded Python: removed. Python, pip, virtual environments and subprocesses execute inside Ubuntu.")
         appendLine("APK analysis, reverse-engineering and web-scanning tools use the Ubuntu command environment.")
         appendLine("APT/dpkg and supported language package managers are available through workspace_command_run.")
-        appendLine("Package mutations require confirmation; process cancellation and output limits remain managed by Oreshnik.")
+        appendLine("Install/upgrade operations modify the persistent Ubuntu userspace. Inspect planned package changes first; request explicit user approval before purge, full-upgrade, repository/key changes or removal of critical packages. Package-manager mutations are serialized; process cancellation and output limits remain managed by Oreshnik.")
         append("Authorized security target scope: " +
             authorizedSecurityTargets().joinToString(", ").ifBlank { "not configured; active security tests are blocked" })
     }
@@ -170,6 +170,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
         var log: File? = null
+        var ubuntuPackageLockAcquired = false
         var ndkToolchainStartedAt = 0L
         var commandForDiagnostics = ""
         try {
@@ -431,6 +432,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 command !in ANDROID_NATIVE_COMMANDS &&
                 command !in PROCESS_INSPECTION_COMMANDS &&
                 command !in setOf("grep", "file", "remote-tool", "frida-server")
+            if (useUbuntu && ubuntuRuntime.isPackageManagerMutation(command, args)) {
+                UBUNTU_PACKAGE_MANAGER_MUTEX.lock()
+                ubuntuPackageLockAcquired = true
+            }
             val javaExecutable = File(app.applicationInfo.nativeLibraryDir, "libjava_exec.so")
             val executable = when {
                 useUbuntu -> ubuntuRuntime.prootExecutable()
@@ -730,6 +735,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     .onFailure { AppFileLogger.error("WorkspaceCommand", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }
             }
             active.compareAndSet(process, null)
+            if (ubuntuPackageLockAcquired) UBUNTU_PACKAGE_MANAGER_MUTEX.unlock()
             log?.delete()
         }
     }
@@ -1730,6 +1736,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     companion object {
         private val GIT_RUNTIME_MUTEX = Mutex()
         private val PHP_RUNTIME_MUTEX = Mutex()
+        private val UBUNTU_PACKAGE_MANAGER_MUTEX = Mutex()
         /** Shared across tool instances so preview status/stop and duplicate starts see one registry. */
         private val localPreviewServers = ConcurrentHashMap<String, LocalWebPreviewServer>()
         private val PREVIEW_SERVER_LOCK = Any()
