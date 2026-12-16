@@ -33,7 +33,6 @@ internal class UbuntuRuntimeManager(context: Context) {
     private val nativeLibraryDirectory = File(app.applicationInfo.nativeLibraryDir)
     private val proot = File(nativeLibraryDirectory, "libproot_exec.so")
     private val prootLoader = File(nativeLibraryDirectory, "libproot-loader.so")
-    private val installLock = File(app.filesDir, "ubuntu-runtime-install.lock")
     private val resolverFile = File(app.cacheDir, "ubuntu-resolv.conf")
 
     private fun obbFile(): File = File(
@@ -73,7 +72,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             "The Android PRoot loader is missing from the APK native-library directory."
         }
 
-        synchronized(installLock) {
+        synchronized(INSTALL_MONITOR) {
             val expected = expectedSha256()
             if (isInstalled()) {
                 onProgress?.invoke("Ubuntu runtime already prepared", 1, 1, 0L)
@@ -269,15 +268,21 @@ internal class UbuntuRuntimeManager(context: Context) {
     }
 
     fun isPackageManagerMutation(command: String, args: List<String>): Boolean {
-        val verb = args.firstOrNull()?.lowercase().orEmpty()
+        val mutationVerbs = setOf(
+            "update", "upgrade", "full-upgrade", "dist-upgrade", "install", "reinstall",
+            "remove", "purge", "autoremove", "autoclean", "clean", "uninstall", "ci",
+            "link", "require", "global"
+        )
+        val dpkgActions = setOf("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
+        val normalized = args.map { it.trim().lowercase(Locale.ROOT) }
         return when (command) {
-            "apt", "apt-get" -> verb in setOf("update", "upgrade", "full-upgrade", "dist-upgrade", "install", "reinstall", "remove", "purge", "autoremove", "autoclean", "clean")
-            "dpkg" -> verb in setOf("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
-            "pip", "pip3" -> verb in setOf("install", "uninstall")
-            "npm" -> verb in setOf("install", "uninstall", "update", "ci", "link")
-            "composer" -> verb in setOf("install", "update", "require", "remove", "global")
-            "python", "python3" -> args.take(2).let { it.size == 2 && it[0] == "-m" && it[1] in setOf("pip", "pip3") } &&
-                args.drop(2).firstOrNull() in setOf("install", "uninstall")
+            "apt", "apt-get" -> normalized.any { it in mutationVerbs.take(9).toSet() }
+            "dpkg" -> normalized.any { it in dpkgActions }
+            "pip", "pip3" -> normalized.any { it in setOf("install", "uninstall") }
+            "npm" -> normalized.any { it in setOf("install", "uninstall", "update", "ci", "link") }
+            "composer" -> normalized.firstOrNull() in setOf("install", "update", "require", "remove", "global")
+            "python", "python3" -> normalized.take(2).let { it.size == 2 && it[0] == "-m" && it[1] in setOf("pip", "pip3") } &&
+                normalized.drop(2).any { it in setOf("install", "uninstall") }
             else -> false
         }
     }
@@ -302,6 +307,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             "/workspace/.venv/bin",
             "/workspace/node_modules/.bin",
             "/workspace/vendor/bin",
+            "/opt/oreshnik-python-tools/bin",
             "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"
         ).joinToString(":")
         return listOf(
@@ -403,4 +409,9 @@ internal class UbuntuRuntimeManager(context: Context) {
         }
         return digest.digest().joinToString("") { "%02x".format(it) }
     }
+
+    companion object {
+        private val INSTALL_MONITOR = Any()
+    }
+
 }
