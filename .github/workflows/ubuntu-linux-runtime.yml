@@ -82,7 +82,7 @@ jobs:
             test -s /tmp/oreshnik-vnc-passwd
             rm -f /tmp/oreshnik-vnc-passwd
           '
-          sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W tigervnc-standalone-server novnc websockify dbus-x11 xfce4-session
+          sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W tigervnc-standalone-server tigervnc-tools novnc websockify dbus-x11 xfce4-session
           sudo chroot "$ROOTFS" test -x /usr/local/bin/oreshnik-log
           sudo chroot "$ROOTFS" test -x /usr/sbin/logrotate
           sudo chroot "$ROOTFS" /usr/sbin/logrotate --version
