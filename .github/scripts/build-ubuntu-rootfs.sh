@@ -15,6 +15,22 @@ mkdir -p "$ROOTFS" "$OUTPUT"
 
 sudo debootstrap --arch=arm64 --variant=minbase --include=apt,ca-certificates,locales,nano,procps,ncurses-base "$RELEASE" "$ROOTFS" "$MIRROR"
 
+# Package post-install scripts such as OpenJDK require the standard chroot
+# pseudo-filesystems. Bind them for build/configuration, then remove the mounts
+# before creating the portable rootfs archive.
+sudo mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev"
+cleanup_rootfs_mounts() {
+  sudo umount -R "$ROOTFS/dev" 2>/dev/null || true
+  sudo umount -R "$ROOTFS/sys" 2>/dev/null || true
+  sudo umount "$ROOTFS/proc" 2>/dev/null || true
+}
+trap cleanup_rootfs_mounts EXIT
+sudo mount -t proc proc "$ROOTFS/proc"
+sudo mount --rbind /sys "$ROOTFS/sys"
+sudo mount --make-rslave "$ROOTFS/sys"
+sudo mount --rbind /dev "$ROOTFS/dev"
+sudo mount --make-rslave "$ROOTFS/dev"
+
 sudo tee "$ROOTFS/etc/apt/apt.conf.d/90oreshnik-noninteractive" >/dev/null <<'EOF'
 Dpkg::Options {
   "--force-confdef";
@@ -223,8 +239,10 @@ sudo chroot "$ROOTFS" dpkg-query -W -f='${binary:Package}=${Version}\n' | sudo t
 sudo mkdir -p "$ROOTFS/var/lib/oreshnik"
 sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Node: $(node --version)" "PHP: $(php --version | head -n1)" "Java: $(java -version 2>&1 | head -n1)" "Git: $(git --version)" > /var/lib/oreshnik/runtime-info.txt'
 
-# debootstrap writes some pseudo-files only when mounted on a physical filesystem.
-# Exclude volatile state from the expansion archive.
+# The root filesystem archive must contain empty pseudo-filesystem mount points,
+# never the host runner's live /proc, /sys or /dev contents.
+cleanup_rootfs_mounts
+trap - EXIT
 sudo tar --numeric-owner --owner=0 --group=0 --hard-dereference --xattrs --acls \
   --exclude='./proc/*' --exclude='./sys/*' --exclude='./dev/*' --exclude='./run/*' \
   -czf "$OUTPUT/ubuntu-arm64-rootfs.tar.gz" -C "$ROOTFS" .
