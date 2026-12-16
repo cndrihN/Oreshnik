@@ -361,7 +361,7 @@ jobs:
           sudo git -C "$ASHMEM_SOURCE" fetch --depth 1 origin "$ASHMEM_COMMIT"
           sudo git -C "$ASHMEM_SOURCE" checkout --detach "$ASHMEM_COMMIT"
           echo "Kernel=$KERNEL_RELEASE source_commit=$ASHMEM_COMMIT" | tee -a "$REPORT/ashmem-build.txt"
-          python3 - "$ASHMEM_SOURCE/ashmem" <<'PY'
+          sudo python3 - "$ASHMEM_SOURCE/ashmem" <<'PY'
           from pathlib import Path
           import sys
           
