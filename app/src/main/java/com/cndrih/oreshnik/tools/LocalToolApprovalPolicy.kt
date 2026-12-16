@@ -1,5 +1,7 @@
 package com.cndrih.oreshnik.tools
 
+import org.json.JSONArray
+
 /**
  * Confirmation policy for enabled tools whose arguments can mutate a local project,
  * change a remote website, or persist data on the device.
@@ -11,6 +13,50 @@ internal object LocalToolApprovalPolicy {
     private val passiveWorkspaceFileActions = setOf("list", "read", "changes")
     private val passiveBrowserActions = setOf("inspect", "extract_page", "screenshot")
     private val passiveDeviceActions = setOf("read_tree", "find_node")
+
+    /**
+     * Operations that can remove packages, perform a distribution-level package change,
+     * or modify APT trust configuration always need fresh approval, including in Unrestricted mode.
+     */
+    private fun requiresMandatoryPackageReview(toolId: String, arguments: Map<String, String>): Boolean {
+        if (toolId != "workspace_command" || arguments["action"].orEmpty().trim().lowercase() != "run") return false
+
+        val command = arguments["command"].orEmpty().substringAfterLast('/').trim().lowercase()
+        val rawArgs = arguments["args"].orEmpty()
+        val parsedArgs = runCatching {
+            val array = JSONArray(rawArgs)
+            (0 until array.length()).map { array.optString(it) }
+        }.getOrElse {
+            rawArgs.trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        }
+        val normalized = parsedArgs.map { it.trim().lowercase() }
+        val shellText = (listOf(command) + parsedArgs).joinToString(" ")
+        val highRiskVerbs = setOf("remove", "purge", "autoremove", "full-upgrade", "dist-upgrade")
+
+        val directPackageMutation = when (command) {
+            "apt", "apt-get" -> normalized.any { it in highRiskVerbs }
+            "dpkg" -> normalized.any { it in setOf("--remove", "--purge", "-r", "-p") }
+            "pip", "pip3" -> "uninstall" in normalized
+            "python", "python3" -> normalized.take(2) == listOf("-m", "pip") && "uninstall" in normalized.drop(2)
+            "npm" -> "uninstall" in normalized
+            "composer" -> "remove" in normalized || (normalized.firstOrNull() == "global" && normalized.drop(1).any { it in setOf("remove", "update") })
+            "apt-key", "add-apt-repository" -> true
+            else -> false
+        }
+        if (directPackageMutation) return true
+
+        // Catch common shell-mediated destructive package operations and APT trust changes.
+        val shellRemoval = Regex(
+            """(?i)\bapt(?:-get)?\s+[^\n;&|]*?\b(?:remove|purge|autoremove|full-upgrade|dist-upgrade)\b|\bdpkg\s+[^\n;&|]*?(?:--remove|--purge|(?:^|\s)-r(?:\s|$)|(?:^|\s)-P(?:\s|$))|\b(?:apt-key|add-apt-repository)\b"""
+        ).containsMatchIn(shellText)
+        val aptTrustPath = listOf(
+            "/etc/apt/sources.list", "/etc/apt/sources.list.d/",
+            "/etc/apt/trusted.gpg", "/usr/share/keyrings/"
+        ).any { shellText.contains(it, ignoreCase = true) }
+        val trustMutation = aptTrustPath && Regex("""(?i)\b(?:tee|sed\s+-i|cp|mv|rm|install|gpg)\b|>\s*/etc/apt/""")
+            .containsMatchIn(shellText)
+        return shellRemoval || trustMutation
+    }
 
     /**
      * Sensitive local tools use an explicit read-only allow-list. Newly added actions
@@ -30,11 +76,7 @@ internal object LocalToolApprovalPolicy {
     }
 
     /**
-     * Resolve every in-app confirmation source in one place. Unrestricted skips Oreshnik's
-     * confirmation dialogs for tools that are already enabled, including connector-specific ASK
-     * and sensitive local actions. A connector set to NEVER is still blocked by the caller before
-     * this function is evaluated. Android runtime permissions and privileged-service consent are
-     * enforced by Android and the relevant tool implementation, not by this UI policy.
+     * Unrestricted skips ordinary confirmation dialogs, but mandatory package-risk approval remains.
      */
     fun shouldPrompt(
         toolId: String,
@@ -43,8 +85,7 @@ internal object LocalToolApprovalPolicy {
         askEveryCall: Boolean,
         connectorAccessMode: String? = null
     ): Boolean {
-        // Executable downloads always require fresh approval, including in Unrestricted mode.
-        if (toolId == "workspace_tool_install") return true
+        if (toolId == "workspace_tool_install" || requiresMandatoryPackageReview(toolId, arguments)) return true
         if (connectorAccessMode == "never") return false
         if (unrestricted) return false
         if (askEveryCall || toolId == "device_use" || connectorAccessMode == "ask") return true
