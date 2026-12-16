@@ -1,4 +1,4 @@
-name: Oreshnik Recovery VM SSH Check
+name: Oreshnik VM SSH and Hardware Check
 
 on:
   workflow_dispatch:
@@ -12,10 +12,10 @@ permissions:
   contents: read
 
 jobs:
-  ssh-check:
-    name: Verify SSH access to recovery VM
+  inspect-vm:
+    name: Verify SSH and inspect Oreshnik VM
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 8
     steps:
       - name: Validate required repository secrets
         shell: bash
@@ -32,16 +32,9 @@ jobs:
               exit 1
             fi
           done
-          if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]]; then
-            echo "::error::ORESHNIK_VM_PORT must be numeric."
-            exit 1
-          fi
-          if [[ "$SSH_PORT" != "22" ]]; then
-            echo "::error::This pinned host-key check currently expects SSH port 22."
-            exit 1
-          fi
+          [[ "$SSH_PORT" == "22" ]] || { echo "::error::SSH port must be 22 for the pinned host-key check."; exit 1; }
 
-      - name: Configure key and verify pinned ED25519 host fingerprint
+      - name: Configure SSH and verify pinned host fingerprint
         shell: bash
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
@@ -49,8 +42,8 @@ jobs:
         run: |
           set -euo pipefail
           install -d -m 700 "$HOME/.ssh"
-          KEY_FILE="$RUNNER_TEMP/oreshnik-recovery-key"
-          HOSTS_FILE="$RUNNER_TEMP/oreshnik-recovery-known-hosts"
+          KEY_FILE="$RUNNER_TEMP/oreshnik-vm-key"
+          HOSTS_FILE="$RUNNER_TEMP/oreshnik-vm-known-hosts"
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
           chmod 600 "$KEY_FILE"
           ssh-keyscan -T 10 -t ed25519 -p 22 "$SSH_HOST" 2>/dev/null > "$HOSTS_FILE"
@@ -64,9 +57,9 @@ jobs:
             exit 1
           fi
           chmod 600 "$HOSTS_FILE"
-          echo "SSH ED25519 host key matches the supplied fingerprint."
+          echo "Pinned SSH host fingerprint verified."
 
-      - name: Test SSH authentication and remote OS
+      - name: Inspect host OS, architecture, CPU, memory, storage and KVM
         shell: bash
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
@@ -74,14 +67,41 @@ jobs:
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
         run: |
           set -euo pipefail
-          trap 'rm -f "$RUNNER_TEMP/oreshnik-recovery-key" "$RUNNER_TEMP/oreshnik-recovery-known-hosts"' EXIT
-          ssh \
-            -p "$SSH_PORT" \
-            -i "$RUNNER_TEMP/oreshnik-recovery-key" \
-            -o IdentitiesOnly=yes \
-            -o BatchMode=yes \
-            -o ConnectTimeout=12 \
-            -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-recovery-known-hosts" \
-            "$SSH_USER@$SSH_HOST" \
-            'printf "SSH authentication successful\\n"; id; uname -a; test -r /etc/os-release && . /etc/os-release && printf "OS: %s %s\\n" "$NAME" "$VERSION_ID"'
+          trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"' EXIT
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -u
+          echo "===== OS ====="
+          cat /etc/os-release || true
+          echo "===== KERNEL / ARCH ====="
+          uname -a
+          uname -m
+          echo "===== CPU ====="
+          if command -v lscpu >/dev/null 2>&1; then lscpu; else cat /proc/cpuinfo | head -50; fi
+          echo "===== MEMORY ====="
+          free -h || true
+          grep -E "MemTotal|SwapTotal" /proc/meminfo || true
+          echo "===== DISKS ====="
+          df -hT / /home /tmp 2>/dev/null || df -hT
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS 2>/dev/null || true
+          echo "===== VIRTUALIZATION / KVM ====="
+          systemd-detect-virt || true
+          if test -e /dev/kvm; then ls -l /dev/kvm; else echo "/dev/kvm absent"; fi
+          lsmod 2>/dev/null | grep -E "kvm|vhost" || true
+          grep -E -m1 "Features|flags" /proc/cpuinfo || true
+          echo "===== TOOLS / SUDO ====="
+          command -v git || true
+          command -v java || true
+          java -version 2>&1 || true
+          sudo -n true 2>/dev/null && echo "passwordless sudo available" || echo "passwordless sudo unavailable"
+          echo "===== NETWORK ====="
+          curl -ILsS --max-time 12 https://dl.google.com/android/repository/repository2-1.xml | head -8 || true
+          echo "===== CONTAINER / QEMU ====="
+          command -v docker || true
+          command -v podman || true
+          command -v qemu-system-aarch64 || true
+          command -v qemu-system-x86_64 || true
+          echo "===== END DIAGNOSTICS ====="
+          REMOTE
