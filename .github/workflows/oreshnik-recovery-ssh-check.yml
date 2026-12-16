@@ -1,0 +1,79 @@
+name: Oreshnik Recovery VM SSH Check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  ssh-check:
+    name: Verify SSH access to recovery VM
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate required repository secrets
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_RECOVERY_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_RECOVERY_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_RECOVERY_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.ORESHNIK_RECOVERY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY SSH_KNOWN_HOSTS; do
+            if [[ -z "${!name:-}" ]]; then missing+=("$name"); fi
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::Missing GitHub Actions repository secrets: ${missing[*]}"
+            echo "Add the ORESHNIK_RECOVERY_* secrets listed in the repository setup instructions."
+            exit 1
+          fi
+          if [[ ! "$SSH_PORT" =~ ^[0-9]+$ ]]; then
+            echo "::error::ORESHNIK_RECOVERY_PORT must be numeric."
+            exit 1
+          fi
+
+      - name: Configure pinned SSH identity and host key
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_RECOVERY_SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.ORESHNIK_RECOVERY_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          KEY_FILE="$RUNNER_TEMP/oreshnik-recovery-key"
+          HOSTS_FILE="$RUNNER_TEMP/oreshnik-recovery-known-hosts"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$KEY_FILE"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$HOSTS_FILE"
+          chmod 600 "$KEY_FILE" "$HOSTS_FILE"
+          ssh-keygen -F "$SSH_HOST" -f "$HOSTS_FILE" >/dev/null || {
+            echo "::error::The known_hosts secret does not contain an entry for ORESHNIK_RECOVERY_HOST."
+            exit 1
+          }
+          echo "Pinned host-key fingerprints:"
+          ssh-keygen -lf "$HOSTS_FILE"
+          echo "SSH identity and host-key pin configured."
+
+      - name: Test SSH authentication and remote OS
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_RECOVERY_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_RECOVERY_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_RECOVERY_PORT }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/oreshnik-recovery-key" "$RUNNER_TEMP/oreshnik-recovery-known-hosts"' EXIT
+          ssh \
+            -p "$SSH_PORT" \
+            -i "$RUNNER_TEMP/oreshnik-recovery-key" \
+            -o IdentitiesOnly=yes \
+            -o BatchMode=yes \
+            -o ConnectTimeout=12 \
+            -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-recovery-known-hosts" \
+            "$SSH_USER@$SSH_HOST" \
+            'printf "SSH authentication successful\\n"; id; uname -a; test -r /etc/os-release && . /etc/os-release && printf "OS: %s %s\\n" "$NAME" "$VERSION_ID"'
