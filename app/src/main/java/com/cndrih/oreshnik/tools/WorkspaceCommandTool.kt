@@ -35,22 +35,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     private val workspace = workspaceAccess.root
     private val runtimeRoot = File(app.filesDir, "runtimes").apply { mkdirs() }
     private val installedTools = WorkspaceInstalledToolStore(app)
-    private val javaHome = File(runtimeRoot, if (Build.SUPPORTED_ABIS.firstOrNull() == "x86_64") {
-        "decompilers/java-21-openjdk-x86_64"
-    } else {
-        "decompilers/java-21-openjdk"
-    })
-    private val kotlinHome = File(runtimeRoot, "kotlin/kotlinc")
     private val home = File(app.filesDir, "runtime-home").apply { mkdirs() }
     private val active = AtomicReference<Process?>(null)
     private val activeCancellations = ConcurrentHashMap.newKeySet<AtomicBoolean>()
     private val activeEmbeddedThreads = ConcurrentHashMap.newKeySet<Thread>()
-    @Volatile private var sdkRootCache: File? = null
-    @Volatile private var sdkRootCacheExpiresAt = 0L
-    private val sdkRootCacheLock = Any()
-    @Volatile private var runtimeCommandCache: Map<String, File?>? = null
-    @Volatile private var runtimeCommandCacheExpiresAt = 0L
-    private val runtimeCommandCacheLock = Any()
     @Volatile var onProgress: ((String) -> Unit)? = null
 
     override val descriptor = ToolDescriptor(
@@ -87,12 +75,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     fun availableCommands(): List<String> {
         val ubuntu = UbuntuRuntimeManager(app)
         val ubuntuCommands = ubuntu.availableCommandNames(1200).filter(::isCommandCategoryEnabled)
-        val ubuntuAdapters = if (ubuntu.isCommandAvailable("rizin") &&
-            isCommandCategoryEnabled("binsider")) listOf("binsider") else emptyList()
         val androidCommands = ANDROID_NATIVE_COMMANDS.filter { command ->
             isCommandCategoryEnabled(command) &&
                 resolve(command)?.let { it.isFile && it.canExecute() } == true
-        } + PROCESS_INSPECTION_COMMANDS
+        } + PROCESS_INSPECTION_COMMANDS.filter(::isCommandCategoryEnabled)
         return (androidCommands + ubuntuCommands +
             installedTools.listCommandNames().filter(::isCommandCategoryEnabled))
             .distinct().sorted()
@@ -139,8 +125,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         var log: File? = null
         var ubuntuRuntimeForCleanup: UbuntuRuntimeManager? = null
         var ubuntuPackageLockAcquired = false
-        var ndkToolchainStartedAt = 0L
-        var commandForDiagnostics = ""
         try {
             workspaceAccess.syncFromSelected()
             val requestedAction = request.arguments["action"].orEmpty().trim().lowercase()
@@ -174,7 +158,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         )
                     }
                 }
-                invalidateRuntimeCommandCache()
                 return@withContext ToolResult(true, capabilityReport())
             }
             if (action == "pipeline") return@withContext executePipeline(request)
@@ -224,10 +207,10 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 }
             }
             val command = requestedCommand.lowercase()
-            commandForDiagnostics = command
             val ubuntuRuntime = UbuntuRuntimeManager(app)
             ubuntuRuntimeForCleanup = ubuntuRuntime
-            if (ubuntuRuntime.isBundledPayloadPresent() && !ubuntuRuntime.isInstalled()) {
+            if (command !in ANDROID_NATIVE_COMMANDS && command !in PROCESS_INSPECTION_COMMANDS &&
+                ubuntuRuntime.isBundledPayloadPresent() && !ubuntuRuntime.isInstalled()) {
                 ubuntuRuntime.installBundled { name, done, total, eta ->
                     request.onProgress?.invoke(
                         ToolProgressUpdate(
@@ -235,64 +218,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                             done.toLong(), total.toLong(), eta, newOperation = done <= 1
                         )
                     )
-                }
-                invalidateRuntimeCommandCache()
-            }
-            val installedExecutable = installedTools.resolve(command)
-            val ubuntuCommandAvailable = ubuntuRuntime.isCommandAvailable(command) ||
-                (command == "binsider" && ubuntuRuntime.isCommandAvailable("rizin"))
-            if (command !in COMMANDS && installedExecutable == null && !ubuntuCommandAvailable) {
-                return@withContext ToolResult(false, "Unsupported command '$command'. Allowed: " +
-                    (COMMANDS + installedTools.listCommandNames()).distinct().joinToString(), "unsupported_command")
-            }
-            val category = categoryForCommand(command)
-            require(category == null || isCategoryEnabled(category)) {
-                "The " + category + " tool category is disabled. Enable it in Settings > Tool categories."
-            }
-            val relative = request.arguments["project"].orEmpty().trim()
-                .ifBlank { request.arguments["directory"].orEmpty().trim() }
-            val root = workspace.canonicalFile
-            val project = if (relative.isBlank() || relative == ".") root else File(root, relative).canonicalFile
-            require(project.path == root.path || project.path.startsWith(root.path + File.separator)) { "Project path escapes the private workspace" }
-            require(project.isDirectory) { "Project directory does not exist: " + relative }
-            WorkspaceCommandOutputPathPolicy.rejectionReason(command, args, root, project)?.let { reason ->
-                return@withContext ToolResult(false, reason, "workspace_output_outside_root")
-            }
-
-            if (command == "find" && args.isNotEmpty() && !args.first().startsWith("-")) {
-                val basePath = runCatching { File(args.first()).canonicalPath }.getOrNull()
-                val sharedRoot = runCatching { File("/storage/emulated/0").canonicalPath }.getOrDefault("/storage/emulated/0")
-                val protectedDirectories = listOf(
-                    "$sharedRoot/Android/data",
-                    "$sharedRoot/Android/obb"
-                )
-                if (basePath != null && protectedDirectories.any {
-                    basePath == it || basePath.startsWith(it + File.separator)
-                }) {
-                    return@withContext ToolResult(
-                        false,
-                        "Android restricts recursive access to Android/data and Android/obb. Search Download, Documents, DCIM, Pictures, Movies or Music instead, or ask the user to select a specific document through Android's file picker.",
-                        "scoped_storage_restricted"
-                    )
-                }
-                if (basePath == sharedRoot || basePath == "$sharedRoot/Android") {
-                    // Keep global find options (for example -maxdepth) before the prune expression.
-                    var expressionStart = 1
-                    while (expressionStart < args.size) {
-                        when (args[expressionStart]) {
-                            "-maxdepth", "-mindepth", "-regextype", "-daystart" -> expressionStart =
-                                (expressionStart + 2).coerceAtMost(args.size)
-                            "-depth", "-follow", "-mount", "-xdev", "-noleaf", "-ignore_readdir_race",
-                            "-warn", "-nowarn" -> expressionStart++
-                            else -> break
-                        }
-                    }
-                    val prunePaths = if (basePath == sharedRoot) protectedDirectories else protectedDirectories
-                    val pruneExpression = listOf(
-                        "(", "-path", prunePaths[0], "-o", "-path", prunePaths[1], ")", "-prune", "-o"
-                    )
-                    args = args.take(expressionStart) + pruneExpression + args.drop(expressionStart)
-                    AppFileLogger.info("WorkspaceCommand", "Pruned Android/data and Android/obb from recursive shared-storage find.")
                 }
             }
             if (command == "jadx" && !WorkspaceCommandArgumentPolicy.isJadxInformationalInvocation(args)) {
@@ -413,11 +338,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             val path = if (useUbuntu) "/system/bin:/system/xbin" else
                 installedTools.executableDirectories().joinToString(File.pathSeparator) + File.pathSeparator +
                     "/system/bin:/system/xbin"
-            ndkToolchainStartedAt = android.os.SystemClock.elapsedRealtime()
-            if (command in NDK_TOOLCHAIN_COMMANDS) {
-                AppFileLogger.functionEvent("NdkToolchain", "execute", "START",
-                    "command=$command argumentCount=${args.size} timeoutSeconds=$timeout")
-            }
             val progressTitle = processProgressTitle(command, args)
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Starting " + command + "…", newOperation = true))
             val logFile = log ?: File(app.cacheDir, "workspace-command-" + UUID.randomUUID() + ".log").also { log = it }
@@ -532,10 +452,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     " MiB output limit and was stopped.\n\n" + output, "command_output_limit")
             } else if (timedOut) {
                 AppFileLogger.error("WorkspaceCommand", "$command timed out after $timeout seconds")
-                if (command in NDK_TOOLCHAIN_COMMANDS) {
-                    AppFileLogger.functionEvent("NdkToolchain", "execute", "TIMED_OUT",
-                        "command=$command timeoutSeconds=$timeout elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt}")
-                }
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = runningProcess.exitValue()
@@ -547,10 +463,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                         totalUnits = if (code == 0) 100L else null
                     )
                 )
-                if (command in NDK_TOOLCHAIN_COMMANDS) {
-                    AppFileLogger.functionEvent("NdkToolchain", "execute", if (code == 0) "SUCCESS" else "FAILED",
-                        "command=$command exitCode=$code elapsedMs=${android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt} outputChars=${output.length}")
-                }
                 WorkspaceCommandArgumentPolicy.pmapFailureMessage(code, output)
                     ?.takeIf { command == "pmap" && code != 0 }
                     ?.let { diagnostic ->
@@ -576,19 +488,11 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
         } catch (cancelled: CancellationException) {
             cancel()
-            if (commandForDiagnostics in NDK_TOOLCHAIN_COMMANDS) {
-                AppFileLogger.functionEvent("NdkToolchain", "execute", "CANCELLED",
-                    "command=$commandForDiagnostics elapsedMs=${if (ndkToolchainStartedAt > 0) android.os.SystemClock.elapsedRealtime() - ndkToolchainStartedAt else 0L}")
-            }
             throw cancelled
         } catch (error: IllegalArgumentException) {
             AppFileLogger.warn("WorkspaceCommand", "Rejected command arguments or policy check: " + (error.message ?: "invalid arguments"))
             ToolResult(false, error.message ?: "Invalid command arguments.", "invalid_arguments")
         } catch (error: Exception) {
-            if (commandForDiagnostics in NDK_TOOLCHAIN_COMMANDS) {
-                AppFileLogger.functionEvent("NdkToolchain", "execute", "FAILED",
-                    "command=$commandForDiagnostics errorType=${error.javaClass.simpleName}")
-            }
             AppFileLogger.error("WorkspaceCommand", "Command execution failed", error)
             ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
         } finally {
@@ -960,7 +864,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     private fun categoryForCommand(command: String): String? = when (command) {
         "gdb", "gdbserver", "ltrace", "pmap", "pagemon", "pgrep", "ps", "top", "procs", "pstree", "btop", "nmon", "htop", "strace", "bpftool",
-        "proc-maps", "proc-smaps", "proc-status" -> "memory_debug"
+        "proc-maps", "proc-smaps", "proc-status", "logcat" -> "memory_debug"
         "apktool", "jadx", "dexdump", "baksmali", "smali", "file", "xxd", "bvi", "bmore" -> "apk_reverse"
         "ngrep", "ncat", "socat", "dig", "dog", "curl", "wget", "openssl", "stunnel", "ssh", "sftp", "scp", "ftp", "smb2-ls", "smb2-cp", "darkhttpd" -> "network"
         "rizin", "rz-bin", "rz-asm", "rz-hash", "rz-find", "rz-diff", "rz-sign", "rz-ax", "binsider",
@@ -970,7 +874,8 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         "sqlite3", "rsync", "cpio", "dua", "dust", "eza", "xcp", "find", "fd", "fuser", "xz", "zstd", "funzip", "tar", "zip", "unzip", "7zz" -> "storage"
         "java", "javac", "aapt", "aapt2", "aidl", "zipalign", "split-select", "apksigner", "d8", "r8",
         "clang", "clang++", "ld.lld", "llvm-ar", "llvm-ranlib", "llvm-strip", "llvm-objcopy", "llvm-objdump",
-        "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link" -> "developer"
+        "llvm-readelf", "llvm-nm", "llvm-size", "llvm-strings", "llvm-symbolizer", "llvm-as", "llvm-dis", "llvm-link",
+        "go", "rustc", "cargo", "rustup", "adb", "fastboot", "sdkmanager", "lftp", "smbclient" -> "developer"
         "python", "python3", "pip", "pip3", "php", "composer", "node", "npm", "npx", "kotlinc", "kotlin", "gradle", "git", "make", "cmake", "ninja", "bash", "jq", "rg", "grep", "gawk", "bat", "bc", "nano", "vim", "tmux", "busybox" -> "developer"
         else -> "developer"
     }
