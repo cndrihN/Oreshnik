@@ -145,7 +145,7 @@ class LocalToolApprovalPolicyTest {
         fun request(command: String, vararg args: String) = mapOf(
             "action" to "run",
             "command" to command,
-            "args" to JSONArray(args.toList()).toString()
+            "args" to args.joinToString(prefix = "[\"", postfix = "\"]", separator = "\",\"")
         )
 
         listOf(
@@ -172,9 +172,9 @@ class LocalToolApprovalPolicyTest {
     @Test
     fun routineUbuntuPackageMaintenanceFollowsConfiguredApprovalMode() {
         listOf(
-            mapOf("action" to "run", "command" to "apt", "args" to JSONArray(listOf("update")).toString()),
-            mapOf("action" to "run", "command" to "apt", "args" to JSONArray(listOf("upgrade", "-y")).toString()),
-            mapOf("action" to "run", "command" to "pip", "args" to JSONArray(listOf("install", "requests")).toString())
+            mapOf("action" to "run", "command" to "apt", "args" to """["update"]"""),
+            mapOf("action" to "run", "command" to "apt", "args" to """["upgrade", "-y"]"""),
+            mapOf("action" to "run", "command" to "pip", "args" to """["install", "requests"]""")
         ).forEach { args ->
             assertFalse(LocalToolApprovalPolicy.shouldPrompt(
                 "workspace_command", args, unrestricted = true, askEveryCall = false
