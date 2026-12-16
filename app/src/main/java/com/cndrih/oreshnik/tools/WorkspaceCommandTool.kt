@@ -691,9 +691,6 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 ToolResult(false, command + " timed out after " + timeout + "s and was stopped.\n\n" + output, "command_timeout")
             } else {
                 val code = runningProcess.exitValue()
-                if (useUbuntu && code == 0 && ubuntuRuntime.isPackageManagerMutation(command, args)) {
-                    ubuntuRuntime.invalidateCommandInventory()
-                }
                 request.onProgress?.invoke(
                     ToolProgressUpdate(
                         title = progressTitle,
@@ -753,7 +750,14 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     .onFailure { AppFileLogger.error("WorkspaceCommand", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }
             }
             active.compareAndSet(process, null)
-            if (ubuntuPackageLockAcquired) UBUNTU_PACKAGE_MANAGER_MUTEX.unlock()
+            if (ubuntuPackageLockAcquired) {
+                // A failed or interrupted APT/dpkg/pip transaction can still have changed files.
+                // Drop the command index before releasing the transaction lock so the next
+                // capability lookup sees the actual, recoverable package state.
+                runCatching { ubuntuRuntime.invalidateCommandInventory() }
+                    .onFailure { AppFileLogger.warn("UbuntuRuntime", "Could not invalidate the command inventory after a package transaction: ${it.message}") }
+                UBUNTU_PACKAGE_MANAGER_MUTEX.unlock()
+            }
             log?.delete()
         }
     }

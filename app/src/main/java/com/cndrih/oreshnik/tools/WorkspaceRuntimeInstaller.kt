@@ -35,7 +35,7 @@ class WorkspaceRuntimeInstaller(context: Context) {
         AppFileLogger.info("RuntimeInstaller", "Starting bundled runtime validation and extraction")
         val abi = Build.SUPPORTED_ABIS.firstOrNull { candidate ->
             runCatching { app.assets.list("runtimes/$candidate")?.isNotEmpty() == true }.getOrDefault(false)
-        } ?: return "No native runtime bundle for ABI " + Build.SUPPORTED_ABIS.joinToString() + ". Python/pip/grep remain available."
+        } ?: return "No native runtime bundle for ABI " + Build.SUPPORTED_ABIS.joinToString() + ". Ubuntu Python and pip require the bundled ARM64 runtime; only Android-native commands are available on this ABI."
         val assetPath = "runtimes/$abi"
         val manifest = runCatching {
             app.assets.open("$assetPath/manifest.txt").bufferedReader().use { it.readText().trim() }
