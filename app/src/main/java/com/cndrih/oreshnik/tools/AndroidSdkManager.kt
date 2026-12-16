@@ -203,6 +203,9 @@ class AndroidSdkManager(context: Context) {
             } finally {
                 if (backup.exists() && status().installed) backup.deleteRecursively()
                 staging.deleteRecursively()
+                // Keep only the installed SDK in Ubuntu; the verified 1+ GiB ZIP
+                // is a transient download and is not needed for normal operation.
+                if (status().installed) archive.delete()
             }
         }
 
