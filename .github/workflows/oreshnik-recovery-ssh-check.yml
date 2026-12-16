@@ -23,7 +23,7 @@ jobs:
           set -euo pipefail
           for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
             if [[ -z "${!name:-}" ]]; then
-              echo "::error::Missing required value for $name. Add the corresponding ORESHNIK_RECOVERY_* repository secret."
+              echo "::error::Missing required value for $name. Add the corresponding ORESHNIK_VM_* repository secret."
               exit 1
             fi
           done
