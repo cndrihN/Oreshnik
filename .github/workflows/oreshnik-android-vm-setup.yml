@@ -71,7 +71,10 @@ jobs:
           adb version
           java -version
 
-          echo "===== Checking Android Binder kernel support ====="
+          echo "===== Checking Android kernel requirements ====="
+          PAGE_SIZE="$(getconf PAGESIZE)"
+          echo "Kernel memory page size: $PAGE_SIZE"
+          [[ "$PAGE_SIZE" == "4096" ]] || { echo "::error::redroid requires a 4 KB host page size; this VM reports $PAGE_SIZE."; exit 1; }
           grep -E 'CONFIG_ANDROID_BINDER_IPC|CONFIG_ANDROID_BINDERFS|CONFIG_ANDROID_BINDER_DEVICES|CONFIG_COMPAT' "/boot/config-$(uname -r)" || true
           modinfo -p binder_linux
           if ! grep -q '^binder_linux ' /proc/modules; then
@@ -79,10 +82,35 @@ jobs:
           fi
           echo binder_linux | sudo tee /etc/modules-load.d/oreshnik-binder.conf >/dev/null
           printf '%s\n' 'options binder_linux devices="binder,hwbinder,vndbinder"' | sudo tee /etc/modprobe.d/oreshnik-binder.conf >/dev/null
-          ls -l /dev/binder /dev/hwbinder /dev/vndbinder
-          test -e /dev/binder
-          test -e /dev/hwbinder
-          test -e /dev/vndbinder
+          sudo install -d -m 0755 /dev/binderfs
+          if ! mountpoint -q /dev/binderfs; then
+            sudo mount -t binder binder /dev/binderfs
+          fi
+          echo "Binder filesystem devices:"
+          ls -la /dev/binderfs
+          test -e /dev/binderfs/binder
+          test -e /dev/binderfs/hwbinder
+          test -e /dev/binderfs/vndbinder
+          sudo tee /etc/systemd/system/dev-binderfs.mount >/dev/null <<'UNIT'
+          [Unit]
+          Description=Android Binder filesystem
+          DefaultDependencies=no
+          Requires=systemd-modules-load.service
+          After=systemd-modules-load.service
+          Before=docker.service
+
+          [Mount]
+          What=binder
+          Where=/dev/binderfs
+          Type=binder
+          Options=defaults
+
+          [Install]
+          WantedBy=multi-user.target
+          UNIT
+          sudo systemctl daemon-reload
+          sudo systemctl enable dev-binderfs.mount
+          systemctl is-active dev-binderfs.mount
 
           echo "===== Prepare Oreshnik workspace ====="
           sudo install -d -o "$USER" -g "$USER" -m 0755 /opt/oreshnik
