@@ -45,6 +45,8 @@ class UbuntuRuntimeSmokeTest {
             listOf("install", "-y", "--no-install-recommends", "tree"), timeoutSeconds = 240)
         val treeVersion = run(ubuntu, context, project, "tree", listOf("--version"))
         assertTrue("APT-installed command was not executable: $treeVersion", treeVersion.contains("tree"))
+        val niktoVersion = run(ubuntu, context, project, "nikto", listOf("-Version"), timeoutSeconds = 60)
+        assertTrue("Ubuntu Nikto scanner is missing: $niktoVersion", niktoVersion.contains("Nikto"))
         run(ubuntu, context, project, "apt-get", listOf("remove", "-y", "tree"), timeoutSeconds = 180)
     }
 

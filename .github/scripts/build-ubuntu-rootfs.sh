@@ -68,7 +68,7 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
 
 # Install available Ubuntu packages for static analysis and APK reverse engineering.
 OPTIONAL_PACKAGES=()
-for package in apktool jadx smali sqlmap dirsearch wafw00f commix gobuster ffuf radare2 rizin; do
+for package in apktool jadx smali nikto sqlmap dirsearch wafw00f commix gobuster ffuf radare2 rizin; do
   if sudo chroot "$ROOTFS" apt-cache show "$package" >/dev/null 2>&1; then
     OPTIONAL_PACKAGES+=("$package")
   fi
@@ -173,6 +173,12 @@ sudo tee "$ROOTFS/usr/local/bin/xsstrike" >/dev/null <<'EOF'
 #!/bin/sh
 exec /opt/oreshnik-python-tools/bin/python /opt/oreshnik-tools/xsstrike/xsstrike.py "$@"
 EOF
+sudo tee "$ROOTFS/usr/local/bin/dexdump" >/dev/null <<'EOF'
+#!/bin/sh
+exec java -jar /opt/oreshnik-tools/baksmali.jar dump "$@"
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/dexdump"
+
 sudo tee "$ROOTFS/usr/local/bin/python" >/dev/null <<'EOF'
 #!/bin/sh
 exec /usr/bin/python3 "$@"

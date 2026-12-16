@@ -40,8 +40,8 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/php --version
           sudo chroot "$ROOTFS" /usr/bin/java -version
           sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python --version
-          for command in bash python3 pip apt apt-get dpkg git curl node npm php composer java jadx apktool smali baksmali rizin nuclei httpx subfinder gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
-            if ! sudo chroot "$ROOTFS" /usr/bin/env PATH=/opt/oreshnik-python-tools/bin:/usr/local/bin:/usr/bin:/bin command -v "$command" >/dev/null 2>&1; then
+          for command in bash python3 pip apt apt-get dpkg git curl node npm php composer java jadx apktool smali baksmali rizin radare2 nikto nuclei httpx subfinder gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike; do
+            if ! sudo chroot "$ROOTFS" /usr/bin/env PATH=/opt/oreshnik-python-tools/bin:/usr/local/bin:/usr/bin:/bin bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
               echo "::error::Ubuntu runtime is missing required command: $command"
               exit 1
             fi
