@@ -1,0 +1,125 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# This script runs on a native Ubuntu ARM64 GitHub runner. The resulting filesystem
+# is a normal Ubuntu ARM64 rootfs, not an Android/Bionic binary bundle.
+ROOTFS="${RUNNER_TEMP:-/tmp}/oreshnik-ubuntu-rootfs"
+OUTPUT="${GITHUB_WORKSPACE:-$PWD}/ubuntu-runtime"
+RELEASE="noble"
+MIRROR="http://ports.ubuntu.com/ubuntu-ports"
+
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends debootstrap ca-certificates curl git jq zip zstd
+sudo rm -rf "$ROOTFS" "$OUTPUT"
+mkdir -p "$ROOTFS" "$OUTPUT"
+
+sudo debootstrap --arch=arm64 --variant=minbase --include=apt,ca-certificates,locales,nano,procps,ncurses-base "$RELEASE" "$ROOTFS" "$MIRROR"
+
+cat > "$ROOTFS/etc/apt/apt.conf.d/90oreshnik-noninteractive" <<'EOF'
+Dpkg::Options {
+  "--force-confdef";
+  "--force-confold";
+};
+APT::Install-Recommends "false";
+APT::Install-Suggests "false";
+Acquire::Retries "3";
+Acquire::http::Timeout "30";
+Acquire::https::Timeout "30";
+EOF
+
+cat > "$ROOTFS/usr/sbin/policy-rc.d" <<'EOF'
+#!/bin/sh
+# Ubuntu services must not start automatically inside Oreshnik's PRoot userspace.
+exit 101
+EOF
+sudo chmod 755 "$ROOTFS/usr/sbin/policy-rc.d"
+
+# Ubuntu 24.04 uses deb822 sources by default. Enable Universe without replacing
+# the signed Ubuntu archive configuration.
+if [ -f "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources" ]; then
+  sudo sed -i 's/Components: main$/Components: main universe multiverse restricted/' "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources"
+fi
+
+sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
+sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+  bash dash coreutils findutils grep sed gawk diffutils file less nano vim-tiny \
+  tar gzip xz-utils zstd unzip zip p7zip-full bzip2 \
+  curl wget ca-certificates openssl git openssh-client rsync jq sqlite3 \
+  dnsutils iproute2 iputils-ping netcat-openbsd socat procps psmisc strace ltrace \
+  build-essential make cmake ninja-build pkg-config clang lld llvm binutils \
+  python3 python3-venv python3-pip python3-dev python3-setuptools python3-wheel \
+  nodejs npm php-cli php-curl php-mbstring php-xml php-zip php-sqlite3 composer \
+  openjdk-21-jdk-headless golang-go
+
+# Install available Ubuntu packages for static analysis and APK reverse engineering.
+OPTIONAL_PACKAGES=()
+for package in apktool jadx smali sqlmap dirsearch wafw00f commix gobuster ffuf radare2 rizin; do
+  if sudo chroot "$ROOTFS" apt-cache show "$package" >/dev/null 2>&1; then
+    OPTIONAL_PACKAGES+=("$package")
+  fi
+done
+if (("${#OPTIONAL_PACKAGES[@]}" > 0)); then
+  sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${OPTIONAL_PACKAGES[@]}"
+fi
+
+# ProjectDiscovery tools are built natively for Linux ARM64 with pinned releases.
+sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1
+sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install github.com/projectdiscovery/httpx/cmd/httpx@v1.12.0
+sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.16.0
+
+# Retain the existing scanner coverage where a distro package is not available.
+# Python packages are isolated from Ubuntu's externally-managed system interpreter.
+sudo chroot "$ROOTFS" /usr/bin/env python3 -m venv /opt/oreshnik-python-tools
+sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/pip install --no-cache-dir \
+  'dirsearch==0.4.3' 'wafw00f==2.3.1' 'requests==2.32.5'
+if [ -d "$ROOTFS/usr/share/sqlmap" ]; then
+  sudo ln -sfn /usr/share/sqlmap/sqlmap.py "$ROOTFS/usr/local/bin/sqlmap"
+fi
+if [ -d "$ROOTFS/usr/share/dirsearch" ]; then
+  sudo ln -sfn /usr/share/dirsearch/dirsearch.py "$ROOTFS/usr/local/bin/dirsearch"
+fi
+
+# An Android app cannot run Ubuntu systemd services. Avoid service auto-starts and
+# provide an explicit harmless diagnostic stub for scripts that probe systemctl.
+sudo tee "$ROOTFS/usr/local/bin/oreshnik-service-status" >/dev/null <<'EOF'
+#!/bin/sh
+echo "systemd services are not managed inside Oreshnik PRoot userspace." >&2
+exit 1
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/oreshnik-service-status"
+sudo chmod 1777 "$ROOTFS/tmp"
+sudo mkdir -p "$ROOTFS/proc" "$ROOTFS/sys" "$ROOTFS/dev" "$ROOTFS/run" "$ROOTFS/workspace" "$ROOTFS/root/.cache"
+
+# Force a regular resolver file in the guest; the app binds an Android-network-aware
+# resolver file to this location when a command starts.
+sudo rm -f "$ROOTFS/etc/resolv.conf"
+printf 'nameserver 1.1.1.1\nnameserver 8.8.8.8\n' | sudo tee "$ROOTFS/etc/resolv.conf" >/dev/null
+
+# Keep only Ubuntu's package-managed libraries and tools; remove apt caches/locales
+# that are generated by the device and not required for command execution.
+sudo chroot "$ROOTFS" apt-get clean
+sudo rm -rf "$ROOTFS/var/lib/apt/lists/"* "$ROOTFS/var/cache/apt/"* "$ROOTFS/usr/share/doc/"* "$ROOTFS/usr/share/man/"*
+sudo find "$ROOTFS" -type d -name __pycache__ -prune -exec sudo rm -rf {} +
+sudo find "$ROOTFS" -type f -name '*.pyc' -delete
+
+# Preserve package inventory and a first-boot health record inside Ubuntu.
+sudo chroot "$ROOTFS" dpkg-query -W -f='${binary:Package}=${Version}\n' | sudo tee "$ROOTFS/var/lib/oreshnik-packages.initial.txt" >/dev/null
+sudo mkdir -p "$ROOTFS/var/lib/oreshnik"
+sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Node: $(node --version)" "PHP: $(php --version | head -n1)" "Java: $(java -version 2>&1 | head -n1)" "Git: $(git --version)" > /var/lib/oreshnik/runtime-info.txt'
+
+# debootstrap writes some pseudo-files only when mounted on a physical filesystem.
+# Exclude volatile state from the expansion archive.
+sudo tar --numeric-owner --owner=0 --group=0 --hard-dereference --xattrs --acls \
+  --exclude='./proc/*' --exclude='./sys/*' --exclude='./dev/*' --exclude='./run/*' \
+  -czf "$OUTPUT/ubuntu-arm64-rootfs.tar.gz" -C "$ROOTFS" .
+
+sha256sum "$OUTPUT/ubuntu-arm64-rootfs.tar.gz" | awk '{print $1}' > "$OUTPUT/ubuntu-runtime.sha256"
+du -sh "$ROOTFS" "$OUTPUT/ubuntu-arm64-rootfs.tar.gz"
+test "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" -lt 2000000000
+printf 'compressed_bytes=%s\n' "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" > "$OUTPUT/ubuntu-runtime.properties"
+printf 'expanded_bytes=%s\n' "$(sudo du -sb "$ROOTFS" | awk '{print $1}')" >> "$OUTPUT/ubuntu-runtime.properties"
+printf 'rootfs=Ubuntu 24.04 LTS ARM64\narchitecture=arm64\npython=Ubuntu python3\npackage_manager=APT/dpkg\n' >> "$OUTPUT/ubuntu-runtime.properties"
+cat "$OUTPUT/ubuntu-runtime.properties"
