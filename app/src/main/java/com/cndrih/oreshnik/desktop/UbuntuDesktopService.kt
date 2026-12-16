@@ -83,7 +83,7 @@ class UbuntuDesktopService : Service() {
                         set -eu
                         mkdir -p /root/.vnc
                         if ! pgrep -f '[X]vnc :1' >/dev/null 2>&1; then
-                          vncserver :1 -localhost yes -geometry 1280x720 -depth 24
+                          tigervncserver :1 -localhost yes -SecurityTypes None -geometry 1280x720 -depth 24
                         fi
                         exec websockify --web=/usr/share/novnc 6080 127.0.0.1:5901
                     """.trimIndent()
@@ -94,13 +94,13 @@ class UbuntuDesktopService : Service() {
                         .also(manager::configureProot)
                         .start()
                     var ready = false
-                    repeat(40) {
+                    for (attempt in 0 until 40) {
                         if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
                         ready = runCatching {
                             Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
                             true
                         }.getOrDefault(false)
-                        if (ready) return@repeat
+                        if (ready) break
                         delay(500)
                     }
                     check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
@@ -121,7 +121,7 @@ class UbuntuDesktopService : Service() {
             runCatching {
                 val manager = UbuntuRuntimeManager(applicationContext)
                 if (manager.isInstalled()) {
-                    val args = manager.commandArguments("bash", listOf("-c", "vncserver -kill :1 >/dev/null 2>&1 || true; pkill -f 'websockify.*6080' || true"), filesDir)
+                    val args = manager.commandArguments("bash", listOf("-c", "tigervncserver -kill :1 >/dev/null 2>&1 || true"), filesDir)
                     ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args).also(manager::configureProot).start().waitFor()
                 }
             }
