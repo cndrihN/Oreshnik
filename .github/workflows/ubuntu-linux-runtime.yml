@@ -125,8 +125,12 @@ jobs:
           XAPK_ROOT="$RUNNER_TEMP/Oreshnik-xapk"
           rm -rf "$XAPK_ROOT"
           mkdir -p "$XAPK_ROOT/Android/obb/$PACKAGE"
-          cp apks/Oreshnik-debug.apk "$XAPK_ROOT/base.apk"
+          APK_NAME="${PACKAGE}.apk"
+          cp apks/Oreshnik-debug.apk "$XAPK_ROOT/$APK_NAME"
           cp ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME"
+          APK_BYTES="$(stat -c '%s' "$XAPK_ROOT/$APK_NAME")"
+          OBB_BYTES="$(stat -c '%s' "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME")"
+          TOTAL_SIZE=$((APK_BYTES + OBB_BYTES))
           cat > "$XAPK_ROOT/manifest.json" <<EOF
           {
             "xapk_version": 1,
@@ -136,10 +140,11 @@ jobs:
             "version_name": "$VERSION_NAME",
             "min_sdk_version": $MIN_SDK,
             "target_sdk_version": $TARGET_SDK,
+            "total_size": $TOTAL_SIZE,
             "expansions": [
               {
                 "file": "Android/obb/$PACKAGE/$OBB_NAME",
-                "install_location": "Android/obb/$PACKAGE/$OBB_NAME",
+                "install_location": "EXTERNAL_STORAGE",
                 "install_path": "Android/obb/$PACKAGE/$OBB_NAME"
               }
             ]
@@ -151,7 +156,7 @@ jobs:
           unzip -p Oreshnik-ubuntu-runtime.xapk "Android/obb/$PACKAGE/$OBB_NAME" | sha256sum
           echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
           echo "obb_name=$OBB_NAME" >> "$GITHUB_OUTPUT"
-          ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/base.apk" "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME"
+          ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$APK_NAME" "$XAPK_ROOT/Android/obb/$PACKAGE/$OBB_NAME"
           sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS
 
       - name: Upload complete XAPK and build evidence
@@ -230,7 +235,7 @@ jobs:
           cd "$RELEASE_DIR"
           sha256sum -c XAPK-SHA256SUMS
           unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
-          test -s "$EXTRACT_DIR/base.apk"
+          test -s "$EXTRACT_DIR/$PACKAGE.apk"
           test -s "$EXTRACT_DIR/Android/obb/$PACKAGE/$OBB_NAME"
           python3 -m json.tool "$EXTRACT_DIR/manifest.json" > "$REPORT/xapk-manifest.json"
           echo "XAPK SHA256 verified." | tee "$REPORT/deployment.txt"
@@ -259,7 +264,7 @@ jobs:
 
           echo "===== Install app and place the bundled OBB ====="
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
-          adb -s "$D" install "$EXTRACT_DIR/base.apk"
+          adb -s "$D" install "$EXTRACT_DIR/$PACKAGE.apk"
           adb -s "$D" shell mkdir -p "/sdcard/Android/obb/$PACKAGE"
           adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$OBB_NAME"
           adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$OBB_NAME" | tee "$REPORT/obb-install.txt"
