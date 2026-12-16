@@ -302,17 +302,17 @@ jobs:
           PATCH_OBB_NAME: ${{ steps.package.outputs.patch_obb_name }}
         run: |
           set -euo pipefail
-          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
-            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-            "$SSH_USER@$SSH_HOST" "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' bash -s" <<'REMOTE'
+          REMOTE_SCRIPT="$RUNNER_TEMP/oreshnik-oracle-android16.sh"
+          REMOTE_PATH="/tmp/oreshnik-oracle-android16-$UPSTREAM_RUN.sh"
+          cat > "$REMOTE_SCRIPT" <<'REMOTE_SCRIPT_CONTENT'
           set -euo pipefail
-          D=127.0.0.1:5555
-          PACKAGE=com.cndrih.oreshnik
-          RELEASE_DIR="/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN"
-          EXTRACT_DIR="$RELEASE_DIR/xapk"
           REPORT="/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN"
           mkdir -p "$EXTRACT_DIR" "$REPORT"
+          : > "$REPORT/execution-status.txt"
+          exec > >(tee -a "$REPORT/remote-execution.log") 2>&1
+          mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
+          trap 'status=$?; trap - EXIT; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           sha256sum -c XAPK-SHA256SUMS
           unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
@@ -328,12 +328,19 @@ jobs:
           [[ "$ACTUAL_ROOTFS_SHA" == "$EXPECTED_ROOTFS_SHA" ]]
           python3 -m json.tool "$EXTRACT_DIR/manifest.json" > "$REPORT/xapk-manifest.json"
           echo "XAPK and concatenated main/patch OBB SHA256 verified." | tee "$REPORT/deployment.txt"
-
+          mark_step "xapk-and-obb-checksums-verified"
+          
           echo "===== Build and load pinned Linux 7.0 Ashmem compatibility module =====" | tee "$REPORT/ashmem-build.txt"
           KERNEL_RELEASE="$(uname -r)"
           KERNEL_BUILD="/lib/modules/$KERNEL_RELEASE/build"
           sudo apt-get update
-          sudo apt-get install -y build-essential "linux-headers-$KERNEL_RELEASE"
+          sudo apt-get install -y build-essential "linux-headers-$KERNEL_RELEASE" dwarves
+          command -v aarch64-linux-gnu-gcc
+          pahole --version | tee -a "$REPORT/ashmem-build.txt"
+          pahole --version | grep -Fq "1.31" || {
+            echo "::error::pahole 1.31 is required to match the Oracle kernel build."
+            exit 1
+          }
           test -f "$KERNEL_BUILD/Makefile" || {
             echo "::error::Matching kernel headers are unavailable for $KERNEL_RELEASE."
             exit 1
@@ -350,7 +357,43 @@ jobs:
           sudo git -C "$ASHMEM_SOURCE" fetch --depth 1 origin "$ASHMEM_COMMIT"
           sudo git -C "$ASHMEM_SOURCE" checkout --detach "$ASHMEM_COMMIT"
           echo "Kernel=$KERNEL_RELEASE source_commit=$ASHMEM_COMMIT" | tee -a "$REPORT/ashmem-build.txt"
-          sudo make -C "$ASHMEM_SOURCE/ashmem" KDIR="$KERNEL_BUILD" 2>&1 | tee -a "$REPORT/ashmem-build.txt"
+          python3 - "$ASHMEM_SOURCE/ashmem" <<'PY'
+          from pathlib import Path
+          import sys
+          
+          root = Path(sys.argv[1])
+          deps_h = root / "deps.h"
+          deps_c = root / "deps.c"
+          ashmem_c = root / "ashmem.c"
+          
+          header = deps_h.read_text()
+          prototype = "struct vm_area_struct;\nint shmem_zero_setup(struct vm_area_struct *vma);"
+          if "int shmem_zero_setup(struct vm_area_struct *vma);" not in header:
+              needle = "#include <linux/version.h>\n"
+              if needle not in header:
+                  raise SystemExit("deps.h changed unexpectedly; refusing to patch")
+              deps_h.write_text(header.replace(needle, needle + "\n" + prototype + "\n", 1))
+          
+          deps = deps_c.read_text()
+          if '#include "deps.h"' not in deps:
+              needle = "#include <linux/kprobes.h>\n"
+              if needle not in deps:
+                  raise SystemExit("deps.c changed unexpectedly; refusing to patch")
+              deps_c.write_text(deps.replace(needle, needle + '#include "deps.h"\n', 1))
+          
+          source = ashmem_c.read_text()
+          description = 'MODULE_DESCRIPTION("Android ashmem compatibility layer for Redroid");'
+          if "MODULE_DESCRIPTION(" not in source:
+              needle = 'MODULE_LICENSE("GPL v2");'
+              if needle not in source:
+                  raise SystemExit("ashmem.c module metadata changed unexpectedly; refusing to patch")
+              ashmem_c.write_text(source.replace(needle, needle + "\n" + description, 1))
+          PY
+          sudo make -C "$ASHMEM_SOURCE/ashmem" KDIR="$KERNEL_BUILD" CC=aarch64-linux-gnu-gcc 2>&1 | tee -a "$REPORT/ashmem-build.txt"
+          if grep -Eq '(^|[[:space:]])(warning:|WARNING:)' "$REPORT/ashmem-build.txt"; then
+            echo "::error::Ashmem compatibility module build still emits compiler or modpost warnings."
+            exit 1
+          fi
           test -s "$ASHMEM_SOURCE/ashmem/ashmem_linux.ko"
           sudo install -D -m 0644 "$ASHMEM_SOURCE/ashmem/ashmem_linux.ko" "/lib/modules/$KERNEL_RELEASE/extra/ashmem_linux.ko"
           sudo depmod -a "$KERNEL_RELEASE"
@@ -360,7 +403,8 @@ jobs:
           sudo udevadm settle
           test -c /dev/ashmem
           sudo dmesg -T | grep -i 'ashmem.*initialized' | tail -n 5 | tee -a "$REPORT/ashmem-build.txt"
-
+          mark_step "ashmem-module-built-loaded-and-device-verified"
+          
           echo "===== Recreate clean Android 16 test container with Ashmem exposed =====" | tee -a "$REPORT/deployment.txt"
           DATA_DIR="/opt/oreshnik/redroid-data/android16"
           BACKUP_DIR="/opt/oreshnik/redroid-data/android16-pre-ashmem-$UPSTREAM_RUN"
@@ -380,18 +424,19 @@ jobs:
             -p 127.0.0.1:5555:5555 \
             redroid/redroid:16.0.0_64only-latest \
             androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1 | tee -a "$REPORT/deployment.txt"
-
+          mark_step "android16-container-created"
+          
           echo "===== Check Android 16 container ====="
           sudo docker inspect oreshnik-android16 --format 'container={{.State.Status}} restarting={{.State.Restarting}}' | tee -a "$REPORT/deployment.txt"
-          adb connect "$D"
+          adb connect "$D" | tee -a "$REPORT/deployment.txt"
           for attempt in $(seq 1 90); do
-            BOOT="$(timeout 15 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            BOOT="$(timeout 8 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
             if [[ "$BOOT" == "1" ]]; then break; fi
             if [[ "$attempt" -eq 90 ]]; then
               echo "::error::Android 16 did not finish booting."
               sudo docker logs --tail 250 oreshnik-android16 > "$REPORT/container.log" 2>&1 || true
               timeout 30 adb -s "$D" logcat -b all -d -v threadtime > "$REPORT/android16-boot-logcat.txt" 2>&1 || true
-              timeout 15 adb -s "$D" shell getprop > "$REPORT/android16-getprop.txt" 2>&1 || true
+              timeout 8 adb -s "$D" shell getprop > "$REPORT/android16-getprop.txt" 2>&1 || true
               sudo dmesg -T > "$REPORT/oracle-host-dmesg.txt" 2>&1 || true
               sudo docker inspect oreshnik-android16 > "$REPORT/container-inspect.json" 2>&1 || true
               sudo docker top oreshnik-android16 > "$REPORT/container-processes.txt" 2>&1 || true
@@ -399,47 +444,52 @@ jobs:
             fi
             sleep 4
           done
-          [[ "$(adb -s "$D" shell getprop sys.boot_completed | tr -d '\r')" == "1" ]]
-          for attempt in $(seq 1 90); do
-            BOOT="$(timeout 15 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            if [[ "$BOOT" == "1" ]]; then break; fi
-            if [[ "$attempt" -eq 90 ]]; then
-              sudo docker logs --tail 250 oreshnik-android16 | tee "$REPORT/container.log"
-              echo "Android 16 did not finish booting."
-              exit 1
-            fi
-            sleep 4
-          done
-
+          mark_step "android16-boot-completed"
+          ANDROID_RELEASE="$(adb -s "$D" shell getprop ro.build.version.release | tr -d '\r')"
+          ANDROID_SDK="$(adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')"
+          ANDROID_ABI="$(adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')"
           {
-            echo "release=$(adb -s "$D" shell getprop ro.build.version.release | tr -d '\r')"
-            echo "sdk=$(adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')"
-            echo "abi=$(adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')"
+            echo "release=$ANDROID_RELEASE"
+            echo "sdk=$ANDROID_SDK"
+            echo "abi=$ANDROID_ABI"
             adb -s "$D" shell id
           } | tee "$REPORT/device-info.txt"
-          [[ "$(adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')" == "arm64-v8a" ]]
-
+          [[ "$ANDROID_RELEASE" == "16" ]]
+          [[ "$ANDROID_SDK" == "36" ]]
+          [[ "$ANDROID_ABI" == "arm64-v8a" ]]
+          mark_step "android16-release-sdk-and-arm64-verified"
+          
           echo "===== Install app and place the bundled OBB ====="
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
           adb -s "$D" install "$EXTRACT_DIR/$PACKAGE.apk"
           adb -s "$D" shell mkdir -p "/sdcard/Android/obb/$PACKAGE"
           adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
+          adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
           adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME" | tee "$REPORT/obb-install.txt"
           if [[ -n "$PATCH_OBB_NAME" ]]; then
             adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
+            adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
             adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME" | tee -a "$REPORT/obb-install.txt"
           fi
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-androidTest.apk"
           adb -s "$D" shell pm path "$PACKAGE" | tee "$REPORT/package-path.txt"
+          grep -q 'package:' "$REPORT/package-path.txt"
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" | tee "$REPORT/instrumentation-package.txt"
-
+          mark_step "app-and-instrumentation-apk-installed"
+          
           echo "===== Launch Oreshnik with the bundled Ubuntu OBB ====="
           adb -s "$D" logcat -c
           adb -s "$D" shell monkey -p "$PACKAGE" 1
           sleep 20
           adb -s "$D" exec-out screencap -p > "$REPORT/oreshnik-launch.png"
           adb -s "$D" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' > "$REPORT/foreground-activity.txt" || true
-
+          if ! grep -Fq "$PACKAGE" "$REPORT/foreground-activity.txt"; then
+            echo "::error::Oreshnik did not remain in the foreground after launch."
+            adb -s "$D" shell dumpsys activity activities > "$REPORT/activity-diagnostics.txt" || true
+            exit 1
+          fi
+          mark_step "oreshnik-launch-verified"
+          
           echo "===== Run Android instrumentation (Ubuntu/Python/APT test included) ====="
           set +e
           adb -s "$D" shell am instrument -w -r "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/instrumentation.txt"
@@ -451,9 +501,27 @@ jobs:
             echo "Android 16 Ubuntu instrumentation tests failed."
             exit 1
           fi
-          grep -E 'OK \(|Tests run:|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt" || true
+          if ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$REPORT/instrumentation.txt"; then
+            echo "::error::Instrumentation returned success without a positive test-count summary."
+            exit 1
+          fi
+          grep -E 'OK \(|Tests run:|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt"
+          mark_step "ubuntu-runtime-instrumentation-passed"
+          printf 'Android 16, Oreshnik install/launch and Ubuntu runtime instrumentation passed.\n' > "$REPORT/oracle-android16-pass.txt"
           echo "Ubuntu runtime deployment and Android instrumentation completed."
-          REMOTE
+          rm -f "$0"
+          
+          REMOTE_SCRIPT_CONTENT
+          chmod 700 "$REMOTE_SCRIPT"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$REMOTE_SCRIPT" "$SSH_USER@$SSH_HOST:$REMOTE_PATH"
+          ssh -n -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" \
+            "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' bash '$REMOTE_PATH'" < /dev/null
 
       - name: Retrieve Oracle VM deployment report
         if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch')
@@ -464,12 +532,27 @@ jobs:
           UPSTREAM_RUN: ${{ github.run_id }}
         run: |
           set -euo pipefail
-          mkdir -p "$RUNNER_TEMP/oreshnik-ubuntu-report"
+          REPORT_DIR="$RUNNER_TEMP/oreshnik-ubuntu-report"
+          REMOTE_REPORT="/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN"
+          mkdir -p "$REPORT_DIR"
+          ssh -n -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" "test -d '$REMOTE_REPORT'"
           scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-            -r "$SSH_USER@$SSH_HOST:/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN/." \
-            "$RUNNER_TEMP/oreshnik-ubuntu-report/" || true
+            -r "$SSH_USER@$SSH_HOST:$REMOTE_REPORT/." "$REPORT_DIR/"
+          test -s "$REPORT_DIR/deployment.txt"
+          test -s "$REPORT_DIR/ashmem-build.txt"
+          test -s "$REPORT_DIR/xapk-manifest.json"
+          if [[ -s "$REPORT_DIR/oracle-android16-pass.txt" ]]; then
+            for report in execution-status.txt remote-execution.log device-info.txt obb-install.txt package-path.txt instrumentation-package.txt oreshnik-launch.png foreground-activity.txt instrumentation.txt logcat.txt relevant-logcat.txt; do
+              test -s "$REPORT_DIR/$report" || { echo "::error::Missing required Oracle test evidence: $report"; exit 1; }
+            done
+            grep -Eq 'OK \\([1-9][0-9]* tests?\\)' "$REPORT_DIR/instrumentation.txt"
+          fi
+          find "$REPORT_DIR" -maxdepth 1 -type f -printf '%f %s bytes\\n' | sort
 
       - name: Upload Oracle Android 16 test report
         if: always()
@@ -477,9 +560,21 @@ jobs:
         with:
           name: Oreshnik-Ubuntu-Oracle-Android16-report
           path: ${{ runner.temp }}/oreshnik-ubuntu-report/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
 
       - name: Remove temporary SSH credentials
         if: always()
-        run: rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-known-hosts"
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          UPSTREAM_RUN: ${{ github.run_id }}
+        run: |
+          if [[ -s "$RUNNER_TEMP/oreshnik-vm-key" ]]; then
+            ssh -n -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+              "$SSH_USER@$SSH_HOST" "rm -f '/tmp/oreshnik-oracle-android16-$UPSTREAM_RUN.sh'" || true
+          fi
+          rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-known-hosts"
