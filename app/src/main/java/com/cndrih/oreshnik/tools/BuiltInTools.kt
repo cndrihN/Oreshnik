@@ -131,7 +131,8 @@ class DeviceLocationTool(context: Context) : AgentTool {
                 }
                 override fun onProviderEnabled(provider: String) = Unit
                 override fun onProviderDisabled(provider: String) = Unit
-                @Deprecated("Deprecated by Android; retained for legacy location providers.")\n                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
+                @Deprecated("Deprecated by Android; retained for legacy location providers.")
+                override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) = Unit
             }
             continuation.invokeOnCancellation { runCatching { manager.removeUpdates(listener) } }
             try {
