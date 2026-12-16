@@ -34,11 +34,16 @@ exit 101
 EOF
 sudo chmod 755 "$ROOTFS/usr/sbin/policy-rc.d"
 
-# Ubuntu 24.04 uses deb822 sources by default. Enable Universe without replacing
-# the signed Ubuntu archive configuration.
-if [ -f "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources" ]; then
-  sudo sed -i 's/Components: main$/Components: main universe multiverse restricted/' "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources"
-fi
+# debootstrap's minimal seed can leave only the main component enabled. The
+# development, networking, Python and security packages used by Oreshnik are in
+# Ubuntu Universe/Multiverse, so install the supported Noble pockets explicitly.
+sudo rm -f "$ROOTFS/etc/apt/sources.list.d/ubuntu.sources"
+sudo tee "$ROOTFS/etc/apt/sources.list" >/dev/null <<EOF
+deb [arch=arm64] $MIRROR $RELEASE main restricted universe multiverse
+deb [arch=arm64] $MIRROR $RELEASE-updates main restricted universe multiverse
+deb [arch=arm64] $MIRROR $RELEASE-backports main restricted universe multiverse
+deb [arch=arm64] $MIRROR $RELEASE-security main restricted universe multiverse
+EOF
 
 sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
