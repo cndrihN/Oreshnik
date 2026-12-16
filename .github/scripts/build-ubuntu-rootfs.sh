@@ -158,9 +158,9 @@ sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/
 # CGO disabled, then remove the large Go SDK and build caches from the shipped rootfs.
 sudo chroot "$ROOTFS" /usr/bin/env bash -lc '
   set -e
-  mapfile -t go_packages < <(dpkg-query -W -f="\${binary:Package}\\n" "golang*" "golang-*" 2>/dev/null || true)
-  if (( \${#go_packages[@]} )); then
-    DEBIAN_FRONTEND=noninteractive apt-get purge -y "\${go_packages[@]}"
+  mapfile -t go_packages < <(dpkg-query -W -f="${binary:Package}\\n" "golang*" "golang-*" 2>/dev/null || true)
+  if (( ${#go_packages[@]} )); then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y "${go_packages[@]}"
     DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
   fi
   rm -rf /root/.cache/go-build /root/go/pkg/mod/cache /usr/share/gocode
