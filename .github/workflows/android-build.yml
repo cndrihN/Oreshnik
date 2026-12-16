@@ -109,25 +109,6 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash .github/scripts/bundle-frida-server.sh
-      - name: Bundle verified Android/Bionic ARM64 Clang 21.1.8 with NDK r30 sysroot
-        run: bash .github/scripts/bundle-android-clang-toolchain.sh
-      - name: Stage only Android-specific Frida server
-        run: |
-          set -euo pipefail
-          ABI=arm64-v8a
-          NATIVE="app/src/main/jniLibs/$ABI"
-          FRIDA_ZIP="app/src/main/assets/frida-server.zip"
-          mkdir -p "$NATIVE" /tmp/oreshnik-frida-stage
-          test -s "$FRIDA_ZIP"
-          unzip -oq "$FRIDA_ZIP" -d /tmp/oreshnik-frida-stage
-          FRIDA="/tmp/oreshnik-frida-stage/bin/frida-server"
-          test -s "$FRIDA"
-          file "$FRIDA" | grep 'ELF 64-bit LSB.*ARM aarch64' >/dev/null
-          readelf -h "$FRIDA" | grep 'AArch64' >/dev/null
-          cp "$FRIDA" "$NATIVE/libexec_sec_frida-server.so"
-          chmod 755 "$NATIVE/libexec_sec_frida-server.so"
-          echo "Only the Android-specific Frida server is staged as an executable native launcher."
-          ls -lh "$NATIVE/libexec_sec_frida-server.so"
       - name: Download bundled Ubuntu ARM64 root filesystem
         if: inputs.include_ubuntu_runtime
         uses: actions/download-artifact@v4
