@@ -1,0 +1,389 @@
+name: Oreshnik Android VM Deployment and Device Tests
+
+on:
+  workflow_run:
+    workflows: ["Android CI"]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  android16-device-tests:
+    name: Install Oreshnik and run Android 16 instrumentation tests
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Download matching APKs from the completed Android CI run
+        uses: actions/download-artifact@v4
+        with:
+          name: Oreshnik-matching-instrumentation-apks
+          run-id: ${{ github.event.workflow_run.id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apks
+
+      - name: Verify APK artifact hashes and source revision
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apks
+          sha256sum -c SHA256SUMS
+          echo "Upstream Android CI run: ${{ github.event.workflow_run.id }}"
+          echo "Upstream commit: ${{ github.event.workflow_run.head_sha }}"
+          cat BUILD-INFO.txt
+
+      - name: Configure pinned SSH access to Oreshnik VM
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-vm-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::VM SSH host fingerprint mismatch."; exit 1; }
+          echo "Pinned SSH host identity verified."
+
+      - name: Transfer matching APKs to the VM
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            "$SSH_USER@$SSH_HOST" 'mkdir -p /opt/oreshnik/incoming/android-ci'
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk apks/BUILD-INFO.txt apks/SHA256SUMS \
+            "$SSH_USER@$SSH_HOST:/opt/oreshnik/incoming/android-ci/"
+
+      - name: Install APKs, launch Oreshnik and run Android 16 instrumentation tests
+        id: device-tests
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          UPSTREAM_SHA: ${{ github.event.workflow_run.head_sha }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            "$SSH_USER@$SSH_HOST" "UPSTREAM_SHA='$UPSTREAM_SHA' UPSTREAM_RUN='$UPSTREAM_RUN' bash -s" <<'REMOTE'
+          set -euo pipefail
+          D=127.0.0.1:5555
+          APK_DIR=/opt/oreshnik/incoming/android-ci
+          REPORT=/opt/oreshnik/reports/android16-$UPSTREAM_RUN
+          mkdir -p "$REPORT"
+          cd "$APK_DIR"
+          sha256sum -c SHA256SUMS
+          echo "Upstream commit=$UPSTREAM_SHA run=$UPSTREAM_RUN" | tee "$REPORT/build-info.txt"
+
+          sudo docker inspect oreshnik-android16 --format 'container={{.State.Status}} restart={{.State.Restarting}}'
+          adb connect "$D"
+          for attempt in $(seq 1 90); do
+            BOOT="$(timeout 15 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [[ "$BOOT" == "1" ]]; then break; fi
+            if [[ "$attempt" -eq 90 ]]; then
+              echo "Android 16 did not finish booting."
+              sudo docker logs --tail 250 oreshnik-android16
+              exit 1
+            fi
+            sleep 4
+          done
+
+          echo "===== Android 16 identity =====" | tee "$REPORT/device-info.txt"
+          {
+            echo "release=$(adb -s "$D" shell getprop ro.build.version.release | tr -d '\r')"
+            echo "sdk=$(adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')"
+            echo "abi=$(adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')"
+            echo "type=$(adb -s "$D" shell getprop ro.build.type | tr -d '\r')"
+            adb -s "$D" shell id
+          } | tee -a "$REPORT/device-info.txt"
+          adb -s "$D" shell id | grep -q 'uid=0' || { echo "ADB shell is not root."; exit 1; }
+
+          echo "===== Install matching debug and instrumentation APKs ====="
+          adb -s "$D" install -r Oreshnik-debug.apk
+          adb -s "$D" install -r Oreshnik-androidTest.apk
+          adb -s "$D" shell pm path com.cndrih.oreshnik
+          adb -s "$D" shell pm list instrumentation | grep -F 'com.cndrih.oreshnik.test'
+
+          echo "===== Launch Oreshnik ====="
+          adb -s "$D" logcat -c
+          adb -s "$D" shell monkey -p com.cndrih.oreshnik 1
+          sleep 12
+          adb -s "$D" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' | tee "$REPORT/foreground-activity.txt" || true
+          adb -s "$D" exec-out screencap -p > "$REPORT/oreshnik-launch.png"
+
+          echo "===== Run AndroidJUnitRunner instrumentation suite ====="
+          set +e
+          adb -s "$D" shell am instrument -w -r com.cndrih.oreshnik.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$REPORT/instrumentation.txt"
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          adb -s "$D" logcat -d -t 8000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|com\.cndrih\.oreshnik' | tail -600 > "$REPORT/relevant-logcat.txt" || true
+          if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|INSTRUMENTATION_CODE: -[0-9]|FAILURES!!!' "$REPORT/instrumentation.txt"; then
+            echo "::error::Android 16 instrumentation tests failed. See uploaded test report."
+            exit 1
+          fi
+          grep -E 'OK \(|Tests run:|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt" || true
+          echo "Android 16 app install, launch and instrumentation tests completed."
+          REMOTE
+
+      - name: Retrieve Android 16 test report and screenshot
+        if: always()
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/android16-report"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            -r "$SSH_USER@$SSH_HOST:/opt/oreshnik/reports/android16-$UPSTREAM_RUN/." "$RUNNER_TEMP/android16-report/" || true
+
+      - name: Upload Android 16 screenshots and test logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oreshnik-Android16-device-test-report
+          path: ${{ runner.temp }}/android16-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Clean up temporary SSH key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+
+  magisk-android14-trial:
+    name: Build and test Android 14 ARM64 with official Magisk 31.1
+    if: github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Download matching APKs from the completed Android CI run
+        uses: actions/download-artifact@v4
+        with:
+          name: Oreshnik-matching-instrumentation-apks
+          run-id: ${{ github.event.workflow_run.id }}
+          repository: ${{ github.repository }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: apks
+
+      - name: Verify official Magisk release digest and Oreshnik APKs
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd apks
+          sha256sum -c SHA256SUMS
+          echo "Official Magisk release v31.1 SHA256: 89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7"
+
+      - name: Configure pinned SSH access to Oreshnik VM
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-magisk-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-magisk-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-magisk-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-magisk-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::VM SSH host fingerprint mismatch."; exit 1; }
+          echo "Pinned SSH host identity verified."
+
+      - name: Transfer matching Oreshnik APKs to the VM
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-magisk-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-magisk-known-hosts" \
+            "$SSH_USER@$SSH_HOST" 'mkdir -p /opt/oreshnik/incoming/android-ci'
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-magisk-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-magisk-known-hosts" \
+            apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk apks/BUILD-INFO.txt apks/SHA256SUMS \
+            "$SSH_USER@$SSH_HOST:/opt/oreshnik/incoming/android-ci/"
+
+      - name: Build the Android 14 Magisk overlay from official Magisk v31.1 and test the device
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-magisk-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-magisk-known-hosts" \
+            "$SSH_USER@$SSH_HOST" "UPSTREAM_RUN='$UPSTREAM_RUN' bash -s" <<'REMOTE'
+          set -euo pipefail
+          REPORT=/opt/oreshnik/reports/android14-magisk-$UPSTREAM_RUN
+          mkdir -p "$REPORT" /opt/oreshnik/redroid-data/android14-magisk
+          cd /opt/oreshnik
+
+          echo "===== Obtain pinned community bootless-Magisk integration source ====="
+          if [ ! -d /opt/oreshnik/redroid-magisk-builder/.git ]; then
+            git clone https://github.com/ayasa520/redroid-script.git /opt/oreshnik/redroid-magisk-builder
+          fi
+          git -C /opt/oreshnik/redroid-magisk-builder fetch --depth 1 origin 9b1a3478ddde4e8215c955309cfaff676ba52927
+          git -C /opt/oreshnik/redroid-magisk-builder checkout --detach 9b1a3478ddde4e8215c955309cfaff676ba52927
+          git -C /opt/oreshnik/redroid-magisk-builder rev-parse HEAD | tee "$REPORT/builder-commit.txt"
+
+          echo "===== Download and verify the official Magisk APK ====="
+          MAGISK_CACHE="$HOME/.cache/redroid/downloads"
+          mkdir -p "$MAGISK_CACHE"
+          MAGISK_APK="$MAGISK_CACHE/magisk-v31.1.apk"
+          curl -fL --retry 3 --retry-delay 2 \
+            https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk \
+            -o "$MAGISK_APK"
+          echo "89cefac0a318afa39fb3880c45c87b036c05bc1ebf02a7a715b7f8d7c26ac6e7  $MAGISK_APK" | sha256sum -c -
+          MAGISK_MD5="$(md5sum "$MAGISK_APK" | awk '{print $1}')"
+
+          echo "===== Pin integration script to the verified official APK ====="
+          cd /opt/oreshnik/redroid-magisk-builder
+          python3 - "$MAGISK_MD5" <<'PY'
+          import pathlib, re, sys
+          path = pathlib.Path("stuff/magisk.py")
+          text = path.read_text()
+          text, n1 = re.subn(r'act_md5 = "[0-9a-fA-F]+"', f'act_md5 = "{sys.argv[1]}"', text, count=1)
+          text, n2 = re.subn(r'dl_link = "https://github.com/ayasa520/Magisk/releases/download/v31\.1/Magisk-v31\.1\.apk"', 'dl_link = "https://github.com/topjohnwu/Magisk/releases/download/v31.1/Magisk-v31.1.apk"', text, count=1)
+          if n1 != 1 or n2 != 1:
+              raise SystemExit("Could not safely pin the Magisk builder to the verified official APK.")
+          path.write_text(text)
+          PY
+          python3 -m venv .venv
+          . .venv/bin/activate
+          python -m pip install --disable-pip-version-check 'requests>=2.32' 'tqdm>=4.66'
+          python redroid.py --android-version 14.0.0 --install-magisk
+
+          echo "===== Verify built image and launch isolated Android 14 device ====="
+          IMAGE=redroid/redroid:14.0.0_magisk
+          sudo docker image inspect "$IMAGE" --format 'Magisk image platform={{.Os}}/{{.Architecture}}'
+          if sudo docker container inspect oreshnik-android14-magisk >/dev/null 2>&1; then
+            sudo docker rm -f oreshnik-android14-magisk
+          fi
+          sudo docker run -d \
+            --name oreshnik-android14-magisk \
+            --restart unless-stopped \
+            --privileged \
+            --memory 8g \
+            --cpus 1 \
+            -v /opt/oreshnik/redroid-data/android14-magisk:/data \
+            -p 127.0.0.1:5556:5555 \
+            "$IMAGE" \
+            androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1
+          D=127.0.0.1:5556
+          adb connect "$D"
+          for attempt in $(seq 1 120); do
+            STATE="$(adb -s "$D" get-state 2>/dev/null || true)"
+            BOOT="$(timeout 15 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            if [[ "$STATE" == "device" && "$BOOT" == "1" ]]; then break; fi
+            if [[ "$attempt" -eq 120 ]]; then
+              echo "Android 14 Magisk container did not boot successfully."
+              sudo docker logs --tail 300 oreshnik-android14-magisk | tee "$REPORT/container.log"
+              exit 1
+            fi
+            sleep 5
+          done
+
+          echo "===== Verify Magisk installation =====" | tee "$REPORT/magisk-check.txt"
+          {
+            echo "release=$(adb -s "$D" shell getprop ro.build.version.release | tr -d '\r')"
+            echo "sdk=$(adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')"
+            echo "abi=$(adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')"
+            echo "magisk_package=$(adb -s "$D" shell pm path com.topjohnwu.magisk 2>&1 | tr -d '\r' || true)"
+            echo "magisk_binary=$(adb -s "$D" shell 'test -x /system/etc/init/magisk/magisk && /system/etc/init/magisk/magisk -v' 2>&1 | tr -d '\r' || true)"
+            echo "magisk_su=$(adb -s "$D" shell 'su -c id' 2>&1 | tr -d '\r' || true)"
+          } | tee -a "$REPORT/magisk-check.txt"
+          if grep -Eq 'uid=0\(root\)' "$REPORT/magisk-check.txt"; then
+            echo "MAGISK_SU_ROOT=verified" | tee -a "$REPORT/magisk-status.txt"
+          else
+            echo "MAGISK_SU_ROOT=not_verified" | tee -a "$REPORT/magisk-status.txt"
+            echo "::warning::Android 14 container booted, but MagiskSU did not verify as root; preserve logs for follow-up."
+          fi
+
+          echo "===== Install and launch Oreshnik on Android 14 Magisk device ====="
+          cd /opt/oreshnik/incoming/android-ci
+          sha256sum -c SHA256SUMS
+          adb -s "$D" install -r Oreshnik-debug.apk
+          adb -s "$D" install -r Oreshnik-androidTest.apk
+          adb -s "$D" shell pm path com.cndrih.oreshnik
+          adb -s "$D" shell monkey -p com.cndrih.oreshnik 1
+          sleep 10
+          adb -s "$D" exec-out screencap -p > "$REPORT/oreshnik-launch.png"
+
+          echo "===== Run Android 14 instrumentation suite ====="
+          set +e
+          adb -s "$D" shell am instrument -w -r com.cndrih.oreshnik.test/androidx.test.runner.AndroidJUnitRunner 2>&1 | tee "$REPORT/instrumentation.txt"
+          TEST_EXIT=${PIPESTATUS[0]}
+          set -e
+          adb -s "$D" logcat -d -t 8000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|com\.cndrih\.oreshnik' | tail -600 > "$REPORT/relevant-logcat.txt" || true
+          if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|INSTRUMENTATION_CODE: -[0-9]|FAILURES!!!' "$REPORT/instrumentation.txt"; then
+            echo "::warning::Android 14 instrumentation tests reported failures; review the device-test report."
+          else
+            echo "Android 14 instrumentation suite passed."
+          fi
+          echo "Android 14 Magisk trial complete."
+          REMOTE
+
+      - name: Retrieve Android 14 Magisk report
+        if: always()
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          UPSTREAM_RUN: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/android14-magisk-report"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-magisk-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-magisk-known-hosts" \
+            -r "$SSH_USER@$SSH_HOST:/opt/oreshnik/reports/android14-magisk-$UPSTREAM_RUN/." "$RUNNER_TEMP/android14-magisk-report/" || true
+
+      - name: Upload Android 14 Magisk test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Oreshnik-Android14-Magisk-test-report
+          path: ${{ runner.temp }}/android14-magisk-report/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Clean up temporary SSH key
+        if: always()
+        shell: bash
+        run: rm -f "$RUNNER_TEMP/oreshnik-magisk-key" "$RUNNER_TEMP/oreshnik-magisk-known-hosts"
