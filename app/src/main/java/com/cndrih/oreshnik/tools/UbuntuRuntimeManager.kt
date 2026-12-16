@@ -5,6 +5,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.system.Os
 import com.cndrih.oreshnik.AppFileLogger
+import com.cndrih.oreshnik.BuildConfig
 import org.apache.commons.compress.archivers.tar.TarArchiveInputStream
 import java.io.BufferedInputStream
 import java.io.File
@@ -228,6 +229,36 @@ internal class UbuntuRuntimeManager(context: Context) {
         }
     }
 
+    fun prootExecutable(): File = proot
+
+    fun availableCommandNames(limit: Int = 400): List<String> {
+        if (!isInstalled()) return emptyList()
+        val names = linkedSetOf<String>()
+        listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin").forEach { directory ->
+            File(rootfs, directory).listFiles().orEmpty().forEach { file ->
+                if (file.name.matches(Regex("[A-Za-z0-9_.+@-]{1,96}")) &&
+                    (file.isFile || runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false))) {
+                    names += file.name
+                }
+            }
+        }
+        return names.sorted().take(limit)
+    }
+
+    fun isPackageManagerMutation(command: String, args: List<String>): Boolean {
+        val verb = args.firstOrNull()?.lowercase().orEmpty()
+        return when (command) {
+            "apt", "apt-get" -> verb in setOf("update", "upgrade", "full-upgrade", "dist-upgrade", "install", "reinstall", "remove", "purge", "autoremove", "autoclean", "clean")
+            "dpkg" -> verb in setOf("-i", "--install", "-r", "--remove", "-P", "--purge", "--unpack", "--configure")
+            "pip", "pip3" -> verb in setOf("install", "uninstall")
+            "npm" -> verb in setOf("install", "uninstall", "update", "ci", "link")
+            "composer" -> verb in setOf("install", "update", "require", "remove", "global")
+            "python", "python3" -> args.take(2).let { it.size == 2 && it[0] == "-m" && it[1] in setOf("pip", "pip3") } &&
+                args.drop(2).firstOrNull() in setOf("install", "uninstall")
+            else -> false
+        }
+    }
+
     fun isCommandAvailable(command: String): Boolean {
         if (!isInstalled() || !command.matches(Regex("[A-Za-z0-9_.+@-]{1,96}"))) return false
         val locations = listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin")
@@ -281,6 +312,10 @@ internal class UbuntuRuntimeManager(context: Context) {
         processBuilder.environment()["PROOT_TMP_DIR"] = File(app.cacheDir, "proot-tmp").apply { mkdirs() }.absolutePath
         processBuilder.environment().remove("LD_LIBRARY_PATH")
         processBuilder.environment().remove("LD_PRELOAD")
+        listOf("JAVA_HOME", "JDK_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "COMPOSER_HOME",
+            "npm_config_cache", "npm_package_config_node_gyp_nodedir", "RZ_PREFIX", "R2_PREFIX",
+            "R2_LIBR_PLUGINS", "R2_LIBDIR", "R2_DATDIR", "ORESHNIK_NDK_HOME", "ANDROID_SYSROOT")
+            .forEach { processBuilder.environment().remove(it) }
     }
 
     fun invalidateCommandInventory() {
