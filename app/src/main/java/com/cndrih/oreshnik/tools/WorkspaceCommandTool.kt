@@ -55,7 +55,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         active.get()?.let(WorkspaceProcessTreeTerminator::requestTermination)
     }
 
-    /** Commands the agent may safely advertise: built-ins/embedded runtimes plus executables verified on this device. */
+    /** Commands the agent may safely advertise: built-in adapters and Ubuntu Linux commands verified in the installed rootfs. */
     private fun isCategoryEnabled(category: String): Boolean {
         val categories = app.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
         if (category == "security_audit" &&
