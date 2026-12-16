@@ -72,6 +72,12 @@ class UbuntuRuntimeSmokeTest {
         val logrotate = run(ubuntu, context, project, "logrotate", listOf("--version"))
         assertTrue("Linux logrotate is unavailable inside Ubuntu: $logrotate", logrotate.contains("logrotate"))
 
+        val logMarker = "ubuntu-runtime-log-smoke-${System.currentTimeMillis()}"
+        run(ubuntu, context, project, "oreshnik-log", listOf(logMarker))
+        val guestLog = File(ubuntu.persistentLogDirectory, "runtime.log")
+        assertTrue("Ubuntu system log was not persisted to the app-private log mount.",
+            guestLog.isFile && guestLog.readText().contains(logMarker))
+
         // Install the Linux/AArch64 Android SDK in the same persistent Ubuntu rootfs.
         // This is deliberately not embedded in the APK or the multi-part OBB payload.
         val sdk = runBlocking { AndroidSdkManager(context).installOrUpdate() }
