@@ -687,7 +687,7 @@ class MainActivity : AppCompatActivity() {
             setTextColor(getColor(R.color.text_primary))
         }
         val file = TextView(this).apply {
-            text = "Preparing bundled tools…"
+            text = "Preparing the Ubuntu Linux runtime…"
             textSize = 12f
             setTextColor(getColor(R.color.text_secondary))
             setPadding(0, dp(12), 0, dp(8))
@@ -719,7 +719,7 @@ class MainActivity : AppCompatActivity() {
             dialog.dismiss()
             toast("Workspace setup continues in the background. Check your notifications for progress.")
         }
-        taskNotifications.runtimeProgress("Starting bundled workspace runtime installation…", 0, 1)
+        taskNotifications.runtimeProgress("Preparing Ubuntu Linux workspace runtime…", 0, 1)
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -739,7 +739,7 @@ class MainActivity : AppCompatActivity() {
             }
             result.onSuccess {
                 AppFileLogger.info("RuntimeInstaller", "First-run runtime extraction completed: $it")
-                taskNotifications.runtimeFinished(true, "Workspace runtimes and bundled tools are ready.")
+                taskNotifications.runtimeFinished(true, "Ubuntu Linux runtime is ready.")
                 prefs.firstRunSetupComplete = true
                 prefs.runtimeInstallSuccessVersion = currentRuntimeBuildVersion()
                 if (prefs.rootAccessEnabled) lifecycleScope.launch(Dispatchers.IO) {
@@ -750,7 +750,7 @@ class MainActivity : AppCompatActivity() {
                 percent.text = "100% · Setup complete"
                 file.text = it
                 window.decorView.postDelayed({ if (!isFinishing) dialog.dismiss() }, 900)
-                toast("Workspace and bundled tools are ready")
+                toast("Ubuntu Linux runtime is ready")
             }.onFailure { error ->
                 AppFileLogger.error("RuntimeInstaller", "First-run runtime extraction failed", error)
                 taskNotifications.runtimeFinished(false, error.message ?: "Runtime extraction failed. Open Oreshnik and retry setup.")
@@ -764,14 +764,6 @@ class MainActivity : AppCompatActivity() {
                     )
                     .setPositiveButton("Retry") { _, _ -> runRuntimeSetupProgress() }
                     .setNegativeButton("Dismiss", null)
-                    .setNeutralButton("Save ZIP") { _, _ ->
-                        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                            addCategory(Intent.CATEGORY_OPENABLE)
-                            type = "application/zip"
-                            putExtra(Intent.EXTRA_TITLE, "Oreshnik-decompilers.zip")
-                        }
-                        startExternalActivityForResult(intent, requestSaveDecompilerArchive)
-                    }
                     .setCancelable(true)
                     .show()
             }
@@ -12971,6 +12963,59 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun showUbuntuRuntimeDiagnostics() {
+        lifecycleScope.launch {
+            val details = withContext(Dispatchers.IO) {
+                val ubuntu = com.cndrih.oreshnik.tools.UbuntuRuntimeManager(applicationContext)
+                val sdk = AndroidSdkManager(applicationContext).status()
+                buildString {
+                    appendLine(ubuntu.runtimeDescription())
+                    appendLine()
+                    appendLine("Android SDK status: §{sdk.message}")
+                    appendLine("Ubuntu root: §{ubuntu.rootfs.absolutePath}")
+                    appendLine("SDK root: /opt/android-sdk")
+                    appendLine("Persistent logs: §{ubuntu.persistentLogDirectory.absolutePath}")
+                    appendLine("Free Ubuntu storage: §{formatStorageBytes(ubuntu.rootfs.usableSpace)}")
+                }
+            }
+            oreshnikAlertDialogBuilder(this@MainActivity)
+                .setTitle("Ubuntu runtime diagnostics")
+                .setMessage(details)
+                .setPositiveButton("Install / update SDK") { _, _ -> confirmAndroidSdkInstall() }
+                .setNegativeButton("Close", null)
+                .show()
+        }
+    }
+
+    private fun showUbuntuRuntimeLogs() {
+        val ubuntu = com.cndrih.oreshnik.tools.UbuntuRuntimeManager(applicationContext)
+        val guestLog = File(ubuntu.persistentLogDirectory, "runtime.log")
+        val commandLog = File(ubuntu.persistentLogDirectory, "commands.log")
+        val text = buildString {
+            appendLine("Ubuntu runtime log")
+            appendLine("Path: §{guestLog.absolutePath}")
+            appendLine(if (guestLog.isFile) guestLog.readLines().takeLast(250).joinToString("\n") else "No guest runtime log entries yet.")
+            appendLine()
+            appendLine("Command execution log")
+            appendLine(if (commandLog.isFile) commandLog.readLines().takeLast(250).joinToString("\n") else "No command log entries yet.")
+            appendLine()
+            appendLine("Android application diagnostics")
+            appendLine(AppFileLogger.latestText(160).takeLast(12000))
+        }
+        oreshnikAlertDialogBuilder(this).setTitle("Ubuntu & Android runtime logs")
+            .setMessage(text.takeLast(28000))
+            .setNeutralButton("Share logs") { _, _ ->
+                val share = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_SUBJECT, "Oreshnik Ubuntu runtime logs")
+                    putExtra(Intent.EXTRA_TEXT, text.takeLast(80000))
+                }
+                startExternalActivity(Intent.createChooser(share, "Share Oreshnik runtime logs"))
+            }
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
     internal fun showDiagnosticLogs() {
         oreshnikAlertDialogBuilder(this).setTitle("Oreshnik diagnostic logs")
             .setMessage(AppFileLogger.latestText(350))
@@ -13347,14 +13392,14 @@ class MainActivity : AppCompatActivity() {
         val manager = AndroidSdkManager(this)
         val current = manager.status()
         oreshnikAlertDialogBuilder(this)
-            .setTitle(if (current.installed) "Repair Android SDK?" else "Install Android SDK?")
+            .setTitle(if (current.installed) "Update Android SDK in Ubuntu?" else "Install Android SDK in Ubuntu?")
             .setMessage(
-                "Oreshnik will download official Google Android platform/build-tools packages for APIs 35 and 36, verify their checksums, replace desktop-host AAPT/AIDL/zipalign with packaged Android/Bionic executables, and install the SDK into private app storage.\n\n" +
-                    "The download requires internet access and several hundred MB of temporary/storage space. Continuing confirms acceptance of the official Android SDK package terms.\n\n" +
-                    "This on-device toolchain supports Java/Kotlin Android projects using the bundled ECJ Java compiler. C/C++ NDK projects still use desktop CI."
+                "Oreshnik will install a checksum-verified Linux ARM64 Android SDK inside Ubuntu: Android Platform 36, Build Tools 36.0.0, Platform Tools 37.0.1, Command-line Tools 22.0, CMake and Android NDK ${AndroidSdkManager.NDK_VERSION}.\n\n" +
+                    "The archive is downloaded on demand and is not included in the APK/OBB. Allow at least 5 GiB of free private storage for the download and extracted SDK/NDK. The binaries are Linux/glibc ARM64 tools and run inside Ubuntu PRoot, not as Android/Bionic executables.\n\n" +
+                    "The SDK bundle is a third-party reproducible AArch64 build of the Android toolchain. Oreshnik verifies its pinned SHA-256 and checks ARM64 ELF architecture before activation."
             )
             .setNegativeButton("Cancel", null)
-            .setPositiveButton(if (current.installed) "Repair SDK" else "Install SDK") { _, _ ->
+            .setPositiveButton(if (current.installed) "Update SDK" else "Install SDK") { _, _ ->
                 val container = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     setPadding(dp(20), dp(12), dp(20), dp(12))
@@ -13371,25 +13416,23 @@ class MainActivity : AppCompatActivity() {
                 container.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
                 container.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
                 val dialog = oreshnikAlertDialogBuilder(this)
-                    .setTitle("Android build environment")
+                    .setTitle("Ubuntu Android SDK")
                     .setView(container)
                     .setCancelable(false)
                     .create()
                 dialog.show()
                 lifecycleScope.launch {
                     val result = runCatching {
-                        withContext(Dispatchers.IO) {
-                            manager.installOrRepair { stage, done, total ->
-                                runOnUiThread {
-                                    if (!isFinishing && dialog.isShowing) {
-                                        status.text = stage
-                                        if (total > 0L) {
-                                            progress.isIndeterminate = false
-                                            progress.progress = ((done.toDouble() / total.toDouble()) * 1000.0)
-                                                .toInt().coerceIn(0, 1000)
-                                        } else {
-                                            progress.isIndeterminate = true
-                                        }
+                        manager.installOrRepair { stage, done, total ->
+                            runOnUiThread {
+                                if (!isFinishing && dialog.isShowing) {
+                                    status.text = stage
+                                    if (total > 0L) {
+                                        progress.isIndeterminate = false
+                                        progress.progress = ((done.toDouble() / total.toDouble()) * 1000.0)
+                                            .toInt().coerceIn(0, 1000)
+                                    } else {
+                                        progress.isIndeterminate = true
                                     }
                                 }
                             }
@@ -13398,14 +13441,13 @@ class MainActivity : AppCompatActivity() {
                     dialog.dismiss()
                     result.onSuccess { installed ->
                         oreshnikAlertDialogBuilder(this@MainActivity)
-                            .setTitle("Android SDK verified")
-                            .setMessage(installed.message + "\n\nSDK path: " + installed.root.absolutePath +
-                                "\n\nAndroid NDK/CMake native compilation remains unavailable on-device.")
+                            .setTitle("Ubuntu Android SDK verified")
+                            .setMessage(installed.message + "\n\nSDK path inside Ubuntu: /opt/android-sdk\n\nGradle, AAPT2, Platform Tools and NDK now run from the same Ubuntu command environment as the AI workspace.")
                             .setPositiveButton("OK") { _, _ -> settings() }
                             .show()
                     }.onFailure { error ->
                         oreshnikAlertDialogBuilder(this@MainActivity)
-                            .setTitle("Android SDK setup failed")
+                            .setTitle("Ubuntu Android SDK setup failed")
                             .setMessage(error.message ?: "Unknown SDK installation error")
                             .setPositiveButton("OK") { _, _ -> settings() }
                             .show()
@@ -13414,7 +13456,6 @@ class MainActivity : AppCompatActivity() {
             }
             .show()
     }
-
     private fun selectedRepairClient(): Pair<ProviderProfile, OpenAiCompatibleClient>? {
         val provider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
         if (provider.model.isBlank()) return null
