@@ -67,6 +67,56 @@ if (("${#OPTIONAL_PACKAGES[@]}" > 0)); then
   sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${OPTIONAL_PACKAGES[@]}"
 fi
 
+# Ship reproducible upstream Java CLI tools in Ubuntu when a Noble package is
+# unavailable. These are Linux-independent Java archives, not Android binaries.
+TOOL_CACHE="$RUNNER_TEMP/oreshnik-linux-cli-tools"
+rm -rf "$TOOL_CACHE"
+mkdir -p "$TOOL_CACHE/jadx" "$TOOL_CACHE/smali"
+JADX_ZIP="$TOOL_CACHE/jadx-1.5.7.zip"
+curl -fL --retry 4 --retry-all-errors \
+  https://github.com/skylot/jadx/releases/download/v1.5.7/jadx-1.5.7.zip -o "$JADX_ZIP"
+echo "1755e4242ade71a077438723689f404079592ec7764a3a0572f98fef94ebcbf3  $JADX_ZIP" | sha256sum -c -
+unzip -q "$JADX_ZIP" -d "$TOOL_CACHE/jadx"
+JADX_HOME="$(find "$TOOL_CACHE/jadx" -type f -path '*/bin/jadx' -print -quit | sed 's#/bin/jadx$##')"
+test -n "$JADX_HOME"
+sudo rm -rf "$ROOTFS/opt/oreshnik-tools/jadx"
+sudo mkdir -p "$ROOTFS/opt/oreshnik-tools"
+sudo cp -a "$JADX_HOME" "$ROOTFS/opt/oreshnik-tools/jadx"
+sudo tee "$ROOTFS/usr/local/bin/jadx" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-tools/jadx/bin/jadx "$@"
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/jadx"
+
+APKTOOL_JAR="$TOOL_CACHE/apktool-3.0.3.jar"
+curl -fL --retry 4 --retry-all-errors \
+  https://github.com/iBotPeaches/Apktool/releases/download/v3.0.3/apktool_3.0.3.jar -o "$APKTOOL_JAR"
+echo "dbf930b076c6b9be08d57c449cacefc3bdd6b71ebd59b3066fc0e1f5b14f9423  $APKTOOL_JAR" | sha256sum -c -
+sudo install -D -m 644 "$APKTOOL_JAR" "$ROOTFS/opt/oreshnik-tools/apktool.jar"
+sudo tee "$ROOTFS/usr/local/bin/apktool" >/dev/null <<'EOF'
+#!/bin/sh
+exec java -jar /opt/oreshnik-tools/apktool.jar "$@"
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/apktool"
+
+SMALI_VERSION=3.0.10
+for tool in smali baksmali; do
+  JAR="$TOOL_CACHE/smali/$tool.jar"
+  curl -fL --retry 4 --retry-all-errors \
+    "https://github.com/baksmali/smali/releases/download/$SMALI_VERSION/$tool-$SMALI_VERSION-fat-release.jar" -o "$JAR"
+  if [ "$tool" = smali ]; then
+    echo "32fa0e88a6c397b3922201adf5f3e534fbaed5a663c71d0c558c3ddce0af844a  $JAR" | sha256sum -c -
+  else
+    echo "37ae4a41a8886e15c20b8362fa4250f96bbdb55e1a608199ad8b5dff068b588f  $JAR" | sha256sum -c -
+  fi
+  sudo install -D -m 644 "$JAR" "$ROOTFS/opt/oreshnik-tools/$tool.jar"
+  sudo tee "$ROOTFS/usr/local/bin/$tool" >/dev/null <<EOF
+#!/bin/sh
+exec java -jar /opt/oreshnik-tools/$tool.jar "\$@"
+EOF
+  sudo chmod 755 "$ROOTFS/usr/local/bin/$tool"
+done
+
 # ProjectDiscovery tools are built natively for Linux ARM64 with pinned releases.
 sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
   go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1
@@ -83,20 +133,20 @@ sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.go
 # into the Android APK and project dependencies stay isolated from system Python.
 sudo chroot "$ROOTFS" /usr/bin/env python3 -m venv /opt/oreshnik-python-tools
 sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/pip install --no-cache-dir \
-  'dirsearch==0.4.3' 'wafw00f==2.3.1' 'requests==2.32.5'
-sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/pip install --no-cache-dir \
+  'dirsearch==0.4.3' 'wafw00f==2.3.1' 'requests==2.32.5' \
   'terminaltables==3.1.10' 'fuzzywuzzy==0.18.0' 'tld==0.13.1'
 sudo chroot "$ROOTFS" /usr/bin/env bash -lc '
   set -e
   mkdir -p /opt/oreshnik-tools
-  if ! command -v commix >/dev/null 2>&1; then
-    git clone --depth 1 https://github.com/commixproject/commix.git /opt/oreshnik-tools/commix
-  fi
-  if ! command -v xsstrike >/dev/null 2>&1; then
-    git clone --depth 1 https://github.com/s0md3v/XSStrike.git /opt/oreshnik-tools/xsstrike
-    /opt/oreshnik-python-tools/bin/pip install --no-cache-dir -r /opt/oreshnik-tools/xsstrike/requirements.txt
-  fi
+  git clone --depth 1 https://github.com/sqlmapproject/sqlmap.git /opt/oreshnik-tools/sqlmap
+  git clone --depth 1 https://github.com/commixproject/commix.git /opt/oreshnik-tools/commix
+  git clone --depth 1 https://github.com/s0md3v/XSStrike.git /opt/oreshnik-tools/xsstrike
+  /opt/oreshnik-python-tools/bin/pip install --no-cache-dir -r /opt/oreshnik-tools/xsstrike/requirements.txt
 '
+sudo tee "$ROOTFS/usr/local/bin/sqlmap" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/python /opt/oreshnik-tools/sqlmap/sqlmap.py "$@"
+EOF
 sudo tee "$ROOTFS/usr/local/bin/dirsearch" >/dev/null <<'EOF'
 #!/bin/sh
 exec /opt/oreshnik-python-tools/bin/dirsearch "$@"
@@ -113,8 +163,21 @@ sudo tee "$ROOTFS/usr/local/bin/xsstrike" >/dev/null <<'EOF'
 #!/bin/sh
 exec /opt/oreshnik-python-tools/bin/python /opt/oreshnik-tools/xsstrike/xsstrike.py "$@"
 EOF
+sudo tee "$ROOTFS/usr/local/bin/python" >/dev/null <<'EOF'
+#!/bin/sh
+exec /usr/bin/python3 "$@"
+EOF
+sudo tee "$ROOTFS/usr/local/bin/pip" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/pip "$@"
+EOF
+sudo tee "$ROOTFS/usr/local/bin/pip3" >/dev/null <<'EOF'
+#!/bin/sh
+exec /opt/oreshnik-python-tools/bin/pip3 "$@"
+EOF
+sudo chmod 755 "$ROOTFS/usr/local/bin/python" "$ROOTFS/usr/local/bin/pip" "$ROOTFS/usr/local/bin/pip3"
 sudo chmod 755 "$ROOTFS/usr/local/bin/dirsearch" "$ROOTFS/usr/local/bin/wafw00f" \
-  "$ROOTFS/usr/local/bin/commix" "$ROOTFS/usr/local/bin/xsstrike"
+  "$ROOTFS/usr/local/bin/commix" "$ROOTFS/usr/local/bin/xsstrike" "$ROOTFS/usr/local/bin/sqlmap"
 
 # An Android app cannot run Ubuntu systemd services. Avoid service auto-starts and
 # provide an explicit harmless diagnostic stub for scripts that probe systemctl.
