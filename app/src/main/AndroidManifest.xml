@@ -7,9 +7,7 @@
     <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
     <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
     <uses-permission android:name="android.permission.READ_CALENDAR"/>
-    <!-- Voice mode (speech recognition). Camera / video capture use the system camera app and need no permission. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
-    <!-- User-approved foreground microphone, screen projection and floating assistant sessions. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION"/>
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW"/>
@@ -29,38 +27,23 @@
         <provider android:name="androidx.core.content.FileProvider" android:authorities="${applicationId}.fileprovider" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/file_paths"/>
         </provider>
-        <service android:name=".notifications.AgentTaskForegroundService"
-            android:exported="false"
-            android:stopWithTask="false"
-            android:foregroundServiceType="dataSync"/>
-        <service android:name=".interview.InterviewAudioCaptureService"
-            android:exported="false"
-            android:stopWithTask="false"
-            android:foregroundServiceType="microphone"/>
-        <service android:name=".interview.ScreenRecordingService"
-            android:exported="false"
-            android:stopWithTask="false"
-            android:foregroundServiceType="mediaProjection"/>
-        <service android:name=".network.OreshnikVpnService"
-            android:permission="android.permission.BIND_VPN_SERVICE"
-            android:exported="true"
-            android:foregroundServiceType="systemExempted"
-            android:label="Oreshnik VPN">
+        <service android:name=".notifications.AgentTaskForegroundService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync"/>
+        <service android:name=".desktop.UbuntuDesktopService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync"/>
+        <service android:name=".interview.InterviewAudioCaptureService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="microphone"/>
+        <service android:name=".interview.ScreenRecordingService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaProjection"/>
+        <service android:name=".network.OreshnikVpnService" android:permission="android.permission.BIND_VPN_SERVICE" android:exported="true" android:foregroundServiceType="systemExempted" android:label="Oreshnik VPN">
             <intent-filter><action android:name="android.net.VpnService"/></intent-filter>
         </service>
         <service android:name=".device.DeviceUseAccessibilityService" android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE" android:exported="true" android:label="Oreshnik Device Use">
             <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
             <meta-data android:name="android.accessibilityservice" android:resource="@xml/device_use_accessibility_service"/>
         </service>
-        <!-- Rotation / resize / font-scale changes are handled in MainActivity.onConfigurationChanged so a running agent task survives.
-             uiMode is deliberately NOT listed: a light/dark switch still recreates the activity so every color is re-resolved. -->
-        <!-- Android 12+ displays the native system splash automatically from the app theme/icon. -->
         <activity android:name=".SplashActivity" android:exported="true" android:theme="@style/Theme.AICN">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
-        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop"
-            android:windowSoftInputMode="adjustResize"
+        <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|layoutDirection"/>
+        <activity android:name=".desktop.UbuntuDesktopActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|smallestScreenSize"/>
         <activity android:name=".mcp.McpOAuthCallbackActivity" android:exported="true" android:launchMode="singleTop" android:noHistory="true">
             <intent-filter>
                 <action android:name="android.intent.action.VIEW"/>
