@@ -8051,7 +8051,7 @@ class MainActivity : AppCompatActivity() {
                         .put("description", "Required array of individual command arguments. Use [] when the command takes no arguments; do not combine the executable and arguments into one shell string."))
                     .put("project", JSONObject().put("type", "string").put("description", "Optional project folder relative to the currently selected workspace root."))
                     .put("timeout_seconds", JSONObject().put("type", "integer").put("minimum", 1).put("maximum", 600))
-                    .put("stdin", JSONObject().put("type", "string").put("description", "Optional standard input for commands that read stdin, such as python -."))
+                    .put("stdin", JSONObject().put("type", "string").put("description", "Optional UTF-8 standard input (maximum 1 MiB) for commands that read stdin, such as python3 -."))
                 definitions.put(JSONObject().put("type", "function").put("function",
                     JSONObject().put("name", "workspace_command_run")
                         .put("description", "Execute ONE command in the selected Oreshnik project. The command and args fields are mandatory. Examples: command=rg args=[\\\"-n\\\",\\\"shadow\\\",\\\"resources/views/home.blade.php\\\"]; command=composer args=[\\\"create-project\\\",\\\"laravel/laravel\\\",\\\"chat-app\\\",\\\"--prefer-dist\\\"]. Use workspace_command_pipeline for more than one coordinated command.")
