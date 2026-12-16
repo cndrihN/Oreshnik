@@ -77,10 +77,9 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   tar gzip xz-utils zstd unzip zip p7zip-full bzip2 \
   curl wget ca-certificates openssl git openssh-client rsync jq sqlite3 \
   dnsutils iproute2 iputils-ping netcat-openbsd socat procps psmisc strace ltrace \
-  build-essential make cmake ninja-build pkg-config clang lld llvm binutils \
+  build-essential make cmake ninja-build pkg-config binutils \
   python3 python3-venv python3-pip python3-dev python3-setuptools python3-wheel \
-  nodejs npm php-cli php-curl php-mbstring php-xml php-zip php-sqlite3 composer \
-  openjdk-21-jdk-headless golang-go
+  openjdk-21-jre-headless golang-go
 
 # Install available Ubuntu packages for static analysis and APK reverse engineering.
 OPTIONAL_PACKAGES=()
@@ -144,16 +143,28 @@ EOF
 done
 
 # ProjectDiscovery tools are built natively for Linux ARM64 with pinned releases.
-sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
-  go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1
-sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
-  go install github.com/projectdiscovery/httpx/cmd/httpx@v1.12.0
-sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
-  go install github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.16.0
-sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
-  go install github.com/OJ/gobuster/v3@v3.8.2
-sudo chroot "$ROOTFS" /usr/bin/env GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
-  go install github.com/ffuf/ffuf/v2@v2.3.0
+sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install -ldflags="-s -w" github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.11.1
+sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install -ldflags="-s -w" github.com/projectdiscovery/httpx/cmd/httpx@v1.12.0
+sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install -ldflags="-s -w" github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.16.0
+sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install -ldflags="-s -w" github.com/OJ/gobuster/v3@v3.8.2
+sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/usr/local/bin GOPROXY=https://proxy.golang.org,direct \
+  go install -ldflags="-s -w" github.com/ffuf/ffuf/v2@v2.3.0
+
+# Go is required only to compile the pinned ARM64 scanner tools. Build them with
+# CGO disabled, then remove the large Go SDK and build caches from the shipped rootfs.
+sudo chroot "$ROOTFS" /usr/bin/env bash -lc '
+  set -e
+  mapfile -t go_packages < <(dpkg-query -W -f="\${binary:Package}\\n" "golang*" "golang-*" 2>/dev/null || true)
+  if (( \${#go_packages[@]} )); then
+    DEBIAN_FRONTEND=noninteractive apt-get purge -y "\${go_packages[@]}"
+    DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
+  fi
+  rm -rf /root/.cache/go-build /root/go/pkg/mod/cache /usr/share/gocode
+'
 
 # Python tools run only inside Ubuntu and use a dedicated venv. Nothing is embedded
 # into the Android APK and project dependencies stay isolated from system Python.
@@ -237,7 +248,7 @@ sudo find "$ROOTFS" -type f -name '*.pyc' -delete
 # Preserve package inventory and a first-boot health record inside Ubuntu.
 sudo chroot "$ROOTFS" dpkg-query -W -f='${binary:Package}=${Version}\n' | sudo tee "$ROOTFS/var/lib/oreshnik-packages.initial.txt" >/dev/null
 sudo mkdir -p "$ROOTFS/var/lib/oreshnik"
-sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Node: $(node --version)" "PHP: $(php --version | head -n1)" "Java: $(java -version 2>&1 | head -n1)" "Git: $(git --version)" > /var/lib/oreshnik/runtime-info.txt'
+sudo chroot "$ROOTFS" /usr/bin/env bash -lc 'printf "%s\n" "Ubuntu ARM64 rootfs" "Python: $(python3 --version)" "Pip: $(/opt/oreshnik-python-tools/bin/pip --version)" "Java: $(java -version 2>&1 | head -n1)" "Git: $(git --version)" "APT: $(apt --version | head -n1)" "Architecture: $(dpkg --print-architecture)" > /var/lib/oreshnik/runtime-info.txt'
 
 # The root filesystem archive must contain empty pseudo-filesystem mount points,
 # never the host runner's live /proc, /sys or /dev contents.
