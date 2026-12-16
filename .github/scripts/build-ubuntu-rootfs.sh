@@ -259,7 +259,7 @@ sudo tar --numeric-owner --owner=0 --group=0 --hard-dereference --xattrs --acls 
   -czf "$OUTPUT/ubuntu-arm64-rootfs.tar.gz" -C "$ROOTFS" .
 
 sha256sum "$OUTPUT/ubuntu-arm64-rootfs.tar.gz" | awk '{print $1}' > "$OUTPUT/ubuntu-runtime.sha256"
-du -sh "$ROOTFS" "$OUTPUT/ubuntu-arm64-rootfs.tar.gz"
+sudo du -sh "$ROOTFS" "$OUTPUT/ubuntu-arm64-rootfs.tar.gz"
 test "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" -lt 2000000000
 printf 'compressed_bytes=%s\n' "$(stat -c '%s' "$OUTPUT/ubuntu-arm64-rootfs.tar.gz")" > "$OUTPUT/ubuntu-runtime.properties"
 printf 'expanded_bytes=%s\n' "$(sudo du -sb "$ROOTFS" | awk '{print $1}')" >> "$OUTPUT/ubuntu-runtime.properties"
