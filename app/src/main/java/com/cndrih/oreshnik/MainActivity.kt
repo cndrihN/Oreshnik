@@ -8822,7 +8822,7 @@ class MainActivity : AppCompatActivity() {
                 workspaceFolderAccess.hasPendingLocalChanges -> "Sync required"
                 else -> "Direct folder"
             }, onClick = { projects() })
-        column.row("Runtimes", workspaceCommandTool.runtimeStatus(), chip = "Runtime manager", onClick = {
+        column.row("Ubuntu command environment", workspaceCommandTool.runtimeStatus(), chip = "Ubuntu", onClick = {
             oreshnikAlertDialogBuilder(this).setTitle("Runtimes")
                 .setMessage(workspaceCommandTool.runtimeDetails() +
                     "\n\nAll Linux commands run inside the persistent Ubuntu ARM64 PRoot environment rather than as separate Bionic copies. PHP/Composer, Node/npm, Go, Rust, Java/Kotlin, Gradle, SSH/SFTP, FTP and SMB are available there. OpenAI-compatible models can call installed commands through the workspace function tools when their categories and permissions are enabled.")
@@ -11915,7 +11915,7 @@ class MainActivity : AppCompatActivity() {
             onClick = { projects() }
         )
         toolsRuntimeSettings.row(
-            "Runtimes",
+            "Ubuntu command environment",
             workspaceCommandTool.runtimeStatus(),
             chip = "Details",
             onClick = {
