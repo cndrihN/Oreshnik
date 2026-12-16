@@ -307,6 +307,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             }
             // Ubuntu is the single Linux execution environment. Only Android host
             // integrations and read-only process inspection bypass PRoot.
+            val ubuntuCommandAvailable = ubuntuRuntime.isCommandAvailable(command)
             val useUbuntu = ubuntuCommandAvailable &&
                 command !in ANDROID_NATIVE_COMMANDS &&
                 command !in PROCESS_INSPECTION_COMMANDS
