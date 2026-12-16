@@ -112,7 +112,7 @@ class AndroidSdkManager(context: Context) {
             try {
                 ZipArchiveInputStream(BufferedInputStream(FileInputStream(archive), 128 * 1024)).use { zip ->
                     while (true) {
-                        val entry = zip.nextZipEntry ?: break
+                        val entry = zip.nextEntry ?: break
                         entries++
                         require(entries <= MAX_ENTRIES) { "Android SDK archive contains too many entries." }
                         val rawName = entry.name.replace('\\', '/').removePrefix("./")
