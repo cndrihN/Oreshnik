@@ -2,7 +2,6 @@ plugins { id("com.android.application"); id("org.jetbrains.kotlin.android"); id(
 android {
     namespace = "com.cndrih.oreshnik"
     compileSdk = 36
-    ndkVersion = "30.0.16248370"
     defaultConfig {
         applicationId = "com.cndrih.oreshnik"
         minSdk = 26
@@ -11,24 +10,12 @@ android {
         versionName = "0.1.2"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
-        externalNativeBuild {
-            cmake {
-                arguments += "-DANDROID_STL=c++_shared"
-                arguments += "-DANDROID_PLATFORM=android-26"
-            }
-        }
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
         isCoreLibraryDesugaringEnabled = true
     }
-    externalNativeBuild {
-        cmake {
-            path = file("src/main/cpp/CMakeLists.txt")
-        }
-    }
-
     packaging {
         jniLibs {
             // Extract the bundled PIE Node executable into nativeLibraryDir so Android grants execute permissions.
