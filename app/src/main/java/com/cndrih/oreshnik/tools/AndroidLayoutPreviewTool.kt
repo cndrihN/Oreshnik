@@ -205,7 +205,8 @@ class AndroidLayoutPreviewTool(
                     val attrs = linkedMapOf<String, String>()
                     for (index in 0 until parser.attributeCount) attrs[parser.getAttributeName(index)] = parser.getAttributeValue(index)
                     val node = PreviewNode(parser.name.substringAfterLast('.'), attrs)
-                    val parent = stack.peekLast()\n                    if (parent == null) root = node else parent.children += node
+                    val parent = stack.peekLast()
+                    if (parent == null) root = node else parent.children += node
                     stack.addLast(node)
                 }
                 XmlPullParser.END_TAG -> if (!stack.isEmpty()) stack.removeLast()
