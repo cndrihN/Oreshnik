@@ -9,7 +9,7 @@ RELEASE="resolute"
 MIRROR="http://ports.ubuntu.com/ubuntu-ports"
 
 sudo apt-get update
-sudo apt-get install -y --no-install-recommends debootstrap ca-certificates curl git jq zip zstd
+sudo apt-get install -y --no-install-recommends debootstrap ca-certificates curl git jq zip zstd gnupg
 sudo rm -rf "$ROOTFS" "$OUTPUT"
 mkdir -p "$ROOTFS" "$OUTPUT"
 
@@ -70,7 +70,7 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   build-essential make cmake ninja-build pkg-config binutils clang lld llvm \
   python3 python3-venv python3-pip python3-dev python3-setuptools python3-wheel \
   golang-go rustc cargo \
-  lftp smbclient smbclient libsmbclient \
+  lftp smbclient libsmbclient \
   adb fastboot \
   logrotate bsdutils lsof ffmpeg \
   openjdk-21-jdk-headless
@@ -79,9 +79,13 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
 # Keep the third-party signing key scoped to the PHP package repository.
 curl -fL --retry 4 --retry-all-errors https://packages.sury.org/php/apt.gpg \
   -o "$RUNNER_TEMP/php-sury.asc"
-sudo install -D -m 0644 "$RUNNER_TEMP/php-sury.asc" "$ROOTFS/usr/share/keyrings/php-sury.asc"
+# packages.sury.org publishes an ASCII-armored key; APT's signed-by keyring must
+# be dearmored into binary OpenPGP format before installation.
+gpg --batch --yes --dearmor --output "$RUNNER_TEMP/php-sury.gpg" "$RUNNER_TEMP/php-sury.asc"
+gpg --show-keys --with-colons "$RUNNER_TEMP/php-sury.gpg" | grep -q 'B188E2B695BD4743'
+sudo install -D -m 0644 "$RUNNER_TEMP/php-sury.gpg" "$ROOTFS/usr/share/keyrings/php-sury.gpg"
 sudo tee "$ROOTFS/etc/apt/sources.list.d/php-sury.list" >/dev/null <<'EOF'
-deb [arch=arm64 signed-by=/usr/share/keyrings/php-sury.asc] https://packages.sury.org/php/ resolute main
+deb [arch=arm64 signed-by=/usr/share/keyrings/php-sury.gpg] https://packages.sury.org/php/ resolute main
 EOF
 sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get update
 sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
