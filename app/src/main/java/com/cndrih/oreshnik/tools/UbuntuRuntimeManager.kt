@@ -33,6 +33,8 @@ internal class UbuntuRuntimeManager(context: Context) {
     private val proot = File(nativeLibraryDirectory, "libproot_exec.so")
     private val prootLoader = File(nativeLibraryDirectory, "libproot-loader.so")
     private val resolverFile = File(app.cacheDir, "ubuntu-resolv.conf")
+    val persistentLogDirectory: File = File(app.filesDir, "logs/ubuntu").apply { mkdirs() }
+    val androidSdkRoot: File = File(rootfs, "opt/android-sdk")
 
     @Suppress("DEPRECATION")
     private fun obbFile(): File {
@@ -282,6 +284,11 @@ internal class UbuntuRuntimeManager(context: Context) {
             "pip", "pip3" -> normalized.any { it in setOf("install", "uninstall") }
             "npm" -> normalized.any { it in setOf("install", "uninstall", "update", "ci", "link") }
             "composer" -> normalized.firstOrNull() in setOf("install", "update", "require", "remove", "global")
+            "go" -> normalized.firstOrNull() in setOf("install", "clean", "get")
+            "cargo" -> normalized.firstOrNull() in setOf("install", "remove", "update", "uninstall", "add")
+            "rustup" -> normalized.firstOrNull() in setOf("install", "update", "uninstall", "default", "toolchain", "target")
+            "sdkmanager" -> normalized.any { it.startsWith("platforms;") || it.startsWith("build-tools;") ||
+                it.startsWith("platform-tools;") || it.startsWith("ndk;") || it in setOf("--update", "--uninstall") }
             "python", "python3" -> normalized.take(2).let { it.size == 2 && it[0] == "-m" && it[1] in setOf("pip", "pip3") } &&
                 normalized.drop(2).any { it in setOf("install", "uninstall") }
             "bash", "sh" -> {
@@ -295,7 +302,13 @@ internal class UbuntuRuntimeManager(context: Context) {
 
     fun isCommandAvailable(command: String): Boolean {
         if (!isInstalled() || !command.matches(Regex("[A-Za-z0-9_.+@-]{1,96}"))) return false
-        val locations = listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin")
+        val locations = listOf(
+            "usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin",
+            "opt/android-sdk/platform-tools", "opt/android-sdk/cmdline-tools/latest/bin",
+            "opt/android-sdk/build-tools/36.0.0",
+            "opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/bin",
+            "opt/android-sdk/cmake/4.1.2/bin"
+        )
         return locations.any { relative ->
             val candidate = File(rootfs, "$relative/$command")
             candidate.isFile || runCatching { Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(false)
@@ -309,12 +322,28 @@ internal class UbuntuRuntimeManager(context: Context) {
         val guestArgs = args.map { argument ->
             argument.replace(project.canonicalPath, "/workspace")
         }
+        persistentLogDirectory.mkdirs()
+        val sdkPath = listOf(
+            "/opt/android-sdk/cmdline-tools/latest/bin",
+            "/opt/android-sdk/platform-tools",
+            "/opt/android-sdk/build-tools/36.0.0",
+            "/opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/bin",
+            "/opt/android-sdk/cmake/4.1.2/bin"
+        ).joinToString(":")
         val path = listOf(
             "/workspace/.venv/bin",
             "/workspace/node_modules/.bin",
             "/workspace/vendor/bin",
             "/opt/oreshnik-python-tools/bin",
+            sdkPath,
             "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"
+        ).joinToString(":")
+        val javaHome = "/usr/lib/jvm/java-21-openjdk-arm64"
+        val sdkLibraryPath = listOf(
+            "/opt/android-sdk/build-tools/36.0.0/lib64",
+            "/opt/android-sdk/platform-tools/lib64",
+            "/opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/lib64",
+            "$javaHome/lib", "$javaHome/lib/server", "$javaHome/lib/jli"
         ).joinToString(":")
         return listOf(
             "--kill-on-exit",
@@ -326,6 +355,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             "-b", "/dev/urandom:/dev/urandom",
             "-b", "/proc:/proc",
             "-b", resolverFile.absolutePath + ":/etc/resolv.conf",
+            "-b", persistentLogDirectory.canonicalPath + ":/var/log/oreshnik",
             "-b", project.canonicalPath + ":/workspace",
             "-w", "/workspace",
             "/usr/bin/env",
@@ -338,9 +368,17 @@ internal class UbuntuRuntimeManager(context: Context) {
             "TERM=dumb",
             "DEBIAN_FRONTEND=noninteractive",
             "APT_LISTCHANGES_FRONTEND=none",
-            "JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64",
-            "JDK_HOME=/usr/lib/jvm/java-21-openjdk-arm64",
-            "LD_LIBRARY_PATH=/usr/lib/jvm/java-21-openjdk-arm64/lib:/usr/lib/jvm/java-21-openjdk-arm64/lib/server",
+            "JAVA_HOME=$javaHome",
+            "JDK_HOME=$javaHome",
+            "ANDROID_HOME=/opt/android-sdk",
+            "ANDROID_SDK_ROOT=/opt/android-sdk",
+            "ANDROID_USER_HOME=/root/.android",
+            "GRADLE_USER_HOME=/root/.gradle",
+            "CARGO_HOME=/root/.cargo",
+            "RUSTUP_HOME=/root/.rustup",
+            "COMPOSER_HOME=/root/.composer",
+            "npm_config_cache=/root/.npm",
+            "LD_LIBRARY_PATH=$sdkLibraryPath",
             command
         ) + guestArgs
     }
@@ -373,14 +411,23 @@ internal class UbuntuRuntimeManager(context: Context) {
         val security = listOf("jadx", "apktool", "smali", "baksmali", "rizin", "radare2",
             "nuclei", "httpx", "subfinder", "gobuster", "ffuf", "sqlmap", "dirsearch",
             "wafw00f", "commix", "xsstrike").filter(::isCommandAvailable)
+        val primaryRuntimes = listOf(
+            "php" to "PHP 8.4", "composer" to "Composer", "node" to "Node.js",
+            "npm" to "npm", "go" to "Go", "rustc" to "Rust", "cargo" to "Cargo",
+            "java" to "OpenJDK 21", "gradle" to "Gradle", "kotlinc" to "Kotlin CLI",
+            "clang" to "Clang", "smbclient" to "SMB client", "adb" to "ADB"
+        ).filter { isCommandAvailable(it.first) }.map { it.second }
+        val sdk = AndroidSdkManager(app).status()
         return buildString {
             appendLine("$release · ARM64 userspace via PRoot")
             appendLine(python)
             appendLine("Ubuntu package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
-            appendLine("Android-native runtimes retained separately: Node.js/npm and PHP/Composer adapters")
+            appendLine("Ubuntu runtimes: ${primaryRuntimes.joinToString(", ").ifBlank { "runtime packages still installing" }}")
+            appendLine("Android SDK/Platform Tools/NDK: ${if (sdk.installed) "installed and verified" else sdk.message}")
             appendLine("APK/reverse-engineering/web-scanning tools: ${security.joinToString(", ").ifBlank { "installable from Ubuntu package sources" }}")
-            appendLine("APT operations update the writable Ubuntu userspace and persist across Oreshnik restarts.")
-            append("Ubuntu is user-space only; systemd and Android kernel upgrades are not provided.")
+            appendLine("Persistent Linux logs: /var/log/oreshnik (stored in Oreshnik private app storage)")
+            appendLine("APT, pip, npm, Composer, Go and Cargo installations persist across Oreshnik restarts.")
+            append("Ubuntu shares Android's kernel; it is a PRoot userspace and does not run systemd or replace Android's OS.")
         }
     }
 
