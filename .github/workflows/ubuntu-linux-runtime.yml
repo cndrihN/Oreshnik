@@ -142,11 +142,11 @@ jobs:
               const apkArtifact = artifacts.find(item =>
                 item.name === "Oreshnik-apks" && !item.expired
               );
-              const xapkArtifact = artifacts.find(item =>
-                item.name === "Oreshnik-ubuntu-runtime-xapk" && !item.expired
+              const reportArtifact = artifacts.find(item =>
+                item.name === "Oreshnik-Ubuntu-Oracle-Android16-report" && !item.expired
               );
 
-              if (rootfsArtifact && apkArtifact && xapkArtifact) {
+              if (rootfsArtifact && apkArtifact && reportArtifact) {
                 core.setOutput("run_id", String(run.id));
                 core.info("Reusing verified rootfs and APK artifacts from run " + run.run_number + " (" + run.id + ").");
                 return;
@@ -388,7 +388,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download previously packaged XAPK and regression APK
-        if: needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true'
+        if: false
         uses: actions/download-artifact@v8
         with:
           name: Oreshnik-ubuntu-runtime-xapk
@@ -514,7 +514,7 @@ jobs:
           retention-days: 30
 
       - name: Verify reused XAPK and regression test APK
-        if: needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true'
+        if: false
         run: |
           set -euo pipefail
           test -s Oreshnik-ubuntu-runtime.xapk
@@ -526,39 +526,45 @@ jobs:
           echo "Reusing the previously packaged and checksum-verified XAPK from run ${{ needs.detect-changes.outputs.artifact_run_id }}."
 
       - name: Prepare Oracle deployment OBB metadata
+        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         id: package-metadata
         env:
-          REUSE_XAPK: ${{ needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true' }}
           BUILT_MAIN_OBB_NAME: ${{ steps.package-current.outputs.main_obb_name }}
           BUILT_PATCH_OBB_NAME: ${{ steps.package-current.outputs.patch_obb_name }}
         run: |
           set -euo pipefail
-          if [[ "$REUSE_XAPK" == "true" ]]; then
-            python3 - <<'PY'
-          import json
-          import os
-          import zipfile
-          from pathlib import PurePosixPath
+          test -n "$BUILT_MAIN_OBB_NAME"
+          echo "main_obb_name=$BUILT_MAIN_OBB_NAME" >> "$GITHUB_OUTPUT"
+          echo "patch_obb_name=$BUILT_PATCH_OBB_NAME" >> "$GITHUB_OUTPUT"
 
-          with zipfile.ZipFile("Oreshnik-ubuntu-runtime.xapk") as archive:
-              manifest = json.loads(archive.read("manifest.json"))
-          obbs = [PurePosixPath(item["file"]).name for item in manifest.get("expansions", [])]
-          main = next((name for name in obbs if name.startswith("main.")), None)
-          patch = next((name for name in obbs if name.startswith("patch.")), "")
-          if not main:
-              raise SystemExit("Reused XAPK manifest does not contain a main OBB.")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"main_obb_name={main}\n")
-              output.write(f"patch_obb_name={patch}\n")
-          PY
-          else
-            test -n "$BUILT_MAIN_OBB_NAME"
-            echo "main_obb_name=$BUILT_MAIN_OBB_NAME" >> "$GITHUB_OUTPUT"
-            echo "patch_obb_name=$BUILT_PATCH_OBB_NAME" >> "$GITHUB_OUTPUT"
+      - name: Download previous Oracle Android 16 regression report
+        if: needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: Oreshnik-Ubuntu-Oracle-Android16-report
+          path: oracle-report
+          run-id: ${{ needs.detect-changes.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Validate previous Oracle Android 16 regression result
+        if: needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true'
+        run: |
+          set -euo pipefail
+          REPORT=oracle-report
+          test -s "$REPORT/instrumentation.txt"
+          test -s "$REPORT/xapk-manifest.json"
+          test -s "$REPORT/relevant-logcat.txt"
+          if grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
+            echo "::error::The retained Oracle instrumentation report contains a test failure."
+            exit 1
           fi
+          grep -Eq 'OK \\([1-9][0-9]* tests?\\)' "$REPORT/instrumentation.txt"
+          grep -Fq 'INSTRUMENTATION_CODE: -1' "$REPORT/instrumentation.txt"
+          grep -E 'OK \\(|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt"
+          echo "Oracle Android 16 report is valid: all recorded instrumentation tests passed."
 
       - name: Configure pinned SSH access to the new Oracle Oreshnik VM
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -578,7 +584,7 @@ jobs:
           [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch."; exit 1; }
 
       - name: Transfer XAPK, instrumentation APK and hashes to Oracle VM
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -599,7 +605,7 @@ jobs:
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
       - name: Install XAPK contents and run Ubuntu, Python, APT and Android regression tests
-        if: github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch'
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -868,7 +874,7 @@ jobs:
             "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' bash '$REMOTE_PATH'" < /dev/null
 
       - name: Retrieve Oracle VM deployment report
-        if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch')
+        if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -899,7 +905,7 @@ jobs:
           find "$REPORT_DIR" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 
       - name: Upload Oracle Android 16 test report
-        if: always()
+        if: always() && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         uses: actions/upload-artifact@v7
         with:
           name: Oreshnik-Ubuntu-Oracle-Android16-report
@@ -908,7 +914,7 @@ jobs:
           retention-days: 30
 
       - name: Remove temporary SSH credentials
-        if: always()
+        if: always() && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
