@@ -110,7 +110,7 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu Android NDK Clang++ is unavailable: $clangxx", clangxx.contains("clang version"))
         val cmake = run(ubuntu, context, project, "cmake", listOf("--version"))
         assertTrue("Ubuntu Android SDK CMake is unavailable: $cmake", cmake.contains("cmake version 4.1.2"))
-        val toolchainInventory = ubuntu.availableCommandNames().toSet()
+        val toolchainInventory = ubuntu.availableCommandNames(1200).toSet()
         val requiredUbuntuCommands = setOf("adb", "fastboot", "sdkmanager", "aapt2", "clang", "clang++", "cmake", "ninja", "ndk-build")
         assertTrue("Android toolchain commands are missing from Ubuntu's normal command inventory: ${requiredUbuntuCommands - toolchainInventory}",
             toolchainInventory.containsAll(requiredUbuntuCommands))
