@@ -8,6 +8,11 @@ on:
         required: false
         type: boolean
         default: false
+      rootfs_artifact_run_id:
+        description: "Workflow run ID containing the verified Ubuntu ARM64 rootfs artifact; defaults to this run when omitted."
+        required: false
+        type: string
+        default: ""
   push:
     branches: [main]
     paths-ignore:
@@ -28,6 +33,7 @@ concurrency:
   cancel-in-progress: true
 
 permissions:
+  actions: read
   contents: write
 
 jobs:
@@ -116,6 +122,8 @@ jobs:
         with:
           name: oreshnik-ubuntu-arm64-rootfs
           path: ubuntu-runtime
+          run-id: ${{ inputs.rootfs_artifact_run_id || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Stage verified Android PRoot bridge and Ubuntu metadata
         if: inputs.include_ubuntu_runtime
         run: |

@@ -314,6 +314,7 @@ jobs:
     uses: ./.github/workflows/android-build.yml
     with:
       include_ubuntu_runtime: true
+      rootfs_artifact_run_id: ${{ needs.detect-changes.outputs.artifact_run_id }}
     secrets: inherit
 
   reuse-apks:
