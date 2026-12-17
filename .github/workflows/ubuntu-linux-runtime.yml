@@ -98,6 +98,8 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
+            const targetBranch = (context.ref || "").replace(/^refs\/heads\//, "");
+            core.info("Target branch derived from Git ref: " + targetBranch);
             const runs = await github.paginate(
               github.rest.actions.listWorkflowRuns,
               {
@@ -107,11 +109,11 @@ jobs:
                 per_page: 100
               }
             );
-            core.info("Previous workflow runs returned: " + runs.length + "; current branch: " + context.ref_name);
+            core.info("Previous workflow runs returned: " + runs.length + "; current branch: " + targetBranch);
 
             for (const run of runs) {
               if (run.id === context.runId || run.status !== "completed") continue;
-              if (run.head_branch !== context.ref_name) continue;
+              if (run.head_branch !== targetBranch) continue;
               core.info("Checking prior run " + run.id + " on " + run.head_branch + " (status=" + run.status + ").");
 
               const jobResult = await github.rest.actions.listJobsForWorkflowRun({
