@@ -558,9 +558,9 @@ jobs:
             echo "::error::The retained Oracle instrumentation report contains a test failure."
             exit 1
           fi
-          grep -Eq 'OK \\([1-9][0-9]* tests?\\)' "$REPORT/instrumentation.txt"
+          grep -Eq 'OK \([1-9][0-9]* tests?\)' "$REPORT/instrumentation.txt"
           grep -Fq 'INSTRUMENTATION_CODE: -1' "$REPORT/instrumentation.txt"
-          grep -E 'OK \\(|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt"
+          grep -E 'OK \(|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt"
           echo "Oracle Android 16 report is valid: all recorded instrumentation tests passed."
 
       - name: Configure pinned SSH access to the new Oracle Oreshnik VM
