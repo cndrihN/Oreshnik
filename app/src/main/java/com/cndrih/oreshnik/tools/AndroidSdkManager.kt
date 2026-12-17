@@ -21,16 +21,18 @@ import java.security.MessageDigest
 import java.util.UUID
 
 /**
- * Installs the verified Linux/AArch64 Android SDK into Oreshnik's Ubuntu PRoot rootfs.
+ * Installs the Linux/AArch64 Android developer-toolchain component into Oreshnik's
+ * one persistent Ubuntu PRoot rootfs. It never creates or manages another runtime.
  *
- * The SDK is intentionally not embedded in the XAPK/OBB: it is a large, separately
- * versioned environment that the user installs or updates from Settings when needed.
+ * The checksum-pinned ZIP is only a transfer format. It is staged temporarily at
+ * /var/cache/oreshnik inside the same Ubuntu rootfs, extracted to /opt/android-sdk,
+ * then deleted after verification. All installed tools run through Ubuntu's PATH.
  */
 class AndroidSdkManager(context: Context) {
     private val app = context.applicationContext
     private val ubuntu = UbuntuRuntimeManager(app)
     val sdkRoot: File get() = File(ubuntu.rootfs, "opt/android-sdk")
-    private val archive = File(app.cacheDir, "oreshnik-android-sdk-linux-$SDK_BUNDLE_VERSION.zip")
+    private val archive = File(ubuntu.rootfs, "var/cache/oreshnik/android-sdk-linux-$SDK_BUNDLE_VERSION.zip")
     private val downloadUrl = "https://github.com/kaspersigi/android-sdk-linux-aarch64/releases/download/$SDK_BUNDLE_VERSION/android-sdk-linux.zip"
 
     data class Status(
@@ -83,14 +85,14 @@ class AndroidSdkManager(context: Context) {
     suspend fun installOrUpdate(onProgress: ((String, Long, Long) -> Unit)? = null): Status =
         withContext(Dispatchers.IO) {
             require(!BuildAbi.isUnsupported(app)) {
-                "The bundled Linux AArch64 Android SDK is supported on ARM64 Android devices only."
+                "The Ubuntu Linux/AArch64 Android developer toolchain is supported on ARM64 Android devices only."
             }
             require(ubuntu.isInstalled()) {
-                "Prepare the Ubuntu Linux runtime before installing the Android SDK."
+                "Prepare the existing Ubuntu Linux rootfs before adding its Android developer-toolchain component."
             }
             val requiredFreeBytes = SDK_ARCHIVE_BYTES + SDK_EXPANDED_ESTIMATE_BYTES + 512L * 1024L * 1024L
             require(ubuntu.rootfs.usableSpace >= requiredFreeBytes) {
-                "Ubuntu needs approximately ${requiredFreeBytes / (1024 * 1024 * 1024)} GiB free to install Android SDK/NDK. Available: ${ubuntu.rootfs.usableSpace / (1024 * 1024 * 1024)} GiB."
+                "Ubuntu needs approximately ${requiredFreeBytes / (1024 * 1024 * 1024)} GiB free to add the Android developer-toolchain component. Available: ${ubuntu.rootfs.usableSpace / (1024 * 1024 * 1024)} GiB."
             }
             if (status().installed) return@withContext status()
 
@@ -100,7 +102,7 @@ class AndroidSdkManager(context: Context) {
                 downloadArchive(onProgress)
             }
             require(archive.length() == SDK_ARCHIVE_BYTES && sha256(archive) == SDK_SHA256) {
-                "The Android SDK archive failed its SHA-256 integrity check."
+                "The Ubuntu Android toolchain transfer archive failed its SHA-256 integrity check."
             }
 
             val opt = File(ubuntu.rootfs, "opt").apply { mkdirs() }
@@ -194,9 +196,9 @@ class AndroidSdkManager(context: Context) {
                 configureGradleAapt2()
                 val checked = status()
                 require(checked.installed) {
-                    "Android SDK was extracted but verification failed: ${checked.missing.joinToString()}"
+                    "Ubuntu Android developer-toolchain component was extracted but verification failed: ${checked.missing.joinToString()}"
                 }
-                AppFileLogger.info("AndroidSdk", "Installed Linux ARM64 SDK bundle $SDK_BUNDLE_VERSION at ${sdkRoot.absolutePath}")
+                AppFileLogger.info("AndroidSdk", "Installed Ubuntu Linux ARM64 developer toolchain component $SDK_BUNDLE_VERSION at ${sdkRoot.absolutePath}")
                 onProgress?.invoke("Android SDK and NDK installed", extracted, extracted)
                 checked
             } catch (error: Exception) {
@@ -205,12 +207,12 @@ class AndroidSdkManager(context: Context) {
                     backup.renameTo(sdkRoot)
                 }
                 AppFileLogger.error("AndroidSdk", "Android SDK install/update failed", error)
-                throw IOException("Android SDK installation failed: ${error.message ?: error.javaClass.simpleName}", error)
+                throw IOException("Ubuntu Android developer-toolchain setup failed: ${error.message ?: error.javaClass.simpleName}", error)
             } finally {
                 if (backup.exists() && status().installed) backup.deleteRecursively()
                 staging.deleteRecursively()
-                // Keep only the installed SDK in Ubuntu; the verified 1+ GiB ZIP
-                // is a transient download and is not needed for normal operation.
+                // Keep only the installed toolchain component in this Ubuntu rootfs; the
+                // verified 1+ GiB ZIP is a transient transfer file and is removed.
                 if (status().installed) archive.delete()
             }
         }

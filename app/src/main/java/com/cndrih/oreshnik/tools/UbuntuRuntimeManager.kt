@@ -439,7 +439,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             appendLine(python)
             appendLine("Ubuntu package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
             appendLine("Ubuntu runtimes: ${primaryRuntimes.joinToString(", ").ifBlank { "runtime packages still installing" }}")
-            appendLine("Android SDK/Platform Tools/NDK: ${if (sdk.installed) "installed and verified" else sdk.message}")
+            appendLine("Ubuntu Android developer-toolchain component (/opt/android-sdk): ${if (sdk.installed) "installed and verified in this rootfs" else sdk.message}")
             appendLine("APK/reverse-engineering/web-scanning tools: ${security.joinToString(", ").ifBlank { "installable from Ubuntu package sources" }}")
             appendLine("Persistent Linux logs: /var/log/oreshnik (stored in Oreshnik private app storage)")
             appendLine("APT, pip, npm, Composer, Go and Cargo installations persist across Oreshnik restarts.")

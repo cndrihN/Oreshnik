@@ -4135,7 +4135,7 @@ class MainActivity : AppCompatActivity() {
                     append("\n\n## Tool collaboration, recovery and verification\nTreat tools as a connected workflow, not isolated one-shot commands. After a tool changes a file, library, project or configuration, use an independent tool or method to verify the actual result (for example read the file back with workspace_files, inspect a Git diff, or run workspace_build/tests). Do not report success based only on a tool's success flag or its own completion message. If a tool fails, inspect the error and use a different enabled diagnostic tool where possible; diagnose the cause, repair with an appropriate tool, then run an independent verification step. Do not repeat the same failing call unchanged. For workspace_command_pipeline calls, label steps with role=run, diagnose, repair or verify. Set continue_on_error=true only when a later diagnostic or recovery step is intended. A prior failure is considered recovered only when a final successful verify step explicitly sets recovers_previous_failures=true and its output demonstrates the expected result. If verification is unavailable or inconclusive, say so clearly.")
                     append("\n\n## Follow-ups while a task is running\nThe user may send new text while you are processing a task. Treat each queued follow-up as another user turn in the same conversation and the same task: incorporate it into the current context on the next model round, preserve earlier requirements and project state, and explain conflicts before changing course. Do not discard the original objective or restart from scratch unless the user explicitly asks you to. Media attachments cannot currently be appended to a running task; state that limitation rather than claiming they were processed.")
                     append("\n\n## Project artifacts\nWhen you successfully create or build a real project inside the workspace through workspace_files, workspace_command_run, workspace_command_pipeline or workspace_build, Oreshnik records a project entry in the Artifacts section. Do not say it was recorded until the tool succeeded and the project contains a recognizable build manifest or project root.")
-                    append("\n\n## Android project creation and Activity preview\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_preview_control action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platforms/build-tools may not yet be installed: inspect capabilities and direct the user to Settings > Ubuntu Linux runtime > Android SDK + Platform Tools + NDK to install/update the Linux ARM64 toolchain inside Ubuntu. Never claim an APK was built unless workspace_build returns exit code 0 and the output confirms the artifact. On supported ARM64 devices, Java/Kotlin Gradle projects and native C/C++ externalNativeBuild/ndk-build projects use Ubuntu OpenJDK 21, Gradle, Android Platform 36, Build Tools 36.0.0, stable Platform Tools 37.0.1, NDK r30 and CMake 4.1.2 through PRoot; these are Linux userspace tools, not Android/Bionic binaries. Oreshnik's own APK CI build uses only the CI-host Android SDK Platform and Build Tools needed to package the app; the workflow no longer downloads a separate NDK/CMake toolchain. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
+                    append("\n\n## Android project creation and Activity preview\nWhen the user asks you to create or modify an Android app, use workspace_files to create or edit the real Gradle project, Kotlin/Java source, manifest and res/layout XML in the selected project. Inspect the existing project first; preserve its structure and avoid overwriting unrelated files. Use workspace_preview_control action=capabilities to check the on-device runtimes. If a new Android Gradle project has no gradlew wrapper and the standalone gradle command is listed as available, use it to generate the wrapper before calling workspace_build; otherwise create its project files and report missing build prerequisites honestly. Then use workspace_build to run an allowed Gradle task. Android SDK platforms/build-tools may not yet be installed: inspect capabilities and direct the user to Settings > Ubuntu Linux runtime > Ubuntu Android developer toolchain to add or repair the SDK/NDK component inside the existing Ubuntu root filesystem. Never claim an APK was built unless workspace_build returns exit code 0 and the output confirms the artifact. On supported ARM64 devices, Java/Kotlin Gradle projects and native C/C++ externalNativeBuild/ndk-build projects use Ubuntu OpenJDK 21, Gradle, Android Platform 36, Build Tools 36.0.0, stable Platform Tools 37.0.1, NDK r30 and CMake 4.1.2 through PRoot; these are Linux userspace tools, not Android/Bionic binaries. Oreshnik's own APK CI build uses only the CI-host Android SDK Platform and Build Tools needed to package the app; the workflow no longer downloads a separate NDK/CMake toolchain. For Activity/XML previews, call android_layout_preview with the Activity class name (for example AboutAct) or the explicit layout resource/path. The tool reads real project XML and returns a token of the form [[ORESHNIK_ANDROID_LAYOUT_PREVIEW:<uuid>]]. When the tool succeeds, copy that exact token unchanged onto its own line in the final response; Oreshnik renders the preview image inside the existing assistant message card. Never invent a preview token, substitute a mock image, or claim a Compose/custom-view layout is faithfully rendered when the tool reports limitations.")
                     append("\n\n## MCP/plugin profile management\nYou can use mcp_profile_manager only for CRUD of saved MCP server profile metadata (list/get/create/update/delete). When asked to create a plugin/MCP, identify its official HTTPS Streamable HTTP MCP endpoint, then create a profile. The profile appears in the MCP section but is always created disabled and unconnected. Never create accounts, credentials, tokens, OAuth sessions, connect or enable a server, change its approval policy, or invoke remote MCP tools through this manager. Ask the user to add credentials (if required) and connect it manually. Never invent an endpoint; state when official endpoint details cannot be verified. Deletion is refused while accounts exist.")
                     append("\n\n## Reusable skills and task-scoped skill repair\nUse skill_manager only for this task: list/get skills created by this task or existing skills explicitly named in the user's original task; the app enforces this scope. When asked to repair/update a named skill, inspect it with get, correct stale instructions and verify the correction, then save using its existing skill_id. After completing a reusable workflow or fixing/building something, save a concise reusable skill automatically only after Oreshnik confirms an independent verification step (successful build or read-back after a workspace file change). Save is blocked until that app-side verification has succeeded. Do not create skills for ordinary Q&A, failed tasks, or unverified work. Never claim a skill was saved unless skill_manager confirms it.")
                     selectedSkills.forEach { skill -> append("\n\n## " + skill.name + "\n" + skill.instructions) }
@@ -12444,7 +12444,7 @@ class MainActivity : AppCompatActivity() {
             "Ubuntu Linux runtime",
             chips = listOf(if (ubuntuRuntime.isInstalled()) "Ubuntu ready" else "Preparing Ubuntu")
         )
-        linuxRuntime.note("Ubuntu is Oreshnik's single persistent Linux environment. PHP 8.4/Composer, Node.js/npm, Go/Cargo, Rust, OpenJDK 21, Kotlin CLI, Gradle, OpenSSH/SFTP/SCP, FTP/lftp, SMB/smbclient, FFmpeg and development/security tools execute as Linux ARM64 processes inside PRoot. Android SDK Platform 36, Build Tools 36.0.0, the latest stable Platform Tools 37.0.1, Command-line Tools, Android NDK 30, Clang/LLVM and CMake are installed into this same Ubuntu root filesystem on demand from this section; they are not embedded as separate Android/Bionic runtimes. Once installed, OpenAI-compatible models with function/tool calling can invoke available commands and scripts through workspace_command_run and workspace_command_pipeline, subject to category switches, per-tool permissions and approvals. Ubuntu command/build logs are persisted in /var/log/oreshnik and rotated by logrotate; Android app diagnostics and Android system logcat are collected separately. Android-side integrations remain native only where Android APIs are required, including the Frida server, VpnService tunnel, logcat and read-only process metadata. PRoot does not run systemd/journald, grant Android root or provide a separate kernel.")
+        linuxRuntime.note("Ubuntu is Oreshnik's one persistent Linux environment. PHP 8.4/Composer, Node.js/npm, Go/Cargo, Rust, OpenJDK 21, Kotlin CLI, Gradle, OpenSSH/SFTP/SCP, FTP/lftp, SMB/smbclient, FFmpeg and development/security tools execute as Linux ARM64 processes inside this single PRoot rootfs. The Android Platform 36, Build Tools 36.0.0, stable Platform Tools 37.0.1, Command-line Tools, NDK 30, Clang/LLVM and CMake are a developer-toolchain component installed under /opt/android-sdk in that same rootfs. Its checksum-verified ZIP is temporarily staged in Ubuntu /var/cache/oreshnik, extracted into /opt/android-sdk and deleted after verification; it does not create another Linux runtime, PRoot instance or Android/Bionic tool bundle. After installation, all tools are exposed on the normal Ubuntu PATH and discovered by Oreshnik's workspace command inventory. OpenAI-compatible models with function/tool calling can invoke available commands and scripts through workspace_command_run and workspace_command_pipeline, subject to category switches, per-tool permissions and approvals. Ubuntu command/build logs are persisted in /var/log/oreshnik and rotated by logrotate; Android app diagnostics and Android system logcat are collected separately. Android-side integrations remain native only where Android APIs are required, including the Frida server, VpnService tunnel, logcat and read-only process metadata. PRoot does not run systemd/journald, grant Android root or provide a separate kernel.")
         linuxRuntime.row(
             "Runtime status",
             ubuntuRuntime.runtimeDescription(),
@@ -12461,14 +12461,14 @@ class MainActivity : AppCompatActivity() {
             }
         )
         linuxRuntime.row(
-            "Android SDK + latest stable Platform Tools + NDK",
+            "Ubuntu Android developer toolchain (SDK / NDK)",
             androidSdkStatus.message,
-            chip = if (androidSdkStatus.installed) "Installed" else "Install / update",
+            chip = if (androidSdkStatus.installed) "Verified" else "Add to Ubuntu",
             onClick = { confirmAndroidSdkInstall() }
         )
         linuxRuntime.row(
             "Runtime diagnostics",
-            "Check Ubuntu packages, SDK/NDK, persistent logs and disk availability.",
+            "Check Ubuntu packages, the Android toolchain component in this rootfs, persistent logs and disk availability.",
             chip = "Inspect",
             onClick = { showUbuntuRuntimeDiagnostics() }
         )
@@ -12895,11 +12895,11 @@ class MainActivity : AppCompatActivity() {
                 buildString {
                     appendLine(ubuntu.runtimeDescription())
                     appendLine()
-                    appendLine("Android SDK status: §{sdk.message}")
-                    appendLine("Ubuntu root: §{ubuntu.rootfs.absolutePath}")
-                    appendLine("SDK root: /opt/android-sdk")
-                    appendLine("Persistent logs: §{ubuntu.persistentLogDirectory.absolutePath}")
-                    appendLine("Free Ubuntu storage: §{formatStorageBytes(ubuntu.rootfs.usableSpace)}")
+                    appendLine("Ubuntu Android developer toolchain: ${sdk.message}")
+                    appendLine("Ubuntu root: ${ubuntu.rootfs.absolutePath}")
+                    appendLine("Toolchain root inside this Ubuntu rootfs: /opt/android-sdk")
+                    appendLine("Persistent logs: ${ubuntu.persistentLogDirectory.absolutePath}")
+                    appendLine("Free Ubuntu storage: ${formatStorageBytes(ubuntu.rootfs.usableSpace)}")
                 }
             }
             oreshnikAlertDialogBuilder(this@MainActivity)
@@ -13347,11 +13347,11 @@ class MainActivity : AppCompatActivity() {
         val manager = AndroidSdkManager(this)
         val current = manager.status()
         oreshnikAlertDialogBuilder(this)
-            .setTitle(if (current.installed) "Update Android SDK in Ubuntu?" else "Install Android SDK in Ubuntu?")
+            .setTitle(if (current.installed) "Repair / update Ubuntu Android developer toolchain?" else "Add Ubuntu Android developer toolchain?")
             .setMessage(
-                "Oreshnik will install a checksum-verified Linux ARM64 Android SDK inside Ubuntu: Android Platform 36, Build Tools 36.0.0, latest stable Platform Tools 37.0.1, Command-line Tools 22.0, CMake and Android NDK ${AndroidSdkManager.NDK_VERSION}. The newer 37.0.4 release is Canary, so this stable build is used.\n\n" +
-                    "The archive is downloaded on demand and is not included in the APK/OBB. Allow at least 5.5 GiB of free private storage for the download and extracted SDK/NDK. The binaries are Linux/glibc ARM64 tools and run inside Ubuntu PRoot, not as Android/Bionic executables.\n\n" +
-                    "The SDK bundle is a third-party reproducible AArch64 build of the Android toolchain. Oreshnik verifies its pinned SHA-256 and checks ARM64 ELF architecture before activation."
+                "Oreshnik will add a checksum-verified Linux ARM64 Android developer-toolchain component to the existing Ubuntu rootfs: Android Platform 36, Build Tools 36.0.0, stable Platform Tools 37.0.1, Command-line Tools 22.0, CMake and Android NDK ${AndroidSdkManager.NDK_VERSION}. The newer 37.0.4 release is Canary, so this stable build is used.\n\n" +
+                    "The approximately 1.08 GB ZIP is only a transfer archive. It is staged temporarily inside this Ubuntu filesystem at /var/cache/oreshnik, verified, extracted into /opt/android-sdk, and removed after successful installation. This does not create a second Linux runtime, PRoot rootfs or Android/Bionic tool bundle. All installed tools execute inside the existing Ubuntu environment and are exposed through its normal PATH to compatible AI workspace tools.\n\n" +
+                    "Allow at least 5.5 GiB of free private storage during installation. The toolchain is a third-party reproducible Linux/AArch64 build; Oreshnik verifies the pinned SHA-256, executable permissions and ARM64 ELF architecture before activation."
             )
             .setNegativeButton("Cancel", null)
             .setPositiveButton(if (current.installed) "Update SDK" else "Install SDK") { _, _ ->
@@ -13360,7 +13360,7 @@ class MainActivity : AppCompatActivity() {
                     setPadding(dp(20), dp(12), dp(20), dp(12))
                 }
                 val status = TextView(this).apply {
-                    text = "Preparing Android SDK download…"
+                    text = "Preparing Ubuntu developer-toolchain component…"
                     textSize = 13.5f
                     setTextColor(getColor(R.color.text_primary))
                 }
@@ -13371,7 +13371,7 @@ class MainActivity : AppCompatActivity() {
                 container.addView(status, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(12) })
                 container.addView(progress, LinearLayout.LayoutParams(-1, dp(6)))
                 val dialog = oreshnikAlertDialogBuilder(this)
-                    .setTitle("Ubuntu Android SDK")
+                    .setTitle("Ubuntu Android developer toolchain")
                     .setView(container)
                     .setCancelable(false)
                     .create()
@@ -13396,13 +13396,13 @@ class MainActivity : AppCompatActivity() {
                     dialog.dismiss()
                     result.onSuccess { installed ->
                         oreshnikAlertDialogBuilder(this@MainActivity)
-                            .setTitle("Ubuntu Android SDK verified")
-                            .setMessage(installed.message + "\n\nSDK path inside Ubuntu: /opt/android-sdk\n\nGradle, AAPT2, Platform Tools and NDK now run from the same Ubuntu command environment as the AI workspace.")
+                            .setTitle("Ubuntu developer toolchain verified")
+                            .setMessage(installed.message + "\n\nToolchain path inside the existing Ubuntu rootfs: /opt/android-sdk\n\nThe temporary transfer archive has been removed. Gradle, AAPT2, Platform Tools, Clang/Clang++ and the NDK run from the same Ubuntu command environment and are exposed to the AI workspace command inventory.")
                             .setPositiveButton("OK") { _, _ -> settings() }
                             .show()
                     }.onFailure { error ->
                         oreshnikAlertDialogBuilder(this@MainActivity)
-                            .setTitle("Ubuntu Android SDK setup failed")
+                            .setTitle("Ubuntu developer toolchain setup failed")
                             .setMessage(error.message ?: "Unknown SDK installation error")
                             .setPositiveButton("OK") { _, _ -> settings() }
                             .show()

@@ -88,10 +88,12 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("The active Ubuntu runtime log was not truncated after rotation.",
             guestLog.isFile && guestLog.length() < 1024L)
 
-        // Install the Linux/AArch64 Android SDK in the same persistent Ubuntu rootfs.
-        // This is deliberately not embedded in the APK or the multi-part OBB payload.
+        // Add the Linux/AArch64 Android developer-toolchain component to the one persistent Ubuntu rootfs.
+        // The ZIP is transiently staged inside that rootfs, never installed as a second runtime.
         val sdk = runBlocking { AndroidSdkManager(context).installOrUpdate() }
-        assertTrue("Android SDK install did not verify: ${sdk.message}", sdk.installed)
+        assertTrue("Ubuntu Android developer-toolchain component did not verify: ${sdk.message}", sdk.installed)
+        assertTrue("Android toolchain must be installed beneath the existing Ubuntu rootfs.",
+            sdk.root.canonicalFile == File(ubuntu.rootfs, "opt/android-sdk").canonicalFile)
         assertTrue("Expected stable Android Platform Tools 37.0.1: ${sdk.message}",
             sdk.message.contains("Platform Tools 37.0.1"))
         val adb = run(ubuntu, context, project, "adb", listOf("version"))
@@ -108,6 +110,21 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu Android NDK Clang++ is unavailable: $clangxx", clangxx.contains("clang version"))
         val cmake = run(ubuntu, context, project, "cmake", listOf("--version"))
         assertTrue("Ubuntu Android SDK CMake is unavailable: $cmake", cmake.contains("cmake version 4.1.2"))
+        val toolchainInventory = ubuntu.availableCommandNames().toSet()
+        val requiredUbuntuCommands = setOf("adb", "fastboot", "sdkmanager", "aapt2", "clang", "clang++", "cmake", "ninja", "ndk-build")
+        assertTrue("Android toolchain commands are missing from Ubuntu's normal command inventory: ${requiredUbuntuCommands - toolchainInventory}",
+            toolchainInventory.containsAll(requiredUbuntuCommands))
+        val toolchainPathReport = run(
+            ubuntu, context, project, "sh",
+            listOf("-c", "printenv ANDROID_HOME; command -v clang; command -v clang++; command -v cmake; command -v ninja; command -v aapt2; command -v adb; command -v fastboot")
+        ).lineSequence().filter { it.isNotBlank() }.toList()
+        assertTrue("Android SDK environment was not set inside Ubuntu: $toolchainPathReport",
+            toolchainPathReport.firstOrNull() == "/opt/android-sdk")
+        assertTrue("Android compiler/build tools are not resolved from the same Ubuntu SDK root: $toolchainPathReport",
+            toolchainPathReport.drop(1).size == 7 && toolchainPathReport.drop(1).all { it.startsWith("/opt/android-sdk/") })
+        val transientToolchainCache = File(ubuntu.rootfs, "var/cache/oreshnik")
+        assertTrue("Temporary Android toolchain ZIP was not removed from Ubuntu after installation.",
+            transientToolchainCache.listFiles().orEmpty().none { it.name.startsWith("android-sdk-linux-") })
 
         File(project, "OreshnikJdkSmoke.java").writeText(
             "public class OreshnikJdkSmoke { public static void main(String[] args) { System.out.print(\"ubuntu-jdk-ok\"); } }"
