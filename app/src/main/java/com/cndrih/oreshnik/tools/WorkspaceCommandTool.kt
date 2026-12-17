@@ -856,7 +856,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 if (!result.success) {
                     AppFileLogger.error(
                         "WorkspacePipeline",
-                        "Pipeline step \${index + 1} ($label) failed: \${result.errorCode ?: "unknown"}"
+                        "Pipeline step ${index + 1} ($label) failed: ${result.errorCode ?: "unknown"}"
                     )
                     if (!step.optBoolean("continue_on_error", false)) {
                         return ToolResult(
@@ -885,7 +885,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                 runCatching { file.delete() }.onFailure {
                     AppFileLogger.warn(
                         "WorkspacePipeline",
-                        "Could not remove temporary Ubuntu pipeline handoff file: \${it.javaClass.simpleName}"
+                        "Could not remove temporary Ubuntu pipeline handoff file: ${it.javaClass.simpleName}"
                     )
                 }
             }

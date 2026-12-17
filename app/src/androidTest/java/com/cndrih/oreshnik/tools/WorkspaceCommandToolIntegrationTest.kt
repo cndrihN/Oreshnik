@@ -44,9 +44,9 @@ class WorkspaceCommandToolIntegrationTest {
                 )
             )
 
-            assertTrue("The real WorkspaceCommandTool adapter failed: \${result.output}", result.success)
-            assertTrue("The command did not execute in Linux ARM64 Ubuntu: \${result.output}", result.output.contains("Linux/aarch64"))
-            assertTrue("The command runner did not report a successful exit: \${result.output}", result.output.contains("Exit code: 0"))
+            assertTrue("The real WorkspaceCommandTool adapter failed: ${result.output}", result.success)
+            assertTrue("The command did not execute in Linux ARM64 Ubuntu: ${result.output}", result.output.contains("Linux/aarch64"))
+            assertTrue("The command runner did not report a successful exit: ${result.output}", result.output.contains("Exit code: 0"))
             assertTrue("The bundled Ubuntu rootfs should remain ready after the command.", ubuntu.isInstalled())
         } finally {
             project.deleteRecursively()
@@ -107,10 +107,10 @@ class WorkspaceCommandToolIntegrationTest {
                 )
             )
 
-            assertTrue("The pipeline failed to hand off output and verify recovery: \${result.output}", result.success)
-            assertTrue("The second step did not read the first step's output from inside Ubuntu: \${result.output}",
+            assertTrue("The pipeline failed to hand off output and verify recovery: ${result.output}", result.success)
+            assertTrue("The second step did not read the first step's output from inside Ubuntu: ${result.output}",
                 result.output.contains("pipeline-output-handoff-ok"))
-            assertTrue("A successful verification should explicitly recover the prior failed step: \${result.output}",
+            assertTrue("A successful verification should explicitly recover the prior failed step: ${result.output}",
                 result.output.contains("Pipeline recovered from an earlier failure"))
             assertTrue(
                 "Temporary pipeline handoff files must be removed after completion.",
