@@ -548,8 +548,8 @@ jobs:
           if not main:
               raise SystemExit("Reused XAPK manifest does not contain a main OBB.")
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
-              output.write(f"main_obb_name={main}\\n")
-              output.write(f"patch_obb_name={patch}\\n")
+              output.write(f"main_obb_name={main}\n")
+              output.write(f"patch_obb_name={patch}\n")
           PY
           else
             test -n "$BUILT_MAIN_OBB_NAME"
