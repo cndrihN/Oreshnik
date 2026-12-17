@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.tools
 
 import android.content.Context
 import android.system.Os
+import android.system.OsConstants
 import com.cndrih.oreshnik.AppFileLogger
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,7 +57,7 @@ class AndroidSdkManager(context: Context) {
         val buildTools = File(sdkRoot, "build-tools/36.0.0")
         listOf("aapt", "aapt2", "aidl", "zipalign", "apksigner", "d8").forEach { name ->
             val executable = File(buildTools, name)
-            if (!executable.isFile || !executable.canExecute()) missing += "Build Tools $name"
+            if (!hasExecutableMode(executable)) missing += "Build Tools $name"
         }
         val adb = File(sdkRoot, "platform-tools/adb")
         val fastboot = File(sdkRoot, "platform-tools/fastboot")
@@ -170,7 +171,11 @@ class AndroidSdkManager(context: Context) {
                     if (directory.isDirectory && mode != 0) Os.chmod(directory.absolutePath, mode)
                 }
                 val stagedSdk = File(staging, "sdk")
-                require(stagedSdk.isDirectory && validateRequiredFiles(stagedSdk)) {
+                require(stagedSdk.isDirectory) {
+                    "Android SDK archive did not contain its top-level sdk directory."
+                }
+                prepareRequiredExecutables(stagedSdk)
+                require(validateRequiredFiles(stagedSdk)) {
                     "The Android SDK archive did not contain the required ARM64 platform/build-tools/NDK files."
                 }
                 File(stagedSdk, ".oreshnik-sdk-ready").writeText(SDK_SHA256)
@@ -257,16 +262,71 @@ class AndroidSdkManager(context: Context) {
         }
     }
 
-    private fun validateRequiredFiles(root: File): Boolean {
+    /**
+     * Some Android app-private filesystems report File.canExecute() as false for paths
+     * that PRoot executes from the Ubuntu rootfs. Validate the actual Unix permission
+     * bits instead; the PRoot command smoke tests prove execution under the guest ABI.
+     */
+    private fun hasExecutableMode(file: File): Boolean {
+        if (!file.isFile) return false
+        return runCatching {
+            val mode = Os.stat(file.canonicalPath).st_mode
+            (mode and (OsConstants.S_IXUSR or OsConstants.S_IXGRP or OsConstants.S_IXOTH)) != 0
+        }.getOrDefault(false)
+    }
+
+    /**
+     * SDK ZIP extraction must retain executable permission bits for native tools and
+     * launcher scripts. Normalize the required entrypoints after extraction so a ZIP
+     * producer or filesystem that drops those bits cannot leave a half-installed SDK.
+     */
+    private fun prepareRequiredExecutables(root: File) {
         val required = listOf(
-            "platform-tools/adb", "platform-tools/fastboot", "platforms/android-36/android.jar",
-            "build-tools/36.0.0/aapt2", "build-tools/36.0.0/aidl", "build-tools/36.0.0/zipalign",
-            "cmdline-tools/latest/bin/sdkmanager", "ndk/$NDK_VERSION/source.properties",
+            "build-tools/36.0.0/aapt",
+            "build-tools/36.0.0/aapt2",
+            "build-tools/36.0.0/aidl",
+            "build-tools/36.0.0/zipalign",
+            "build-tools/36.0.0/apksigner",
+            "build-tools/36.0.0/d8",
+            "platform-tools/adb",
+            "platform-tools/fastboot",
+            "cmdline-tools/latest/bin/sdkmanager",
+            "cmdline-tools/latest/bin/avdmanager",
+            "ndk/$NDK_VERSION/ndk-build",
             "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang",
             "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang++",
+            "cmake/3.22.1/bin/cmake",
+            "cmake/3.22.1/bin/ninja",
+            "cmake/4.1.2/bin/cmake",
+            "cmake/4.1.2/bin/ninja"
+        )
+        val canonicalRoot = root.canonicalFile.toPath()
+        required.forEach { relative ->
+            val entry = File(root, relative)
+            require(entry.isFile) { "Android SDK is missing required executable: $relative" }
+            val resolved = entry.canonicalFile
+            require(resolved.toPath().startsWith(canonicalRoot)) {
+                "Android SDK executable resolves outside the SDK root: $relative"
+            }
+            Os.chmod(resolved.absolutePath, 0x1ed) // 0755
+        }
+    }
+
+    private fun validateRequiredFiles(root: File): Boolean {
+        val required = listOf(
+            "platform-tools/adb", "platform-tools/fastboot", "platform-tools/source.properties",
+            "platforms/android-36/android.jar",
+            "build-tools/36.0.0/aapt", "build-tools/36.0.0/aapt2",
+            "build-tools/36.0.0/aidl", "build-tools/36.0.0/zipalign",
+            "build-tools/36.0.0/apksigner", "build-tools/36.0.0/d8",
+            "cmdline-tools/latest/bin/sdkmanager", "cmdline-tools/latest/bin/avdmanager",
+            "ndk/$NDK_VERSION/source.properties", "ndk/$NDK_VERSION/ndk-build",
+            "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang",
+            "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang++",
+            "cmake/3.22.1/bin/cmake", "cmake/3.22.1/bin/ninja",
             "cmake/4.1.2/bin/cmake", "cmake/4.1.2/bin/ninja"
         )
-        return required.all { File(root, it).exists() }
+        return required.all { File(root, it).isFile }
     }
 
     private fun markerMatches(): Boolean =
@@ -323,9 +383,10 @@ class AndroidSdkManager(context: Context) {
     }
 
     private fun isAarch64Elf(file: File): Boolean {
-        if (!file.isFile || !file.canRead()) return false
+        if (!file.isFile) return false
         return runCatching {
-            FileInputStream(file).use { input ->
+            // Resolve NDK clang/clang++ symlinks explicitly before reading the ELF header.
+            FileInputStream(file.canonicalFile).use { input ->
                 val header = ByteArray(20)
                 var offset = 0
                 while (offset < header.size) {
@@ -333,10 +394,15 @@ class AndroidSdkManager(context: Context) {
                     if (count < 0) return false
                     offset += count
                 }
-                header[0] == 0x7f.toByte() && header[1] == 'E'.code.toByte() &&
-                    header[2] == 'L'.code.toByte() && header[3] == 'F'.code.toByte() &&
-                    header[4] == 2.toByte() && header[5] == 1.toByte() &&
-                    (header[18].toInt() and 0xff) == 183 && (header[19].toInt() and 0xff) == 0
+                val machine = (header[18].toInt() and 0xff) or
+                    ((header[19].toInt() and 0xff) shl 8)
+                header[0] == 0x7f.toByte() &&
+                    header[1] == 'E'.code.toByte() &&
+                    header[2] == 'L'.code.toByte() &&
+                    header[3] == 'F'.code.toByte() &&
+                    header[4] == 2.toByte() && // ELFCLASS64
+                    header[5] == 1.toByte() && // ELFDATA2LSB
+                    machine == 183 // EM_AARCH64
             }
         }.getOrDefault(false)
     }
