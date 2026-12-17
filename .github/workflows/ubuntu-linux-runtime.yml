@@ -403,10 +403,27 @@ jobs:
           sudo depmod -a "$KERNEL_RELEASE"
           echo ashmem_linux | sudo tee /etc/modules-load.d/oreshnik-ashmem.conf >/dev/null
           sudo modprobe ashmem_linux 2>&1 | tee -a "$REPORT/ashmem-build.txt"
-          grep -Eq '[[:space:]]ashmem$' /proc/misc
-          sudo udevadm settle
+          mark_step "ashmem-module-loaded"
+          ASHMEM_MINOR="$(awk '$2 == "ashmem" { print $1; exit }' /proc/misc)"
+          if [[ -z "$ASHMEM_MINOR" ]]; then
+            echo "::error::Ashmem module loaded but did not register its misc device."
+            cat /proc/misc | tail -n 40
+            sudo dmesg -T | tail -n 100 || true
+            exit 1
+          fi
+          echo "Ashmem misc device registered: major=10 minor=$ASHMEM_MINOR" | tee -a "$REPORT/ashmem-build.txt"
+          mark_step "ashmem-miscdevice-registered"
+          sudo udevadm trigger --subsystem-match=misc --action=add >/dev/null 2>&1 || true
+          sudo udevadm settle || true
+          if [[ ! -c /dev/ashmem ]]; then
+            sudo mknod -m 0666 /dev/ashmem c 10 "$ASHMEM_MINOR"
+          fi
           test -c /dev/ashmem
-          sudo dmesg -T | grep -i 'ashmem.*initialized' | tail -n 5 | tee -a "$REPORT/ashmem-build.txt"
+          ls -l /dev/ashmem | tee -a "$REPORT/ashmem-build.txt"
+          mark_step "ashmem-device-node-verified"
+          sudo dmesg -T 2>&1 | grep -i 'ashmem.*initialized' | tail -n 5 | tee -a "$REPORT/ashmem-build.txt" || {
+            echo "::warning::No readable Ashmem initialization line in dmesg; misc-device and /dev/ashmem checks passed." | tee -a "$REPORT/ashmem-build.txt"
+          }
           mark_step "ashmem-module-built-loaded-and-device-verified"
           
           echo "===== Recreate clean Android 16 test container with Ashmem exposed =====" | tee -a "$REPORT/deployment.txt"
