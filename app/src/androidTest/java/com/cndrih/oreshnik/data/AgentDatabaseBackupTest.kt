@@ -256,11 +256,11 @@ class AgentDatabaseBackupTest {
         legacy.close()
 
         val migrated = Room.databaseBuilder(context, AgentDatabase::class.java, name)
-            .addMigrations(MIGRATION_1_2)
+            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
             .allowMainThreadQueries()
             .build()
         try {
-            assertEquals(2, migrated.openHelper.readableDatabase.version)
+            assertEquals(3, migrated.openHelper.readableDatabase.version)
             assertEquals(0, migrated.dataDao().messageCount())
             assertEquals("pre-migration-session", migrated.dataDao().sessions().single().id)
         } finally {
