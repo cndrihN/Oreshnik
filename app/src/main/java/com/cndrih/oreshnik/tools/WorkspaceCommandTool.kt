@@ -768,74 +768,128 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         if (steps.length() == 0 || steps.length() > 12) return ToolResult(false, "A pipeline must contain between 1 and 12 steps.", "invalid_pipeline")
         val project = request.arguments["project"].orEmpty()
         val timeout = request.arguments["timeout_seconds"].orEmpty().ifBlank { "300" }
-        var previousFile: File? = null
+        var previousOutputGuestPath: String? = null
         val handoffFiles = mutableListOf<File>()
         var finalStepSucceeded = true
         var anyStepFailed = false
         var lastStepRole = "run"
         var recoveryVerified = false
         val report = StringBuilder()
-        for (index in 0 until steps.length()) {
-            val step = steps.optJSONObject(index) ?: return ToolResult(false, "Pipeline step " + (index + 1) + " is not an object.", "invalid_pipeline")
-            val command = step.optString("command").trim().lowercase()
-            if (command.isBlank()) return ToolResult(false, "Pipeline step " + (index + 1) + " has no command.", "invalid_pipeline")
-            val role = step.optString("role", "run").trim().lowercase().ifBlank { "run" }
-            if (role !in setOf("run", "verify", "diagnose", "repair")) {
-                return ToolResult(false, "Pipeline step " + (index + 1) + " has an invalid role. Use run, diagnose, repair or verify.", "invalid_pipeline")
+        try {
+            for (index in 0 until steps.length()) {
+                val step = steps.optJSONObject(index)
+                    ?: return ToolResult(false, "Pipeline step " + (index + 1) + " is not an object.", "invalid_pipeline")
+                val command = step.optString("command").trim().lowercase()
+                if (command.isBlank()) return ToolResult(false, "Pipeline step " + (index + 1) + " has no command.", "invalid_pipeline")
+                val role = step.optString("role", "run").trim().lowercase().ifBlank { "run" }
+                if (role !in setOf("run", "verify", "diagnose", "repair")) {
+                    return ToolResult(false, "Pipeline step " + (index + 1) + " has an invalid role. Use run, diagnose, repair or verify.", "invalid_pipeline")
+                }
+                val argsArray = step.optJSONArray("args") ?: JSONArray()
+                val args = (0 until argsArray.length()).map { argIndex ->
+                    argsArray.optString(argIndex).replace("{{previous_output_file}}", previousOutputGuestPath.orEmpty())
+                }
+                val argsJson = JSONArray().apply { args.forEach { put(it) } }.toString()
+                request.onProgress?.invoke(
+                    ToolProgressUpdate(
+                        "Running workspace pipeline",
+                        "Step " + (index + 1) + " of " + steps.length() + " · " + command,
+                        index.toLong(),
+                        steps.length().toLong()
+                    )
+                )
+                val stepRequest = ToolRequest(
+                    arguments = mapOf(
+                        "action" to "run",
+                        "project" to project,
+                        "command" to command,
+                        "args" to argsJson,
+                        "timeout_seconds" to timeout,
+                        "input_file" to previousOutputGuestPath.orEmpty()
+                    ),
+                    onProgress = request.onProgress
+                )
+                val result = execute(stepRequest)
+                finalStepSucceeded = result.success
+                lastStepRole = role
+                if (!result.success) {
+                    anyStepFailed = true
+                    recoveryVerified = false
+                } else if (role == "verify" && anyStepFailed && step.optBoolean("recovers_previous_failures", false)) {
+                    recoveryVerified = true
+                }
+                val label = step.optString("label").ifBlank { command }
+                report.append("STEP ").append(index + 1).append(" [").append(role).append("]: ").append(label)
+                    .append(if (result.success) " · completed\n" else " · failed\n")
+                    .append(result.output.takeLast(12000)).append("\n\n")
+                request.onProgress?.invoke(
+                    ToolProgressUpdate(
+                        "Running workspace pipeline",
+                        "Completed step " + (index + 1) + " of " + steps.length(),
+                        (index + 1).toLong(),
+                        steps.length().toLong()
+                    )
+                )
+
+                // Keep handoff files inside the Ubuntu guest. Android's cache directory is not
+                // bind-mounted into PRoot, so an Android absolute path cannot be opened by Linux.
+                // The rootfs /tmp mount is guest-visible and private to this Oreshnik installation.
+                if (index < steps.length() - 1) {
+                    val ubuntu = UbuntuRuntimeManager(app)
+                    if (!ubuntu.isInstalled()) {
+                        return ToolResult(
+                            false,
+                            report.toString() + "Ubuntu is not installed, so the previous step output cannot be handed to the next Linux command.",
+                            result.errorCode ?: "ubuntu_runtime_unavailable"
+                        )
+                    }
+                    val guestTmp = File(ubuntu.rootfs, "tmp")
+                    check(guestTmp.isDirectory || guestTmp.mkdirs()) {
+                        "Ubuntu temporary directory is unavailable for pipeline output handoff."
+                    }
+                    val outputFile = File(guestTmp, "oreshnik-pipeline-" + UUID.randomUUID() + ".txt")
+                    outputFile.writeText(result.output.takeLast(48000))
+                    handoffFiles += outputFile
+                    previousOutputGuestPath = "/tmp/" + outputFile.name
+                }
+
+                if (!result.success) {
+                    AppFileLogger.error(
+                        "WorkspacePipeline",
+                        "Pipeline step \${index + 1} ($label) failed: \${result.errorCode ?: "unknown"}"
+                    )
+                    if (!step.optBoolean("continue_on_error", false)) {
+                        return ToolResult(
+                            false,
+                            report.toString() + "Pipeline stopped after this failed step. A recovery or verification step may continue only when configured with continue_on_error=true.",
+                            result.errorCode ?: "pipeline_step_failed"
+                        )
+                    }
+                }
             }
-            val argsArray = step.optJSONArray("args") ?: JSONArray()
-            val args = (0 until argsArray.length()).map { argIndex ->
-                argsArray.optString(argIndex).replace("{{previous_output_file}}", previousFile?.absolutePath.orEmpty())
+            val pipelineSucceeded = finalStepSucceeded &&
+                (!anyStepFailed || (lastStepRole == "verify" && recoveryVerified))
+            val summary = when {
+                pipelineSucceeded && anyStepFailed -> "Pipeline recovered from an earlier failure and the final verification step succeeded."
+                pipelineSucceeded -> "Pipeline completed successfully."
+                anyStepFailed -> "Pipeline did not pass: an earlier step failed and no successful final verification explicitly confirmed recovery."
+                else -> "Pipeline failed in its final step."
             }
-            val argsJson = JSONArray().apply { args.forEach { put(it) } }.toString()
-            request.onProgress?.invoke(
-                ToolProgressUpdate("Running workspace pipeline", "Step " + (index + 1) + " of " + steps.length() + " · " + command,
-                    index.toLong(), steps.length().toLong())
+            return ToolResult(
+                pipelineSucceeded,
+                report.toString() + summary,
+                if (pipelineSucceeded) null else "pipeline_not_verified"
             )
-            val stepRequest = ToolRequest(
-                arguments = mapOf(
-                    "action" to "run", "project" to project, "command" to command,
-                    "args" to argsJson, "timeout_seconds" to timeout,
-                    "input_file" to (previousFile?.absolutePath ?: "")
-                ),
-                onProgress = request.onProgress
-            )
-            val result = execute(stepRequest)
-            finalStepSucceeded = result.success
-            lastStepRole = role
-            if (!result.success) {
-                anyStepFailed = true
-                recoveryVerified = false
-            } else if (role == "verify" && anyStepFailed && step.optBoolean("recovers_previous_failures", false)) {
-                recoveryVerified = true
-            }
-            val label = step.optString("label").ifBlank { command }
-            report.append("STEP ").append(index + 1).append(" [").append(role).append("]: ").append(label)
-                .append(if (result.success) " · completed\n" else " · failed\n")
-                .append(result.output.takeLast(12000)).append("\n\n")
-            request.onProgress?.invoke(
-                ToolProgressUpdate("Running workspace pipeline", "Completed step " + (index + 1) + " of " + steps.length(),
-                    (index + 1).toLong(), steps.length().toLong())
-            )
-            val outputFile = File(app.cacheDir, "oreshnik-pipeline-" + UUID.randomUUID() + ".txt")
-            outputFile.writeText(result.output.takeLast(48000))
-            previousFile = outputFile
-            handoffFiles += outputFile
-            if (!result.success) AppFileLogger.error("WorkspacePipeline", "Pipeline step ${index + 1} ($label) failed: ${result.errorCode ?: "unknown"}")
-            if (!result.success && !step.optBoolean("continue_on_error", false)) {
-                handoffFiles.forEach { it.delete() }
-                return ToolResult(false, report.toString() + "Pipeline stopped after this failed step. A recovery or verification step may continue only when configured with continue_on_error=true.", result.errorCode ?: "pipeline_step_failed")
+        } finally {
+            handoffFiles.forEach { file ->
+                runCatching { file.delete() }.onFailure {
+                    AppFileLogger.warn(
+                        "WorkspacePipeline",
+                        "Could not remove temporary Ubuntu pipeline handoff file: \${it.javaClass.simpleName}"
+                    )
+                }
             }
         }
-        handoffFiles.forEach { it.delete() }
-        val pipelineSucceeded = finalStepSucceeded && (!anyStepFailed || (lastStepRole == "verify" && recoveryVerified))
-        val summary = when {
-            pipelineSucceeded && anyStepFailed -> "Pipeline recovered from an earlier failure and the final verification step succeeded."
-            pipelineSucceeded -> "Pipeline completed successfully."
-            anyStepFailed -> "Pipeline did not pass: an earlier step failed and no successful final verification explicitly confirmed recovery."
-            else -> "Pipeline failed in its final step."
-        }
-        return ToolResult(pipelineSucceeded, report.toString() + summary, if (pipelineSucceeded) null else "pipeline_not_verified")
     }
 
     private fun readLogTail(file: File, maxChars: Int): String {
