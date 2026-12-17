@@ -121,11 +121,13 @@ jobs:
               });
               const jobs = jobResult.data.jobs || [];
               const rootfsPassed = jobs.some(job =>
-                job.name === "Build Ubuntu ARM64 userspace and toolchain" &&
+                (job.name === "Build Ubuntu ARM64 userspace and toolchain" ||
+                 job.name === "Reuse verified Ubuntu ARM64 root filesystem") &&
                 job.conclusion === "success"
               );
               const androidPassed = jobs.some(job =>
-                job.name.startsWith("Build full Oreshnik APK") &&
+                (job.name.startsWith("Build full Oreshnik APK") ||
+                 job.name === "Reuse verified Oreshnik APK and instrumentation artifacts") &&
                 job.conclusion === "success"
               );
               if (!rootfsPassed || !androidPassed) continue;
@@ -266,7 +268,9 @@ jobs:
   reuse-rootfs:
     name: Reuse verified Ubuntu ARM64 root filesystem
     needs: detect-changes
-    if: needs.detect-changes.outputs.rootfs_changed != 'true'
+# Artifacts are downloaded directly by the Oracle stage from artifact_run_id.
+    # Do not create a redundant download/re-upload pass-through job.
+    if: false
     runs-on: ubuntu-24.04
     steps:
       - name: Download previously verified Ubuntu rootfs artifact
@@ -303,7 +307,7 @@ jobs:
       - detect-changes
       - ubuntu-rootfs
       - reuse-rootfs
-    if: ${{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') }}
+    if: ${{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.ubuntu-rootfs.result == 'success' || (needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) }}
     uses: ./.github/workflows/android-build.yml
     with:
       include_ubuntu_runtime: true
@@ -312,7 +316,9 @@ jobs:
   reuse-apks:
     name: Reuse verified Oreshnik APK and instrumentation artifacts
     needs: detect-changes
-    if: needs.detect-changes.outputs.android_changed != 'true'
+# The Oracle stage consumes the prior verified APK artifact directly.
+    # This avoids a redundant download/re-upload pass-through job.
+    if: false
     runs-on: ubuntu-24.04
     steps:
       - name: Download previously verified Android build artifacts
@@ -348,7 +354,11 @@ jobs:
       - reuse-rootfs
       - android-native-build
       - reuse-apks
-    if: ${{ !cancelled() && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') && (needs.android-native-build.result == 'success' || needs.reuse-apks.result == 'success') }}
+    if: ${{ !cancelled() &&
+      (needs.ubuntu-rootfs.result == 'success' ||
+       (needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) &&
+      (needs.android-native-build.result == 'success' ||
+       (needs.detect-changes.outputs.android_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -360,12 +370,16 @@ jobs:
         with:
           name: oreshnik-ubuntu-arm64-rootfs
           path: ubuntu-runtime
+          run-id: ${{ needs.detect-changes.outputs.rootfs_changed == 'true' && github.run_id || needs.detect-changes.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Download APK and instrumentation artifacts from the full Android build
         uses: actions/download-artifact@v8
         with:
           name: Oreshnik-apks
           path: apks
+          run-id: ${{ needs.detect-changes.outputs.android_changed == 'true' && github.run_id || needs.detect-changes.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify Android build and Ubuntu rootfs artifacts
         run: |
@@ -765,7 +779,7 @@ jobs:
           set -e
           adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
           adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
-          if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|INSTRUMENTATION_CODE: -[0-9]|FAILURES!!!' "$REPORT/instrumentation.txt"; then
+          if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
             echo "Android 16 Ubuntu instrumentation tests failed."
             exit 1
           fi
