@@ -167,8 +167,15 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu JADX decompiler is missing: $jadxVersion", jadxVersion.contains("1.5.7") || jadxVersion.contains("jadx"))
         val apktoolVersion = run(ubuntu, context, project, "apktool", listOf("--version"), timeoutSeconds = 90)
         assertTrue("Ubuntu Apktool is missing: $apktoolVersion", apktoolVersion.contains("3.0.3") || apktoolVersion.contains("2.7.0"))
-        val rizinVersion = run(ubuntu, context, project, "rizin", listOf("-v"), timeoutSeconds = 60)
-        assertTrue("Ubuntu Rizin reverse-engineering tool is unavailable: $rizinVersion", rizinVersion.isNotBlank())
+        // Radare2 is the required Ubuntu reverse-engineering tool; Rizin remains optional
+        // because Ubuntu does not publish it in every supported ARM64 release pocket.
+        assertTrue("Ubuntu Radare2 reverse-engineering tool is missing.", ubuntu.isCommandAvailable("radare2"))
+        val radareVersion = run(ubuntu, context, project, "radare2", listOf("-v"), timeoutSeconds = 60)
+        assertTrue("Ubuntu Radare2 reverse-engineering tool is not executable: $radareVersion", radareVersion.isNotBlank())
+        if (ubuntu.isCommandAvailable("rizin")) {
+            val rizinVersion = run(ubuntu, context, project, "rizin", listOf("-v"), timeoutSeconds = 60)
+            assertTrue("Optional Ubuntu Rizin installation is not executable: $rizinVersion", rizinVersion.isNotBlank())
+        }
         val niktoVersion = run(ubuntu, context, project, "nikto", listOf("-Version"), timeoutSeconds = 60)
         assertTrue("Ubuntu Nikto scanner is missing: $niktoVersion", niktoVersion.contains("Nikto"))
         run(ubuntu, context, project, "apt-get", listOf("remove", "-y", "tree"), timeoutSeconds = 180)
