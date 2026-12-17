@@ -4,6 +4,19 @@ on:
   push:
     branches:
       - feat/ubuntu-linux-runtime
+    paths:
+      - 'app/**'
+      - 'gradle/**'
+      - 'build.gradle.kts'
+      - 'settings.gradle.kts'
+      - 'gradle.properties'
+      - 'gradlew'
+      - 'gradlew.bat'
+      - '.github/workflows/ubuntu-linux-runtime.yml'
+      - '.github/workflows/android-build.yml'
+      - '.github/scripts/build-ubuntu-rootfs.sh'
+      - '.github/scripts/bundle-frida-server.sh'
+      - 'ubuntu-runtime/**'
   pull_request:
     branches:
       - main
@@ -18,8 +31,150 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  detect-changes:
+    name: Detect changed build inputs and reusable artifacts
+    runs-on: ubuntu-24.04
+    outputs:
+      rootfs_changed: @{{ steps.plan.outputs.rootfs_changed }}
+      android_changed: @{{ steps.plan.outputs.android_changed }}
+      artifact_run_id: @{{ steps.previous.outputs.run_id }}
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+
+      - name: Detect rootfs and Android source changes
+        id: diff
+        env:
+          EVENT_NAME: @{{ github.event_name }}
+          BEFORE_SHA: @{{ github.event.before }}
+          PR_BASE_SHA: @{{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          ROOTFS_CHANGED=false
+          ANDROID_CHANGED=false
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            ROOTFS_CHANGED=true
+            ANDROID_CHANGED=true
+          else
+            BASE_SHA="$BEFORE_SHA"
+            if [[ "$EVENT_NAME" == "pull_request" ]]; then
+              BASE_SHA="$PR_BASE_SHA"
+            fi
+            if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
+              ROOTFS_CHANGED=true
+              ANDROID_CHANGED=true
+            else
+              git diff --name-only "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files.txt"
+              while IFS= read -r changed; do
+                [[ -n "$changed" ]] || continue
+                case "$changed" in
+                  .github/scripts/build-ubuntu-rootfs.sh|ubuntu-runtime/*)
+                    ROOTFS_CHANGED=true
+                    ;;
+                esac
+                case "$changed" in
+                  app/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/scripts/bundle-frida-server.sh)
+                    ANDROID_CHANGED=true
+                    ;;
+                esac
+              done < "$RUNNER_TEMP/changed-files.txt"
+            fi
+          fi
+
+          echo "rootfs_changed=$ROOTFS_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "android_changed=$ANDROID_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Changed files:"
+          cat "$RUNNER_TEMP/changed-files.txt" 2>/dev/null || true
+          echo "Rootfs inputs changed: $ROOTFS_CHANGED"
+          echo "Android inputs changed: $ANDROID_CHANGED"
+
+      - name: Find latest run with verified rootfs and APK artifacts
+        id: previous
+        if: steps.diff.outputs.rootfs_changed == 'false' && steps.diff.outputs.android_changed == 'false'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const runs = await github.paginate(
+              github.rest.actions.listWorkflowRuns,
+              {
+                owner,
+                repo,
+                workflow_id: "ubuntu-linux-runtime.yml",
+                branch: context.ref_name,
+                per_page: 50
+              }
+            );
+
+            for (const run of runs) {
+              if (run.id === context.runId || run.status !== "completed") continue;
+              if (run.head_branch !== context.ref_name) continue;
+
+              const jobResult = await github.rest.actions.listJobsForWorkflowRun({
+                owner, repo, run_id: run.id, per_page: 100
+              });
+              const jobs = jobResult.data.jobs || [];
+              const rootfsPassed = jobs.some(job =>
+                job.name === "Build Ubuntu ARM64 userspace and toolchain" &&
+                job.conclusion === "success"
+              );
+              const androidPassed = jobs.some(job =>
+                job.name.startsWith("Build full Oreshnik APK") &&
+                job.conclusion === "success"
+              );
+              if (!rootfsPassed || !androidPassed) continue;
+
+              const artifactResult = await github.rest.actions.listWorkflowRunArtifacts({
+                owner, repo, run_id: run.id, per_page: 100
+              });
+              const artifacts = artifactResult.data.artifacts || [];
+              const rootfsArtifact = artifacts.find(item =>
+                item.name === "oreshnik-ubuntu-arm64-rootfs" && !item.expired
+              );
+              const apkArtifact = artifacts.find(item =>
+                item.name === "Oreshnik-apks" && !item.expired
+              );
+
+              if (rootfsArtifact && apkArtifact) {
+                core.setOutput("run_id", String(run.id));
+                core.info("Reusing verified rootfs and APK artifacts from run " + run.run_number + " (" + run.id + ").");
+                return;
+              }
+            }
+
+            core.info("No prior run with both verified, unexpired artifacts was found; a full build will be forced.");
+
+      - name: Plan which build jobs must run
+        id: plan
+        env:
+          ROOTFS_RAW: @{{ steps.diff.outputs.rootfs_changed }}
+          ANDROID_RAW: @{{ steps.diff.outputs.android_changed }}
+          REUSE_AVAILABLE: @{{ steps.previous.outputs.run_id != '' }}
+        run: |
+          set -euo pipefail
+          ROOTFS_CHANGED="$ROOTFS_RAW"
+          ANDROID_CHANGED="$ANDROID_RAW"
+
+          if [[ "$REUSE_AVAILABLE" != "true" ]]; then
+            ROOTFS_CHANGED=true
+            ANDROID_CHANGED=true
+          fi
+          if [[ "$ROOTFS_CHANGED" == "true" ]]; then
+            ANDROID_CHANGED=true
+          fi
+
+          echo "rootfs_changed=$ROOTFS_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "android_changed=$ANDROID_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "Rootfs build required: $ROOTFS_CHANGED"
+          echo "Android APK build required: $ANDROID_CHANGED"
+
   ubuntu-rootfs:
     name: Build Ubuntu ARM64 userspace and toolchain
+    needs: detect-changes
+    if: needs.detect-changes.outputs.rootfs_changed == 'true'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 150
     steps:
@@ -105,19 +260,94 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  reuse-rootfs:
+    name: Reuse verified Ubuntu ARM64 root filesystem
+    needs: detect-changes
+    if: needs.detect-changes.outputs.rootfs_changed != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download previously verified Ubuntu rootfs artifact
+        uses: actions/download-artifact@v8
+        with:
+          name: oreshnik-ubuntu-arm64-rootfs
+          path: ubuntu-runtime
+          run-id: @{{ needs.detect-changes.outputs.artifact_run_id }}
+          github-token: @{{ github.token }}
+
+      - name: Re-verify cached rootfs checksum and archive
+        run: |
+          set -euo pipefail
+          test -s ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
+          test -s ubuntu-runtime/ubuntu-runtime.sha256
+          test -s ubuntu-runtime/ubuntu-runtime.properties
+          gzip -t ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
+          sha256sum -c <(printf '%s  %s\n' "$(cat ubuntu-runtime/ubuntu-runtime.sha256)" ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz)
+
+      - name: Publish reused rootfs for this workflow run
+        uses: actions/upload-artifact@v7
+        with:
+          name: oreshnik-ubuntu-arm64-rootfs
+          path: |
+            ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
+            ubuntu-runtime/ubuntu-runtime.sha256
+            ubuntu-runtime/ubuntu-runtime.properties
+          if-no-files-found: error
+          retention-days: 14
+
   android-native-build:
     name: Build full Oreshnik APK with retained Android-native runtimes and PRoot
-    needs: ubuntu-rootfs
+    needs:
+      - detect-changes
+      - ubuntu-rootfs
+      - reuse-rootfs
+    if: @{{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') }}
     uses: ./.github/workflows/android-build.yml
     with:
       include_ubuntu_runtime: true
     secrets: inherit
 
+  reuse-apks:
+    name: Reuse verified Oreshnik APK and instrumentation artifacts
+    needs: detect-changes
+    if: needs.detect-changes.outputs.android_changed != 'true'
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download previously verified Android build artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: Oreshnik-apks
+          path: apks
+          run-id: @{{ needs.detect-changes.outputs.artifact_run_id }}
+          github-token: @{{ github.token }}
+
+      - name: Verify reused APK outputs
+        run: |
+          set -euo pipefail
+          test -s apks/Oreshnik-debug.apk
+          test -s apks/Oreshnik-androidTest.apk
+          test -s apks/Oreshnik-release-unsigned.apk
+          sha256sum apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk apks/Oreshnik-release-unsigned.apk
+
+      - name: Publish reused APKs for this workflow run
+        uses: actions/upload-artifact@v7
+        with:
+          name: Oreshnik-apks
+          path: |
+            apks/Oreshnik-debug.apk
+            apks/Oreshnik-release-unsigned.apk
+            apks/Oreshnik-androidTest.apk
+          if-no-files-found: error
+          retention-days: 14
+
   android-xapk:
     name: Package complete XAPK and deploy to Oracle Android 16
     needs:
+      - detect-changes
       - ubuntu-rootfs
+      - reuse-rootfs
       - android-native-build
+      - reuse-apks
+    if: @{{ !cancelled() && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') && (needs.android-native-build.result == 'success' || needs.reuse-apks.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
@@ -419,6 +649,7 @@ jobs:
             sudo mknod -m 0666 /dev/ashmem c 10 "$ASHMEM_MINOR"
           fi
           test -c /dev/ashmem
+          sudo chmod 0666 /dev/ashmem
           ls -l /dev/ashmem | tee -a "$REPORT/ashmem-build.txt"
           mark_step "ashmem-device-node-verified"
           sudo dmesg -T 2>&1 | grep -i 'ashmem.*initialized' | tail -n 5 | tee -a "$REPORT/ashmem-build.txt" || {
@@ -441,6 +672,7 @@ jobs:
             --privileged \
             --memory 12g \
             --cpus 2 \
+            --device /dev/ashmem:/dev/ashmem:rwm \
             -v "$DATA_DIR:/data" \
             -p 127.0.0.1:5555:5555 \
             redroid/redroid:16.0.0_64only-latest \
@@ -498,17 +730,31 @@ jobs:
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" | tee "$REPORT/instrumentation-package.txt"
           mark_step "app-and-instrumentation-apk-installed"
           
-          echo "===== Launch Oreshnik with the bundled Ubuntu OBB ====="
+          echo "===== Launch Oreshnik with its declared launcher activity ====="
           adb -s "$D" logcat -c
-          adb -s "$D" shell monkey -p "$PACKAGE" 1
-          sleep 20
+          set +e
+          adb -s "$D" shell am start -W -n "$PACKAGE/.SplashActivity" > "$REPORT/launch-start.txt" 2>&1
+          LAUNCH_EXIT=$?
+          set -e
+          cat "$REPORT/launch-start.txt"
+          if [[ "$LAUNCH_EXIT" -ne 0 ]] || ! grep -Eq 'Status: ok|Complete' "$REPORT/launch-start.txt"; then
+            echo "::error::Android could not start Oreshnik SplashActivity."
+            adb -s "$D" logcat -d -v threadtime > "$REPORT/launch-failure-logcat.txt" 2>&1 || true
+            adb -s "$D" shell dumpsys package "$PACKAGE" > "$REPORT/package-diagnostics.txt" 2>&1 || true
+            adb -s "$D" shell dumpsys activity activities > "$REPORT/activity-diagnostics.txt" 2>&1 || true
+            exit 1
+          fi
+          sleep 15
           adb -s "$D" exec-out screencap -p > "$REPORT/oreshnik-launch.png"
           adb -s "$D" shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' > "$REPORT/foreground-activity.txt" || true
           if ! grep -Fq "$PACKAGE" "$REPORT/foreground-activity.txt"; then
-            echo "::error::Oreshnik did not remain in the foreground after launch."
-            adb -s "$D" shell dumpsys activity activities > "$REPORT/activity-diagnostics.txt" || true
+            echo "::error::Oreshnik did not remain in the foreground after startup."
+            adb -s "$D" logcat -d -v threadtime > "$REPORT/launch-failure-logcat.txt" 2>&1 || true
+            adb -s "$D" shell dumpsys package "$PACKAGE" > "$REPORT/package-diagnostics.txt" 2>&1 || true
+            adb -s "$D" shell dumpsys activity activities > "$REPORT/activity-diagnostics.txt" 2>&1 || true
             exit 1
           fi
+          adb -s "$D" logcat -d -v threadtime > "$REPORT/launch-logcat.txt" 2>&1 || true
           mark_step "oreshnik-launch-verified"
           
           echo "===== Run Android instrumentation (Ubuntu/Python/APT test included) ====="
