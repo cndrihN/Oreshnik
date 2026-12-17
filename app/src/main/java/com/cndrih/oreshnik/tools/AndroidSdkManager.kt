@@ -175,6 +175,7 @@ class AndroidSdkManager(context: Context) {
                     "Android SDK archive did not contain its top-level sdk directory."
                 }
                 prepareRequiredExecutables(stagedSdk)
+                normalizeNdkClangEntrypoints(stagedSdk)
                 require(validateRequiredFiles(stagedSdk)) {
                     "The Android SDK archive did not contain the required ARM64 platform/build-tools/NDK files."
                 }
@@ -293,8 +294,6 @@ class AndroidSdkManager(context: Context) {
             "cmdline-tools/latest/bin/sdkmanager",
             "cmdline-tools/latest/bin/avdmanager",
             "ndk/$NDK_VERSION/ndk-build",
-            "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang",
-            "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang++",
             "cmake/3.22.1/bin/cmake",
             "cmake/3.22.1/bin/ninja",
             "cmake/4.1.2/bin/cmake",
@@ -382,11 +381,61 @@ class AndroidSdkManager(context: Context) {
         }
     }
 
+    /**
+     * The community r30 package retains Google's versioned Clang driver layout.
+     * Some Android app-private filesystems do not consistently resolve the
+     * two public symlink entrypoints during Java canonical-path inspection.
+     * Validate the versioned ELF itself, then recreate only broken/non-ELF
+     * clang/clang++ aliases as relative links inside the staged SDK.
+     */
+    private fun normalizeNdkClangEntrypoints(root: File) {
+        val bin = File(root, "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin")
+        require(bin.isDirectory) { "Android NDK Clang bin directory is missing: $bin" }
+
+        val candidates = (
+            listOf(File(bin, "clang-21")) +
+                bin.listFiles().orEmpty().filter { it.name.startsWith("clang-21.") } +
+                listOf(File(bin, "clang"))
+            ).distinctBy { it.absolutePath }
+        val compiler = candidates.firstOrNull { isAarch64Elf(it) }
+        if (compiler == null) {
+            val details = candidates.joinToString("; ") { candidate ->
+                val link = runCatching { Files.readSymbolicLink(candidate.toPath()).toString() }
+                    .getOrDefault("<not-a-symlink>")
+                val canonical = runCatching { candidate.canonicalPath }.getOrDefault("<unresolved>")
+                "${candidate.name}(exists=${candidate.exists()}, file=${candidate.isFile}, link=$link, canonical=$canonical)"
+            }
+            throw IllegalArgumentException(
+                "The NDK r30 AArch64 Clang driver ELF is missing or invalid. Checked: $details"
+            )
+        }
+
+        val canonicalCompiler = compiler.toPath().toRealPath()
+        require(canonicalCompiler.startsWith(root.canonicalFile.toPath())) {
+            "The NDK Clang compiler resolves outside the staged SDK: $canonicalCompiler"
+        }
+        Os.chmod(canonicalCompiler.toString(), 0x1ed)
+
+        listOf("clang", "clang++").forEach { name ->
+            val entrypoint = File(bin, name)
+            if (!isAarch64Elf(entrypoint)) {
+                require(!entrypoint.isDirectory || Files.isSymbolicLink(entrypoint.toPath())) {
+                    "Refusing to replace an NDK Clang directory: $entrypoint"
+                }
+                Files.deleteIfExists(entrypoint.toPath())
+                Os.symlink(compiler.name, entrypoint.absolutePath)
+            }
+            require(isAarch64Elf(entrypoint)) {
+                "NDK Clang entrypoint is not a valid ARM64 ELF after normalization: $entrypoint"
+            }
+        }
+    }
+
     private fun isAarch64Elf(file: File): Boolean {
-        if (!file.isFile) return false
+        if (!Files.isRegularFile(file.toPath())) return false
         return runCatching {
-            // Resolve NDK clang/clang++ symlinks explicitly before reading the ELF header.
-            FileInputStream(file.canonicalFile).use { input ->
+            val realPath = file.toPath().toRealPath()
+            Files.newInputStream(realPath).use { input ->
                 val header = ByteArray(20)
                 var offset = 0
                 while (offset < header.size) {

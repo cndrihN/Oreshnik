@@ -104,6 +104,8 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu Android Build Tools aapt2 is unavailable: $aapt2", aapt2.contains("Android Asset Packaging Tool"))
         val clang = run(ubuntu, context, project, "clang", listOf("--version"))
         assertTrue("Ubuntu Android NDK Clang is unavailable: $clang", clang.contains("clang version"))
+        val clangxx = run(ubuntu, context, project, "clang++", listOf("--version"))
+        assertTrue("Ubuntu Android NDK Clang++ is unavailable: $clangxx", clangxx.contains("clang version"))
         val cmake = run(ubuntu, context, project, "cmake", listOf("--version"))
         assertTrue("Ubuntu Android SDK CMake is unavailable: $cmake", cmake.contains("cmake version 4.1.2"))
 
