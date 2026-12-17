@@ -157,8 +157,8 @@ class McpToolPolicyStore(context: Context) {
 
         /**
          * BLOCKED is denied by the caller before this prompt policy is consulted and can never
-         * be overridden by Unrestricted. Otherwise, Unrestricted means no Oreshnik in-app
-         * confirmation for enabled connected tools, including sensitive calls. Android OS
+         * be overridden by Unrestricted. Unrestricted skips ordinary confirmations, but
+         * sensitive operations still require confirmation. Android OS
          * authorization and remote-server authorization remain outside this policy.
          */
         fun requiresConfirmation(
@@ -168,8 +168,8 @@ class McpToolPolicyStore(context: Context) {
             highRisk: Boolean
         ): Boolean {
             if (access == BLOCKED) return false
-            if (unrestricted) return false
             if (highRisk) return true
+            if (unrestricted) return false
             if (askEveryCall) return true
             return access != ALWAYS_ALLOW
         }

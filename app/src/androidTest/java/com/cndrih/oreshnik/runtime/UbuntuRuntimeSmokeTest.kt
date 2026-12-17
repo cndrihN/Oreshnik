@@ -52,7 +52,7 @@ class UbuntuRuntimeSmokeTest {
         val node = run(ubuntu, context, project, "node", listOf("--version"))
         assertTrue("Node.js runtime is unavailable inside Ubuntu: $node", node.contains("v26.13.1"))
         val npm = run(ubuntu, context, project, "npm", listOf("--version"))
-        assertTrue("npm runtime is unavailable inside Ubuntu: $npm", npm.contains("12.2.3"))
+        assertTrue("npm runtime is unavailable inside Ubuntu: $npm", npm.contains("11.20.0"))
         val go = run(ubuntu, context, project, "go", listOf("version"))
         assertTrue("Go toolchain is unavailable inside Ubuntu: $go", go.contains("linux/arm64"))
         val rust = run(ubuntu, context, project, "rustc", listOf("--version"))

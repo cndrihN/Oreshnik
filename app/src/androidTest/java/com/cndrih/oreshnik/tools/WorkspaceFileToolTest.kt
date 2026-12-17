@@ -29,7 +29,7 @@ class WorkspaceFileToolTest {
     }
 
     @Test
-    fun listsWorkspaceRootWithDot() = runBlocking {
+    fun listsWorkspaceRootWithDot(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tool = WorkspaceFileTool(context)
         val write = tool.execute(ToolRequest(mapOf(
@@ -43,7 +43,7 @@ class WorkspaceFileToolTest {
     }
 
     @Test
-    fun listWithoutPathListsWorkspaceRoot() = runBlocking {
+    fun listWithoutPathListsWorkspaceRoot(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val tool = WorkspaceFileTool(context)
         val marker = "root-list-no-path-check.txt"

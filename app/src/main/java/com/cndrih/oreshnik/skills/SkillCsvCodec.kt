@@ -61,7 +61,7 @@ object SkillCsvCodec {
                 description = cell(row, "description").take(1000),
                 instructions = instructions,
                 enabled = cell(row, "enabled", "true").toBooleanStrictOrNull() ?: true,
-                updatedAt = cell(row, "updatedAt").toLongOrNull() ?: System.currentTimeMillis(),
+                updatedAt = cell(row, "updatedat").toLongOrNull() ?: System.currentTimeMillis(),
                 category = cell(row, "category").ifBlank { "Imported" }.take(80)
             )
         }
