@@ -328,8 +328,7 @@ jobs:
           set -euo pipefail
           test -s apks/Oreshnik-debug.apk
           test -s apks/Oreshnik-androidTest.apk
-          test -s apks/Oreshnik-release-unsigned.apk
-          sha256sum apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk apks/Oreshnik-release-unsigned.apk
+          sha256sum apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk
 
       - name: Publish reused APKs for this workflow run
         uses: actions/upload-artifact@v7
@@ -337,7 +336,6 @@ jobs:
           name: Oreshnik-apks
           path: |
             apks/Oreshnik-debug.apk
-            apks/Oreshnik-release-unsigned.apk
             apks/Oreshnik-androidTest.apk
           if-no-files-found: error
           retention-days: 14
