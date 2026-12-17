@@ -239,7 +239,7 @@ class AgentDatabaseBackup(
             providerProfiles?.forEach { incoming ->
                 val current = currentProviders[incoming.id]
                 if (current != null && normalizeEndpoint(current.baseUrl) != normalizeEndpoint(incoming.baseUrl)) {
-                    endpointChanges += "Provider '" + incoming.name + "': " + current.baseUrl + " → " + incoming.baseUrl
+                    endpointChanges += "Provider profile ID " + incoming.id + " ('" + incoming.name + "'): " + current.baseUrl + " → " + incoming.baseUrl
                 }
             }
             mcpProfiles?.forEach { incoming ->
