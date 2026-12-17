@@ -94,7 +94,12 @@ class AndroidSdkManager(context: Context) {
             require(ubuntu.rootfs.usableSpace >= requiredFreeBytes) {
                 "Ubuntu needs approximately ${requiredFreeBytes / (1024 * 1024 * 1024)} GiB free to add the Android developer-toolchain component. Available: ${ubuntu.rootfs.usableSpace / (1024 * 1024 * 1024)} GiB."
             }
-            if (status().installed) return@withContext status()
+            if (status().installed) {
+                // Repair guest-relative command links for SDKs installed by earlier app versions.
+                installCommandLinks()
+                configureGradleAapt2()
+                return@withContext status()
+            }
 
             if (!archive.isFile || archive.length() != SDK_ARCHIVE_BYTES || sha256(archive) != SDK_SHA256) {
                 archive.parentFile?.mkdirs()
@@ -260,7 +265,11 @@ class AndroidSdkManager(context: Context) {
             val target = File(bin, name)
             runCatching {
                 if (target.exists() || Files.isSymbolicLink(target.toPath())) Files.delete(target.toPath())
-                Os.symlink(source.absolutePath, target.absolutePath)
+                // Store a relative link from /usr/local/bin into this same Ubuntu rootfs.
+                // Host-side /data/data/... paths are not valid paths inside the PRoot guest.
+                val guestRelativeTarget = bin.toPath().toAbsolutePath().normalize()
+                    .relativize(source.toPath().toAbsolutePath().normalize()).toString()
+                Os.symlink(guestRelativeTarget, target.absolutePath)
             }.onFailure { AppFileLogger.warn("AndroidSdk", "Unable to create Ubuntu SDK PATH link for $name", it) }
         }
     }

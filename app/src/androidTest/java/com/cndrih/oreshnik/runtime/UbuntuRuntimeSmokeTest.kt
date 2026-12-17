@@ -116,12 +116,20 @@ class UbuntuRuntimeSmokeTest {
             toolchainInventory.containsAll(requiredUbuntuCommands))
         val toolchainPathReport = run(
             ubuntu, context, project, "sh",
-            listOf("-c", "printenv ANDROID_HOME; command -v clang; command -v clang++; command -v cmake; command -v ninja; command -v aapt2; command -v adb; command -v fastboot")
+            listOf("-c", "printenv ANDROID_HOME; PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; export PATH; command -v clang; command -v clang++; command -v cmake; command -v ninja; command -v aapt2; command -v adb; command -v fastboot")
         ).lineSequence().filter { it.isNotBlank() }.toList()
         assertTrue("Android SDK environment was not set inside Ubuntu: $toolchainPathReport",
             toolchainPathReport.firstOrNull() == "/opt/android-sdk")
         assertTrue("Android compiler/build tools are not resolved from the same Ubuntu SDK root: $toolchainPathReport",
-            toolchainPathReport.drop(1).size == 7 && toolchainPathReport.drop(1).all { it.startsWith("/opt/android-sdk/") })
+            toolchainPathReport.drop(1).size == 7 && toolchainPathReport.drop(1).all { it.startsWith("/usr/local/bin/") })
+        listOf("clang", "clang++", "cmake", "ninja", "aapt2", "adb", "fastboot").forEach { command ->
+            val guestLink = File(ubuntu.rootfs, "usr/local/bin/$command").toPath()
+            assertTrue("Ubuntu /usr/local/bin/$command should be a symbolic link.", java.nio.file.Files.isSymbolicLink(guestLink))
+            assertTrue("Ubuntu /usr/local/bin/$command must use a relative target.",
+                !java.nio.file.Files.readSymbolicLink(guestLink).isAbsolute)
+            assertTrue("Ubuntu /usr/local/bin/$command must resolve inside /opt/android-sdk.",
+                guestLink.toFile().canonicalPath.startsWith(sdk.root.canonicalPath + File.separator))
+        }
         val transientToolchainCache = File(ubuntu.rootfs, "var/cache/oreshnik")
         assertTrue("Temporary Android toolchain ZIP was not removed from Ubuntu after installation.",
             transientToolchainCache.listFiles().orEmpty().none { it.name.startsWith("android-sdk-linux-") })
