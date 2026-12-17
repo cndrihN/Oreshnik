@@ -103,15 +103,16 @@ jobs:
               {
                 owner,
                 repo,
-                workflow_id: "ubuntu-linux-runtime.yml",
-                branch: context.ref_name,
-                per_page: 50
+                workflow_id: 456074793,
+                per_page: 100
               }
             );
+            core.info("Previous workflow runs returned: " + runs.length + "; current branch: " + context.ref_name);
 
             for (const run of runs) {
               if (run.id === context.runId || run.status !== "completed") continue;
               if (run.head_branch !== context.ref_name) continue;
+              core.info("Checking prior run " + run.id + " on " + run.head_branch + " (status=" + run.status + ").");
 
               const jobResult = await github.rest.actions.listJobsForWorkflowRun({
                 owner, repo, run_id: run.id, per_page: 100
