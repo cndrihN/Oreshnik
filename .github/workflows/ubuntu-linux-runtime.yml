@@ -142,8 +142,11 @@ jobs:
               const apkArtifact = artifacts.find(item =>
                 item.name === "Oreshnik-apks" && !item.expired
               );
+              const xapkArtifact = artifacts.find(item =>
+                item.name === "Oreshnik-ubuntu-runtime-xapk" && !item.expired
+              );
 
-              if (rootfsArtifact && apkArtifact) {
+              if (rootfsArtifact && apkArtifact && xapkArtifact) {
                 core.setOutput("run_id", String(run.id));
                 core.info("Reusing verified rootfs and APK artifacts from run " + run.run_number + " (" + run.id + ").");
                 return;
@@ -363,9 +366,11 @@ jobs:
     timeout-minutes: 150
     steps:
       - name: Check out repository
+        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         uses: actions/checkout@v6
 
       - name: Download Ubuntu ARM64 root filesystem
+        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         uses: actions/download-artifact@v8
         with:
           name: oreshnik-ubuntu-arm64-rootfs
@@ -374,6 +379,7 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download APK and instrumentation artifacts from the full Android build
+        if: needs.detect-changes.outputs.android_changed == 'true'
         uses: actions/download-artifact@v8
         with:
           name: Oreshnik-apks
@@ -381,7 +387,17 @@ jobs:
           run-id: ${{ needs.detect-changes.outputs.android_changed == 'true' && github.run_id || needs.detect-changes.outputs.artifact_run_id }}
           github-token: ${{ github.token }}
 
+      - name: Download previously packaged XAPK and regression APK
+        if: needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true'
+        uses: actions/download-artifact@v8
+        with:
+          name: Oreshnik-ubuntu-runtime-xapk
+          path: .
+          run-id: ${{ needs.detect-changes.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
+
       - name: Verify Android build and Ubuntu rootfs artifacts
+        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         run: |
           set -euo pipefail
           test -s apks/Oreshnik-debug.apk
@@ -393,7 +409,8 @@ jobs:
           ls -lh apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
 
       - name: Package XAPK with matching APK, Ubuntu OBB and manifest
-        id: package
+        id: package-current
+        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         run: |
           set -euo pipefail
           PACKAGE="com.cndrih.oreshnik"
@@ -483,6 +500,7 @@ jobs:
           ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$APK_NAME"
           sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS
       - name: Upload complete XAPK and build evidence
+        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         uses: actions/upload-artifact@v7
         with:
           name: Oreshnik-ubuntu-runtime-xapk
@@ -494,6 +512,50 @@ jobs:
             apks/Oreshnik-androidTest.apk
           if-no-files-found: error
           retention-days: 30
+
+      - name: Verify reused XAPK and regression test APK
+        if: needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true'
+        run: |
+          set -euo pipefail
+          test -s Oreshnik-ubuntu-runtime.xapk
+          test -s XAPK-SHA256SUMS
+          sha256sum -c XAPK-SHA256SUMS
+          unzip -tq Oreshnik-ubuntu-runtime.xapk
+          test -s apks/Oreshnik-androidTest.apk
+          test -s ubuntu-runtime/ubuntu-runtime.sha256
+          echo "Reusing the previously packaged and checksum-verified XAPK from run ${{ needs.detect-changes.outputs.artifact_run_id }}."
+
+      - name: Prepare Oracle deployment OBB metadata
+        id: package-metadata
+        env:
+          REUSE_XAPK: ${{ needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.android_changed != 'true' }}
+          BUILT_MAIN_OBB_NAME: ${{ steps.package-current.outputs.main_obb_name }}
+          BUILT_PATCH_OBB_NAME: ${{ steps.package-current.outputs.patch_obb_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$REUSE_XAPK" == "true" ]]; then
+            python3 - <<'PY'
+          import json
+          import os
+          import zipfile
+          from pathlib import PurePosixPath
+
+          with zipfile.ZipFile("Oreshnik-ubuntu-runtime.xapk") as archive:
+              manifest = json.loads(archive.read("manifest.json"))
+          obbs = [PurePosixPath(item["file"]).name for item in manifest.get("expansions", [])]
+          main = next((name for name in obbs if name.startswith("main.")), None)
+          patch = next((name for name in obbs if name.startswith("patch.")), "")
+          if not main:
+              raise SystemExit("Reused XAPK manifest does not contain a main OBB.")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"main_obb_name={main}\\n")
+              output.write(f"patch_obb_name={patch}\\n")
+          PY
+          else
+            test -n "$BUILT_MAIN_OBB_NAME"
+            echo "main_obb_name=$BUILT_MAIN_OBB_NAME" >> "$GITHUB_OUTPUT"
+            echo "patch_obb_name=$BUILT_PATCH_OBB_NAME" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Configure pinned SSH access to the new Oracle Oreshnik VM
         if: github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch'
@@ -543,8 +605,8 @@ jobs:
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
           UPSTREAM_RUN: ${{ github.run_id }}
-          MAIN_OBB_NAME: ${{ steps.package.outputs.main_obb_name }}
-          PATCH_OBB_NAME: ${{ steps.package.outputs.patch_obb_name }}
+          MAIN_OBB_NAME: ${{ steps.package-metadata.outputs.main_obb_name }}
+          PATCH_OBB_NAME: ${{ steps.package-metadata.outputs.patch_obb_name }}
         run: |
           set -euo pipefail
           REMOTE_SCRIPT="$RUNNER_TEMP/oreshnik-oracle-android16.sh"
