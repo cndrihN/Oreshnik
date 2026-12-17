@@ -95,7 +95,7 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Android toolchain must be installed beneath the existing Ubuntu rootfs.",
             sdk.root.canonicalFile == File(ubuntu.rootfs, "opt/android-sdk").canonicalFile)
         assertTrue("Expected stable Android Platform Tools 37.0.1: ${sdk.message}",
-            sdk.message.contains("Platform Tools 37.0.1"))
+            sdk.message.contains("Platform Tools package 37.0.1"))
         val adb = run(ubuntu, context, project, "adb", listOf("version"))
         assertTrue("Ubuntu Android ADB must be Platform Tools 37.0.1: $adb", adb.contains("37.0.0"))
         val fastboot = run(ubuntu, context, project, "fastboot", listOf("--version"))
