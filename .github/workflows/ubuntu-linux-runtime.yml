@@ -35,9 +35,9 @@ jobs:
     name: Detect changed build inputs and reusable artifacts
     runs-on: ubuntu-24.04
     outputs:
-      rootfs_changed: @{{ steps.plan.outputs.rootfs_changed }}
-      android_changed: @{{ steps.plan.outputs.android_changed }}
-      artifact_run_id: @{{ steps.previous.outputs.run_id }}
+      rootfs_changed: ${{ steps.plan.outputs.rootfs_changed }}
+      android_changed: ${{ steps.plan.outputs.android_changed }}
+      artifact_run_id: ${{ steps.previous.outputs.run_id }}
     steps:
       - name: Check out repository history
         uses: actions/checkout@v6
@@ -47,9 +47,9 @@ jobs:
       - name: Detect rootfs and Android source changes
         id: diff
         env:
-          EVENT_NAME: @{{ github.event_name }}
-          BEFORE_SHA: @{{ github.event.before }}
-          PR_BASE_SHA: @{{ github.event.pull_request.base.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          BEFORE_SHA: ${{ github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
           ROOTFS_CHANGED=false
@@ -93,7 +93,7 @@ jobs:
 
       - name: Find latest run with verified rootfs and APK artifacts
         id: previous
-        if: steps.diff.outputs.rootfs_changed == 'false' && steps.diff.outputs.android_changed == 'false'
+        if: steps.diff.outputs.rootfs_changed == 'false'
         uses: actions/github-script@v7
         with:
           script: |
@@ -150,9 +150,9 @@ jobs:
       - name: Plan which build jobs must run
         id: plan
         env:
-          ROOTFS_RAW: @{{ steps.diff.outputs.rootfs_changed }}
-          ANDROID_RAW: @{{ steps.diff.outputs.android_changed }}
-          REUSE_AVAILABLE: @{{ steps.previous.outputs.run_id != '' }}
+          ROOTFS_RAW: ${{ steps.diff.outputs.rootfs_changed }}
+          ANDROID_RAW: ${{ steps.diff.outputs.android_changed }}
+          REUSE_AVAILABLE: ${{ steps.previous.outputs.run_id != '' }}
         run: |
           set -euo pipefail
           ROOTFS_CHANGED="$ROOTFS_RAW"
@@ -271,8 +271,8 @@ jobs:
         with:
           name: oreshnik-ubuntu-arm64-rootfs
           path: ubuntu-runtime
-          run-id: @{{ needs.detect-changes.outputs.artifact_run_id }}
-          github-token: @{{ github.token }}
+          run-id: ${{ needs.detect-changes.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Re-verify cached rootfs checksum and archive
         run: |
@@ -300,7 +300,7 @@ jobs:
       - detect-changes
       - ubuntu-rootfs
       - reuse-rootfs
-    if: @{{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') }}
+    if: ${{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') }}
     uses: ./.github/workflows/android-build.yml
     with:
       include_ubuntu_runtime: true
@@ -317,8 +317,8 @@ jobs:
         with:
           name: Oreshnik-apks
           path: apks
-          run-id: @{{ needs.detect-changes.outputs.artifact_run_id }}
-          github-token: @{{ github.token }}
+          run-id: ${{ needs.detect-changes.outputs.artifact_run_id }}
+          github-token: ${{ github.token }}
 
       - name: Verify reused APK outputs
         run: |
@@ -347,7 +347,7 @@ jobs:
       - reuse-rootfs
       - android-native-build
       - reuse-apks
-    if: @{{ !cancelled() && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') && (needs.android-native-build.result == 'success' || needs.reuse-apks.result == 'success') }}
+    if: ${{ !cancelled() && (needs.ubuntu-rootfs.result == 'success' || needs.reuse-rootfs.result == 'success') && (needs.android-native-build.result == 'success' || needs.reuse-apks.result == 'success') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     steps:
