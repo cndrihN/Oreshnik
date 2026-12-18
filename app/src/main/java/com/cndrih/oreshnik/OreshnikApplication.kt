@@ -211,9 +211,9 @@ object AppFileLogger {
 
 class OreshnikApplication : Application() {
     /**
-     * Conversation storage is process-scoped. Agent tasks can outlive MainActivity, so creating a
-     * second Room connection/mirror/store during Activity recreation can race the still-running
-     * task's writes and expose a stale or incomplete transcript to the newly-created Activity.
+     * Conversation storage is process-scoped. Agent tasks can outlive MainActivity, so Activity
+     * recreation must reuse the same Room connection and serialized stores instead of racing
+     * duplicate Activity-owned instances against the same transcript.
      */
     internal val agentDatabase: AgentDatabase by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
@@ -226,11 +226,9 @@ class OreshnikApplication : Application() {
     internal val conversationSessionStore: ConversationSessionStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         ConversationSessionStore(applicationContext, roomStoreMirror)
     }
-
     internal val taskRunStore: com.cndrih.oreshnik.data.TaskRunStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         com.cndrih.oreshnik.data.TaskRunStore(applicationContext, roomStoreMirror)
     }
-
     /** MCP SDK clients live at process scope so account sessions survive Activity recreation. */
     internal val mcpSdkConnectionManager: McpSdkConnectionManager by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         McpSdkConnectionManager()
