@@ -353,6 +353,10 @@ jobs:
 
   android-xapk:
     name: Package complete XAPK and deploy to Oracle Android 16
+    # The Oracle VM has one Android 16 test device. Serialize all feature/main deployments.
+    concurrency:
+      group: oreshnik-oracle-android16-device
+      cancel-in-progress: false
     needs:
       - detect-changes
       - ubuntu-rootfs
@@ -1093,11 +1097,14 @@ jobs:
               }
               const archiveName = "archive/branches/" + branch.name;
               try {
+                let archiveSha = null;
                 try {
-                  await github.rest.git.getRef({ owner, repo, ref: "tags/" + archiveName });
-                  core.info("Existing archive tag retained for " + branch.name);
+                  const archive = await github.rest.git.getRef({ owner, repo, ref: "tags/" + archiveName });
+                  archiveSha = archive.data.object.sha;
                 } catch (lookupError) {
                   if (lookupError.status !== 404) throw lookupError;
+                }
+                if (archiveSha === null) {
                   await github.rest.git.createRef({
                     owner, repo,
                     ref: "refs/tags/" + archiveName,
@@ -1105,6 +1112,14 @@ jobs:
                   });
                   archived++;
                   core.info("Archived branch head " + branch.name + " at " + branch.commit.sha);
+                } else if (archiveSha !== branch.commit.sha) {
+                  await github.rest.git.updateRef({
+                    owner, repo, ref: "tags/" + archiveName,
+                    sha: branch.commit.sha, force: true
+                  });
+                  core.info("Refreshed archive tag for " + branch.name + " to current head " + branch.commit.sha);
+                } else {
+                  core.info("Existing archive tag matches current head for " + branch.name);
                 }
                 await github.rest.git.deleteRef({ owner, repo, ref: "heads/" + branch.name });
                 removed++;
