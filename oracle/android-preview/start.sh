@@ -38,7 +38,7 @@ x11vnc -display :0 -forever -shared -localhost -rfbport 5900 \
   -rfbauth "$VNC_AUTH_FILE" -noxdamage -bg -o /var/log/oreshnik/x11vnc.log
 
 echo "[android-preview] Starting noVNC/WebSocket gateway on 127.0.0.1:6081"
-websockify --host=127.0.0.1 --web=/usr/share/novnc 6081 127.0.0.1:5900 \
+websockify --web=/usr/share/novnc 127.0.0.1:6081 127.0.0.1:5900 \
   >/var/log/oreshnik/websockify.log 2>&1 &
 WEBSOCKIFY_PID=$!
 
