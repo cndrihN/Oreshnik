@@ -101,6 +101,19 @@ class WorkspaceSecurityTargetPolicyTest {
     }
 
     @Test
+    fun niktoHostFlagUsesTheSameAuthorizedTargetScopeGate() {
+        assertEquals("scan.example.com", WorkspaceSecurityTargetPolicy.validate(
+            "nikto", listOf("-h", "https://scan.example.com"), scopes
+        ))
+        val blocked = runCatching {
+            WorkspaceSecurityTargetPolicy.validate(
+                "nikto", listOf("-h", "https://outside.invalid"), scopes
+            )
+        }.exceptionOrNull()
+        assertTrue(blocked?.message.orEmpty().contains("outside the user-configured authorized scope"))
+    }
+
+    @Test
     fun sshHostValidatorRejectsLeadingHyphensAndMalformedLabels() {
         assertTrue(WorkspaceSecurityTargetPolicy.isValidSshTargetHost("user@scan.example.com"))
         assertTrue(!WorkspaceSecurityTargetPolicy.isValidSshTargetHost("-oProxyCommand=bad"))
