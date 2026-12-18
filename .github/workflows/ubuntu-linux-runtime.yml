@@ -979,17 +979,17 @@ jobs:
         id: final-assets
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
-          REPORT_DIR: \${{ runner.temp }}/oreshnik-ubuntu-report
-          RUN_NUMBER: \${{ github.run_number }}
-          RUN_ID: \${{ github.run_id }}
-          COMMIT_SHA: \${{ github.sha }}
-          VERSION_CODE: \${{ steps.package-current.outputs.version_code }}
+          REPORT_DIR: ${{ runner.temp }}/oreshnik-ubuntu-report
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          VERSION_CODE: ${{ steps.package-current.outputs.version_code }}
         run: |
           set -euo pipefail
           REPORT="$REPORT_DIR"
           test -s "$REPORT/oracle-android16-pass.txt"
           test -s "$REPORT/instrumentation.txt"
-          TEST_SUMMARY="$(grep -Eo 'OK \\\\([1-9][0-9]* tests?\\\\)' "$REPORT/instrumentation.txt" | tail -n1)"
+          TEST_SUMMARY="$(grep -F 'OK (' "$REPORT/instrumentation.txt" | tail -n1 | tr -d '\\r')"
           test -n "$TEST_SUMMARY"
           RELEASE_ASSETS="$RUNNER_TEMP/oreshnik-final-release-assets"
           rm -rf "$RELEASE_ASSETS"
@@ -998,8 +998,8 @@ jobs:
           cp Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS "$RELEASE_ASSETS/"
           split -b 1800M -d -a 2 Oreshnik-ubuntu-runtime.xapk "$RELEASE_ASSETS/Oreshnik-ubuntu-runtime.xapk.part"
           mapfile -t XAPK_PARTS < <(find "$RELEASE_ASSETS" -maxdepth 1 -type f -name 'Oreshnik-ubuntu-runtime.xapk.part[0-9][0-9]' | sort)
-          test "\${#XAPK_PARTS[@]}" -ge 2
-          for part in "\${XAPK_PARTS[@]}"; do
+          test "${#XAPK_PARTS[@]}" -ge 2
+          for part in "${XAPK_PARTS[@]}"; do
             bytes="$(stat -c '%s' "$part")"
             test "$bytes" -lt 2147483648 || { echo "::error::Release part exceeds GitHub's 2 GiB asset ceiling: $part"; exit 1; }
             ls -lh "$part"
@@ -1041,9 +1041,9 @@ jobs:
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: oreshnik-final-\${{ github.run_number }}
-          name: Oreshnik Final XAPK Release \${{ github.run_number }}
-          target_commitish: \${{ github.sha }}
+          tag_name: oreshnik-final-${{ github.run_number }}
+          name: Oreshnik Final XAPK Release ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
           make_latest: true
           generate_release_notes: false
           fail_on_unmatched_files: true
@@ -1051,19 +1051,19 @@ jobs:
             Final signed Oreshnik Android release with the bundled Ubuntu ARM64 workspace runtime.
             The XAPK is split into numbered parts to stay below GitHub's per-file release-asset limit.
             Download every Oreshnik-ubuntu-runtime.xapk.partNN asset and run assemble-xapk.sh or assemble-xapk.ps1 in the same folder. The assembler verifies the reconstructed XAPK SHA-256.
-            Oracle VM validation: Android 16, API 36, arm64-v8a. Instrumentation summary: \${{ steps.final-assets.outputs.test_summary }}.
+            Oracle VM validation: Android 16, API 36, arm64-v8a. Instrumentation summary: ${{ steps.final-assets.outputs.test_summary }}.
           files: |
-            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-release.apk
-            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-debug.apk
-            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-androidTest.apk
-            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-ubuntu-runtime.xapk.part*
-            \${{ runner.temp }}/oreshnik-final-release-assets/XAPK-SHA256SUMS
-            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-XAPK-PARTS-SHA256SUMS
-            \${{ runner.temp }}/oreshnik-final-release-assets/RELEASE-ASSET-SHA256SUMS
-            \${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.sh
-            \${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.ps1
-            \${{ runner.temp }}/oreshnik-final-release-assets/README-XAPK.txt
-            \${{ runner.temp }}/oreshnik-final-release-assets/XAPK-RELEASE-INFO.txt
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-release.apk
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-debug.apk
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-androidTest.apk
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-ubuntu-runtime.xapk.part*
+            ${{ runner.temp }}/oreshnik-final-release-assets/XAPK-SHA256SUMS
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-XAPK-PARTS-SHA256SUMS
+            ${{ runner.temp }}/oreshnik-final-release-assets/RELEASE-ASSET-SHA256SUMS
+            ${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.sh
+            ${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.ps1
+            ${{ runner.temp }}/oreshnik-final-release-assets/README-XAPK.txt
+            ${{ runner.temp }}/oreshnik-final-release-assets/XAPK-RELEASE-INFO.txt
 
       - name: Remove merged branches whose history is contained in main
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
