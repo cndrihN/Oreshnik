@@ -15,7 +15,8 @@ class HeadlessProgramsSmokeTest {
     private data class ProgramCase(
         val command: String,
         val args: List<String>,
-        val timeoutSeconds: Long = 90
+        val timeoutSeconds: Long = 90,
+        val expectedOutputFile: String? = null
     )
 
     @Test
@@ -36,7 +37,7 @@ class HeadlessProgramsSmokeTest {
                 "-hide_banner", "-loglevel", "error", "-y",
                 "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=0.25",
                 "-frames:v", "2", "-c:v", "mpeg4", "smoke-media.mp4"
-            )),
+            ), expectedOutputFile = "smoke-media.mp4"),
             ProgramCase("ffprobe", listOf(
                 "-v", "error", "-select_streams", "v:0",
                 "-show_entries", "stream=codec_name,width,height",
@@ -175,14 +176,28 @@ finally:
             ProgramCase("xfce4-panel", listOf("--version")),
             ProgramCase("xfdesktop", listOf("--version")),
             ProgramCase("xfwm4", listOf("--version")),
-            ProgramCase("xfce4-terminal", listOf("--version"))
+            ProgramCase("xfce4-terminal", listOf("--version")),
+            ProgramCase("thunar", listOf("--version")),
+            ProgramCase("mousepad", listOf("--version")),
+            ProgramCase("xfce4-settings-manager", listOf("--version")),
+            ProgramCase("xfce4-appfinder", listOf("--version")),
+            ProgramCase("xfce4-screenshooter", listOf("--version")),
+            ProgramCase("xfce4-taskmanager", listOf("--version")),
+            ProgramCase("xarchiver", listOf("--version")),
+            ProgramCase("ristretto", listOf("--version")),
+            ProgramCase("galculator", listOf("--version")),
+            ProgramCase("xwininfo", listOf("-version")),
+            ProgramCase("fc-match", listOf("sans"))
         )
 
         try {
             val tool = WorkspaceCommandTool(context, access)
             val inventory = tool.availableCommands().toSet()
             val requiredPrograms = programs.map { it.command } + listOf(
-                "vncpasswd", "novnc_proxy", "Xtigervnc", "tigervncserver"
+                "vncpasswd", "novnc_proxy", "Xtigervnc", "tigervncserver",
+                "thunar", "mousepad", "xfce4-settings-manager", "xfce4-appfinder",
+                "xfce4-screenshooter", "xfce4-taskmanager", "xarchiver", "ristretto",
+                "galculator", "xwininfo", "xdpyinfo", "xset", "fc-match"
             )
             val missing = requiredPrograms.distinct().filterNot { it in inventory }
             assertTrue("The Ubuntu command inventory is missing bundled programs: $missing", missing.isEmpty())
@@ -203,8 +218,15 @@ finally:
                     "${program.command} failed through workspace_command: ${result.output.take(1200)}",
                     result.success && result.output.contains("Exit code: 0")
                 )
-                assertTrue("${program.command} returned no version/help output through workspace_command.",
-                    result.output.substringAfter("Exit code: 0").isNotBlank())
+                val hasExpectedOutput = program.expectedOutputFile?.let { relative ->
+                    val outputFile = File(project, relative).canonicalFile
+                    outputFile.path.startsWith(project.canonicalPath + File.separator) &&
+                        outputFile.isFile && outputFile.length() > 0L
+                } ?: result.output.substringAfter("Exit code: 0").isNotBlank()
+                assertTrue(
+                    "${program.command} produced neither its expected output file nor version/help text through workspace_command.",
+                    hasExpectedOutput
+                )
             }
         } finally {
             project.deleteRecursively()

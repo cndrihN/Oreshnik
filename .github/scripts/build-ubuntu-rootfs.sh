@@ -72,7 +72,10 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   golang-go rustc cargo \
   lftp smbclient libsmbclient \
   logrotate bsdutils lsof ffmpeg \
-  tigervnc-standalone-server tigervnc-tools novnc websockify dbus-x11 xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal \
+  tigervnc-standalone-server tigervnc-tools novnc websockify dbus-x11 \
+  xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal xfce4-settings xfce4-appfinder \
+  xfce4-screenshooter xfce4-taskmanager thunar mousepad xarchiver ristretto galculator \
+  x11-utils x11-xserver-utils fonts-dejavu-core fonts-liberation \
   openjdk-21-jdk-headless
 
 # Ubuntu ships noVNC's proxy launcher outside the standard PATH on some package

@@ -95,9 +95,30 @@ class UbuntuDesktopService : Service() {
                         else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
                         printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > /root/.vnc/passwd
                         chmod 600 /root/.vnc/passwd
-                        if ! pgrep -f '[X]vnc :1' >/dev/null 2>&1; then
+                        if ! pgrep -a -x Xtigervnc 2>/dev/null | grep -qE ' :1($| )'; then
                           tigervncserver :1 -localhost yes -SecurityTypes VncAuth -PasswordFile /root/.vnc/passwd -geometry 1280x720 -depth 24
                         fi
+                        XFCE_READY=0
+                        for attempt in $(seq 1 40); do
+                          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+                             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+                             pgrep -x xfdesktop >/dev/null 2>&1 &&
+                             pgrep -x xfwm4 >/dev/null 2>&1 &&
+                             test -S /tmp/.X11-unix/X1; then
+                            XFCE_READY=1
+                            break
+                          fi
+                          sleep 0.5
+                        done
+                        if [ "$XFCE_READY" -ne 1 ]; then
+                          echo 'XFCE session did not become ready on display :1.' >&2
+                          for logfile in /root/.vnc/*.log; do
+                            [ -f "$logfile" ] && tail -n 100 "$logfile" >&2 || true
+                          done
+                          ps -ef >&2 || true
+                          exit 70
+                        fi
+                        echo 'XFCE session, panel, desktop, window manager and X11 display are ready.'
                         exec websockify --host=127.0.0.1 --web=/usr/share/novnc 6080 127.0.0.1:5901
                     """.trimIndent()
                     val args = manager.commandArguments("bash", listOf("-c", script), filesDir)
