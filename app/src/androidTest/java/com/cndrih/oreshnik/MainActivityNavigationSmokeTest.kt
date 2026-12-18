@@ -37,8 +37,14 @@ class MainActivityNavigationSmokeTest {
                 scenario.onActivity { activity ->
                     ready = runCatching {
                         activity.chatScreenActive &&
-                            activity.topBar.isAttachedToWindow &&
-                            activity.appDrawer.isAttachedToWindow
+                            activity.topBar.isLaidOut &&
+                            activity.topBar.width > 0 &&
+                            activity.appDrawer.isLaidOut &&
+                            activity.appDrawer.width > 0 &&
+                            activity.appDrawer.height > 0 &&
+                            activity.appDrawer.childCount >= 2 &&
+                            activity.appDrawer.getChildAt(1).isLaidOut &&
+                            activity.appDrawer.getChildAt(1).width > 0
                     }.getOrDefault(false)
                 }
                 if (!ready) SystemClock.sleep(250L)
@@ -49,9 +55,14 @@ class MainActivityNavigationSmokeTest {
             )
 
             scenario.onActivity { activity ->
-                // Android Back must dismiss an open drawer without leaving the current screen.
-                activity.appDrawer.openDrawer(GravityCompat.START)
+                // Open the drawer through the actual toolbar navigation button after the
+                // DrawerLayout and its drawer child have completed their first measurement.
+                val navigationButton = activity.topBar.findViewById<View>(androidx.appcompat.R.id.nav_button)
+                assertNotNull("Toolbar navigation button is missing.", navigationButton)
+                assertTrue("Toolbar navigation button did not accept a click.", navigationButton!!.performClick())
                 assertTrue("The navigation drawer did not open.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
+
+                // Android Back must dismiss an open drawer without leaving the current screen.
                 activity.onBackPressedDispatcher.onBackPressed()
                 assertFalse("Back did not close the navigation drawer.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
                 assertTrue("Closing the drawer unexpectedly left Chat.", activity.chatScreenActive)
