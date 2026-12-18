@@ -77,7 +77,7 @@ print("[android-preview] HTTP Basic authentication challenge verified.")
 PY
 
 echo "[android-preview] Starting an isolated ADB server on loopback port 5038"
-adb start-server >/var/log/oreshnik/adb.log 2>&1 || {
+adb -L "$ADB_SERVER_SOCKET" start-server >/var/log/oreshnik/adb.log 2>&1 || {
   cat /var/log/oreshnik/adb.log >&2 || true
   exit 1
 }
