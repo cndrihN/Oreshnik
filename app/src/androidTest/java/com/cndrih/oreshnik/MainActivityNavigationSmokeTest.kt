@@ -54,17 +54,29 @@ class MainActivityNavigationSmokeTest {
                 ready
             )
 
+            // Open the drawer and dispatch Back through the real Activity callback.
+            // DrawerLayout closes with its normal animation, so poll outside onActivity until
+            // the close settles instead of asserting its transitional state on the same frame.
             scenario.onActivity { activity ->
-                // Open the measured drawer without an animation so the state assertion is
-                // synchronous and independent of private AppCompat toolbar child IDs.
                 activity.appDrawer.openDrawer(GravityCompat.START, false)
                 assertTrue("The navigation drawer did not open.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
-
-                // Android Back must dismiss an open drawer without leaving the current screen.
                 activity.onBackPressedDispatcher.onBackPressed()
-                assertFalse("Back did not close the navigation drawer.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
+            }
+            var drawerClosed = false
+            val drawerCloseDeadline = SystemClock.elapsedRealtime() + 3_000L
+            while (!drawerClosed && SystemClock.elapsedRealtime() < drawerCloseDeadline) {
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    drawerClosed = !activity.appDrawer.isDrawerOpen(GravityCompat.START)
+                }
+                if (!drawerClosed) SystemClock.sleep(50L)
+            }
+            assertTrue("Back did not finish closing the navigation drawer.", drawerClosed)
+            scenario.onActivity { activity ->
                 assertTrue("Closing the drawer unexpectedly left Chat.", activity.chatScreenActive)
+            }
 
+            scenario.onActivity { activity ->
                 // Exercise actual drawer-row click listeners, not just the destination methods.
                 activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val agentsRow = activity.drawerRows[R.id.nav_agents]
