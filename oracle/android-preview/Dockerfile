@@ -21,6 +21,8 @@ RUN printf '%s\n' \
       adb ffmpeg libusb-1.0-0 libgl1 \
       xvfb x11vnc fluxbox novnc websockify python3 nginx-light \
     && apt-get install -y --no-install-recommends -t trixie-backports scrcpy \
+    && /usr/libexec/scrcpy-update-server \
+    && test -s /usr/share/scrcpy/scrcpy-server \
     && mkdir -p /root/.android \
     && scrcpy --version \
     && scrcpy --help >/tmp/scrcpy-help.txt \
@@ -38,7 +40,7 @@ COPY nginx/android-preview.conf /etc/nginx/conf.d/android-preview.conf
 COPY start.sh /usr/local/bin/oreshnik-android-preview
 RUN chmod 0755 /usr/local/bin/oreshnik-android-preview
 
-EXPOSE 6081
+EXPOSE 6081 6082
 HEALTHCHECK --interval=15s --timeout=3s --start-period=20s --retries=3 \
   CMD python3 -c "import socket; s=socket.create_connection(('127.0.0.1',6082),2); s.close()" || exit 1
 
