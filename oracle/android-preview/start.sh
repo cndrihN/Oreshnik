@@ -4,11 +4,16 @@ set -Eeuo pipefail
 PHONE="${PHONE:-127.0.0.1:5555}"
 RES="${RES:-1080x2424x24}"
 VNC_AUTH_FILE="${VNC_AUTH_FILE:-/run/secrets/vnc.pass}"
+HTTP_AUTH_FILE="${HTTP_AUTH_FILE:-/run/secrets/htpasswd}"
 ADB_SERVER_SOCKET="${ADB_SERVER_SOCKET:-tcp:127.0.0.1:5038}"
 export ADB_SERVER_SOCKET DISPLAY=:0 SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software
 
 if [[ ! -s "$VNC_AUTH_FILE" ]]; then
   echo "[android-preview] VNC authentication file is missing." >&2
+  exit 1
+fi
+if [[ ! -s "$HTTP_AUTH_FILE" ]]; then
+  echo "[android-preview] HTTP Basic authentication file is missing." >&2
   exit 1
 fi
 if [[ ! -s /root/.android/adbkey ]]; then
@@ -51,6 +56,25 @@ python3 -c "import socket; s=socket.create_connection(('127.0.0.1',6081),2); s.c
   echo "[android-preview] noVNC gateway did not become ready." >&2
   exit 1
 }
+
+echo "[android-preview] Starting authenticated browser reverse proxy on 127.0.0.1:6082"
+nginx -t >/var/log/oreshnik/nginx-test.log 2>&1 || {
+  cat /var/log/oreshnik/nginx-test.log >&2
+  exit 1
+}
+nginx -g 'daemon on;' >/var/log/oreshnik/nginx.log 2>&1
+python3 - <<'PY'
+import urllib.error
+import urllib.request
+
+try:
+    urllib.request.urlopen("http://127.0.0.1:6082/vnc.html", timeout=3)
+except urllib.error.HTTPError as exc:
+    assert exc.code == 401, f"Expected HTTP Basic auth challenge, received {exc.code}"
+else:
+    raise SystemExit("The preview reverse proxy did not enforce HTTP Basic authentication.")
+print("[android-preview] HTTP Basic authentication challenge verified.")
+PY
 
 echo "[android-preview] Starting an isolated ADB server on loopback port 5038"
 adb start-server >/var/log/oreshnik/adb.log 2>&1 || {
