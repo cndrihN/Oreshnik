@@ -76,7 +76,7 @@ jobs:
                     ;;
                 esac
                 case "$changed" in
-                  app/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/scripts/bundle-frida-server.sh)
+                  app/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml|.github/scripts/bundle-frida-server.sh)
                     ANDROID_CHANGED=true
                     ;;
                 esac
@@ -613,17 +613,17 @@ jobs:
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
           UPSTREAM_RUN: ${{ github.run_id }}
           MAIN_OBB_NAME: ${{ steps.package-metadata.outputs.main_obb_name }}
-          PATCH_OBB_NAME: \${{ steps.package-metadata.outputs.patch_obb_name }}
-          NVIDIA_API_KEY: \${{ secrets.NVIDIA_API_KEY }}
-          NVIDIA_API_BASE_URL: \${{ vars.NVIDIA_API_BASE_URL }}
-          NVIDIA_NEMOTRON_MODEL: \${{ vars.NVIDIA_NEMOTRON_MODEL }}
-          NVIDIA_GLM_MODEL: \${{ vars.NVIDIA_GLM_MODEL }}
+          PATCH_OBB_NAME: ${{ steps.package-metadata.outputs.patch_obb_name }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_API_BASE_URL: ${{ vars.NVIDIA_API_BASE_URL }}
+          NVIDIA_NEMOTRON_MODEL: ${{ vars.NVIDIA_NEMOTRON_MODEL }}
+          NVIDIA_GLM_MODEL: ${{ vars.NVIDIA_GLM_MODEL }}
         run: |
           set -euo pipefail
-          : "\${NVIDIA_API_KEY:?NVIDIA_API_KEY repository secret is required for live Chat/tool tests}"
-          : "\${NVIDIA_API_BASE_URL:?NVIDIA_API_BASE_URL repository variable is required}"
-          : "\${NVIDIA_NEMOTRON_MODEL:?NVIDIA_NEMOTRON_MODEL repository variable is required}"
-          : "\${NVIDIA_GLM_MODEL:?NVIDIA_GLM_MODEL repository variable is required}"
+          : "${NVIDIA_API_KEY:?NVIDIA_API_KEY repository secret is required for live Chat/tool tests}"
+          : "${NVIDIA_API_BASE_URL:?NVIDIA_API_BASE_URL repository variable is required}"
+          : "${NVIDIA_NEMOTRON_MODEL:?NVIDIA_NEMOTRON_MODEL repository variable is required}"
+          : "${NVIDIA_GLM_MODEL:?NVIDIA_GLM_MODEL repository variable is required}"
           NVIDIA_CONFIG="$RUNNER_TEMP/oreshnik-nvidia-ci-config.json"
           python3 - "$NVIDIA_CONFIG" <<'PY'
           import json
@@ -878,7 +878,7 @@ jobs:
           echo "===== Run Android instrumentation (Ubuntu/Python/APT test included) ====="
           set +e
           adb -s "$D" shell am instrument -w -r "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/instrumentation.txt"
-          TEST_EXIT=\${PIPESTATUS[0]}
+          TEST_EXIT=${PIPESTATUS[0]}
           set -e
           # Defensive cleanup also runs if the instrumentation process is interrupted.
           adb -s "$D" shell run-as "$PACKAGE" rm -f files/.nvidia-ci-config.json >/dev/null 2>&1 || true
