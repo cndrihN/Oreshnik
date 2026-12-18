@@ -1028,7 +1028,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
         private val ANDROID_NATIVE_COMMANDS = setOf("frida-server", "logcat")
         private val PROCESS_INSPECTION_COMMANDS = setOf("proc-maps", "proc-smaps", "proc-status")
         private val PYTHON_SECURITY_TOOLS = setOf("sqlmap", "dirsearch", "wafw00f", "commix", "xsstrike")
-        private val SECURITY_NETWORK_TOOLS = setOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf")
+        private val SECURITY_NETWORK_TOOLS = setOf("nuclei", "httpx", "subfinder", "gobuster", "ffuf", "nikto")
         private const val MAX_OUTPUT = 64000
     }
 }
