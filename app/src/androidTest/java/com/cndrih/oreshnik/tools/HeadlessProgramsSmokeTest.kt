@@ -127,13 +127,13 @@ try:
 
     key = base64.b64encode(os.urandom(16)).decode('ascii')
     request = (
-        'GET /websockify HTTP/1.1\\r\\n'
-        'Host: 127.0.0.1:16080\\r\\n'
-        'Upgrade: websocket\\r\\n'
-        'Connection: Upgrade\\r\\n'
-        'Sec-WebSocket-Key: ' + key + '\\r\\n'
-        'Sec-WebSocket-Version: 13\\r\\n'
-        'Origin: http://127.0.0.1:16080\\r\\n\\r\\n'
+        'GET /websockify HTTP/1.1\r\n'
+        'Host: 127.0.0.1:16080\r\n'
+        'Upgrade: websocket\r\n'
+        'Connection: Upgrade\r\n'
+        'Sec-WebSocket-Key: ' + key + '\r\n'
+        'Sec-WebSocket-Version: 13\r\n'
+        'Origin: http://127.0.0.1:16080\r\n\r\n'
     ).encode('ascii')
     with socket.create_connection(('127.0.0.1', 16080), timeout=5) as websocket:
         websocket.sendall(request)
