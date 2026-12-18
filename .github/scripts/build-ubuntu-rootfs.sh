@@ -94,11 +94,15 @@ test -n "$NOVNC_PROXY_SOURCE" || {
   sudo chroot "$ROOTFS" dpkg-query -L novnc || true
   exit 1
 }
-sudo ln -sfn "$NOVNC_PROXY_SOURCE" "$ROOTFS/usr/local/bin/novnc_proxy"
+sudo tee "$ROOTFS/usr/local/bin/novnc_proxy" >/dev/null <<EOF
+#!/bin/sh
+exec "$NOVNC_PROXY_SOURCE" "\$@"
+EOF
+sudo chmod 0755 "$ROOTFS/usr/local/bin/novnc_proxy"
 sudo test -x "$ROOTFS/usr/local/bin/novnc_proxy"
 sudo chroot "$ROOTFS" /usr/local/bin/novnc_proxy --help >/dev/null 2>&1 || {
   # The proxy can return status 2 for --help; require that it actually launches
-  # and emits its usage text rather than accepting an unrelated dangling link.
+  # and emits its usage text rather than accepting a non-working wrapper.
   sudo chroot "$ROOTFS" /bin/sh -c '/usr/local/bin/novnc_proxy --help 2>&1 | grep -qi usage'
 }
 echo "Verified noVNC proxy launcher: $NOVNC_PROXY_SOURCE"
