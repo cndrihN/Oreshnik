@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - feat/ubuntu-linux-runtime
+      - main
     paths:
       - 'app/**'
       - 'gradle/**'
@@ -401,13 +402,18 @@ jobs:
         if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         run: |
           set -euo pipefail
-          test -s apks/Oreshnik-debug.apk
-          test -s apks/Oreshnik-androidTest.apk
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            test -s apks/Oreshnik-release.apk
+            echo "Main branch: release-signed APK and matching instrumentation APK are required."
+            ls -lh apks/Oreshnik-release.apk apks/Oreshnik-androidTest.apk
+          else
+            test -s apks/Oreshnik-debug.apk
+            ls -lh apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk
+          fi
           test -s ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
           gzip -t ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
           sha256sum -c <(printf '%s  %s\n' "$(cat ubuntu-runtime/ubuntu-runtime.sha256)" ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz)
           cat ubuntu-runtime/ubuntu-runtime.properties
-          ls -lh apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
 
       - name: Package XAPK with matching APK, Ubuntu OBB and manifest
         id: package-current
@@ -453,7 +459,11 @@ jobs:
           done
 
           APK_NAME="${PACKAGE}.apk"
-          cp apks/Oreshnik-debug.apk "$XAPK_ROOT/$APK_NAME"
+          if [[ "$GITHUB_REF" == "refs/heads/main" ]]; then
+            cp apks/Oreshnik-release.apk "$XAPK_ROOT/$APK_NAME"
+          else
+            cp apks/Oreshnik-debug.apk "$XAPK_ROOT/$APK_NAME"
+          fi
           python3 - "$XAPK_ROOT" "$PACKAGE" "$VERSION_CODE" "$VERSION_NAME" "$MIN_SDK" "$TARGET_SDK" <<'PY'
           import json
           import os
@@ -565,7 +575,7 @@ jobs:
           echo "Oracle Android 16 report is valid: all recorded instrumentation tests passed."
 
       - name: Configure pinned SSH access to the new Oracle Oreshnik VM
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -585,7 +595,7 @@ jobs:
           [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch."; exit 1; }
 
       - name: Transfer XAPK, instrumentation APK and hashes to Oracle VM
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -606,7 +616,7 @@ jobs:
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
       - name: Install XAPK contents and run Ubuntu, Python, APT and Android regression tests
-        if: (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -926,7 +936,7 @@ jobs:
           rm -f "$NVIDIA_CONFIG"
 
       - name: Retrieve Oracle VM deployment report
-        if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: always() && (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -964,6 +974,142 @@ jobs:
           path: ${{ runner.temp }}/oreshnik-ubuntu-report/
           if-no-files-found: error
           retention-days: 30
+
+      - name: Build split final XAPK release assets
+        id: final-assets
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          REPORT_DIR: \${{ runner.temp }}/oreshnik-ubuntu-report
+          RUN_NUMBER: \${{ github.run_number }}
+          RUN_ID: \${{ github.run_id }}
+          COMMIT_SHA: \${{ github.sha }}
+          VERSION_CODE: \${{ steps.package-current.outputs.version_code }}
+        run: |
+          set -euo pipefail
+          REPORT="$REPORT_DIR"
+          test -s "$REPORT/oracle-android16-pass.txt"
+          test -s "$REPORT/instrumentation.txt"
+          TEST_SUMMARY="$(grep -Eo 'OK \\\\([1-9][0-9]* tests?\\\\)' "$REPORT/instrumentation.txt" | tail -n1)"
+          test -n "$TEST_SUMMARY"
+          RELEASE_ASSETS="$RUNNER_TEMP/oreshnik-final-release-assets"
+          rm -rf "$RELEASE_ASSETS"
+          mkdir -p "$RELEASE_ASSETS"
+          cp apks/Oreshnik-release.apk apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk "$RELEASE_ASSETS/"
+          cp Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS "$RELEASE_ASSETS/"
+          split -b 1800M -d -a 2 Oreshnik-ubuntu-runtime.xapk "$RELEASE_ASSETS/Oreshnik-ubuntu-runtime.xapk.part"
+          mapfile -t XAPK_PARTS < <(find "$RELEASE_ASSETS" -maxdepth 1 -type f -name 'Oreshnik-ubuntu-runtime.xapk.part[0-9][0-9]' | sort)
+          test "\${#XAPK_PARTS[@]}" -ge 2
+          for part in "\${XAPK_PARTS[@]}"; do
+            bytes="$(stat -c '%s' "$part")"
+            test "$bytes" -lt 2147483648 || { echo "::error::Release part exceeds GitHub's 2 GiB asset ceiling: $part"; exit 1; }
+            ls -lh "$part"
+          done
+          (
+            cd "$RELEASE_ASSETS"
+            sha256sum Oreshnik-ubuntu-runtime.xapk.part* > Oreshnik-XAPK-PARTS-SHA256SUMS
+          )
+          cp .github/scripts/assemble-xapk.sh .github/scripts/assemble-xapk.ps1 .github/scripts/README-XAPK.txt "$RELEASE_ASSETS/"
+          chmod 755 "$RELEASE_ASSETS/assemble-xapk.sh"
+          XAPK_SHA="$(awk '{print $1}' XAPK-SHA256SUMS)"
+          XAPK_BYTES="$(stat -c '%s' Oreshnik-ubuntu-runtime.xapk)"
+          {
+            echo "Application: Oreshnik"
+            echo "Application ID: com.cndrih.oreshnik"
+            echo "Build number: $RUN_NUMBER"
+            echo "Workflow run: $RUN_ID"
+            echo "Commit: $COMMIT_SHA"
+            echo "Version code: $VERSION_CODE"
+            echo "XAPK bytes: $XAPK_BYTES"
+            echo "XAPK SHA-256: $XAPK_SHA"
+            echo "Oracle VM: Android 16 / API 36 / arm64-v8a"
+            echo "Oracle device tests: PASS ($TEST_SUMMARY)"
+            echo "APK: release-signed; instrumentation APK uses the same signing certificate."
+            echo "The XAPK is distributed as numbered chunks; the assembler scripts reconstruct the exact bytes and verify the SHA-256."
+          } > "$RELEASE_ASSETS/XAPK-RELEASE-INFO.txt"
+          (
+            cd "$RELEASE_ASSETS"
+            sha256sum Oreshnik-release.apk Oreshnik-debug.apk Oreshnik-androidTest.apk \
+              Oreshnik-ubuntu-runtime.xapk.part* XAPK-SHA256SUMS Oreshnik-XAPK-PARTS-SHA256SUMS \
+              assemble-xapk.sh assemble-xapk.ps1 README-XAPK.txt XAPK-RELEASE-INFO.txt \
+              > RELEASE-ASSET-SHA256SUMS
+          )
+          echo "test_summary=$TEST_SUMMARY" >> "$GITHUB_OUTPUT"
+          ls -lh "$RELEASE_ASSETS"
+          echo "Release assets and each XAPK part are below GitHub's 2 GiB per-asset limit."
+
+      - name: Publish final signed XAPK GitHub Release
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: oreshnik-final-\${{ github.run_number }}
+          name: Oreshnik Final XAPK Release \${{ github.run_number }}
+          target_commitish: \${{ github.sha }}
+          make_latest: true
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          body: |
+            Final signed Oreshnik Android release with the bundled Ubuntu ARM64 workspace runtime.
+            The XAPK is split into numbered parts to stay below GitHub's per-file release-asset limit.
+            Download every Oreshnik-ubuntu-runtime.xapk.partNN asset and run assemble-xapk.sh or assemble-xapk.ps1 in the same folder. The assembler verifies the reconstructed XAPK SHA-256.
+            Oracle VM validation: Android 16, API 36, arm64-v8a. Instrumentation summary: \${{ steps.final-assets.outputs.test_summary }}.
+          files: |
+            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-release.apk
+            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-debug.apk
+            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-androidTest.apk
+            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-ubuntu-runtime.xapk.part*
+            \${{ runner.temp }}/oreshnik-final-release-assets/XAPK-SHA256SUMS
+            \${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-XAPK-PARTS-SHA256SUMS
+            \${{ runner.temp }}/oreshnik-final-release-assets/RELEASE-ASSET-SHA256SUMS
+            \${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.sh
+            \${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.ps1
+            \${{ runner.temp }}/oreshnik-final-release-assets/README-XAPK.txt
+            \${{ runner.temp }}/oreshnik-final-release-assets/XAPK-RELEASE-INFO.txt
+
+      - name: Remove merged branches whose history is contained in main
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { owner, repo } = context.repo;
+            const branches = await github.paginate(github.rest.repos.listBranches, {
+              owner, repo, per_page: 100
+            });
+            const openPulls = await github.paginate(github.rest.pulls.list, {
+              owner, repo, state: "open", per_page: 100
+            });
+            const openRefs = new Set();
+            for (const pull of openPulls) {
+              openRefs.add(pull.head.ref);
+              openRefs.add(pull.base.ref);
+            }
+            let removed = 0;
+            let retained = 0;
+            for (const branch of branches) {
+              if (branch.name === "main" || branch.protected || openRefs.has(branch.name)) {
+                retained++;
+                core.info("Retaining protected/default/open-PR branch: " + branch.name);
+                continue;
+              }
+              try {
+                const comparison = await github.rest.repos.compareCommits({
+                  owner, repo, base: branch.name, head: context.sha
+                });
+                const fullyMerged = comparison.data.behind_by === 0 &&
+                  (comparison.data.status === "ahead" || comparison.data.status === "identical");
+                if (!fullyMerged) {
+                  retained++;
+                  core.info("Retaining branch with commits not fully merged to main: " + branch.name);
+                  continue;
+                }
+                await github.rest.git.deleteRef({ owner, repo, ref: "heads/" + branch.name });
+                removed++;
+                core.info("Deleted fully merged branch: " + branch.name);
+              } catch (error) {
+                retained++;
+                core.warning("Could not safely verify/delete branch " + branch.name + ": " + error.message);
+              }
+            }
+            core.info("Cleanup complete: deleted " + removed + " fully merged branches; retained " + retained + " protected, open-PR or unmerged branches.");
 
       - name: Remove temporary SSH credentials
         if: always() && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
