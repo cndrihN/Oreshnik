@@ -40,6 +40,23 @@ jobs:
             command -v Xvfb
             command -v x11vnc
             command -v websockify
+            # Exercise the exact loopback bind syntax used by start.sh.
+            websockify --web=/usr/share/novnc 127.0.0.1:18081 127.0.0.1:5900 \
+              >/tmp/websockify-smoke.log 2>&1 &
+            WS_PID=$!
+            for attempt in $(seq 1 10); do
+              if timeout 1 bash -c '</dev/tcp/127.0.0.1/18081' 2>/dev/null; then
+                break
+              fi
+              if ! kill -0 "$WS_PID" 2>/dev/null; then
+                cat /tmp/websockify-smoke.log
+                exit 1
+              fi
+              sleep 1
+            done
+            timeout 1 bash -c '</dev/tcp/127.0.0.1/18081'
+            kill "$WS_PID"
+            wait "$WS_PID" 2>/dev/null || true
             test -s /usr/share/novnc/vnc.html
             scrcpy --version
             adb version
