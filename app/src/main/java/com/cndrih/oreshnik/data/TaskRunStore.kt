@@ -138,8 +138,31 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
     suspend fun finishInRoom(id: String, status: String, detail: String = "") = writeMutex.withLock {
         require(status in setOf("completed", "failed", "cancelled"))
         persistRoom(listFromRoom().map { run ->
-            if (run.id == id) run.copy(status = status, finishedAt = System.currentTimeMillis(), detail = detail.take(500)) else run
+            if (run.id == id && run.status == "running") {
+                run.copy(status = status, finishedAt = System.currentTimeMillis(), detail = detail.take(500))
+            } else run
         })
+    }
+
+    /**
+     * Terminally fail one still-running task when the process-scoped agent coroutine escapes its
+     * normal task boundary. A completed/cancelled task is never downgraded by this recovery path.
+     */
+    suspend fun failUnexpectedInRoom(id: String, detail: String): TaskRun? = writeMutex.withLock {
+        val currentRuns = listFromRoom()
+        val target = currentRuns.firstOrNull { it.id == id && it.status == "running" }
+            ?: return@withLock null
+        val now = System.currentTimeMillis()
+        val safeDetail = detail.take(500)
+        val event = TaskRunEvent(now, "error", "Unexpected agent failure", safeDetail.take(800))
+        val failed = target.copy(
+            status = "failed",
+            finishedAt = now,
+            detail = safeDetail,
+            events = (target.events + event).takeLast(100)
+        )
+        persistRoom(currentRuns.map { run -> if (run.id == id) failed else run })
+        failed
     }
 
     suspend fun recoverInterruptedInRoom() = writeMutex.withLock {

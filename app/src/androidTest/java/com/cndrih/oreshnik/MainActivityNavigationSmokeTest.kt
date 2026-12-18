@@ -8,6 +8,7 @@ import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import android.os.SystemClock
+import android.app.Instrumentation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -104,20 +105,26 @@ class MainActivityNavigationSmokeTest {
                 sessionsRow!!.performClick()
                 assertEquals("Sessions", activity.topBar.title.toString())
                 assertTextVisible(activity, "Your conversations are saved separately on this device.")
+            }
+            waitForDrawerClosed(scenario, instrumentation, "Selecting Sessions")
 
+            scenario.onActivity { activity ->
                 activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val skillsRow = activity.drawerRows[R.id.nav_skills]
                 assertNotNull("Skills & memory drawer row is missing.", skillsRow)
                 skillsRow!!.performClick()
                 assertEquals("Skills", activity.topBar.title.toString())
                 assertTextVisible(activity, "Manage reusable skills for your active agent.")
+            }
+            waitForDrawerClosed(scenario, instrumentation, "Selecting Skills")
 
-                // Tools is a separate drawer destination route in the shell.
+            scenario.onActivity { activity ->
                 activity.navigateTo(R.id.nav_tools)
                 assertEquals("Tools", activity.topBar.title.toString())
                 assertTextVisible(activity, "Only enabled tools can run.")
+            }
 
-                // Settings must expose the runtime status and the optional SDK/NDK component.
+            scenario.onActivity { activity ->
                 activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val settingsRow = activity.drawerRows[R.id.nav_settings]
                 assertNotNull("Settings drawer row is missing.", settingsRow)
@@ -126,14 +133,16 @@ class MainActivityNavigationSmokeTest {
                 assertTextVisible(activity, "Appearance, provider and device preferences.")
                 assertTextVisible(activity, "Ubuntu Linux runtime")
                 assertTextVisible(activity, "Ubuntu Android developer toolchain (SDK / NDK)")
+            }
+            waitForDrawerClosed(scenario, instrumentation, "Selecting Settings")
 
-                // Verify the in-app back stack restores the prior Tools screen.
+            scenario.onActivity { activity ->
                 activity.onBackPressedDispatcher.onBackPressed()
                 assertEquals("Back from Settings did not restore Tools.", "Tools", activity.topBar.title.toString())
                 assertTextVisible(activity, "Tools & connections")
+            }
 
-                // Exercise the four primary bottom-navigation destinations through their
-                // shared route dispatcher. No files are created or changed by these screens.
+            scenario.onActivity { activity ->
                 activity.navigateTo(R.id.nav_projects)
                 assertTextVisible(activity, "Keep chats, files and instructions together.")
                 activity.navigateTo(R.id.nav_code)
@@ -142,12 +151,28 @@ class MainActivityNavigationSmokeTest {
                 activity.navigateTo(R.id.nav_artifacts)
                 assertEquals("Artifacts", activity.topBar.title.toString())
                 assertTextVisible(activity, "Search artifacts")
-
                 activity.navigateTo(R.id.nav_chat)
                 assertTrue("Returning to Chat did not reactivate the chat surface.", activity.chatScreenActive)
                 assertTrue("The Chat composer was not restored.", activity.composerHost.visibility == View.VISIBLE)
             }
         }
+    }
+
+    private fun waitForDrawerClosed(
+        scenario: ActivityScenario<MainActivity>,
+        instrumentation: Instrumentation,
+        label: String
+    ) {
+        var closed = false
+        val deadline = SystemClock.elapsedRealtime() + 3_000L
+        while (!closed && SystemClock.elapsedRealtime() < deadline) {
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                closed = !activity.appDrawer.isDrawerOpen(GravityCompat.START)
+            }
+            if (!closed) SystemClock.sleep(50L)
+        }
+        assertTrue("$label did not finish closing the navigation drawer.", closed)
     }
 
     private fun assertTextVisible(activity: MainActivity, expected: String) {

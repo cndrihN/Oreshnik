@@ -52,6 +52,14 @@ class OpenAiCompatibleClient(
         .callTimeout(0, TimeUnit.MILLISECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .build()
+    // NVIDIA's 550B Nemotron cold-start can exceed the normal response-header idle timeout.
+    // Keep the default deadline for every other model and allow this one up to five minutes.
+    private val nemotronUltraHttp = http.newBuilder()
+        .readTimeout(300, TimeUnit.SECONDS)
+        .build()
+
+    private fun clientForModel(model: String): OkHttpClient =
+        if (model.equals("nvidia/nemotron-3-ultra-550b-a55b", ignoreCase = true)) nemotronUltraHttp else http
 
     private fun endpoint(path: String): String =
         resolveOpenAiCompatibleEndpoint(baseUrlOverride ?: prefs.baseUrl, path)
@@ -208,7 +216,7 @@ class OpenAiCompatibleClient(
 
     private suspend fun executeCompletion(payload: JSONObject): JSONObject {
         AppFileLogger.functionEvent("Provider", "executeCompletion", "ENTER", "model=" + payload.optString("model") + " messageCount=" + (payload.optJSONArray("messages")?.length() ?: 0))
-        val call = http.newCall(
+        val call = clientForModel(payload.optString("model")).newCall(
             request(endpoint("chat/completions"))
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))
                 .build()
@@ -478,7 +486,7 @@ class OpenAiCompatibleClient(
     }
 
     private suspend fun openStream(payload: JSONObject): OpenedCall {
-        val call = http.newCall(
+        val call = clientForModel(payload.optString("model")).newCall(
             request(endpoint("chat/completions"))
                 .header("Accept", "text/event-stream")
                 .post(payload.toString().toRequestBody("application/json".toMediaType()))

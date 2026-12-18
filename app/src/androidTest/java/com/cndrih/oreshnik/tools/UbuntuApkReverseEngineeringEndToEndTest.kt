@@ -44,12 +44,20 @@ class UbuntuApkReverseEngineeringEndToEndTest {
             .end method
             """.trimIndent() + "\n"
         )
+        val valuesDirectory = File(project, "res/values").apply { mkdirs() }
+        File(valuesDirectory, "strings.xml").writeText(
+            """
+            <resources>
+                <string name="app_name">Oreshnik APK Tool Fixture</string>
+            </resources>
+            """.trimIndent() + "\n"
+        )
         File(project, "AndroidManifest.xml").writeText(
             """
             <manifest xmlns:android="http://schemas.android.com/apk/res/android"
                 package="com.oreshnik.fixture">
                 <uses-sdk android:minSdkVersion="23" android:targetSdkVersion="36" />
-                <application android:label="Oreshnik APK Tool Fixture" android:hasCode="true" />
+                <application android:label="@string/app_name" android:hasCode="true" />
             </manifest>
             """.trimIndent()
         )
@@ -72,12 +80,14 @@ class UbuntuApkReverseEngineeringEndToEndTest {
                 return result.output
             }
 
+            run("aapt2", listOf("compile", "--dir", "res", "-o", "compiled-res.zip"))
             run(
                 "aapt2",
                 listOf(
                     "link", "-o", "Oreshnik-apk-tool-fixture.apk",
                     "--manifest", "AndroidManifest.xml",
                     "-I", "/opt/android-sdk/platforms/android-36/android.jar",
+                    "-R", "compiled-res.zip",
                     "--min-sdk-version", "23",
                     "--target-sdk-version", "36",
                     "--version-code", "1",
@@ -89,7 +99,9 @@ class UbuntuApkReverseEngineeringEndToEndTest {
             run("smali", listOf("assemble", "smali-src", "-o", "classes.dex"))
             assertTrue("smali did not emit classes.dex.", File(project, "classes.dex").length() > 0L)
             run("zip", listOf("-q", "Oreshnik-apk-tool-fixture.apk", "classes.dex"))
-            run("aapt2", listOf("dump", "badging", "Oreshnik-apk-tool-fixture.apk"))
+            val badging = run("aapt2", listOf("dump", "badging", "Oreshnik-apk-tool-fixture.apk"))
+            assertTrue("The generated APK does not retain its named resource package.",
+                badging.contains("package: name='com.oreshnik.fixture'"))
             assertTrue("The generated APK is not recognized as the expected package.",
                 File(project, "Oreshnik-apk-tool-fixture.apk").length() > 0L)
 

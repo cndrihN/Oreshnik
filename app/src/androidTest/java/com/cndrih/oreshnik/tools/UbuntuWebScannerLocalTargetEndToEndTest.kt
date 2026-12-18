@@ -95,13 +95,26 @@ class UbuntuWebScannerLocalTargetEndToEndTest {
                     )
                 )
                 val requestDelta = fixture.requestCount.get() - requestsBefore
+                val exitCode = result.output.lineSequence()
+                    .firstOrNull { it.startsWith("Exit code: ") }
+                    ?.substringAfter("Exit code: ")
+                    ?.trim()
+                    ?.toIntOrNull()
+                val commixCompletedWithoutFinding = scanner.command == "commix" &&
+                    exitCode == 2 &&
+                    result.output.contains("Automated All-in-One OS Command Injection Exploitation Tool")
+                // Commix documents exit code 2 as a completed scan with no injectable parameter found.
+                // Keep its non-zero ToolResult status honest while treating that result as a valid test outcome.
+                val completedNormally = (result.success && exitCode == 0) || commixCompletedWithoutFinding
                 results += scanner.command + ": " +
-                    if (result.success && requestDelta > 0) "PASS ($requestDelta local HTTP requests)"
-                    else "FAIL exitOrRequestCheck requests=$requestDelta " + result.output.take(1000)
+                    if (completedNormally && requestDelta > 0) {
+                        if (commixCompletedWithoutFinding) "PASS (completed; no injection found; $requestDelta local HTTP requests)"
+                        else "PASS ($requestDelta local HTTP requests)"
+                    } else "FAIL exitOrRequestCheck exit=$exitCode requests=$requestDelta " + result.output.take(1000)
                 assertTrue(
-                    "${scanner.command} did not execute and send HTTP requests to the authorized local fixture. Results so far:\n" +
+                    "${scanner.command} did not complete and send HTTP requests to the authorized local fixture. Results so far:\n" +
                         results.joinToString("\n"),
-                    result.success && result.output.contains("Exit code: 0") && requestDelta > 0
+                    completedNormally && requestDelta > 0
                 )
                 if (scanner.command == "nuclei") {
                     assertTrue(

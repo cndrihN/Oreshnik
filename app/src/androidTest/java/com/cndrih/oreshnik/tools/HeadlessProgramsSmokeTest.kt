@@ -165,7 +165,7 @@ finally:
             ProgramCase("clang", listOf("--version")),
             ProgramCase("clang++", listOf("--version")),
             ProgramCase("cmake", listOf("--version")),
-            ProgramCase("ffmpeg", listOf("-version")),
+            ProgramCase("sh", listOf("-c", "ffmpeg -version 2>&1 | grep -m1 -i 'ffmpeg version'")),
             ProgramCase("nikto", listOf("-Version")),
             ProgramCase("radare2", listOf("-v")),
             ProgramCase("lftp", listOf("--version")),

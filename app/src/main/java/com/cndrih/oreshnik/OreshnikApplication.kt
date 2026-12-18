@@ -15,6 +15,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.cndrih.oreshnik.data.AdaptiveResourceManager
 import androidx.room.Room
 import com.cndrih.oreshnik.data.AgentDatabase
@@ -244,6 +246,7 @@ class OreshnikApplication : Application() {
     val taskRuns: StateFlow<List<TaskRun>> = _taskRuns.asStateFlow()
     /** All TaskRunStore instances in recreated Activities serialize writes through this process lock. */
     internal val taskRunWriteMutex = Mutex()
+    private val agentRecoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal fun publishTaskRuns(snapshot: List<TaskRun>) {
         _taskRuns.value = snapshot.sortedByDescending { it.startedAt }.take(50)
@@ -254,6 +257,40 @@ class OreshnikApplication : Application() {
         SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, failure ->
             if (failure !is CancellationException) {
                 AppFileLogger.error("AgentCoroutine", "Uncaught process-scoped agent coroutine failure", failure)
+                val runId = activeAgentRunId
+                if (!runId.isNullOrBlank()) {
+                    val safeDetail = AppFileLogger.redactForDiagnostics(
+                        failure.message ?: failure.javaClass.simpleName,
+                        500
+                    )
+                    agentRecoveryScope.launch {
+                        val failedRun = runCatching {
+                            taskRunStore.failUnexpectedInRoom(runId, safeDetail)
+                        }.onFailure { recoveryError ->
+                            AppFileLogger.error("AgentCoroutine", "Could not persist unexpected task failure.", recoveryError)
+                        }.getOrNull()
+                        if (failedRun != null) {
+                            withContext(Dispatchers.Main.immediate) {
+                                if (activeAgentRunId == runId) {
+                                    val task = activeAgentTask
+                                    if (task?.isActive == true) {
+                                        task.cancel(CancellationException("Agent task failed unexpectedly."))
+                                    } else {
+                                        activeAgentTask = null
+                                        activeAgentRunId = null
+                                        activeAgentPlaceholderTimestamp = null
+                                        activeAgentSessionId = null
+                                        activeAgentIncognito = false
+                                        clearAgentProgress(failedRun.placeholderTimestamp)
+                                        agentTaskFollowUpGate.closeAndDrain()
+                                        com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
+                                        refreshForegroundChat()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
     )
