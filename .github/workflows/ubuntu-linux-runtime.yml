@@ -970,6 +970,7 @@ jobs:
           fi
           find "$REPORT_DIR" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 
+      # PR validation intentionally skips the protected Oracle deployment and has no device report to upload.
       - name: Upload Oracle Android 16 test report
         if: always() && (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         uses: actions/upload-artifact@v7
