@@ -54,10 +54,11 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("smali", listOf("--version")),
             ProgramCase("baksmali", listOf("--version")),
             ProgramCase("dexdump", listOf("-h")),
-            ProgramCase("Xtigervnc", listOf("-version")),
-            ProgramCase("vncpasswd", listOf("-version")),
+            ProgramCase("Xtigervnc", listOf("-help")),
+            ProgramCase("sh", listOf("-c", "printf 'Oreshnik-CI-Smoke-Password\\n' | vncpasswd -f >/dev/null && printf VNC_PASSWORD_FILTER_OK")),
             ProgramCase("websockify", listOf("--version")),
-            ProgramCase("novnc_proxy", listOf("--help")),
+            ProgramCase("tigervncserver", listOf("-list")),
+            ProgramCase("sh", listOf("-c", "novnc_proxy --help >/dev/null 2>&1; status=$?; test \"$status\" -eq 2 && printf NOVNC_HELP_OK")),
             ProgramCase("dbus-run-session", listOf("--", "sh", "-c", "printf DBUS_RUN_SESSION_OK")),
             ProgramCase("ninja", listOf("--version")),
             ProgramCase("ndk-build", listOf("--version")),
@@ -78,7 +79,10 @@ class HeadlessProgramsSmokeTest {
         try {
             val tool = WorkspaceCommandTool(context, access)
             val inventory = tool.availableCommands().toSet()
-            val missing = programs.map { it.command }.filterNot { it in inventory }
+            val requiredPrograms = programs.map { it.command } + listOf(
+                "vncpasswd", "novnc_proxy", "Xtigervnc", "tigervncserver"
+            )
+            val missing = requiredPrograms.distinct().filterNot { it in inventory }
             assertTrue("The Ubuntu command inventory is missing bundled programs: $missing", missing.isEmpty())
 
             programs.forEach { program ->
