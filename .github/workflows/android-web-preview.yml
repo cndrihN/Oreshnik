@@ -271,40 +271,51 @@ jobs:
           print("noVNC HTML endpoint returned HTTP 200 on loopback.")
           PY
 
-          # Quick Tunnel gives this VM a public HTTPS URL without opening inbound
-          # firewall ports. Nginx on loopback adds HTTP Basic auth before noVNC.
-          sudo docker rm -f oreshnik-android-preview-https >/dev/null 2>&1 || true
-          sudo docker run -d \
-            --name oreshnik-android-preview-https \
-            --network host \
-            --restart unless-stopped \
-            --platform linux/arm64 \
-            cloudflare/cloudflared:latest \
-            tunnel --no-autoupdate --url http://127.0.0.1:6082
-
+          # Keep the same Quick Tunnel across redeploys. Recreating it on each
+          # retry resets Cloudflare's temporary-hostname DNS publication delay.
           TUNNEL_URL=""
-          for attempt in $(seq 1 60); do
-            TUNNEL_URL="$(sudo docker logs oreshnik-android-preview-https 2>&1 \
-              | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | head -n 1 || true)"
-            if [[ -n "$TUNNEL_URL" ]]; then
-              break
-            fi
-            if ! sudo docker inspect -f '{{.State.Running}}' oreshnik-android-preview-https 2>/dev/null | grep -qx true; then
+          TUNNEL_RUNNING="$(sudo docker inspect -f '{{.State.Running}}' oreshnik-android-preview-https 2>/dev/null || true)"
+          if [[ "$TUNNEL_RUNNING" == "true" ]] && sudo test -s "$PREVIEW_DIR/public-url"; then
+            TUNNEL_URL="$(sudo cat "$PREVIEW_DIR/public-url")"
+            echo "Reusing the existing Cloudflare tunnel and hostname."
+          else
+            sudo docker rm -f oreshnik-android-preview-https >/dev/null 2>&1 || true
+            sudo docker run -d \
+              --name oreshnik-android-preview-https \
+              --network host \
+              --restart unless-stopped \
+              --platform linux/arm64 \
+              cloudflare/cloudflared:latest \
+              tunnel --no-autoupdate --url http://127.0.0.1:6082
+
+            for attempt in $(seq 1 60); do
+              TUNNEL_URL="$(sudo docker logs oreshnik-android-preview-https 2>&1 \
+                | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | head -n 1 || true)"
+              if [[ -n "$TUNNEL_URL" ]]; then
+                break
+              fi
+              if ! sudo docker inspect -f '{{.State.Running}}' oreshnik-android-preview-https 2>/dev/null | grep -qx true; then
+                sudo docker logs --tail 100 oreshnik-android-preview-https || true
+                echo "::error::Cloudflare HTTPS tunnel container exited."
+                exit 1
+              fi
+              sleep 2
+            done
+
+            [[ "$TUNNEL_URL" =~ ^https://[a-z0-9-]+\.trycloudflare\.com$ ]] || {
               sudo docker logs --tail 100 oreshnik-android-preview-https || true
-              echo "::error::Cloudflare HTTPS tunnel container exited."
+              echo "::error::Cloudflare did not issue a Quick Tunnel HTTPS URL."
               exit 1
-            fi
-            sleep 2
-          done
+            }
+
+            printf '%s\n' "$TUNNEL_URL" | sudo tee "$PREVIEW_DIR/public-url" >/dev/null
+            sudo chown "$REMOTE_USER:$(id -gn "$REMOTE_USER")" "$PREVIEW_DIR/public-url"
+            sudo chmod 0600 "$PREVIEW_DIR/public-url"
+          fi
           [[ "$TUNNEL_URL" =~ ^https://[a-z0-9-]+\.trycloudflare\.com$ ]] || {
-            sudo docker logs --tail 100 oreshnik-android-preview-https || true
-            echo "::error::Cloudflare did not issue a Quick Tunnel HTTPS URL."
+            echo "::error::Stored Cloudflare HTTPS preview URL is missing or invalid."
             exit 1
           }
-
-          printf '%s\n' "$TUNNEL_URL" | sudo tee "$PREVIEW_DIR/public-url" >/dev/null
-          sudo chown "$REMOTE_USER:$(id -gn "$REMOTE_USER")" "$PREVIEW_DIR/public-url"
-          sudo chmod 0600 "$PREVIEW_DIR/public-url"
 
           sudo docker inspect oreshnik-android-preview oreshnik-android-preview-https \
             --format 'container={{.Name}} state={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}} network={{.HostConfig.NetworkMode}}'
@@ -330,24 +341,69 @@ jobs:
 
           # Challenge anonymous users, then verify the actual page with the browser
           # credential retrieved securely over the pinned SSH connection.
-          # A Quick Tunnel hostname can be announced before its public DNS/edge
-          # path is ready. Retry the anonymous challenge and retain curl's actual
-          # resolver/TLS/connection error if the public endpoint remains unreachable.
+          # Cloudflare Quick Tunnel DNS can publish several minutes after its
+          # hostname is announced. Query public DoH resolvers instead of trusting
+          # a negatively cached runner resolver, then pin curl to the returned IP.
+          PREVIEW_HOST="${PREVIEW_URL#https://}"
+          PUBLIC_IP=""
           UNAUTH_CODE=""
+          : > "$RUNNER_TEMP/android-preview-doh.err"
           : > "$RUNNER_TEMP/android-preview-unauth-curl.err"
-          for attempt in $(seq 1 18); do
-            UNAUTH_CODE="$(curl --silent --show-error --output /dev/null --connect-timeout 8 --max-time 12 \
-              --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" \
-              2>"$RUNNER_TEMP/android-preview-unauth-curl.err" || true)"
-            if [[ "$UNAUTH_CODE" == "401" ]]; then
-              break
+          for attempt in $(seq 1 120); do
+            PUBLIC_IP="$(python3 - "$PREVIEW_HOST" 2>"$RUNNER_TEMP/android-preview-doh.err" <<'PY'
+          import ipaddress
+          import json
+          import sys
+          import urllib.parse
+          import urllib.request
+
+          host = sys.argv[1]
+          query = urllib.parse.urlencode({"name": host, "type": "A"})
+          resolvers = (
+              ("https://cloudflare-dns.com/dns-query?" + query, {"accept": "application/dns-json"}),
+              ("https://dns.google/resolve?" + query, {"accept": "application/json"}),
+          )
+          statuses = []
+          for url, headers in resolvers:
+              try:
+                  request = urllib.request.Request(url, headers=headers)
+                  with urllib.request.urlopen(request, timeout=4) as response:
+                      payload = json.load(response)
+                  statuses.append(str(payload.get("Status", "unknown")))
+                  if payload.get("Status") != 0:
+                      continue
+                  for answer in payload.get("Answer", []):
+                      if answer.get("type") == 1:
+                          try:
+                              address = ipaddress.IPv4Address(answer.get("data", ""))
+                              print(str(address))
+                              raise SystemExit(0)
+                          except ipaddress.AddressValueError:
+                              continue
+              except SystemExit:
+                  raise
+              except Exception as exc:
+                  statuses.append(type(exc).__name__)
+          print("No IPv4 answer from public DoH resolvers; statuses=" + ",".join(statuses), file=sys.stderr)
+          PY
+          )"
+            if [[ "$PUBLIC_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              UNAUTH_CODE="$(curl --noproxy '*' --silent --show-error --resolve "$PREVIEW_HOST:443:$PUBLIC_IP" \
+                --output /dev/null --connect-timeout 8 --max-time 12 \
+                --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" \
+                2>"$RUNNER_TEMP/android-preview-unauth-curl.err" || true)"
+              if [[ "$UNAUTH_CODE" == "401" ]]; then
+                break
+              fi
             fi
             sleep 5
           done
           [[ "$UNAUTH_CODE" == "401" ]] || {
-            echo "::error::The public HTTPS endpoint did not enforce HTTP Basic authentication (last status=$UNAUTH_CODE)."
-            echo "Public hostname DNS results:"
-            getent ahosts "${PREVIEW_URL#https://}" || true
+            echo "::error::The public HTTPS endpoint did not return the expected HTTP Basic challenge (last status=$UNAUTH_CODE, DNS IP=$PUBLIC_IP)."
+            echo "Public hostname DNS results from runner:"
+            getent ahosts "$PREVIEW_HOST" || true
+            echo "Last public DoH result:"
+            cat "$RUNNER_TEMP/android-preview-doh.err" || true
             echo "Last curl connection error:"
             cat "$RUNNER_TEMP/android-preview-unauth-curl.err" || true
             echo "Oracle tunnel and preview container state:"
@@ -371,7 +427,8 @@ jobs:
 
           PUBLIC_READY=false
           for attempt in $(seq 1 12); do
-            HTTP_CODE="$(curl --silent --show-error --location --max-time 20 \
+            HTTP_CODE="$(curl --noproxy '*' --silent --show-error --location --resolve "$PREVIEW_HOST:443:$PUBLIC_IP" \
+              --connect-timeout 8 --max-time 20 \
               --output "$RUNNER_TEMP/android-preview-public.html" \
               --user "oreshnik:$BROWSER_PASSWORD" \
               --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" 2>/dev/null || true)"
