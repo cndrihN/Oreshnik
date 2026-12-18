@@ -82,6 +82,7 @@ class UbuntuWebScannerLocalTargetEndToEndTest {
             val tool = WorkspaceCommandTool(context, access)
             val results = mutableListOf<String>()
             for (scanner in scannerCases) {
+                val requestsBefore = fixture.requestCount.get()
                 val result = tool.execute(
                     ToolRequest(
                         arguments = mapOf(
@@ -93,12 +94,21 @@ class UbuntuWebScannerLocalTargetEndToEndTest {
                         )
                     )
                 )
-                results += scanner.command + ": " + if (result.success) "PASS" else "FAIL " + result.output.take(1000)
+                val requestDelta = fixture.requestCount.get() - requestsBefore
+                results += scanner.command + ": " +
+                    if (result.success && requestDelta > 0) "PASS ($requestDelta local HTTP requests)"
+                    else "FAIL exitOrRequestCheck requests=$requestDelta " + result.output.take(1000)
                 assertTrue(
-                    "${scanner.command} could not scan the authorized local fixture. Results so far:\n" +
+                    "${scanner.command} did not execute and send HTTP requests to the authorized local fixture. Results so far:\n" +
                         results.joinToString("\n"),
-                    result.success && result.output.contains("Exit code: 0")
+                    result.success && result.output.contains("Exit code: 0") && requestDelta > 0
                 )
+                if (scanner.command == "nuclei") {
+                    assertTrue(
+                        "Nuclei did not match the explicit local health template.",
+                        result.output.contains("oreshnik-local-health-fixture")
+                    )
+                }
             }
 
             assertTrue(
