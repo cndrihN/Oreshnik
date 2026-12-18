@@ -989,7 +989,7 @@ jobs:
           REPORT="$REPORT_DIR"
           test -s "$REPORT/oracle-android16-pass.txt"
           test -s "$REPORT/instrumentation.txt"
-          TEST_SUMMARY="$(grep -F 'OK (' "$REPORT/instrumentation.txt" | tail -n1 | tr -d '\\r')"
+                    TEST_SUMMARY="$(grep -F 'OK (' "$REPORT/instrumentation.txt" | tail -n1 | sed 's/[[:cntrl:]]$//')"
           test -n "$TEST_SUMMARY"
           RELEASE_ASSETS="$RUNNER_TEMP/oreshnik-final-release-assets"
           rm -rf "$RELEASE_ASSETS"
