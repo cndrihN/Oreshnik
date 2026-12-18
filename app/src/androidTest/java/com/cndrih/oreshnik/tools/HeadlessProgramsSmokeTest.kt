@@ -33,6 +33,19 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("ffprobe", listOf("-version")),
             ProgramCase("npx", listOf("--version")),
             ProgramCase("pip3", listOf("--version")),
+            ProgramCase("python3", listOf("--version")),
+            ProgramCase("pip", listOf("--version")),
+            ProgramCase("php", listOf("-v")),
+            ProgramCase("composer", listOf("--version")),
+            ProgramCase("node", listOf("--version")),
+            ProgramCase("npm", listOf("--version")),
+            ProgramCase("go", listOf("version")),
+            ProgramCase("rustc", listOf("--version")),
+            ProgramCase("cargo", listOf("--version")),
+            ProgramCase("kotlin", listOf("-version")),
+            ProgramCase("gradle", listOf("--version"), 120),
+            ProgramCase("java", listOf("-version")),
+            ProgramCase("javac", listOf("-version")),
             ProgramCase("git", listOf("--version")),
             ProgramCase("curl", listOf("--version")),
             ProgramCase("wget", listOf("--version")),
@@ -73,7 +86,15 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("nikto", listOf("-Version")),
             ProgramCase("radare2", listOf("-v")),
             ProgramCase("lftp", listOf("--version")),
-            ProgramCase("smbclient", listOf("--version"))
+            ProgramCase("smbclient", listOf("--version")),
+            ProgramCase("ssh", listOf("-V")),
+            ProgramCase("logrotate", listOf("--version")),
+            ProgramCase("startxfce4", listOf("--help")),
+            ProgramCase("xfce4-session", listOf("--version")),
+            ProgramCase("xfce4-panel", listOf("--version")),
+            ProgramCase("xfdesktop", listOf("--version")),
+            ProgramCase("xfwm4", listOf("--version")),
+            ProgramCase("xfce4-terminal", listOf("--version"))
         )
 
         try {
