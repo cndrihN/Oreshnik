@@ -535,12 +535,12 @@ class MainActivity : AppCompatActivity() {
         initializeToolRegistry()
         OreshnikProxySelector.initialize(applicationContext)
         api = OpenAiCompatibleClient(prefs, apiKey = { vault.read(providerProfileStore.activeId()) })
-        agentDatabase = Room.databaseBuilder(applicationContext, AgentDatabase::class.java, "ai_cn_agent.db")
-            .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
-            .build()
-        roomStoreMirror = RoomStoreMirror(agentDatabase)
-        sessionStore = ConversationSessionStore(this, roomStoreMirror)
-        taskRunStore = TaskRunStore(this, roomStoreMirror)
+        // Conversation persistence is process-scoped because agent tasks survive Activity recreation.
+        val processStorage = application as OreshnikApplication
+        agentDatabase = processStorage.agentDatabase
+        roomStoreMirror = processStorage.roomStoreMirror
+        sessionStore = processStorage.conversationSessionStore
+        taskRunStore = processStorage.taskRunStore
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.STARTED) {
                 var lastVisibleSwarmState = ""
@@ -569,9 +569,31 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 Log.e("AI-CN-Storage", "Legacy Room import failed; original SharedPreferences data was preserved", error)
             }
+            runCatching {
+                withContext(Dispatchers.IO) {
+                    com.cndrih.oreshnik.data.AgentDatabaseDiagnostics(agentDatabase, roomStoreMirror).inspect()
+                }
+            }.onSuccess { health ->
+                AppFileLogger.functionEvent(
+                    "ConversationStore",
+                    "startupDatabaseHealth",
+                    if (health.isHealthy) "HEALTHY" else "DEGRADED",
+                    "sessions=${health.conversations} messages=${health.messages} tasks=${health.taskRuns} " +
+                        "integrity=${health.integrity} foreignKeyViolations=${health.foreignKeyViolations} " +
+                        "legacyImportComplete=${health.legacyImportComplete}"
+                )
+            }.onFailure { error ->
+                AppFileLogger.error("ConversationStore", "Could not inspect Room storage during startup.", error)
+            }
             if (activeTaskJob?.isActive != true) taskRunStore.recoverInterruptedInRoom()
             sessionStore.ensureInitializedInRoom(agentProfileStore.active().id, store.load())
-            val restoredSession = sessionStore.activeFromRoom()
+            val restoredSession = withContext(Dispatchers.IO) { sessionStore.activeFromRoom() }
+            AppFileLogger.functionEvent(
+                "ConversationStore",
+                "restoreActiveSession",
+                if (restoredSession == null) "EMPTY" else "RESTORED",
+                "session=${restoredSession?.id?.take(8).orEmpty()} messages=${restoredSession?.messages?.size ?: 0}"
+            )
             chatProjectId = restoredSession?.id
                 ?.let(projectStore::projectOf)
                 ?.takeIf { projectStore.get(it) != null }
@@ -11256,7 +11278,13 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val connecting = saved.copy(enabled = true)
-        lifecycleScope.launch(if (automaticReconnect) Dispatchers.IO else Dispatchers.Main.immediate) {
+        // Automatic reconnects must survive Activity recreation; manual interactions remain Activity-scoped.
+        val connectionScope = if (automaticReconnect) {
+            (application as OreshnikApplication).agentTaskScope
+        } else {
+            lifecycleScope
+        }
+        connectionScope.launch(if (automaticReconnect) Dispatchers.IO else Dispatchers.Main.immediate) {
             val result = runCatching {
                 mcpStore.save(connecting)
                 suspend fun establishConnection() = try {
