@@ -60,6 +60,7 @@ import com.cndrih.oreshnik.artifacts.ArtifactStore
 import com.cndrih.oreshnik.tools.WorkspaceChangeSetStore
 import com.cndrih.oreshnik.tools.WorkspaceBuildTool
 import com.cndrih.oreshnik.tools.WorkspaceCommandTool
+import com.cndrih.oreshnik.tools.WorkspaceCommandToolBinding
 import com.cndrih.oreshnik.tools.AndroidLayoutPreviewTool
 import com.cndrih.oreshnik.tools.AndroidSdkManager
 import com.cndrih.oreshnik.tools.WorkspaceRuntimeInstaller
@@ -4697,10 +4698,7 @@ class MainActivity : AppCompatActivity() {
                             val value = args.opt(key)
                             if (value != null && value != JSONObject.NULL) argsMap[key] = value.toString()
                         }
-                        when (exposedName) {
-                            "workspace_command_run" -> argsMap["action"] = "run"
-                            "workspace_command_pipeline" -> argsMap["action"] = "pipeline"
-                        }
+                        WorkspaceCommandToolBinding.applyExposedAction(exposedName, argsMap)
                         val remoteMutationActionValues = argsMap
                             .filterKeys { it in setOf("action", "operation", "method", "command", "verb") }
                             .values.toList()
@@ -7637,10 +7635,7 @@ class MainActivity : AppCompatActivity() {
             val value = args.opt(key)
             if (value != null && value != JSONObject.NULL) argsMap[key] = value.toString()
         }
-        when (exposedName) {
-            "workspace_command_run" -> argsMap["action"] = "run"
-            "workspace_command_pipeline" -> argsMap["action"] = "pipeline"
-        }
+        WorkspaceCommandToolBinding.applyExposedAction(exposedName, argsMap)
 
         if (localId == "workspace_files" &&
             WorkspaceFileArgumentPolicy.isMissingRequiredPath(argsMap["action"], argsMap["path"])
