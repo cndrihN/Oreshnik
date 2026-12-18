@@ -657,6 +657,7 @@ jobs:
           set -euo pipefail
           D=127.0.0.1:5555
           PACKAGE=com.cndrih.oreshnik
+          APP_FILES_DIR="/data/user/0/$PACKAGE/files"
           RELEASE_DIR="/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN"
           EXTRACT_DIR="$RELEASE_DIR/xapk"
           REPORT="/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN"
@@ -666,7 +667,7 @@ jobs:
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
           cleanup_nvidia_ci_config() {
             rm -f "$RELEASE_DIR/nvidia-ci-config.json"
-            adb -s "$D" shell run-as "$PACKAGE" rm -f files/.nvidia-ci-config.json >/dev/null 2>&1 || true
+            adb -s "$D" shell run-as "$PACKAGE" rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
           }
           trap 'status=$?; trap - EXIT; cleanup_nvidia_ci_config; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
@@ -851,7 +852,6 @@ jobs:
           test -s "$RELEASE_DIR/nvidia-ci-config.json"
           # Android's run-as working directory is not a stable path contract. Use the
           # package's credential-encrypted data directory explicitly and verify it first.
-          APP_FILES_DIR="/data/user/0/$PACKAGE/files"
           adb -s "$D" shell run-as "$PACKAGE" sh -c 'id; printf "run-as-pwd="; pwd; printf "run-as-home=%s\\n" "$HOME"'
           adb -s "$D" shell run-as "$PACKAGE" mkdir -p "$APP_FILES_DIR"
           adb -s "$D" shell run-as "$PACKAGE" test -d "$APP_FILES_DIR"
@@ -898,7 +898,7 @@ jobs:
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           # Defensive cleanup also runs if the instrumentation process is interrupted.
-          adb -s "$D" shell run-as "$PACKAGE" rm -f files/.nvidia-ci-config.json >/dev/null 2>&1 || true
+          adb -s "$D" shell run-as "$PACKAGE" rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
           adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
           adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
           if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
