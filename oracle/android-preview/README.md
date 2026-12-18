@@ -4,24 +4,34 @@ This service mirrors the **existing Redroid Android 16 device** on the Oracle VM
 
 ## What it provides
 
-- Live Android screen streaming through scrcpy 4.0.
+- Live Android screen streaming through the native ARM64 Debian scrcpy client (3.3.4) and its matching upstream Android server.
 - Browser-based touch, mouse and keyboard input through noVNC.
-- VNC-password-protected sessions.
+- Two independent authentication layers: HTTP Basic authentication for the browser page/WebSocket and VNC authentication for device control.
 - Automatic reconnect if the Android container or scrcpy process restarts.
 - A public HTTPS address through a Cloudflare Quick Tunnel. No inbound Oracle firewall rule or public ADB/VNC port is required.
 
 ## Open the preview from any PC browser
 
-After the **Oreshnik Oracle Android Web Preview** GitHub Actions workflow succeeds, open the HTTPS address shown in the workflow's run summary. The address uses a random `trycloudflare.com` hostname and is recreated when the tunnel container is redeployed or restarted.
+After the **Oreshnik Oracle Android Web Preview** GitHub Actions workflow succeeds, open the HTTPS address shown in the workflow run summary.
 
-The noVNC page automatically connects to the Android display. When it asks for a password, retrieve the VM-local VNC password through your authenticated SSH account:
+The browser will prompt for HTTP Basic credentials:
+
+- Username: `oreshnik`
+- Password: retrieve the VM-generated browser password through your SSH account:
+
+```bash
+ssh -p <SSH_PORT> <SSH_USER>@<ORACLE_VM_HOST> \
+  'sudo cat /opt/oreshnik/android-preview/browser-password'
+```
+
+After the page opens, noVNC asks for the separate VNC device-control password:
 
 ```bash
 ssh -p <SSH_PORT> <SSH_USER>@<ORACLE_VM_HOST> \
   'sudo cat /opt/oreshnik/android-preview/access-password'
 ```
 
-Enter the returned password into the noVNC prompt. The password is generated on the VM, stored with mode `0600`, and never printed to GitHub Actions logs or saved in this repository.
+These passwords are generated on the Oracle VM, stored with mode `0600`, and never written to the repository or GitHub Actions logs.
 
 ## Service management (on the Oracle VM)
 
@@ -40,8 +50,9 @@ Both containers use Docker's `unless-stopped` restart policy. The Cloudflare Qui
 ## Security boundaries
 
 - The Cloudflare tunnel makes an outbound encrypted connection from the VM and serves the preview over HTTPS.
-- The noVNC gateway binds to `127.0.0.1:6081`; the VNC server binds to loopback and requires VNC authentication.
-- No inbound Docker port mapping is created. The Oracle firewall does not need ports 5555, 5900, 5901 or 6081 opened.
+- The browser reverse proxy and VNC server bind to loopback only; the browser reverse proxy challenges every page and WebSocket request for HTTP Basic credentials.
+- The VNC session also requires its own password before control is granted.
+- No inbound Docker port mapping is created. The Oracle firewall does not need ports 5555, 5900, 5901, 6081 or 6082 opened.
 - The Android ADB endpoint remains loopback-only.
-- Treat the random HTTPS URL as private and do not share it publicly. The VNC password is still required to control the emulator.
+- The repository is public, so do not treat the random tunnel URL as a secret. HTTP Basic and VNC authentication are both enforced independently.
 - A stable branded address such as `https://android-preview.example.com` requires a domain and a configured named Cloudflare Tunnel; the Quick Tunnel is the temporary no-domain option.
