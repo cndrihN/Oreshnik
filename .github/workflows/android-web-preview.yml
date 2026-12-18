@@ -60,6 +60,10 @@ jobs:
             test -s /usr/share/novnc/vnc.html
             scrcpy --version
             adb version
+            # Verify ADB can launch its own isolated server on port 5038.
+            adb -L tcp:127.0.0.1:5038 start-server
+            ADB_SERVER_SOCKET=tcp:127.0.0.1:5038 adb devices
+            adb -L tcp:127.0.0.1:5038 kill-server
           '
           docker pull --platform linux/arm64 cloudflare/cloudflared:latest
           test "$(docker image inspect --format '{{.Architecture}}' cloudflare/cloudflared:latest)" = "arm64"
