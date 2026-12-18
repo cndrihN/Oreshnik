@@ -839,6 +839,9 @@ jobs:
           fi
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-androidTest.apk"
           test -s "$RELEASE_DIR/nvidia-ci-config.json"
+          # Android may not create Context.filesDir until the app process first runs.
+          # Create the app-private files directory before staging the one-shot CI config.
+          adb -s "$D" shell run-as "$PACKAGE" mkdir -p files
           adb -s "$D" shell run-as "$PACKAGE" sh -c 'umask 077; cat > files/.nvidia-ci-config.json' < "$RELEASE_DIR/nvidia-ci-config.json"
           rm -f "$RELEASE_DIR/nvidia-ci-config.json"
           adb -s "$D" shell run-as "$PACKAGE" test -s files/.nvidia-ci-config.json
