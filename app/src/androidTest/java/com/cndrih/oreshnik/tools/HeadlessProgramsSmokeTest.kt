@@ -83,17 +83,19 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("websockify", listOf("--version")),
             ProgramCase("tigervncserver", listOf("-list")),
             ProgramCase("python3", listOf("-c", """
-import subprocess, time, socket
-log = open('/tmp/oreshnik-xvnc-smoke.log', 'w')
-process = subprocess.Popen(
+import subprocess, time, socket, urllib.request, base64, os
+vnc_log = open('/tmp/oreshnik-xvnc-smoke.log', 'w')
+proxy_log = open('/tmp/oreshnik-novnc-smoke.log', 'w')
+vnc = subprocess.Popen(
     ['Xtigervnc', ':99', '-geometry', '640x480', '-rfbport', '59199',
      '-localhost', 'yes', '-SecurityTypes', 'None', '-fg'],
-    stdout=log, stderr=log
+    stdout=vnc_log, stderr=vnc_log
 )
+proxy = None
 try:
     banner = b''
     for attempt in range(30):
-        if process.poll() is not None:
+        if vnc.poll() is not None:
             raise RuntimeError('Xtigervnc exited early; inspect /tmp/oreshnik-xvnc-smoke.log')
         try:
             with socket.create_connection(('127.0.0.1', 59199), timeout=2) as connection:
@@ -104,14 +106,53 @@ try:
     if not banner.startswith(b'RFB '):
         raise RuntimeError('Xtigervnc did not return an RFB banner: ' + repr(banner))
     print('XVNC_SERVER_START_OK ' + banner.decode('ascii', errors='replace').strip())
+
+    proxy = subprocess.Popen(
+        ['novnc_proxy', '--listen', '127.0.0.1:16080', '--vnc', '127.0.0.1:59199'],
+        stdout=proxy_log, stderr=proxy_log
+    )
+    page = b''
+    for attempt in range(30):
+        if proxy.poll() is not None:
+            raise RuntimeError('novnc_proxy exited early; inspect /tmp/oreshnik-novnc-smoke.log')
+        try:
+            with urllib.request.urlopen('http://127.0.0.1:16080/', timeout=2) as response:
+                page = response.read(65536)
+            if page:
+                break
+        except Exception:
+            time.sleep(1)
+    if b'noVNC' not in page and b'vnc.html' not in page:
+        raise RuntimeError('noVNC HTTP page was not served: ' + repr(page[:300]))
+
+    key = base64.b64encode(os.urandom(16)).decode('ascii')
+    request = (
+        'GET /websockify HTTP/1.1\\r\\n'
+        'Host: 127.0.0.1:16080\\r\\n'
+        'Upgrade: websocket\\r\\n'
+        'Connection: Upgrade\\r\\n'
+        'Sec-WebSocket-Key: ' + key + '\\r\\n'
+        'Sec-WebSocket-Version: 13\\r\\n'
+        'Origin: http://127.0.0.1:16080\\r\\n\\r\\n'
+    ).encode('ascii')
+    with socket.create_connection(('127.0.0.1', 16080), timeout=5) as websocket:
+        websocket.sendall(request)
+        handshake = websocket.recv(2048)
+    if b'101 Switching Protocols' not in handshake:
+        raise RuntimeError('websockify did not upgrade the local WebSocket: ' + repr(handshake[:500]))
+    print('NOVNC_HTTP_AND_WEBSOCKET_BRIDGE_OK')
+
 finally:
-    process.terminate()
-    try:
-        process.wait(timeout=10)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait(timeout=10)
-    log.close()
+    for process in (proxy, vnc):
+        if process is not None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait(timeout=10)
+    proxy_log.close()
+    vnc_log.close()
 """), 60),
             ProgramCase("sh", listOf("-c", "novnc_proxy --help >/tmp/oreshnik-novnc-help.txt 2>&1; status=\$?; if [ \"\$status\" -eq 0 ] || [ \"\$status\" -eq 2 ]; then grep -qi usage /tmp/oreshnik-novnc-help.txt && printf NOVNC_HELP_OK; else cat /tmp/oreshnik-novnc-help.txt; exit \"\$status\"; fi")),
             ProgramCase("dbus-run-session", listOf("--", "sh", "-c", "printf DBUS_RUN_SESSION_OK")),
