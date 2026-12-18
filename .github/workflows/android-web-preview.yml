@@ -12,17 +12,11 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # Share the same lock as the Android 16 deployment/test job. This prevents
-  # preview installation from changing the Redroid device while CI is using it.
-  group: oreshnik-oracle-android16-device
-  cancel-in-progress: false
-
 jobs:
-  deploy-preview:
-    name: Build and deploy secure Android HTTPS preview
+  build-images:
+    name: Build ARM64 preview and tunnel images
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - name: Check out Oreshnik
         uses: actions/checkout@v6
@@ -61,6 +55,34 @@ jobs:
             sha256sum oreshnik-android-web-preview.tar > oreshnik-android-web-preview.tar.sha256
           )
           ls -lh "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
+
+      - name: Upload ARM64 preview images for the deploy job
+        uses: actions/upload-artifact@v4
+        with:
+          name: oreshnik-android-preview-images
+          path: |
+            ${{ runner.temp }}/oreshnik-android-web-preview.tar
+            ${{ runner.temp }}/oreshnik-android-web-preview.tar.sha256
+          retention-days: 1
+
+  deploy-preview:
+    name: Deploy authenticated HTTPS preview to Oracle
+    needs: build-images
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      # Only the Oracle-facing stage needs the Android 16 device lock.
+      group: oreshnik-oracle-android16-device
+      cancel-in-progress: false
+    steps:
+      - name: Check out Oreshnik
+        uses: actions/checkout@v6
+
+      - name: Download the ARM64 preview images
+        uses: actions/download-artifact@v4
+        with:
+          name: oreshnik-android-preview-images
+          path: ${{ runner.temp }}
 
       - name: Configure pinned SSH access to the Oracle VM
         env:
