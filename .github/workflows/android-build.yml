@@ -13,19 +13,6 @@ on:
         required: false
         type: string
         default: ""
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'Oreshnik-debug.apk'
-      - 'Oreshnik-release-unsigned.apk'
-      - 'Oreshnik-release.apk'
-      - 'AI-CN-debug.apk' # Legacy generated APK names
-      - 'AI-CN-release.apk'
-      - 'AI-CN-release-unsigned.apk'
-      - 'BUILD-INFO.txt'
-      - 'SHA256SUMS'
-  pull_request:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
