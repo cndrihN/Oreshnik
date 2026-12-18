@@ -6,8 +6,6 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SDL_RENDER_DRIVER=software \
     PHONE=127.0.0.1:5555 \
     RES=1080x2424x24 \
-    VNC_AUTH_FILE=/run/secrets/vnc.pass \
-    HTTP_AUTH_FILE=/run/secrets/htpasswd \
     ADB_SERVER_SOCKET=tcp:127.0.0.1:5038
 
 # The Oracle host is ARM64. Use Debian's native ARM64 scrcpy client from
