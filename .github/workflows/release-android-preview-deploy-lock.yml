@@ -21,7 +21,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
-          OBSOLETE_RUN_ID: "50329870894"
+          OBSOLETE_RUN_ID: "50330163528"
         run: |
           set -euo pipefail
           API="https://api.github.com/repos/$REPOSITORY/actions/runs/$OBSOLETE_RUN_ID"
