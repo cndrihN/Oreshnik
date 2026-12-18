@@ -45,7 +45,7 @@ jobs:
               >/tmp/websockify-smoke.log 2>&1 &
             WS_PID=$!
             for attempt in $(seq 1 10); do
-              if timeout 1 bash -c '</dev/tcp/127.0.0.1/18081' 2>/dev/null; then
+              if wget -q -O /dev/null http://127.0.0.1:18081/vnc.html; then
                 break
               fi
               if ! kill -0 "$WS_PID" 2>/dev/null; then
@@ -54,7 +54,7 @@ jobs:
               fi
               sleep 1
             done
-            timeout 1 bash -c '</dev/tcp/127.0.0.1/18081'
+            wget -q -O /dev/null http://127.0.0.1:18081/vnc.html
             kill "$WS_PID"
             wait "$WS_PID" 2>/dev/null || true
             test -s /usr/share/novnc/vnc.html
