@@ -1,0 +1,107 @@
+package com.cndrih.oreshnik.tools
+
+import android.content.Context
+import androidx.test.core.app.ApplicationProvider
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import org.json.JSONArray
+
+@RunWith(AndroidJUnit4::class)
+class HeadlessProgramsSmokeTest {
+    private data class ProgramCase(
+        val command: String,
+        val args: List<String>,
+        val timeoutSeconds: Long = 90
+    )
+
+    @Test
+    fun bundledHeadlessProgramsExecuteSafelyThroughWorkspaceCommandTool() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val ubuntu = UbuntuRuntimeManager(context)
+        assertTrue("The XAPK must include the bundled Ubuntu ARM64 rootfs.", ubuntu.isBundledPayloadPresent())
+        if (!ubuntu.isInstalled()) ubuntu.installBundled()
+        assertTrue("Ubuntu ARM64 userspace did not become ready.", ubuntu.isInstalled())
+
+        val access = WorkspaceFolderAccess(context)
+        assertTrue("Headless program smoke tests must use Oreshnik's private workspace.", !access.isExternalSelected)
+        val project = File(access.root, ".oreshnik-headless-smoke-" + System.nanoTime()).apply { mkdirs() }
+
+        val programs = listOf(
+            ProgramCase("ffprobe", listOf("-version")),
+            ProgramCase("npx", listOf("--version")),
+            ProgramCase("pip3", listOf("--version")),
+            ProgramCase("git", listOf("--version")),
+            ProgramCase("curl", listOf("--version")),
+            ProgramCase("wget", listOf("--version")),
+            ProgramCase("rsync", listOf("--version")),
+            ProgramCase("sqlite3", listOf("--version")),
+            ProgramCase("jq", listOf("--version")),
+            ProgramCase("nuclei", listOf("-version")),
+            ProgramCase("httpx", listOf("-version")),
+            ProgramCase("subfinder", listOf("-version")),
+            ProgramCase("gobuster", listOf("version")),
+            ProgramCase("ffuf", listOf("-V")),
+            ProgramCase("sqlmap", listOf("--version")),
+            ProgramCase("dirsearch", listOf("--version")),
+            ProgramCase("wafw00f", listOf("--version")),
+            ProgramCase("commix", listOf("--version")),
+            ProgramCase("xsstrike", listOf("--help")),
+            ProgramCase("jadx", listOf("--version")),
+            ProgramCase("apktool", listOf("--version")),
+            ProgramCase("smali", listOf("--version")),
+            ProgramCase("baksmali", listOf("--version")),
+            ProgramCase("dexdump", listOf("-h")),
+            ProgramCase("Xtigervnc", listOf("-version")),
+            ProgramCase("vncpasswd", listOf("-version")),
+            ProgramCase("websockify", listOf("--version")),
+            ProgramCase("novnc_proxy", listOf("--help")),
+            ProgramCase("dbus-run-session", listOf("--", "sh", "-c", "printf DBUS_RUN_SESSION_OK")),
+            ProgramCase("ninja", listOf("--version")),
+            ProgramCase("ndk-build", listOf("--version")),
+            ProgramCase("adb", listOf("version")),
+            ProgramCase("fastboot", listOf("--version")),
+            ProgramCase("sdkmanager", listOf("--version")),
+            ProgramCase("aapt2", listOf("version")),
+            ProgramCase("clang", listOf("--version")),
+            ProgramCase("clang++", listOf("--version")),
+            ProgramCase("cmake", listOf("--version")),
+            ProgramCase("ffmpeg", listOf("-version")),
+            ProgramCase("nikto", listOf("-Version")),
+            ProgramCase("radare2", listOf("-v")),
+            ProgramCase("lftp", listOf("--version")),
+            ProgramCase("smbclient", listOf("--version"))
+        )
+
+        try {
+            val tool = WorkspaceCommandTool(context, access)
+            val inventory = tool.availableCommands().toSet()
+            val missing = programs.map { it.command }.filterNot { it in inventory }
+            assertTrue("The Ubuntu command inventory is missing bundled programs: $missing", missing.isEmpty())
+
+            programs.forEach { program ->
+                val result = tool.execute(
+                    ToolRequest(
+                        arguments = mapOf(
+                            "action" to "run",
+                            "project" to project.name,
+                            "command" to program.command,
+                            "args" to JSONArray(program.args).toString(),
+                            "timeout_seconds" to program.timeoutSeconds.toString()
+                        )
+                    )
+                )
+                assertTrue(
+                    "${program.command} failed through workspace_command: ${result.output.take(1200)}",
+                    result.success && result.output.contains("Exit code: 0")
+                )
+                assertTrue("${program.command} returned no version/help output through workspace_command.",
+                    result.output.substringAfter("Exit code: 0").isNotBlank())
+            }
+        } finally {
+            project.deleteRecursively()
+        }
+    }
+}
