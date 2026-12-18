@@ -163,8 +163,8 @@ jobs:
           BROWSER_SALT="$(openssl rand -hex 8)"
           BROWSER_HASH="$(openssl passwd -6 -salt "$BROWSER_SALT" "$BROWSER_PASSWORD")"
           printf 'oreshnik:%s\n' "$BROWSER_HASH" | sudo tee "$PREVIEW_DIR/htpasswd" >/dev/null
-          sudo chown root:root "$PREVIEW_DIR/htpasswd"
-          sudo chmod 0600 "$PREVIEW_DIR/htpasswd"
+          sudo chown root:33 "$PREVIEW_DIR/htpasswd"
+          sudo chmod 0640 "$PREVIEW_DIR/htpasswd"
 
           # Preserve the existing VNC password on redeploys; never print it to logs.
           if ! sudo test -s "$PREVIEW_DIR/access-password"; then
