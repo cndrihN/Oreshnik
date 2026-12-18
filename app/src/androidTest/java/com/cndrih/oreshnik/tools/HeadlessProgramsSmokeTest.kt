@@ -32,6 +32,16 @@ class HeadlessProgramsSmokeTest {
 
         val programs = listOf(
             ProgramCase("ffprobe", listOf("-version")),
+            ProgramCase("ffmpeg", listOf(
+                "-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=0.25",
+                "-frames:v", "2", "-c:v", "mpeg4", "smoke-media.mp4"
+            )),
+            ProgramCase("ffprobe", listOf(
+                "-v", "error", "-select_streams", "v:0",
+                "-show_entries", "stream=codec_name,width,height",
+                "-of", "csv=s=x:p=0", "smoke-media.mp4"
+            )),
             ProgramCase("npx", listOf("--version")),
             ProgramCase("pip3", listOf("--version")),
             ProgramCase("python3", listOf("--version")),
