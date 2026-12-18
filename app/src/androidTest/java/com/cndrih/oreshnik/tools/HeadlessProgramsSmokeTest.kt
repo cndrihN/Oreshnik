@@ -107,6 +107,7 @@ finally:
             ProgramCase("dbus-run-session", listOf("--", "sh", "-c", "printf DBUS_RUN_SESSION_OK")),
             ProgramCase("ninja", listOf("--version")),
             ProgramCase("ndk-build", listOf("--version")),
+            ProgramCase("ndk-build", listOf("--version")),
             ProgramCase("adb", listOf("version")),
             ProgramCase("fastboot", listOf("--version")),
             ProgramCase("sdkmanager", listOf("--version")),
