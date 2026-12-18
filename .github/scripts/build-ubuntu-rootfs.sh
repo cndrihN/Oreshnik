@@ -255,8 +255,9 @@ sudo chroot "$ROOTFS" /usr/bin/env CGO_ENABLED=0 GOOS=linux GOARCH=arm64 GOBIN=/
 # into the Android APK and project dependencies stay isolated from system Python.
 sudo chroot "$ROOTFS" /usr/bin/env python3 -m venv /opt/oreshnik-python-tools
 sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/pip install --no-cache-dir \
-  'dirsearch==0.4.3' 'wafw00f==2.3.1' 'requests==2.32.5' \
+  'setuptools==80.9.0' 'dirsearch==0.4.3' 'wafw00f==2.3.1' 'requests==2.32.5' \
   'terminaltables==3.1.10' 'fuzzywuzzy==0.18.0' 'tld==0.13.1'
+sudo chroot "$ROOTFS" /opt/oreshnik-python-tools/bin/python -c 'import pkg_resources; from dirsearch.dirsearch import main; print("dirsearch pkg_resources import OK")'
 sudo chroot "$ROOTFS" /usr/bin/env bash -lc '
   set -e
   mkdir -p /opt/oreshnik-tools

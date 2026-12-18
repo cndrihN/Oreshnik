@@ -116,7 +116,11 @@ class UbuntuApkReverseEngineeringEndToEndTest {
             val radare = run("radare2", listOf("-q", "-c", "iI", "classes.dex"), 60)
             assertTrue("Radare2 did not inspect the DEX fixture.", radare.isNotBlank())
 
-            run("apktool", listOf("b", "apktool-output", "-o", "apktool-rebuilt.apk"), 180)
+            run("apktool", listOf(
+                "b", "apktool-output",
+                "--aapt", "/opt/android-sdk/build-tools/36.0.0/aapt2",
+                "-o", "apktool-rebuilt.apk"
+            ), 180)
             assertTrue("Apktool did not rebuild the decoded APK.",
                 File(project, "apktool-rebuilt.apk").isFile && File(project, "apktool-rebuilt.apk").length() > 0L)
         } finally {

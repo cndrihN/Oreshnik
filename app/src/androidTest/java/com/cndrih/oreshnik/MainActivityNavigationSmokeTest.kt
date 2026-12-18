@@ -82,10 +82,22 @@ class MainActivityNavigationSmokeTest {
                 val agentsRow = activity.drawerRows[R.id.nav_agents]
                 assertNotNull("Agents drawer row is missing.", agentsRow)
                 assertTrue("Agents drawer row did not accept a click.", agentsRow!!.performClick())
-                assertFalse("Selecting Agents did not close the drawer.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
                 assertEquals("Agents", activity.topBar.title.toString())
                 assertTextVisible(activity, "Choose an agent, manage its skills and review recent work.")
+            }
 
+            var agentsDrawerClosed = false
+            val agentsCloseDeadline = SystemClock.elapsedRealtime() + 3_000L
+            while (!agentsDrawerClosed && SystemClock.elapsedRealtime() < agentsCloseDeadline) {
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    agentsDrawerClosed = !activity.appDrawer.isDrawerOpen(GravityCompat.START)
+                }
+                if (!agentsDrawerClosed) SystemClock.sleep(50L)
+            }
+            assertTrue("Selecting Agents did not finish closing the drawer.", agentsDrawerClosed)
+
+            scenario.onActivity { activity ->
                 activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val sessionsRow = activity.drawerRows[R.id.nav_sessions]
                 assertNotNull("Sessions drawer row is missing.", sessionsRow)

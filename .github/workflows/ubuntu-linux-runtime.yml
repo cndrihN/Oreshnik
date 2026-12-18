@@ -39,6 +39,7 @@ jobs:
       rootfs_changed: ${{ steps.plan.outputs.rootfs_changed }}
       android_changed: ${{ steps.plan.outputs.android_changed }}
       artifact_run_id: ${{ steps.previous.outputs.run_id }}
+      previous_rootfs_sha: ${{ steps.previous.outputs.rootfs_sha }}
     steps:
       - name: Check out repository history
         uses: actions/checkout@v6
@@ -121,9 +122,10 @@ jobs:
                 owner, repo, run_id: run.id, per_page: 100
               });
               const jobs = jobResult.data.jobs || [];
+              // Only a run that built the rootfs itself can establish its source provenance.
+              // A later run that merely reuses an artifact must never reset that provenance.
               const rootfsPassed = jobs.some(job =>
-                (job.name === "Build Ubuntu ARM64 userspace and toolchain" ||
-                 job.name === "Reuse verified Ubuntu ARM64 root filesystem") &&
+                job.name === "Build Ubuntu ARM64 userspace and toolchain" &&
                 job.conclusion === "success"
               );
               const androidPassed = jobs.some(job =>
@@ -149,12 +151,28 @@ jobs:
 
               if (rootfsArtifact && apkArtifact && reportArtifact) {
                 core.setOutput("run_id", String(run.id));
-                core.info("Reusing verified rootfs and APK artifacts from run " + run.run_number + " (" + run.id + ").");
+                core.setOutput("rootfs_sha", run.head_sha);
+                core.info("Reusing rootfs built from exact source commit " + run.head_sha + " and APK artifacts from run " + run.run_number + " (" + run.id + ").");
                 return;
               }
             }
 
             core.info("No prior run with both verified, unexpired artifacts was found; a full build will be forced.");
+
+      - name: Verify previous rootfs artifact source provenance
+        id: provenance
+        env:
+          PREVIOUS_ROOTFS_SHA: ${{ steps.previous.outputs.rootfs_sha }}
+        run: |
+          set -euo pipefail
+          MATCHES=false
+          if [[ -n "$PREVIOUS_ROOTFS_SHA" ]]; then
+            if git diff --quiet "$PREVIOUS_ROOTFS_SHA" "$GITHUB_SHA" -- .github/scripts/build-ubuntu-rootfs.sh ubuntu-runtime/; then
+              MATCHES=true
+            fi
+          fi
+          echo "matches=$MATCHES" >> "$GITHUB_OUTPUT"
+          echo "Previous rootfs artifact matches current Ubuntu build inputs: $MATCHES"
 
       - name: Plan which build jobs must run
         id: plan
@@ -162,12 +180,16 @@ jobs:
           ROOTFS_RAW: ${{ steps.diff.outputs.rootfs_changed }}
           ANDROID_RAW: ${{ steps.diff.outputs.android_changed }}
           REUSE_AVAILABLE: ${{ steps.previous.outputs.run_id != '' }}
+          PREVIOUS_ROOTFS_MATCHES: ${{ steps.provenance.outputs.matches }}
         run: |
           set -euo pipefail
           ROOTFS_CHANGED="$ROOTFS_RAW"
           ANDROID_CHANGED="$ANDROID_RAW"
 
-          if [[ "$REUSE_AVAILABLE" != "true" ]]; then
+          # Artifact reuse is valid only when the artifact came from a real rootfs
+          # build and its source inputs still match this commit. A run that only
+          # reused an older rootfs is not a valid provenance anchor.
+          if [[ "$REUSE_AVAILABLE" != "true" || "$PREVIOUS_ROOTFS_MATCHES" != "true" ]]; then
             ROOTFS_CHANGED=true
             ANDROID_CHANGED=true
           fi
