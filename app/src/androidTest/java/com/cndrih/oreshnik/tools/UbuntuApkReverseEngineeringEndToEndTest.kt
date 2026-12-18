@@ -9,7 +9,6 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
-import com.cndrih.oreshnik.tools.AndroidSdkManager
 
 @RunWith(AndroidJUnit4::class)
 class UbuntuApkReverseEngineeringEndToEndTest {
