@@ -27,13 +27,21 @@ jobs:
       - name: Check out Oreshnik
         uses: actions/checkout@v6
 
-      - name: Build and smoke-test the preview and HTTPS tunnel images
+      - name: Set up QEMU for ARM64 builds
+        uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build and smoke-test the ARM64 preview and HTTPS tunnel images
         run: |
           set -euo pipefail
-          docker build --pull \
-            --tag oreshnik-android-web-preview:4.0 \
+          docker buildx build --platform linux/arm64 --pull --load \
+            --tag oreshnik-android-web-preview:arm64 \
             oracle/android-preview
-          docker run --rm --entrypoint bash oreshnik-android-web-preview:4.0 -lc '
+          docker run --rm --platform linux/arm64 --entrypoint bash oreshnik-android-web-preview:arm64 -lc '
             set -euo pipefail
             command -v scrcpy
             command -v adb
@@ -44,9 +52,9 @@ jobs:
             scrcpy --version
             adb version
           '
-          docker pull cloudflare/cloudflared:latest
-          docker run --rm cloudflare/cloudflared:latest --version
-          docker save oreshnik-android-web-preview:4.0 cloudflare/cloudflared:latest \
+          docker pull --platform linux/arm64 cloudflare/cloudflared:latest
+          docker run --rm --platform linux/arm64 cloudflare/cloudflared:latest --version
+          docker save oreshnik-android-web-preview:arm64 cloudflare/cloudflared:latest \
             --output "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
           test -s "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
           (
@@ -118,7 +126,7 @@ jobs:
           set -Eeuo pipefail
           REMOTE_USER="$1"
           UPSTREAM_RUN="$2"
-          IMAGE="oreshnik-android-web-preview:4.0"
+          IMAGE="oreshnik-android-web-preview:arm64"
           PHONE="127.0.0.1:5555"
           PREVIEW_DIR="/opt/oreshnik/android-preview"
           RELEASE_DIR="/opt/oreshnik/releases/android-preview/$UPSTREAM_RUN"
@@ -134,6 +142,21 @@ jobs:
 
           sudo install -d -m 0700 "$PREVIEW_DIR"
           sudo docker load -i "$RELEASE_DIR/oreshnik-android-web-preview.tar"
+
+          # Keep independent high-entropy HTTP credentials and the VNC protocol password.
+          if ! sudo test -s "$PREVIEW_DIR/browser-password"; then
+            openssl rand -hex 20 | sudo tee "$PREVIEW_DIR/browser-password" >/dev/null
+          fi
+          BROWSER_PASSWORD="$(sudo cat "$PREVIEW_DIR/browser-password")"
+          [[ "$BROWSER_PASSWORD" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::The saved browser password is malformed."
+            exit 1
+          }
+          BROWSER_SALT="$(openssl rand -hex 8)"
+          BROWSER_HASH="$(openssl passwd -6 -salt "$BROWSER_SALT" "$BROWSER_PASSWORD")"
+          printf 'oreshnik:%s\n' "$BROWSER_HASH" | sudo tee "$PREVIEW_DIR/htpasswd" >/dev/null
+          sudo chown root:root "$PREVIEW_DIR/htpasswd"
+          sudo chmod 0600 "$PREVIEW_DIR/htpasswd"
 
           # Preserve the existing VNC password on redeploys; never print it to logs.
           if ! sudo test -s "$PREVIEW_DIR/access-password"; then
@@ -165,8 +188,10 @@ jobs:
             -e RES=1080x2424x24 \
             -e ADB_SERVER_SOCKET=tcp:127.0.0.1:5038 \
             -e VNC_AUTH_FILE=/run/secrets/vnc.pass \
+            -e HTTP_AUTH_FILE=/run/secrets/htpasswd \
             -v "$HOME/.android:/root/.android:ro" \
             -v "$PREVIEW_DIR/vnc.pass:/run/secrets/vnc.pass:ro" \
+            -v "$PREVIEW_DIR/htpasswd:/run/secrets/htpasswd:ro" \
             "$IMAGE"
 
           READY=false
@@ -203,14 +228,15 @@ jobs:
           PY
 
           # Quick Tunnel gives this VM a public HTTPS URL without opening inbound
-          # firewall ports or exposing ADB/VNC directly.
+          # firewall ports. Nginx on loopback adds HTTP Basic auth before noVNC.
           sudo docker rm -f oreshnik-android-preview-https >/dev/null 2>&1 || true
           sudo docker run -d \
             --name oreshnik-android-preview-https \
             --network host \
             --restart unless-stopped \
+            --platform linux/arm64 \
             cloudflare/cloudflared:latest \
-            tunnel --no-autoupdate --url http://127.0.0.1:6081
+            tunnel --no-autoupdate --url http://127.0.0.1:6082
 
           TUNNEL_URL=""
           for attempt in $(seq 1 60); do
@@ -258,11 +284,30 @@ jobs:
             exit 1
           }
 
-          # Probe the actual public HTTPS address from the GitHub-hosted runner.
+          # Challenge anonymous users, then verify the actual page with the browser
+          # credential retrieved securely over the pinned SSH connection.
+          UNAUTH_CODE="$(curl --silent --output /dev/null --max-time 20 \
+            --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" 2>/dev/null || true)"
+          [[ "$UNAUTH_CODE" == "401" ]] || {
+            echo "::error::The public HTTPS endpoint did not enforce HTTP Basic authentication (status=$UNAUTH_CODE)."
+            exit 1
+          }
+
+          BROWSER_PASSWORD="$(ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" "sudo cat /opt/oreshnik/android-preview/browser-password")"
+          echo "::add-mask::$BROWSER_PASSWORD"
+          [[ "$BROWSER_PASSWORD" =~ ^[0-9a-f]{40}$ ]] || {
+            echo "::error::Could not read the browser password from the Oracle VM."
+            exit 1
+          }
+
           PUBLIC_READY=false
           for attempt in $(seq 1 12); do
             HTTP_CODE="$(curl --silent --show-error --location --max-time 20 \
               --output "$RUNNER_TEMP/android-preview-public.html" \
+              --user "oreshnik:$BROWSER_PASSWORD" \
               --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" 2>/dev/null || true)"
             if [[ "$HTTP_CODE" == "200" ]] && grep -qi 'noVNC' "$RUNNER_TEMP/android-preview-public.html"; then
               PUBLIC_READY=true
@@ -282,7 +327,8 @@ jobs:
             echo
             echo "$PREVIEW_URL"
             echo
-            echo "The browser will ask for the VNC password. The password remains on the Oracle VM and is not printed here."
+            echo "The browser first asks for HTTP Basic credentials (username: oreshnik)."
+            echo "The browser password and separate VNC control password remain on the Oracle VM."
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Public HTTPS preview is live: $PREVIEW_URL"
 
