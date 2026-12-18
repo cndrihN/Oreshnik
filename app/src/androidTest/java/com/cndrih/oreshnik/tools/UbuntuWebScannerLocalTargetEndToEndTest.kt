@@ -74,7 +74,9 @@ class UbuntuWebScannerLocalTargetEndToEndTest {
                 ScannerCase("nuclei", listOf("-u", base, "-t", "scanner-local.yaml", "-duc", "-silent", "-no-color", "-timeout", "3", "-retries", "0", "-rate-limit", "3"), 90),
                 ScannerCase("nikto", listOf("-h", base, "-nointeractive", "-maxtime", "20"), 45),
                 ScannerCase("wafw00f", listOf(base), 45),
-                ScannerCase("sqlmap", listOf("-u", "$base/?id=1", "--batch", "--smart", "--technique", "B", "--level", "1", "--risk", "1", "--timeout", "2", "--retries", "0", "--threads", "1", "--flush-session", "--output-dir", "sqlmap-output"), 90)
+                ScannerCase("sqlmap", listOf("-u", "$base/?id=1", "--batch", "--smart", "--technique", "B", "--level", "1", "--risk", "1", "--timeout", "2", "--retries", "0", "--threads", "1", "--flush-session", "--output-dir", "sqlmap-output"), 90),
+                ScannerCase("commix", listOf("--url", "$base/?cmd=hello", "--batch", "--time-limit", "12", "--level", "1", "--technique", "R", "--skip-heuristics", "--flush-session", "--output-dir", "commix-output"), 45),
+                ScannerCase("xsstrike", listOf("-u", "$base/?search=hello", "--skip", "--timeout=3"), 45)
             )
 
             val tool = WorkspaceCommandTool(context, access)
