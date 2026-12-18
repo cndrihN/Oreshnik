@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cndrih.oreshnik.agents.AgentProfile
 import com.cndrih.oreshnik.agents.AgentProfileStore
+import com.cndrih.oreshnik.agents.WorkspaceTaskPolicy
 import com.cndrih.oreshnik.data.AgentPreferences
 import com.cndrih.oreshnik.data.ApiKeyVault
 import com.cndrih.oreshnik.data.ProviderProfile
@@ -274,6 +275,10 @@ class NvidiaWorkspaceAgentEndToEndTest {
         prompt: String,
         expectedTool: String
     ): TaskRun {
+        assertFalse(
+            "The isolated provider prompt must not trigger the separate mandatory specialist-swarm policy.",
+            WorkspaceTaskPolicy.requiresSwarm(prompt)
+        )
         var failure: String? = null
         scenario.onActivity { activity ->
             runCatching {
@@ -366,7 +371,7 @@ class NvidiaWorkspaceAgentEndToEndTest {
     }
 
     private fun directPrompt(token: String): String = """
-        ORESHNIK LIVE PROVIDER TEST: $token
+        ORESHNIK LIVE PROVIDER CHECK: $token
 
         You are inside the real Oreshnik Chat agent, with its Ubuntu ARM64 workspace tools enabled.
         You MUST make exactly one function call to workspace_command_run. Do not answer from memory,
@@ -376,7 +381,6 @@ class NvidiaWorkspaceAgentEndToEndTest {
         {
           "command": "python3",
           "args": ["-c", "import platform; print('NVIDIA_DIRECT_TOOL_OK'); print(platform.system() + '/' + platform.machine())"],
-          "project": ".",
           "timeout_seconds": 30
         }
 
@@ -386,7 +390,7 @@ class NvidiaWorkspaceAgentEndToEndTest {
     """.trimIndent()
 
     private fun pipelinePrompt(token: String): String = """
-        ORESHNIK LIVE PROVIDER TEST: $token
+        ORESHNIK LIVE PROVIDER CHECK: $token
 
         You are inside the real Oreshnik Chat agent, with its Ubuntu ARM64 workspace tools enabled.
         You MUST make exactly one function call to workspace_command_pipeline. Do not answer from
@@ -396,7 +400,6 @@ class NvidiaWorkspaceAgentEndToEndTest {
         Use this exact two-step pipeline. Preserve command and args as separate fields and keep every
         step's args as a JSON array:
         {
-          "project": ".",
           "timeout_seconds": 45,
           "steps": [
             {
