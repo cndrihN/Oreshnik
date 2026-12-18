@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     SDL_RENDER_DRIVER=software \
     PHONE=127.0.0.1:5555 \
     RES=1080x2424x24 \
-    ADB_SERVER_SOCKET=tcp:127.0.0.1:5038
+    ANDROID_ADB_SERVER_PORT=5038
 
 # The Oracle host is ARM64. Use Debian's native ARM64 scrcpy client from
 # trixie-backports instead of downloading the upstream x86_64-only archive.

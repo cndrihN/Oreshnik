@@ -5,8 +5,8 @@ PHONE="${PHONE:-127.0.0.1:5555}"
 RES="${RES:-1080x2424x24}"
 VNC_AUTH_FILE="${VNC_AUTH_FILE:-/run/secrets/vnc.pass}"
 HTTP_AUTH_FILE="${HTTP_AUTH_FILE:-/run/secrets/htpasswd}"
-ADB_SERVER_SOCKET="${ADB_SERVER_SOCKET:-tcp:127.0.0.1:5038}"
-export ADB_SERVER_SOCKET DISPLAY=:0 SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software
+ANDROID_ADB_SERVER_PORT="${ANDROID_ADB_SERVER_PORT:-5038}"
+export ANDROID_ADB_SERVER_PORT DISPLAY=:0 SDL_VIDEODRIVER=x11 SDL_RENDER_DRIVER=software
 
 if [[ ! -s "$VNC_AUTH_FILE" ]]; then
   echo "[android-preview] VNC authentication file is missing." >&2
@@ -77,7 +77,7 @@ print("[android-preview] HTTP Basic authentication challenge verified.")
 PY
 
 echo "[android-preview] Starting an isolated ADB server on loopback port 5038"
-adb -L "$ADB_SERVER_SOCKET" start-server >/var/log/oreshnik/adb.log 2>&1 || {
+adb start-server >/var/log/oreshnik/adb.log 2>&1 || {
   cat /var/log/oreshnik/adb.log >&2 || true
   exit 1
 }
