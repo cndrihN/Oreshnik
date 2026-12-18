@@ -1,0 +1,144 @@
+package com.cndrih.oreshnik
+
+import android.view.View
+import android.view.ViewGroup
+import android.widget.TextView
+import androidx.core.view.GravityCompat
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import android.os.SystemClock
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/**
+ * Device-level smoke coverage for the real MainActivity shell and its main destinations.
+ *
+ * These checks intentionally avoid provider credentials, external folders, permission grants,
+ * package installation and destructive workspace actions. They verify navigation and rendering
+ * only, using the same destination entry points wired to the drawer and bottom navigation.
+ */
+@RunWith(AndroidJUnit4::class)
+class MainActivityNavigationSmokeTest {
+
+    @Test
+    fun mainSectionsRenderDrawerClosesAndBackRestoresPreviousScreen() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            var ready = false
+            val deadline = SystemClock.elapsedRealtime() + 45_000L
+            while (!ready && SystemClock.elapsedRealtime() < deadline) {
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    ready = runCatching {
+                        activity.chatScreenActive &&
+                            activity.topBar.isAttachedToWindow &&
+                            activity.appDrawer.isAttachedToWindow
+                    }.getOrDefault(false)
+                }
+                if (!ready) SystemClock.sleep(250L)
+            }
+            assertTrue(
+                "MainActivity did not finish building the chat shell within 45 seconds.",
+                ready
+            )
+
+            scenario.onActivity { activity ->
+                // Android Back must dismiss an open drawer without leaving the current screen.
+                activity.appDrawer.openDrawer(GravityCompat.START)
+                assertTrue("The navigation drawer did not open.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
+                activity.onBackPressedDispatcher.onBackPressed()
+                assertFalse("Back did not close the navigation drawer.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
+                assertTrue("Closing the drawer unexpectedly left Chat.", activity.chatScreenActive)
+
+                // Exercise actual drawer-row click listeners, not just the destination methods.
+                activity.appDrawer.openDrawer(GravityCompat.START)
+                val agentsRow = activity.drawerRows[R.id.nav_agents]
+                assertNotNull("Agents drawer row is missing.", agentsRow)
+                assertTrue("Agents drawer row did not accept a click.", agentsRow!!.performClick())
+                assertFalse("Selecting Agents did not close the drawer.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
+                assertEquals("Agents", activity.topBar.title.toString())
+                assertTextVisible(activity, "Choose an agent, manage its skills and review recent work.")
+
+                activity.appDrawer.openDrawer(GravityCompat.START)
+                val sessionsRow = activity.drawerRows[R.id.nav_sessions]
+                assertNotNull("Sessions drawer row is missing.", sessionsRow)
+                sessionsRow!!.performClick()
+                assertEquals("Sessions", activity.topBar.title.toString())
+                assertTextVisible(activity, "Your conversations are saved separately on this device.")
+
+                activity.appDrawer.openDrawer(GravityCompat.START)
+                val skillsRow = activity.drawerRows[R.id.nav_skills]
+                assertNotNull("Skills & memory drawer row is missing.", skillsRow)
+                skillsRow!!.performClick()
+                assertEquals("Skills", activity.topBar.title.toString())
+                assertTextVisible(activity, "Manage reusable skills for your active agent.")
+
+                // Tools is a separate drawer destination route in the shell.
+                activity.navigateTo(R.id.nav_tools)
+                assertEquals("Tools", activity.topBar.title.toString())
+                assertTextVisible(activity, "Only enabled tools can run.")
+
+                // Settings must expose the runtime status and the optional SDK/NDK component.
+                activity.appDrawer.openDrawer(GravityCompat.START)
+                val settingsRow = activity.drawerRows[R.id.nav_settings]
+                assertNotNull("Settings drawer row is missing.", settingsRow)
+                settingsRow!!.performClick()
+                assertEquals("Settings", activity.topBar.title.toString())
+                assertTextVisible(activity, "Appearance, provider and device preferences.")
+                assertTextVisible(activity, "Ubuntu Linux runtime")
+                assertTextVisible(activity, "Ubuntu Android developer toolchain (SDK / NDK)")
+
+                // Verify the in-app back stack restores the prior Tools screen.
+                activity.onBackPressedDispatcher.onBackPressed()
+                assertEquals("Back from Settings did not restore Tools.", "Tools", activity.topBar.title.toString())
+                assertTextVisible(activity, "Tools & connections")
+
+                // Exercise the four primary bottom-navigation destinations through their
+                // shared route dispatcher. No files are created or changed by these screens.
+                activity.navigateTo(R.id.nav_projects)
+                assertTextVisible(activity, "Keep chats, files and instructions together.")
+                activity.navigateTo(R.id.nav_code)
+                assertEquals("Code", activity.topBar.title.toString())
+                assertTextVisible(activity, "Browse and edit files in Oreshnik's private workspace")
+                activity.navigateTo(R.id.nav_artifacts)
+                assertEquals("Artifacts", activity.topBar.title.toString())
+                assertTextVisible(activity, "Search artifacts")
+
+                activity.navigateTo(R.id.nav_chat)
+                assertTrue("Returning to Chat did not reactivate the chat surface.", activity.chatScreenActive)
+                assertTrue("The Chat composer was not restored.", activity.composerHost.visibility == View.VISIBLE)
+            }
+        }
+    }
+
+    private fun assertTextVisible(activity: MainActivity, expected: String) {
+        assertTrue(
+            "Expected visible UI text was not found: $expected",
+            containsText(activity.window.decorView, expected)
+        )
+    }
+
+    private fun containsText(view: View, expected: String): Boolean {
+        if (view is TextView) {
+            val visibleText = view.text?.toString().orEmpty()
+            val visibleHint = view.hint?.toString().orEmpty()
+            if (visibleText.contains(expected, ignoreCase = true) ||
+                visibleHint.contains(expected, ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        if (view is ViewGroup) {
+            for (index in 0 until view.childCount) {
+                if (containsText(view.getChildAt(index), expected)) return true
+            }
+        }
+        return false
+    }
+}
