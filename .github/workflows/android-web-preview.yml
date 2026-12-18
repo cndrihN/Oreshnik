@@ -41,8 +41,13 @@ jobs:
           docker buildx build --platform linux/arm64 --pull --load \
             --tag oreshnik-android-web-preview:arm64 \
             oracle/android-preview
+          test "$(docker image inspect --format '{{.Architecture}}' oreshnik-android-web-preview:arm64)" = "arm64"
           docker run --rm --platform linux/arm64 --entrypoint bash oreshnik-android-web-preview:arm64 -lc '
             set -euo pipefail
+            test "$(uname -m)" = "aarch64"
+            mkdir -p /run/secrets
+            printf "oreshnik:\$6\$test\$hash\\n" > /run/secrets/htpasswd
+            nginx -t
             command -v scrcpy
             command -v adb
             command -v Xvfb
@@ -53,6 +58,7 @@ jobs:
             adb version
           '
           docker pull --platform linux/arm64 cloudflare/cloudflared:latest
+          test "$(docker image inspect --format '{{.Architecture}}' cloudflare/cloudflared:latest)" = "arm64"
           docker run --rm --platform linux/arm64 cloudflare/cloudflared:latest --version
           docker save oreshnik-android-web-preview:arm64 cloudflare/cloudflared:latest \
             --output "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
@@ -147,6 +153,8 @@ jobs:
           if ! sudo test -s "$PREVIEW_DIR/browser-password"; then
             openssl rand -hex 20 | sudo tee "$PREVIEW_DIR/browser-password" >/dev/null
           fi
+          sudo chown root:root "$PREVIEW_DIR/browser-password"
+          sudo chmod 0600 "$PREVIEW_DIR/browser-password"
           BROWSER_PASSWORD="$(sudo cat "$PREVIEW_DIR/browser-password")"
           [[ "$BROWSER_PASSWORD" =~ ^[0-9a-f]{40}$ ]] || {
             echo "::error::The saved browser password is malformed."
