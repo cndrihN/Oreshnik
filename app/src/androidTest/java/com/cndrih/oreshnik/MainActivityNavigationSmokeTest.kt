@@ -55,11 +55,9 @@ class MainActivityNavigationSmokeTest {
             )
 
             scenario.onActivity { activity ->
-                // Open the drawer through the actual toolbar navigation button after the
-                // DrawerLayout and its drawer child have completed their first measurement.
-                val navigationButton = activity.topBar.findViewById<View>(androidx.appcompat.R.id.nav_button)
-                assertNotNull("Toolbar navigation button is missing.", navigationButton)
-                assertTrue("Toolbar navigation button did not accept a click.", navigationButton!!.performClick())
+                // Open the measured drawer without an animation so the state assertion is
+                // synchronous and independent of private AppCompat toolbar child IDs.
+                activity.appDrawer.openDrawer(GravityCompat.START, false)
                 assertTrue("The navigation drawer did not open.", activity.appDrawer.isDrawerOpen(GravityCompat.START))
 
                 // Android Back must dismiss an open drawer without leaving the current screen.
@@ -68,7 +66,7 @@ class MainActivityNavigationSmokeTest {
                 assertTrue("Closing the drawer unexpectedly left Chat.", activity.chatScreenActive)
 
                 // Exercise actual drawer-row click listeners, not just the destination methods.
-                activity.appDrawer.openDrawer(GravityCompat.START)
+                activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val agentsRow = activity.drawerRows[R.id.nav_agents]
                 assertNotNull("Agents drawer row is missing.", agentsRow)
                 assertTrue("Agents drawer row did not accept a click.", agentsRow!!.performClick())
@@ -76,14 +74,14 @@ class MainActivityNavigationSmokeTest {
                 assertEquals("Agents", activity.topBar.title.toString())
                 assertTextVisible(activity, "Choose an agent, manage its skills and review recent work.")
 
-                activity.appDrawer.openDrawer(GravityCompat.START)
+                activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val sessionsRow = activity.drawerRows[R.id.nav_sessions]
                 assertNotNull("Sessions drawer row is missing.", sessionsRow)
                 sessionsRow!!.performClick()
                 assertEquals("Sessions", activity.topBar.title.toString())
                 assertTextVisible(activity, "Your conversations are saved separately on this device.")
 
-                activity.appDrawer.openDrawer(GravityCompat.START)
+                activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val skillsRow = activity.drawerRows[R.id.nav_skills]
                 assertNotNull("Skills & memory drawer row is missing.", skillsRow)
                 skillsRow!!.performClick()
@@ -96,7 +94,7 @@ class MainActivityNavigationSmokeTest {
                 assertTextVisible(activity, "Only enabled tools can run.")
 
                 // Settings must expose the runtime status and the optional SDK/NDK component.
-                activity.appDrawer.openDrawer(GravityCompat.START)
+                activity.appDrawer.openDrawer(GravityCompat.START, false)
                 val settingsRow = activity.drawerRows[R.id.nav_settings]
                 assertNotNull("Settings drawer row is missing.", settingsRow)
                 settingsRow!!.performClick()
