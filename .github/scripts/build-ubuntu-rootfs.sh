@@ -75,6 +75,34 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   tigervnc-standalone-server tigervnc-tools novnc websockify dbus-x11 xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal \
   openjdk-21-jdk-headless
 
+# Ubuntu ships noVNC's proxy launcher outside the standard PATH on some package
+# builds (for example, /usr/share/novnc/utils/novnc_proxy). Expose the actual
+# package-owned launcher through /usr/local/bin so Oreshnik's dynamic command
+# inventory and WorkspaceCommandTool can find and execute it.
+NOVNC_PROXY_SOURCE="$(sudo chroot "$ROOTFS" /bin/sh -c '
+  for candidate in /usr/share/novnc/utils/novnc_proxy /usr/bin/novnc_proxy /usr/share/novnc/novnc_proxy; do
+    if [ -x "$candidate" ]; then printf "%s\\n" "$candidate"; exit 0; fi
+  done
+  dpkg-query -L novnc 2>/dev/null | while IFS= read -r candidate; do
+    case "$candidate" in
+      */novnc_proxy) if [ -x "$candidate" ]; then printf "%s\\n" "$candidate"; exit 0; fi ;;
+    esac
+  done
+')"
+test -n "$NOVNC_PROXY_SOURCE" || {
+  echo "::error::Ubuntu novnc package is installed but its novnc_proxy executable could not be located."
+  sudo chroot "$ROOTFS" dpkg-query -L novnc || true
+  exit 1
+}
+sudo ln -sfn "$NOVNC_PROXY_SOURCE" "$ROOTFS/usr/local/bin/novnc_proxy"
+sudo test -x "$ROOTFS/usr/local/bin/novnc_proxy"
+sudo chroot "$ROOTFS" /usr/local/bin/novnc_proxy --help >/dev/null 2>&1 || {
+  # The proxy can return status 2 for --help; require that it actually launches
+  # and emits its usage text rather than accepting an unrelated dangling link.
+  sudo chroot "$ROOTFS" /bin/sh -c '/usr/local/bin/novnc_proxy --help 2>&1 | grep -qi usage'
+}
+echo "Verified noVNC proxy launcher: $NOVNC_PROXY_SOURCE"
+
 # PHP is installed as a normal Ubuntu ARM64 CLI runtime, not an Android/JNI library.
 # Keep the third-party signing key scoped to the PHP package repository.
 curl -fL --retry 4 --retry-all-errors https://packages.sury.org/php/apt.gpg \
