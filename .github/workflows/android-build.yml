@@ -197,8 +197,27 @@ jobs:
             --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
             --out Oreshnik-release.apk \
             Oreshnik-release-unsigned.apk
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type JKS \
+            --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+            --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+            --out "$RUNNER_TEMP/oreshnik-androidTest-release-signed.apk" \
+            Oreshnik-androidTest.apk
+          mv "$RUNNER_TEMP/oreshnik-androidTest-release-signed.apk" Oreshnik-androidTest.apk
+
           "$APKSIGNER" verify --verbose --print-certs Oreshnik-release.apk | tee signing-verification.txt
+          "$APKSIGNER" verify --verbose --print-certs Oreshnik-androidTest.apk | tee androidTest-signing-verification.txt
+          RELEASE_CERT="$("$APKSIGNER" verify --print-certs Oreshnik-release.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          TEST_CERT="$("$APKSIGNER" verify --print-certs Oreshnik-androidTest.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          test -n "$RELEASE_CERT"
+          test "$RELEASE_CERT" = "$TEST_CERT" || {
+            echo "::error::Release APK and instrumentation APK must use the same signing certificate."
+            exit 1
+          }
           test -s Oreshnik-release.apk
+          test -s Oreshnik-androidTest.apk
       - name: Prepare versioned APK release assets
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         run: |
@@ -216,12 +235,12 @@ jobs:
             echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
             echo "Debug APK: Oreshnik-debug.apk"
             echo "Release APK: Oreshnik-release.apk (signed with the Oreshnik release certificate)."
-            echo "Instrumentation test APK: Oreshnik-androidTest.apk (debug-signed; pairs with Oreshnik-debug.apk)."
+            echo "Instrumentation test APK: Oreshnik-androidTest.apk (signed with the same release certificate as Oreshnik-release.apk)."
           } > BUILD-INFO.txt
           sha256sum Oreshnik-debug.apk Oreshnik-release.apk Oreshnik-androidTest.apk > SHA256SUMS
           ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
       - name: Publish versioned GitHub Release
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.include_ubuntu_runtime != true
         uses: softprops/action-gh-release@v2
         with:
           tag_name: build-${{ github.run_number }}
