@@ -87,6 +87,7 @@ class UbuntuApkReverseEngineeringEndToEndTest {
                     "link", "-o", "Oreshnik-apk-tool-fixture.apk",
                     "--manifest", "AndroidManifest.xml",
                     "-I", "/opt/android-sdk/platforms/android-36/android.jar",
+                    "--auto-add-overlay",
                     "-R", "compiled-res.zip",
                     "--min-sdk-version", "23",
                     "--target-sdk-version", "36",
