@@ -218,10 +218,12 @@ class NvidiaWorkspaceAgentEndToEndTest {
         while (!ready && SystemClock.elapsedRealtime() < deadline) {
             instrumentation.waitForIdleSync()
             scenario.onActivity { activity ->
-                ready = activity.chatScreenActive &&
-                    activity::taskRunStore.isInitialized &&
-                    activity::extrasStore.isInitialized &&
-                    activity.appDrawer.isLaidOut
+                ready = runCatching {
+                    activity.chatScreenActive &&
+                        activity.appDrawer.isLaidOut &&
+                        activity.taskRunStore.list().let { true } &&
+                        activity.extrasStore.allPersisted().let { true }
+                }.getOrDefault(false)
             }
             if (!ready) SystemClock.sleep(250L)
         }
