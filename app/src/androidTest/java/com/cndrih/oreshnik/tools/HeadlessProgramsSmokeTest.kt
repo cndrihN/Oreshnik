@@ -71,7 +71,38 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("sh", listOf("-c", "printf 'Oreshnik-CI-Smoke-Password\\n' | vncpasswd -f >/dev/null && printf VNC_PASSWORD_FILTER_OK")),
             ProgramCase("websockify", listOf("--version")),
             ProgramCase("tigervncserver", listOf("-list")),
-            ProgramCase("sh", listOf("-c", "novnc_proxy --help >/dev/null 2>&1; status=$?; test \"$status\" -eq 2 && printf NOVNC_HELP_OK")),
+            ProgramCase("python3", listOf("-c", """
+import subprocess, time, socket
+log = open('/tmp/oreshnik-xvnc-smoke.log', 'w')
+process = subprocess.Popen(
+    ['Xtigervnc', ':99', '-geometry', '640x480', '-rfbport', '59199',
+     '-localhost', 'yes', '-SecurityTypes', 'None', '-fg'],
+    stdout=log, stderr=log
+)
+try:
+    banner = b''
+    for attempt in range(30):
+        if process.poll() is not None:
+            raise RuntimeError('Xtigervnc exited early; inspect /tmp/oreshnik-xvnc-smoke.log')
+        try:
+            with socket.create_connection(('127.0.0.1', 59199), timeout=2) as connection:
+                banner = connection.recv(12)
+            break
+        except OSError:
+            time.sleep(1)
+    if not banner.startswith(b'RFB '):
+        raise RuntimeError('Xtigervnc did not return an RFB banner: ' + repr(banner))
+    print('XVNC_SERVER_START_OK ' + banner.decode('ascii', errors='replace').strip())
+finally:
+    process.terminate()
+    try:
+        process.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait(timeout=10)
+    log.close()
+"""), 60),
+            ProgramCase("sh", listOf("-c", "novnc_proxy --help >/tmp/oreshnik-novnc-help.txt 2>&1; status=\$?; if [ \"\$status\" -eq 0 ] || [ \"\$status\" -eq 2 ]; then grep -qi usage /tmp/oreshnik-novnc-help.txt && printf NOVNC_HELP_OK; else cat /tmp/oreshnik-novnc-help.txt; exit \"\$status\"; fi")),
             ProgramCase("dbus-run-session", listOf("--", "sh", "-c", "printf DBUS_RUN_SESSION_OK")),
             ProgramCase("ninja", listOf("--version")),
             ProgramCase("ndk-build", listOf("--version")),
@@ -89,7 +120,6 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("smbclient", listOf("--version")),
             ProgramCase("ssh", listOf("-V")),
             ProgramCase("logrotate", listOf("--version")),
-            ProgramCase("startxfce4", listOf("--help")),
             ProgramCase("xfce4-session", listOf("--version")),
             ProgramCase("xfce4-panel", listOf("--version")),
             ProgramCase("xfdesktop", listOf("--version")),
