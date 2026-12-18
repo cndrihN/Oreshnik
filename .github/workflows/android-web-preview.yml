@@ -330,10 +330,27 @@ jobs:
 
           # Challenge anonymous users, then verify the actual page with the browser
           # credential retrieved securely over the pinned SSH connection.
-          UNAUTH_CODE="$(curl --silent --output /dev/null --max-time 20 \
-            --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" 2>/dev/null || true)"
+          # A Quick Tunnel hostname can be announced before its public DNS/edge
+          # path is ready. Retry the anonymous challenge instead of treating the
+          # first transient connection failure (curl status 000) as a bad deploy.
+          UNAUTH_CODE=""
+          for attempt in $(seq 1 18); do
+            UNAUTH_CODE="$(curl --silent --output /dev/null --connect-timeout 8 --max-time 12 \
+              --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" \
+              2>"$RUNNER_TEMP/android-preview-unauth-curl.err" || true)"
+            if [[ "$UNAUTH_CODE" == "401" ]]; then
+              break
+            fi
+            sleep 5
+          done
           [[ "$UNAUTH_CODE" == "401" ]] || {
-            echo "::error::The public HTTPS endpoint did not enforce HTTP Basic authentication (status=$UNAUTH_CODE)."
+            echo "::error::The public HTTPS endpoint did not enforce HTTP Basic authentication (last status=$UNAUTH_CODE)."
+            cat "$RUNNER_TEMP/android-preview-unauth-curl.err" || true
+            ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+              "$SSH_USER@$SSH_HOST" \
+              "sudo docker logs --tail 100 oreshnik-android-preview-https" || true
             exit 1
           }
 
