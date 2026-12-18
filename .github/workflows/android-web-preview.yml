@@ -20,14 +20,14 @@ concurrency:
 
 jobs:
   deploy-preview:
-    name: Build and deploy secure Android browser preview
+    name: Build and deploy secure Android HTTPS preview
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 40
     steps:
       - name: Check out Oreshnik
         uses: actions/checkout@v6
 
-      - name: Build and smoke-test the scrcpy/noVNC image
+      - name: Build and smoke-test the preview and HTTPS tunnel images
         run: |
           set -euo pipefail
           docker build --pull \
@@ -44,11 +44,15 @@ jobs:
             scrcpy --version
             adb version
           '
-          docker save oreshnik-android-web-preview:4.0 \
+          docker pull cloudflare/cloudflared:latest
+          docker run --rm cloudflare/cloudflared:latest --version
+          docker save oreshnik-android-web-preview:4.0 cloudflare/cloudflared:latest \
             --output "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
           test -s "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
-          sha256sum "$RUNNER_TEMP/oreshnik-android-web-preview.tar" \
-            > "$RUNNER_TEMP/oreshnik-android-web-preview.tar.sha256"
+          (
+            cd "$RUNNER_TEMP"
+            sha256sum oreshnik-android-web-preview.tar > oreshnik-android-web-preview.tar.sha256
+          )
           ls -lh "$RUNNER_TEMP/oreshnik-android-web-preview.tar"
 
       - name: Configure pinned SSH access to the Oracle VM
@@ -81,7 +85,7 @@ jobs:
             exit 1
           }
 
-      - name: Transfer the preview image to the Oracle VM
+      - name: Transfer the preview and tunnel images to the Oracle VM
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -101,7 +105,7 @@ jobs:
             "$RUNNER_TEMP/oreshnik-android-web-preview.tar.sha256" \
             "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
-      - name: Deploy and verify the loopback-only browser preview
+      - name: Deploy preview, create HTTPS tunnel, and verify from the internet
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -131,8 +135,7 @@ jobs:
           sudo install -d -m 0700 "$PREVIEW_DIR"
           sudo docker load -i "$RELEASE_DIR/oreshnik-android-web-preview.tar"
 
-          # Generate the VNC password on the VM once. Preserve it on redeploys;
-          # never print it to the Actions log or pass it through GitHub metadata.
+          # Preserve the existing VNC password on redeploys; never print it to logs.
           if ! sudo test -s "$PREVIEW_DIR/access-password"; then
             openssl rand -hex 4 | sudo tee "$PREVIEW_DIR/access-password" >/dev/null
           fi
@@ -144,7 +147,6 @@ jobs:
           sudo chown "$REMOTE_USER:$(id -gn "$REMOTE_USER")" "$PREVIEW_DIR/access-password"
           sudo chmod 0600 "$PREVIEW_DIR/access-password"
 
-          # x11vnc stores the VNC challenge-response file in its own format.
           sudo docker run --rm --network host \
             -v "$PREVIEW_DIR:/config" \
             --entrypoint x11vnc "$IMAGE" \
@@ -192,7 +194,6 @@ jobs:
             exit 1
           fi
 
-          # Verify the web assets are served locally; no public port is opened.
           python3 - <<'PY'
           import urllib.request
           response = urllib.request.urlopen("http://127.0.0.1:6081/vnc.html", timeout=5)
@@ -201,17 +202,91 @@ jobs:
           print("noVNC HTML endpoint returned HTTP 200 on loopback.")
           PY
 
-          sudo docker inspect oreshnik-android-preview \
-            --format 'container={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}} network={{.HostConfig.NetworkMode}}'
-          echo "Android 16 browser preview is ready on 127.0.0.1:6081."
-          echo "VNC password remains in $PREVIEW_DIR/access-password (mode 0600; owner $REMOTE_USER)."
-          echo "Open it through an SSH local port forward; do not expose ADB/VNC ports publicly."
+          # Quick Tunnel gives this VM a public HTTPS URL without opening inbound
+          # firewall ports or exposing ADB/VNC directly.
+          sudo docker rm -f oreshnik-android-preview-https >/dev/null 2>&1 || true
+          sudo docker run -d \
+            --name oreshnik-android-preview-https \
+            --network host \
+            --restart unless-stopped \
+            cloudflare/cloudflared:latest \
+            tunnel --no-autoupdate --url http://127.0.0.1:6081
+
+          TUNNEL_URL=""
+          for attempt in $(seq 1 60); do
+            TUNNEL_URL="$(sudo docker logs oreshnik-android-preview-https 2>&1 \
+              | grep -Eo 'https://[a-z0-9-]+\.trycloudflare\.com' | head -n 1 || true)"
+            if [[ -n "$TUNNEL_URL" ]]; then
+              break
+            fi
+            if ! sudo docker inspect -f '{{.State.Running}}' oreshnik-android-preview-https 2>/dev/null | grep -qx true; then
+              sudo docker logs --tail 100 oreshnik-android-preview-https || true
+              echo "::error::Cloudflare HTTPS tunnel container exited."
+              exit 1
+            fi
+            sleep 2
+          done
+          [[ "$TUNNEL_URL" =~ ^https://[a-z0-9-]+\.trycloudflare\.com$ ]] || {
+            sudo docker logs --tail 100 oreshnik-android-preview-https || true
+            echo "::error::Cloudflare did not issue a Quick Tunnel HTTPS URL."
+            exit 1
+          }
+
+          printf '%s\n' "$TUNNEL_URL" | sudo tee "$PREVIEW_DIR/public-url" >/dev/null
+          sudo chown "$REMOTE_USER:$(id -gn "$REMOTE_USER")" "$PREVIEW_DIR/public-url"
+          sudo chmod 0600 "$PREVIEW_DIR/public-url"
+
+          sudo docker inspect oreshnik-android-preview oreshnik-android-preview-https \
+            --format 'container={{.Name}} state={{.State.Status}} restart={{.HostConfig.RestartPolicy.Name}} network={{.HostConfig.NetworkMode}}'
+          echo "ANDROID_PREVIEW_URL=$TUNNEL_URL"
+          echo "VNC access password is stored locally at $PREVIEW_DIR/access-password (mode 0600)."
 
           rm -f "$RELEASE_DIR/oreshnik-android-web-preview.tar" \
             "$RELEASE_DIR/oreshnik-android-web-preview.tar.sha256"
           REMOTE_SCRIPT_CONTENT
-          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+
+          DEPLOY_OUTPUT="$(ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$SSH_USER@$SSH_HOST" \
-            "bash -s -- '$SSH_USER' '$UPSTREAM_RUN'" < "$REMOTE_SCRIPT"
+            "bash -s -- '$SSH_USER' '$UPSTREAM_RUN'" < "$REMOTE_SCRIPT")"
+          printf '%s\n' "$DEPLOY_OUTPUT"
+
+          PREVIEW_URL="$(printf '%s\n' "$DEPLOY_OUTPUT" | sed -n 's/^ANDROID_PREVIEW_URL=//p' | tail -n 1)"
+          [[ "$PREVIEW_URL" =~ ^https://[a-z0-9-]+\.trycloudflare\.com$ ]] || {
+            echo "::error::The deployment did not return a valid HTTPS preview URL."
+            exit 1
+          }
+
+          # Probe the actual public HTTPS address from the GitHub-hosted runner.
+          PUBLIC_READY=false
+          for attempt in $(seq 1 12); do
+            HTTP_CODE="$(curl --silent --show-error --location --max-time 20 \
+              --output "$RUNNER_TEMP/android-preview-public.html" \
+              --write-out '%{http_code}' "$PREVIEW_URL/" 2>/dev/null || true)"
+            if [[ "$HTTP_CODE" == "200" ]] && grep -qi 'noVNC' "$RUNNER_TEMP/android-preview-public.html"; then
+              PUBLIC_READY=true
+              break
+            fi
+            sleep 5
+          done
+          [[ "$PUBLIC_READY" == "true" ]] || {
+            echo "::error::HTTPS tunnel started but the public noVNC page did not pass its HTTP 200 check (last status=$HTTP_CODE)."
+            exit 1
+          }
+
+          {
+            echo "## Oreshnik Android preview"
+            echo
+            echo "The Oracle Android 16 preview passed its public HTTPS check:"
+            echo
+            echo "$PREVIEW_URL"
+            echo
+            echo "The browser will ask for the VNC password. The password remains on the Oracle VM and is not printed here."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "Public HTTPS preview is live: $PREVIEW_URL"
+
+      - name: Remove temporary SSH credentials
+        if: always()
+        run: |
+          rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-known-hosts"
