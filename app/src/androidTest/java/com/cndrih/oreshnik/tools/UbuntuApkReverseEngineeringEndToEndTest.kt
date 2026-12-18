@@ -9,6 +9,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import com.cndrih.oreshnik.tools.AndroidSdkManager
 
 @RunWith(AndroidJUnit4::class)
 class UbuntuApkReverseEngineeringEndToEndTest {
@@ -20,7 +21,9 @@ class UbuntuApkReverseEngineeringEndToEndTest {
         if (!ubuntu.isInstalled()) ubuntu.installBundled()
         assertTrue("Ubuntu ARM64 userspace did not install.", ubuntu.isInstalled())
 
-        val sdk = File(ubuntu.rootfs, "opt/android-sdk")
+        val sdkStatus = AndroidSdkManager(context).installOrUpdate()
+        assertTrue("Ubuntu Android SDK/NDK component failed verification: ${sdkStatus.message}", sdkStatus.installed)
+        val sdk = sdkStatus.root
         val androidJar = File(sdk, "platforms/android-36/android.jar")
         assertTrue("The Android Platform 36 android.jar is missing from Ubuntu.", androidJar.isFile)
         assertTrue("The Android Build Tools aapt2 binary is missing.", File(sdk, "build-tools/36.0.0/aapt2").canExecute())
