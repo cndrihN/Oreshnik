@@ -110,10 +110,10 @@ class UbuntuDesktopService : Service() {
                           fi
                           sleep 0.5
                         done
-                        if [ "$XFCE_READY" -ne 1 ]; then
+                        if [ "${'$'}XFCE_READY" -ne 1 ]; then
                           echo 'XFCE session did not become ready on display :1.' >&2
                           for logfile in /root/.vnc/*.log; do
-                            [ -f "$logfile" ] && tail -n 100 "$logfile" >&2 || true
+                            [ -f "${'$'}logfile" ] && tail -n 100 "${'$'}logfile" >&2 || true
                           done
                           ps -ef >&2 || true
                           exit 70

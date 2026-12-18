@@ -1,7 +1,9 @@
 package com.cndrih.oreshnik.desktop
 
 import android.app.Instrumentation
+import android.content.ClipboardManager
 import android.os.SystemClock
+import android.widget.TextView
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -22,11 +24,14 @@ import org.junit.runner.RunWith
 import org.json.JSONArray
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
+import java.io.DataOutputStream
 import java.net.HttpURLConnection
 import java.net.Socket
 import java.net.URL
 import java.security.SecureRandom
 import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.SecretKeySpec
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -95,9 +100,29 @@ class UbuntuDesktopEndToEndTest {
                     page.second.contains("noVNC", ignoreCase = true) ||
                         page.second.contains("vnc.html", ignoreCase = true))
 
-                val rfbBanner = readRfbBanner(5901)
-                assertTrue("TigerVNC did not return a valid RFB protocol banner: $rfbBanner",
-                    rfbBanner.startsWith("RFB 003."))
+                val vncPassword = context.getSharedPreferences(
+                    "ubuntu_desktop_credentials", android.content.Context.MODE_PRIVATE
+                ).getString("vnc_password", null)
+                assertFalse("The app did not persist the VNC password for the in-app desktop viewer.",
+                    vncPassword.isNullOrBlank())
+
+                val rfb = authenticateRfb(5901, vncPassword!!)
+                assertTrue("TigerVNC did not negotiate a current RFB protocol: ${rfb.version}",
+                    rfb.version.startsWith("RFB 003."))
+                assertEquals("TigerVNC desktop width is unexpected.", 1280, rfb.width)
+                assertEquals("TigerVNC desktop height is unexpected.", 720, rfb.height)
+                assertTrue("TigerVNC did not serve a framebuffer update.", rfb.updateRectangles > 0)
+                assertTrue("TigerVNC returned no framebuffer pixel payload.", rfb.firstRectanglePixelBytes > 0)
+
+                val credentialHint = AtomicReference<TextView?>()
+                instrumentation.runOnMainSync {
+                    credentialHint.set(findTextViewContaining(desktopActivity!!.window.decorView, "VNC password:"))
+                }
+                assertNotNull("The in-app desktop did not expose its user VNC password/copy hint.", credentialHint.get())
+                instrumentation.runOnMainSync { credentialHint.get()!!.performClick() }
+                val copiedPassword = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                    .primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                assertEquals("Tapping the desktop VNC password hint did not copy the password.", vncPassword, copiedPassword)
 
                 val websocketStatus = websocketHandshake(6080)
                 assertTrue("noVNC WebSocket did not upgrade successfully: $websocketStatus",
@@ -197,6 +222,43 @@ class UbuntuDesktopEndToEndTest {
                     guiAppsCheck.take(5000),
                     guiAppsCheck.contains("THUNAR_MOUSEPAD_AND_XFCE_TERMINAL_WINDOWS_OPENED"))
 
+                val commonDesktopApps = runWorkspace(commandTool, """
+                    set -eu
+                    export DISPLAY=:1
+                    export XAUTHORITY=/root/.Xauthority
+                    mkdir -p /tmp/oreshnik-desktop-apps
+                    printf 'Desktop archive fixture\n' > /tmp/oreshnik-desktop-apps/readme.txt
+                    zip -q /tmp/oreshnik-desktop-apps/fixture.zip /tmp/oreshnik-desktop-apps/readme.txt
+                    ffmpeg -hide_banner -loglevel error -y -f lavfi -i color=c=orange:s=96x64 -frames:v 1 /tmp/oreshnik-desktop-apps/fixture.png
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=:1
+                      export XAUTHORITY=/root/.Xauthority
+                      xfce4-settings-manager >/tmp/oreshnik-desktop-apps/settings.log 2>&1 &
+                      xfce4-appfinder >/tmp/oreshnik-desktop-apps/appfinder.log 2>&1 &
+                      xfce4-taskmanager >/tmp/oreshnik-desktop-apps/taskmanager.log 2>&1 &
+                      galculator >/tmp/oreshnik-desktop-apps/galculator.log 2>&1 &
+                      xarchiver /tmp/oreshnik-desktop-apps/fixture.zip >/tmp/oreshnik-desktop-apps/xarchiver.log 2>&1 &
+                      ristretto /tmp/oreshnik-desktop-apps/fixture.png >/tmp/oreshnik-desktop-apps/ristretto.log 2>&1 &
+                      sleep 5
+                      pgrep -f '[x]fce4-settings-manager' >/dev/null || { echo GUI_APPLICATION_FAILED=xfce4-settings-manager; cat /tmp/oreshnik-desktop-apps/settings.log; exit 51; }
+                      pgrep -f '[x]fce4-appfinder' >/dev/null || { echo GUI_APPLICATION_FAILED=xfce4-appfinder; cat /tmp/oreshnik-desktop-apps/appfinder.log; exit 51; }
+                      pgrep -f '[x]fce4-taskmanager' >/dev/null || { echo GUI_APPLICATION_FAILED=xfce4-taskmanager; cat /tmp/oreshnik-desktop-apps/taskmanager.log; exit 51; }
+                      pgrep -f '[g]alculator' >/dev/null || { echo GUI_APPLICATION_FAILED=galculator; cat /tmp/oreshnik-desktop-apps/galculator.log; exit 51; }
+                      pgrep -f '[x]archiver' >/dev/null || { echo GUI_APPLICATION_FAILED=xarchiver; cat /tmp/oreshnik-desktop-apps/xarchiver.log; exit 51; }
+                      pgrep -f '[r]istretto' >/dev/null || { echo GUI_APPLICATION_FAILED=ristretto; cat /tmp/oreshnik-desktop-apps/ristretto.log; exit 51; }
+                      xwininfo -display :1 -root -tree > /tmp/oreshnik-desktop-apps/windows.txt
+                      xfce4-screenshooter --fullscreen --save /tmp/oreshnik-desktop-apps/desktop.png >/tmp/oreshnik-desktop-apps/screenshooter.log 2>&1
+                      test -s /tmp/oreshnik-desktop-apps/desktop.png
+                      head -c 8 /tmp/oreshnik-desktop-apps/desktop.png | od -An -tx1 | grep -qi '89 50 4e 47 0d 0a 1a 0a'
+                      echo XFCE_SETTINGS_APPFINDER_TASKMANAGER_CALCULATOR_ARCHIVER_IMAGE_VIEWER_AND_SCREENSHOT_OK
+                      cat /tmp/oreshnik-desktop-apps/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 60)
+                assertTrue("One or more XFCE desktop applications or the screenshot utility failed: " +
+                    commonDesktopApps.take(6500),
+                    commonDesktopApps.contains("XFCE_SETTINGS_APPFINDER_TASKMANAGER_CALCULATOR_ARCHIVER_IMAGE_VIEWER_AND_SCREENSHOT_OK"))
+
                 // PRoot shares Android's kernel and does not provide systemd or privileged mounts.
                 val boundary = runWorkspace(commandTool, """
                     set -eu
@@ -266,13 +328,124 @@ class UbuntuDesktopEndToEndTest {
         }
     }
 
-    private fun readRfbBanner(port: Int): String {
+    private data class RfbHandshake(
+        val version: String,
+        val width: Int,
+        val height: Int,
+        val updateRectangles: Int,
+        val firstRectanglePixelBytes: Int
+    )
+
+    /** Complete VNCAuth plus one full framebuffer update; this is a real authenticated VNC session. */
+    private fun authenticateRfb(port: Int, password: String): RfbHandshake {
         return Socket("127.0.0.1", port).use { socket ->
-            socket.soTimeout = 5_000
-            val bytes = ByteArray(12)
-            DataInputStream(socket.getInputStream()).readFully(bytes)
-            String(bytes, Charsets.US_ASCII)
+            socket.soTimeout = 10_000
+            val input = DataInputStream(socket.getInputStream())
+            val output = DataOutputStream(socket.getOutputStream())
+            val versionBytes = ByteArray(12)
+            input.readFully(versionBytes)
+            val version = String(versionBytes, Charsets.US_ASCII)
+            require(version.startsWith("RFB 003.")) { "Unexpected VNC protocol banner: $version" }
+            output.write(versionBytes)
+            output.flush()
+
+            val securityTypeCount = input.readUnsignedByte()
+            require(securityTypeCount > 0) { "TigerVNC offered no security types." }
+            val securityTypes = ByteArray(securityTypeCount)
+            input.readFully(securityTypes)
+            require(securityTypes.any { (it.toInt() and 0xff) == 2 }) {
+                "TigerVNC did not offer VNCAuth. Security types: ${securityTypes.joinToString()}"
+            }
+            output.writeByte(2) // VNCAuth
+            output.flush()
+
+            val challenge = ByteArray(16)
+            input.readFully(challenge)
+            val key = ByteArray(8) { index ->
+                val character = if (index < password.length) password[index].code else 0
+                reverseBits(character.toByte())
+            }
+            val cipher = Cipher.getInstance("DES/ECB/NoPadding")
+            cipher.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "DES"))
+            output.write(cipher.doFinal(challenge))
+            output.flush()
+
+            val securityResult = input.readInt()
+            require(securityResult == 0) {
+                "TigerVNC rejected the saved password (security result $securityResult)."
+            }
+
+            output.writeByte(1) // shared desktop
+            output.flush()
+            val width = input.readUnsignedShort()
+            val height = input.readUnsignedShort()
+            val pixelFormat = ByteArray(16)
+            input.readFully(pixelFormat)
+            val serverNameLength = input.readInt()
+            require(serverNameLength in 0..65_536) { "Invalid VNC server name length: $serverNameLength" }
+            val serverName = ByteArray(serverNameLength)
+            input.readFully(serverName)
+            require(width > 0 && height > 0) { "TigerVNC returned an empty framebuffer." }
+
+            // Ask for raw encoding so the framebuffer update can be validated without decoding ZRLE/Hextile.
+            output.writeByte(2) // SetEncodings
+            output.writeByte(0)
+            output.writeShort(1)
+            output.writeInt(0) // Raw
+            output.writeByte(3) // FramebufferUpdateRequest
+            output.writeByte(0) // full (non-incremental) refresh
+            output.writeShort(0)
+            output.writeShort(0)
+            output.writeShort(width)
+            output.writeShort(height)
+            output.flush()
+
+            val serverMessageType = input.readUnsignedByte()
+            require(serverMessageType == 0) {
+                "Expected an RFB FramebufferUpdate (message 0), received $serverMessageType."
+            }
+            input.readUnsignedByte() // padding
+            val rectangles = input.readUnsignedShort()
+            require(rectangles > 0) { "TigerVNC returned an empty framebuffer update." }
+            val x = input.readUnsignedShort()
+            val y = input.readUnsignedShort()
+            val rectangleWidth = input.readUnsignedShort()
+            val rectangleHeight = input.readUnsignedShort()
+            val encoding = input.readInt()
+            require(encoding == 0 && rectangleWidth > 0 && rectangleHeight > 0) {
+                "TigerVNC's first framebuffer rectangle is not a non-empty Raw rectangle: " +
+                    "x=$x y=$y width=$rectangleWidth height=$rectangleHeight encoding=$encoding"
+            }
+            val bytesPerPixel = (pixelFormat[0].toInt() and 0xff) / 8
+            require(bytesPerPixel in 1..4) { "TigerVNC reported an invalid pixel depth." }
+            val payloadLength = rectangleWidth.toLong() * rectangleHeight.toLong() * bytesPerPixel
+            require(payloadLength in 1..(32L * 1024L * 1024L)) {
+                "TigerVNC framebuffer rectangle has an unsafe payload length: $payloadLength"
+            }
+            val pixelPayload = ByteArray(payloadLength.toInt())
+            input.readFully(pixelPayload)
+            RfbHandshake(version, width, height, rectangles, pixelPayload.size)
         }
+    }
+
+    private fun reverseBits(value: Byte): Byte {
+        var source = value.toInt() and 0xff
+        var reversed = 0
+        repeat(8) {
+            reversed = (reversed shl 1) or (source and 1)
+            source = source ushr 1
+        }
+        return reversed.toByte()
+    }
+
+    private fun findTextViewContaining(root: View, expected: String): TextView? {
+        if (root is TextView && root.text?.toString()?.contains(expected, ignoreCase = true) == true) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findTextViewContaining(root.getChildAt(index), expected)?.let { return it }
+            }
+        }
+        return null
     }
 
     private fun websocketHandshake(port: Int): String {

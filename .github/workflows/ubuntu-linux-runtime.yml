@@ -97,6 +97,8 @@ jobs:
         id: previous
         if: steps.diff.outputs.rootfs_changed == 'false'
         uses: actions/github-script@v7
+        env:
+          ANDROID_CHANGED: ${{ steps.diff.outputs.android_changed }}
         with:
           script: |
             const { owner, repo } = context.repo;
@@ -133,7 +135,7 @@ jobs:
                  job.name === "Reuse verified Oreshnik APK and instrumentation artifacts") &&
                 job.conclusion === "success"
               );
-              if (!rootfsPassed || !androidPassed) continue;
+              if (!rootfsPassed) continue;
 
               const artifactResult = await github.rest.actions.listWorkflowRunArtifacts({
                 owner, repo, run_id: run.id, per_page: 100
@@ -149,15 +151,22 @@ jobs:
                 item.name === "Oreshnik-Ubuntu-Oracle-Android16-report" && !item.expired
               );
 
-              if (rootfsArtifact && apkArtifact && reportArtifact) {
+              const androidInputsChanged = process.env.ANDROID_CHANGED === "true";
+              const reusableApksAvailable = androidPassed && apkArtifact && reportArtifact;
+              if (rootfsArtifact && (androidInputsChanged || reusableApksAvailable)) {
                 core.setOutput("run_id", String(run.id));
                 core.setOutput("rootfs_sha", run.head_sha);
-                core.info("Reusing rootfs built from exact source commit " + run.head_sha + " and APK artifacts from run " + run.run_number + " (" + run.id + ").");
+                if (androidInputsChanged) {
+                  core.info("Reusing only the verified Ubuntu rootfs from exact source commit " + run.head_sha +
+                    " (run " + run.id + "); Android inputs changed, so APK and instrumentation packages will be rebuilt.");
+                } else {
+                  core.info("Reusing verified rootfs and APK artifacts from run " + run.run_number + " (" + run.id + ").");
+                }
                 return;
               }
             }
 
-            core.info("No prior run with both verified, unexpired artifacts was found; a full build will be forced.");
+            core.info("No prior run with the required verified, unexpired artifacts was found; a fresh build will be forced.");
 
       - name: Verify previous rootfs artifact source provenance
         id: provenance
