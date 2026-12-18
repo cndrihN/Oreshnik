@@ -263,7 +263,7 @@ jobs:
           for attempt in $(seq 1 12); do
             HTTP_CODE="$(curl --silent --show-error --location --max-time 20 \
               --output "$RUNNER_TEMP/android-preview-public.html" \
-              --write-out '%{http_code}' "$PREVIEW_URL/" 2>/dev/null || true)"
+              --write-out '%{http_code}' "$PREVIEW_URL/vnc.html" 2>/dev/null || true)"
             if [[ "$HTTP_CODE" == "200" ]] && grep -qi 'noVNC' "$RUNNER_TEMP/android-preview-public.html"; then
               PUBLIC_READY=true
               break
