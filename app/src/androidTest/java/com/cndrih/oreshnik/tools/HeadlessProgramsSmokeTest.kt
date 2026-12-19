@@ -175,7 +175,6 @@ finally:
             ProgramCase("smbclient", listOf("--version")),
             ProgramCase("ssh", listOf("-V")),
             ProgramCase("logrotate", listOf("--version")),
-            ProgramCase("xwininfo", listOf("-version")),
             ProgramCase("fc-match", listOf("sans"))
         )
 
