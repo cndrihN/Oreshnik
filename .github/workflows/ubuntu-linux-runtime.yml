@@ -89,7 +89,7 @@ jobs:
                       if git diff --unified=0 "$BASE_SHA" "$GITHUB_SHA" -- app/build.gradle.kts |
                         grep -E '^[+-]' |
                         grep -Ev '^(---|\+\+\+|[+-][[:space:]]*(//|androidTestImplementation\("androidx\.tracing:tracing(-ktx)?:1\.2\.0"\)))' |
-                        grep -q .; then
+                        grep . >/dev/null; then
                         INSTRUMENTATION_ONLY=false
                       fi
                       ;;
