@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/android-build.yml'
       - '.github/workflows/ubuntu-linux-runtime.yml'
+      - '.github/actionlint.yaml'
       - '.github/scripts/normalize-release-apk-assets.sh'
       - '.github/workflows/validate-android-workflow.yml'
 
