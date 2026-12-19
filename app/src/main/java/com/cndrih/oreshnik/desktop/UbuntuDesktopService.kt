@@ -90,24 +90,24 @@ class UbuntuDesktopService : Service() {
                         # automatic ~/.vnc -> ~/.config/tigervnc migration and fails on a
                         # persistent rootfs that already has both directories.
                         VNC_DIR=/root/.config/tigervnc
-                        mkdir -p "$VNC_DIR"
+                        mkdir -p "${'$'}VNC_DIR"
                         if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
                         elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
                         else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
-                        printf '%s\n' '$vncPassword' | "$VNC_PASSWD" -f > "$VNC_DIR/passwd"
-                        chmod 600 "$VNC_DIR/passwd"
-                        test "$(stat -c '%a' "$VNC_DIR/passwd")" = 600
+                        printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > "${'$'}VNC_DIR/passwd"
+                        chmod 600 "${'$'}VNC_DIR/passwd"
+                        test "${'$'}(stat -c '%a' "${'$'}VNC_DIR/passwd")" = 600
 
                         Xtigervnc :1 -desktop "Oreshnik Ubuntu Desktop" \
                           -geometry 1280x720 -depth 24 -rfbport 5901 -localhost yes \
-                          -SecurityTypes VncAuth -PasswordFile "$VNC_DIR/passwd" \
-                          -ac -fg > "$VNC_DIR/Xtigervnc.log" 2>&1 &
-                        XVNC_PID=$!
+                          -SecurityTypes VncAuth -PasswordFile "${'$'}VNC_DIR/passwd" \
+                          -ac -fg > "${'$'}VNC_DIR/Xtigervnc.log" 2>&1 &
+                        XVNC_PID=${'$'}!
                         XVNC_READY=0
-                        for attempt in $(seq 1 60); do
-                          if ! kill -0 "$XVNC_PID" 2>/dev/null; then
+                        for attempt in ${'$'}(seq 1 60); do
+                          if ! kill -0 "${'$'}XVNC_PID" 2>/dev/null; then
                             echo 'Xtigervnc exited before opening display :1.' >&2
-                            tail -n 100 "$VNC_DIR/Xtigervnc.log" >&2 || true
+                            tail -n 100 "${'$'}VNC_DIR/Xtigervnc.log" >&2 || true
                             exit 71
                           fi
                           if test -S /tmp/.X11-unix/X1; then
@@ -116,21 +116,21 @@ class UbuntuDesktopService : Service() {
                           fi
                           sleep 0.5
                         done
-                        if [ "$XVNC_READY" -ne 1 ]; then
+                        if [ "${'$'}XVNC_READY" -ne 1 ]; then
                           echo 'Xtigervnc did not create display :1.' >&2
-                          tail -n 100 "$VNC_DIR/Xtigervnc.log" >&2 || true
+                          tail -n 100 "${'$'}VNC_DIR/Xtigervnc.log" >&2 || true
                           exit 72
                         fi
 
                         export DISPLAY=:1
                         unset XAUTHORITY
-                        dbus-run-session -- startxfce4 > "$VNC_DIR/xfce.log" 2>&1 &
-                        XFCE_PID=$!
+                        dbus-run-session -- startxfce4 > "${'$'}VNC_DIR/xfce.log" 2>&1 &
+                        XFCE_PID=${'$'}!
                         XFCE_READY=0
-                        for attempt in $(seq 1 60); do
-                          if ! kill -0 "$XFCE_PID" 2>/dev/null; then
+                        for attempt in ${'$'}(seq 1 60); do
+                          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
                             echo 'XFCE session launcher exited early.' >&2
-                            tail -n 100 "$VNC_DIR/xfce.log" >&2 || true
+                            tail -n 100 "${'$'}VNC_DIR/xfce.log" >&2 || true
                             exit 73
                           fi
                           if pgrep -x xfce4-session >/dev/null 2>&1 &&
@@ -143,9 +143,9 @@ class UbuntuDesktopService : Service() {
                           fi
                           sleep 0.5
                         done
-                        if [ "$XFCE_READY" -ne 1 ]; then
+                        if [ "${'$'}XFCE_READY" -ne 1 ]; then
                           echo 'XFCE session did not become ready on display :1.' >&2
-                          tail -n 100 "$VNC_DIR/xfce.log" >&2 || true
+                          tail -n 100 "${'$'}VNC_DIR/xfce.log" >&2 || true
                           ps -ef >&2 || true
                           exit 74
                         fi
