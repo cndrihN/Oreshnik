@@ -931,12 +931,17 @@ jobs:
           # the matching unminified debug target before invoking AndroidJUnitRunner.
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-debug.apk"
-          adb -s "$D" shell run-as "$PACKAGE" id | tee "$REPORT/debug-target-run-as.txt"
-          grep -q 'uid=' "$REPORT/debug-target-run-as.txt"
+          # Android may remove app-specific external OBB files during uninstall; restore
+          # the verified OBB payload before launching instrumentation on the debug target.
+          adb -s "$D" shell mkdir -p "/sdcard/Android/obb/$PACKAGE"
+          adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
           adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
           if [[ -n "$PATCH_OBB_NAME" ]]; then
+            adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
             adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
           fi
+          adb -s "$D" shell run-as "$PACKAGE" id | tee "$REPORT/debug-target-run-as.txt"
+          grep -q 'uid=' "$REPORT/debug-target-run-as.txt"
           printf 'Instrumentation target: Oreshnik-debug.apk (unminified, debuggable).\n' | tee "$REPORT/instrumentation-target.txt"
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-androidTest.apk"
           ADB_SHELL_UID="$(adb -s "$D" shell id -u | tr -d '\r')"
