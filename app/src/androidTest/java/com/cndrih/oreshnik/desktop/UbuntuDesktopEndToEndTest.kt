@@ -300,43 +300,42 @@ class UbuntuDesktopEndToEndTest {
                     test -d /dev/shm
                     test -r /dev/random
 
-                    # The desktop service starts XFCE in a separate PRoot process view.
-                    # Validate the service's own startup PID checks using its atomic marker,
-                    # not pgrep from this independent workspace PRoot invocation.
+                    # This service and the workspace command use separate PRoot process views.
+                    # Verify the service's own XFCE startup checks via its atomic readiness marker.
                     READY_FILE=/tmp/oreshnik-xfce-session-ready
-                    test -s "$READY_FILE" || { echo "XFCE service readiness marker is missing"; exit 31; }
-                    grep -Fxq 'display=:1' "$READY_FILE"
+                    test -s "${'$'}READY_FILE" || { echo "XFCE service readiness marker is missing"; exit 31; }
+                    grep -Fxq 'display=:1' "${'$'}READY_FILE"
                     for component in Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4; do
-                      grep -Eq "^$component=[1-9][0-9]*$" "$READY_FILE" || {
-                        echo "XFCE service did not record a live $component process"
-                        cat "$READY_FILE"
+                      grep -Eq "^${'$'}component=[1-9][0-9]*${'$'}" "${'$'}READY_FILE" || {
+                        echo "XFCE service did not record a live ${'$'}component process"
+                        cat "${'$'}READY_FILE"
                         exit 31
                       }
                     done
 
-                    # Verify the X server and the real EWMH window manager from the
-                    # independent client connection, and confirm the XFCE panel is a dock.
+                    # Independently confirm that X11 is responsive, xfwm4 is the active
+                    # EWMH window manager, and the XFCE panel exposes a dock window.
                     xdpyinfo -display :1 >/tmp/oreshnik-xdpyinfo.txt
-                    WM_CHECK="$(xprop -display :1 -root _NET_SUPPORTING_WM_CHECK 2>&1)"
-                    WM_ID="$(printf '%s\n' "$WM_CHECK" | sed -n 's/.*window id # \(0x[[:xdigit:]]*\).*/\1/p')"
-                    test -n "$WM_ID" || { echo "X11 has no EWMH window manager: $WM_CHECK"; exit 33; }
-                    WM_NAME="$(xprop -display :1 -id "$WM_ID" _NET_WM_NAME 2>&1)"
-                    printf '%s\n' "$WM_NAME"
-                    printf '%s\n' "$WM_NAME" | grep -qi 'xfwm4' || {
+                    WM_CHECK="${'$'}(xprop -display :1 -root _NET_SUPPORTING_WM_CHECK 2>&1)"
+                    WM_ID="${'$'}(printf '%s\n' "${'$'}WM_CHECK" | sed -n 's/.*window id # \(0x[[:xdigit:]]*\).*/\1/p')"
+                    test -n "${'$'}WM_ID" || { echo "X11 has no EWMH window manager: ${'$'}WM_CHECK"; exit 33; }
+                    WM_NAME="${'$'}(xprop -display :1 -id "${'$'}WM_ID" _NET_WM_NAME 2>&1)"
+                    printf '%s\n' "${'$'}WM_NAME"
+                    printf '%s\n' "${'$'}WM_NAME" | grep -qi 'xfwm4' || {
                       echo "The active X11 window manager is not xfwm4"
                       exit 33
                     }
 
-                    CLIENTS="$(xprop -display :1 -root _NET_CLIENT_LIST 2>&1)"
+                    CLIENTS="${'$'}(xprop -display :1 -root _NET_CLIENT_LIST 2>&1)"
                     PANEL_FOUND=0
-                    for WINDOW_ID in $(printf '%s\n' "$CLIENTS" | grep -oE '0x[[:xdigit:]]+' || true); do
-                      WINDOW_TYPE="$(xprop -display :1 -id "$WINDOW_ID" _NET_WM_WINDOW_TYPE 2>/dev/null || true)"
-                      if printf '%s\n' "$WINDOW_TYPE" | grep -q '_NET_WM_WINDOW_TYPE_DOCK'; then
+                    for WINDOW_ID in ${'$'}(printf '%s\n' "${'$'}CLIENTS" | grep -oE '0x[[:xdigit:]]+' || true); do
+                      WINDOW_TYPE="${'$'}(xprop -display :1 -id "${'$'}WINDOW_ID" _NET_WM_WINDOW_TYPE 2>/dev/null || true)"
+                      if printf '%s\n' "${'$'}WINDOW_TYPE" | grep -q '_NET_WM_WINDOW_TYPE_DOCK'; then
                         PANEL_FOUND=1
                         break
                       fi
                     done
-                    test "$PANEL_FOUND" -eq 1 || {
+                    test "${'$'}PANEL_FOUND" -eq 1 || {
                       echo "No live EWMH dock/panel window was found on the XFCE display"
                       xwininfo -display :1 -root -tree
                       exit 34
