@@ -132,7 +132,7 @@ class MainActivityNavigationSmokeTest {
                 assertEquals("Settings", activity.topBar.title.toString())
                 assertTextVisible(activity, "Appearance, provider and device preferences.")
                 assertTextVisible(activity, "Ubuntu Linux runtime")
-                assertTextVisible(activity, "Ubuntu Android developer toolchain (SDK / NDK)")
+                assertTextVisible(activity, "There is no separate Android SDK Manager screen")
             }
             waitForDrawerClosed(scenario, instrumentation, "Selecting Settings")
 

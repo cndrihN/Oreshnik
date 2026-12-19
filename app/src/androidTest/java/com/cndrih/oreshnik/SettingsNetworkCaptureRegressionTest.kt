@@ -74,8 +74,7 @@ class SettingsNetworkCaptureRegressionTest {
                     "Allow screen recording", "Floating-window permission", "Visible-screen access",
                     "Open floating interview assistant", "AI maintenance", "Advanced image verification",
                     "AI Garbage Cleaner", "Background AI processing", "Ubuntu Linux runtime",
-                    "Runtime status", "Ubuntu Android developer toolchain (SDK / NDK)",
-                    "Runtime diagnostics", "Ubuntu runtime logs",
+                    "Runtime status", "Runtime diagnostics", "Ubuntu runtime logs",
                     "Proxy / VPN servers", "Routing method", "Selected server",
                     "Add custom proxy server", "Refresh public servers",
                     "Chat context", "Automatic context summary", "Agent execution safety", "Maximum agent steps",
@@ -86,6 +85,9 @@ class SettingsNetworkCaptureRegressionTest {
                     "Accessibility permission", "Diagnostic logs (.txt)", "Database backup", "About", "About Oreshnik"
                 )
                 missing = required.filterNot { it in visibleText }
+                if (visibleText.none { it.contains("There is no separate Android SDK Manager screen") }) {
+                    missing = missing + "Ubuntu SDK/NDK installation guidance inside the persistent Ubuntu runtime"
+                }
                 if ("Start screen recording" !in visibleText && "Stop screen recording" !in visibleText) {
                     missing = missing + "Start or Stop screen recording"
                 }
@@ -132,7 +134,6 @@ class SettingsNetworkCaptureRegressionTest {
                     "Open floating interview assistant",
                     "AI Garbage Cleaner",
                     "Runtime status",
-                    "Ubuntu Android developer toolchain (SDK / NDK)",
                     "Runtime diagnostics",
                     "Ubuntu runtime logs",
                     "Routing method",

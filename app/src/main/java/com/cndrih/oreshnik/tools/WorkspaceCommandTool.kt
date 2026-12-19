@@ -44,7 +44,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
     override val descriptor = ToolDescriptor(
         id = "workspace_command",
         name = "Project runtimes and network tools",
-        description = "Ubuntu is the one persistent Linux command environment used by OpenAI-compatible models through workspace_command_run and workspace_command_pipeline. Python, PHP/Composer, Node/npm, Go/Rust, OpenJDK 21, Gradle, Kotlin, Clang/LLVM, Android SDK/NDK, SSH/FTP/SMB, FFmpeg, APK analysis, reverse-engineering and authorized web-scanning tools run as standard Linux commands inside this same Ubuntu PRoot rootfs. The Android SDK/NDK is a toolchain component installed under /opt/android-sdk within this rootfs, not another runtime or PRoot instance. Shells and child processes use the same Ubuntu PATH and persistent packages. Android-only host integrations are Frida server, logcat and read-only process metadata. PRoot root is not Android root. Use Settings > Ubuntu Linux runtime > Ubuntu Android developer toolchain to add or repair the SDK/NDK component, inspect diagnostics and view/export logs. Package removals, purge, full-upgrade and trusted repository/key changes require fresh approval, including in Unrestricted mode. Preview lifecycle is managed only by workspace_preview_control. Only test targets you own or are explicitly authorized to assess.",
+        description = "Ubuntu is the one persistent Linux command environment used by OpenAI-compatible models through workspace_command_run and workspace_command_pipeline. Python, PHP/Composer, Node/npm, Go/Rust, OpenJDK 21, Gradle, Kotlin, Clang/LLVM, Android SDK/NDK, SSH/FTP/SMB, FFmpeg, APK analysis, reverse-engineering and authorized web-scanning tools run as standard Linux commands inside this same Ubuntu PRoot rootfs. The Android SDK/NDK is a toolchain component installed under /opt/android-sdk within this rootfs, not another runtime or PRoot instance. Shells and child processes use the same Ubuntu PATH and persistent packages. Android-only host integrations are Frida server, logcat and read-only process metadata. PRoot root is not Android root. Install and update Android SDK/NDK components directly inside this Ubuntu rootfs under /opt/android-sdk by using workspace_command with the official Google command-line tools and sdkmanager; there is no separate Android SDK Manager settings screen. Package removals, purge, full-upgrade and trusted repository/key changes require fresh approval, including in Unrestricted mode. Preview lifecycle is managed only by workspace_preview_control. Only test targets you own or are explicitly authorized to assess.",
         permissionLabel = "Execute approved development, build, search and network commands in the selected project folder",
         requiresNetwork = true
     )
@@ -74,7 +74,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     fun availableCommands(): List<String> {
         val ubuntu = UbuntuRuntimeManager(app)
-        val ubuntuCommands = ubuntu.availableCommandNames(1200).filter(::isCommandCategoryEnabled)
+        val ubuntuCommands = ubuntu.availableCommandNames(5000).filter(::isCommandCategoryEnabled)
         val androidCommands = ANDROID_NATIVE_COMMANDS.filter { command ->
             isCommandCategoryEnabled(command) &&
                 resolve(command)?.let { it.isFile && it.canExecute() } == true

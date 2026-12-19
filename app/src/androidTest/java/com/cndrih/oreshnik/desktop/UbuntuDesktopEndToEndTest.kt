@@ -353,15 +353,39 @@ class UbuntuDesktopEndToEndTest {
             output.write(versionBytes)
             output.flush()
 
-            val securityTypeCount = input.readUnsignedByte()
-            require(securityTypeCount > 0) { "TigerVNC offered no security types." }
-            val securityTypes = ByteArray(securityTypeCount)
-            input.readFully(securityTypes)
-            require(securityTypes.any { (it.toInt() and 0xff) == 2 }) {
-                "TigerVNC did not offer VNCAuth. Security types: ${securityTypes.joinToString()}"
+            fun readFailureReason(): String {
+                val length = input.readInt()
+                require(length in 0..65_536) { "RFB server returned an invalid failure-reason length: $length" }
+                val bytes = ByteArray(length)
+                input.readFully(bytes)
+                return String(bytes, Charsets.UTF_8)
             }
-            output.writeByte(2) // VNCAuth
-            output.flush()
+
+            val protocolMinor = version.substring(8, 11).toIntOrNull()
+                ?: error("Invalid RFB protocol version: $version")
+            if (protocolMinor <= 3) {
+                // RFB 3.3 sends one 32-bit server-selected security type, not the
+                // one-byte security-type count used by RFB 3.7 and 3.8.
+                val selectedSecurityType = input.readInt()
+                require(selectedSecurityType != 0) {
+                    "TigerVNC rejected the connection before security negotiation (RFB $version): ${readFailureReason()}"
+                }
+                require(selectedSecurityType == 2) {
+                    "TigerVNC selected unsupported RFB 3.3 security type $selectedSecurityType; VNCAuth (2) is required."
+                }
+            } else {
+                val securityTypeCount = input.readUnsignedByte()
+                require(securityTypeCount > 0) {
+                    "TigerVNC offered no security types (RFB $version): ${readFailureReason()}"
+                }
+                val securityTypes = ByteArray(securityTypeCount)
+                input.readFully(securityTypes)
+                require(securityTypes.any { (it.toInt() and 0xff) == 2 }) {
+                    "TigerVNC did not offer VNCAuth (RFB $version). Security types: ${securityTypes.joinToString()}"
+                }
+                output.writeByte(2) // VNCAuth selection is sent only in RFB 3.7+.
+                output.flush()
+            }
 
             val challenge = ByteArray(16)
             input.readFully(challenge)

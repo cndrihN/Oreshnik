@@ -80,7 +80,7 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("baksmali", listOf("--version")),
             ProgramCase("dexdump", listOf("-h")),
             ProgramCase("Xtigervnc", listOf("-help")),
-            ProgramCase("sh", listOf("-c", "printf 'Oreshnik-CI-Smoke-Password\\n' | vncpasswd -f >/dev/null && printf VNC_PASSWORD_FILTER_OK")),
+            ProgramCase("sh", listOf("-c", "PASSWD_TOOL=\\$(command -v vncpasswd || command -v tigervncpasswd); test -n \\"\\$PASSWD_TOOL\\" && printf 'Oreshnik-CI-Smoke-Password\\n' | \\"\\$PASSWD_TOOL\\" -f >/dev/null && printf VNC_PASSWORD_FILTER_OK")),
             ProgramCase("websockify", listOf("--help")),
             ProgramCase("sh", listOf("-c", "mkdir -p /tmp/oreshnik-tigervnc-wrapper-home && HOME=/tmp/oreshnik-tigervnc-wrapper-home tigervncserver -list")),
             ProgramCase("python3", listOf("-c", """
@@ -191,16 +191,32 @@ finally:
             ProgramCase("fc-match", listOf("sans"))
         )
 
+        val categoryPreferences = context.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
+        val smokeCategories = listOf(
+            "memory_debug", "apk_reverse", "network", "security_audit", "storage", "developer",
+            "security_audit_default_enabled_v1"
+        )
+        val previousCategoryValues = smokeCategories.associateWith { key ->
+            if (categoryPreferences.contains(key)) categoryPreferences.getBoolean(key, true) else null
+        }
+
         try {
+            val categoryEditor = categoryPreferences.edit()
+            smokeCategories.forEach { categoryEditor.putBoolean(it, true) }
+            check(categoryEditor.commit()) { "Could not enable required command categories for isolated runtime smoke tests." }
+
             val tool = WorkspaceCommandTool(context, access)
             val inventory = tool.availableCommands().toSet()
             val requiredPrograms = programs.map { it.command } + listOf(
-                "vncpasswd", "novnc_proxy", "Xtigervnc", "tigervncserver",
+                "novnc_proxy", "Xtigervnc", "tigervncserver",
                 "thunar", "mousepad", "xfce4-settings-manager", "xfce4-appfinder",
                 "xfce4-screenshooter", "xfce4-taskmanager", "xarchiver", "ristretto",
                 "galculator", "xwininfo", "xdpyinfo", "xset", "fc-match"
             )
-            val missing = requiredPrograms.distinct().filterNot { it in inventory }
+            val missing = requiredPrograms.distinct().filterNot { it in inventory }.toMutableList()
+            if (setOf("vncpasswd", "tigervncpasswd").none { it in inventory }) {
+                missing += "vncpasswd or tigervncpasswd"
+            }
             assertTrue("The Ubuntu command inventory is missing bundled programs: $missing", missing.isEmpty())
 
             programs.forEach { program ->
@@ -230,6 +246,11 @@ finally:
                 )
             }
         } finally {
+            val restoreCategories = categoryPreferences.edit()
+            previousCategoryValues.forEach { (key, value) ->
+                if (value == null) restoreCategories.remove(key) else restoreCategories.putBoolean(key, value)
+            }
+            check(restoreCategories.commit()) { "Could not restore tool-category settings after the runtime smoke test." }
             project.deleteRecursively()
         }
     }

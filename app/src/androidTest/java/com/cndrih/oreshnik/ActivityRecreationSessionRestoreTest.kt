@@ -27,6 +27,10 @@ class ActivityRecreationSessionRestoreTest {
         var sessionId: String? = null
 
         try {
+            // MainActivity runs this one-time migration on startup. Complete it before
+            // inserting the test session so that startup migration cannot race the test's
+            // active-session pointer or replace the selected transcript.
+            LegacyRoomMigration(context, application.agentDatabase).importLegacyData()
             val created = sessionStore.createInRoom(agentId)
             sessionId = created.id
             val transcript = listOf(
@@ -37,6 +41,7 @@ class ActivityRecreationSessionRestoreTest {
                 sessionStore.saveInRoom(created.id, transcript, agentId))
             assertEquals(transcript, sessionStore.findFromRoom(created.id)?.messages)
             assertEquals(created.id, sessionStore.activeId())
+            assertEquals(created.id, sessionStore.activateFromRoom(created.id).id)
 
             ActivityScenario.launch(MainActivity::class.java).use { scenario ->
                 assertRestored(scenario, sessionStore, marker, "initial launch")
