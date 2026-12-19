@@ -82,7 +82,7 @@ class UbuntuDesktopEndToEndTest {
                     )
                 }
 
-                val passwdFile = java.io.File(ubuntu.rootfs, "root/.config/tigervnc/passwd")
+                val passwdFile = java.io.File(ubuntu.rootfs, "root/.vnc/passwd")
                 assertTrue("TigerVNC did not create its VNC password file.", passwdFile.isFile && passwdFile.length() >= 8L)
                 val passwdMode = runCatching {
                     java.nio.file.Files.getPosixFilePermissions(passwdFile.toPath())
