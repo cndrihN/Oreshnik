@@ -93,8 +93,8 @@ class UbuntuDesktopService : Service() {
                         # any legacy state without triggering the wrapper's failing auto-migration.
                         if [ -d /root/.vnc ]; then
                           legacy_dir="/root/.vnc.legacy.$(date +%s)"
-                          mv /root/.vnc "${'"
-                          echo "Preserved legacy TigerVNC data at $legacy_dir"
+                          mv /root/.vnc /root/.vnc.legacy.$(date +%s)
+                          echo "Preserved legacy TigerVNC data in a timestamped .vnc.legacy directory."
                         fi
                         mkdir -p /root/.config/tigervnc
                         if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
