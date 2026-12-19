@@ -79,7 +79,7 @@ jobs:
                 while IFS= read -r changed; do
                   [[ -n "$changed" ]] || continue
                   case "$changed" in
-                    .github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml) ;;
+                    .github/workflows/ubuntu-linux-runtime.yml) ;;
                     *) INSTRUMENTATION_ONLY=false ;;
                   esac
                   case "$changed" in
