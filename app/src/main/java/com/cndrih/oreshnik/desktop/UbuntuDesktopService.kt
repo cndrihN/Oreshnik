@@ -94,13 +94,13 @@ class UbuntuDesktopService : Service() {
                         if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
                         elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
                         else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
-                        printf '%s\\n' '$vncPassword' | "$VNC_PASSWD" -f > "$VNC_DIR/passwd"
+                        printf '%s\n' '$vncPassword' | "$VNC_PASSWD" -f > "$VNC_DIR/passwd"
                         chmod 600 "$VNC_DIR/passwd"
-                        test "$(stat -c %a' "$VNC_DIR/passwd")" = 600
+                        test "$(stat -c '%a' "$VNC_DIR/passwd")" = 600
 
-                        Xtigervnc :1 -desktop "Oreshnik Ubuntu Desktop" \\
-                          -geometry 1280x720 -depth 24 -rfbport 5901 -localhost yes \\
-                          -SecurityTypes VncAuth -PasswordFile "$VNC_DIR/passwd" \\
+                        Xtigervnc :1 -desktop "Oreshnik Ubuntu Desktop" \
+                          -geometry 1280x720 -depth 24 -rfbport 5901 -localhost yes \
+                          -SecurityTypes VncAuth -PasswordFile "$VNC_DIR/passwd" \
                           -ac -fg > "$VNC_DIR/Xtigervnc.log" 2>&1 &
                         XVNC_PID=$!
                         XVNC_READY=0
