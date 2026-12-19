@@ -76,10 +76,7 @@ class UbuntuDesktopService : Service() {
                     check(manager.isInstalled()) {
                         "Ubuntu is not ready yet. Complete Ubuntu runtime setup in Oreshnik Settings first."
                     }
-                    val xstartup = File(manager.rootfs, "root/.vnc/xstartup")
-                    xstartup.parentFile?.mkdirs()
-                    xstartup.writeText("#!/bin/sh\nexec dbus-run-session -- startxfce4\n")
-                    xstartup.setExecutable(true, false)
+
                     val credentials = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                     val vncPassword = credentials.getString(KEY_VNC_PASSWORD, null)
                         ?: buildString(8) {
@@ -89,19 +86,53 @@ class UbuntuDesktopService : Service() {
                         }.also { credentials.edit().putString(KEY_VNC_PASSWORD, it).apply() }
                     val script = """
                         set -eu
-                        # Ubuntu Noble's TigerVNC wrapper stores its session files in ~/.vnc.
-                        mkdir -p /root/.vnc
+                        # Launch Xtigervnc directly. Ubuntu's tigervncserver wrapper attempts an
+                        # automatic ~/.vnc -> ~/.config/tigervnc migration and fails on a
+                        # persistent rootfs that already has both directories.
+                        VNC_DIR=/root/.config/tigervnc
+                        mkdir -p "$VNC_DIR"
                         if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
                         elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
                         else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
-                        printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > /root/.vnc/passwd
-                        chmod 600 /root/.vnc/passwd
-                        test "$(stat -c '%a' /root/.vnc/passwd)" = 600
-                        if ! pgrep -a -x Xtigervnc 2>/dev/null | grep -qE ' :1($| )'; then
-                          tigervncserver :1 -localhost yes -SecurityTypes VncAuth -PasswordFile /root/.vnc/passwd -geometry 1280x720 -depth 24
+                        printf '%s\\n' '$vncPassword' | "$VNC_PASSWD" -f > "$VNC_DIR/passwd"
+                        chmod 600 "$VNC_DIR/passwd"
+                        test "$(stat -c %a' "$VNC_DIR/passwd")" = 600
+
+                        Xtigervnc :1 -desktop "Oreshnik Ubuntu Desktop" \\
+                          -geometry 1280x720 -depth 24 -rfbport 5901 -localhost yes \\
+                          -SecurityTypes VncAuth -PasswordFile "$VNC_DIR/passwd" \\
+                          -ac -fg > "$VNC_DIR/Xtigervnc.log" 2>&1 &
+                        XVNC_PID=$!
+                        XVNC_READY=0
+                        for attempt in $(seq 1 60); do
+                          if ! kill -0 "$XVNC_PID" 2>/dev/null; then
+                            echo 'Xtigervnc exited before opening display :1.' >&2
+                            tail -n 100 "$VNC_DIR/Xtigervnc.log" >&2 || true
+                            exit 71
+                          fi
+                          if test -S /tmp/.X11-unix/X1; then
+                            XVNC_READY=1
+                            break
+                          fi
+                          sleep 0.5
+                        done
+                        if [ "$XVNC_READY" -ne 1 ]; then
+                          echo 'Xtigervnc did not create display :1.' >&2
+                          tail -n 100 "$VNC_DIR/Xtigervnc.log" >&2 || true
+                          exit 72
                         fi
+
+                        export DISPLAY=:1
+                        unset XAUTHORITY
+                        dbus-run-session -- startxfce4 > "$VNC_DIR/xfce.log" 2>&1 &
+                        XFCE_PID=$!
                         XFCE_READY=0
-                        for attempt in $(seq 1 40); do
+                        for attempt in $(seq 1 60); do
+                          if ! kill -0 "$XFCE_PID" 2>/dev/null; then
+                            echo 'XFCE session launcher exited early.' >&2
+                            tail -n 100 "$VNC_DIR/xfce.log" >&2 || true
+                            exit 73
+                          fi
                           if pgrep -x xfce4-session >/dev/null 2>&1 &&
                              pgrep -x xfce4-panel >/dev/null 2>&1 &&
                              pgrep -x xfdesktop >/dev/null 2>&1 &&
@@ -112,15 +143,13 @@ class UbuntuDesktopService : Service() {
                           fi
                           sleep 0.5
                         done
-                        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+                        if [ "$XFCE_READY" -ne 1 ]; then
                           echo 'XFCE session did not become ready on display :1.' >&2
-                          for logfile in /root/.vnc/*.log; do
-                            [ -f "${'$'}logfile" ] && tail -n 100 "${'$'}logfile" >&2 || true
-                          done
+                          tail -n 100 "$VNC_DIR/xfce.log" >&2 || true
                           ps -ef >&2 || true
-                          exit 70
+                          exit 74
                         fi
-                        echo 'XFCE session, panel, desktop, window manager and X11 display are ready.'
+                        echo 'TigerVNC framebuffer and XFCE session, panel, desktop and window manager are ready.'
                         exec websockify --host=127.0.0.1 --web=/usr/share/novnc 6080 127.0.0.1:5901
                     """.trimIndent()
                     val args = manager.commandArguments("bash", listOf("-c", script), filesDir)
@@ -157,7 +186,14 @@ class UbuntuDesktopService : Service() {
             runCatching {
                 val manager = UbuntuRuntimeManager(applicationContext)
                 if (manager.isInstalled()) {
-                    val args = manager.commandArguments("bash", listOf("-c", "tigervncserver -kill :1 >/dev/null 2>&1 || true"), filesDir)
+                    val stopScript = """
+                        pkill -TERM -x xfce4-session 2>/dev/null || true
+                        pkill -TERM -x xfce4-panel 2>/dev/null || true
+                        pkill -TERM -x xfdesktop 2>/dev/null || true
+                        pkill -TERM -x xfwm4 2>/dev/null || true
+                        pkill -TERM -x Xtigervnc 2>/dev/null || true
+                    """.trimIndent()
+                    val args = manager.commandArguments("bash", listOf("-c", stopScript), filesDir)
                     ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args).also(manager::configureProot).start().waitFor()
                 }
             }
