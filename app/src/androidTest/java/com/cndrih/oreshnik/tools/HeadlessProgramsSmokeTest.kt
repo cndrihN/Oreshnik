@@ -175,20 +175,8 @@ finally:
             ProgramCase("smbclient", listOf("--version")),
             ProgramCase("ssh", listOf("-V")),
             ProgramCase("logrotate", listOf("--version")),
-            ProgramCase("xfce4-session", listOf("--version")),
-            ProgramCase("xfce4-panel", listOf("--version")),
-            ProgramCase("xfdesktop", listOf("--version")),
-            ProgramCase("xfwm4", listOf("--version")),
-            ProgramCase("xfce4-terminal", listOf("--version")),
             ProgramCase("thunar", listOf("--version")),
             ProgramCase("mousepad", listOf("--version")),
-            ProgramCase("xfce4-settings-manager", listOf("--version")),
-            ProgramCase("xfce4-appfinder", listOf("--version")),
-            ProgramCase("xfce4-screenshooter", listOf("--version")),
-            ProgramCase("xfce4-taskmanager", listOf("--version")),
-            ProgramCase("xarchiver", listOf("--version")),
-            ProgramCase("ristretto", listOf("--version")),
-            ProgramCase("galculator", listOf("--version")),
             ProgramCase("xwininfo", listOf("-version")),
             ProgramCase("fc-match", listOf("sans"))
         )
@@ -214,6 +202,8 @@ finally:
             val inventory = runCatching { tool.availableCommands().toSet() }
                 .onFailure { failures += "Could not enumerate Ubuntu workspace commands: ${it.message}" }
                 .getOrDefault(emptySet())
+            // GUI binaries are inventory-checked here; they are launched only in UbuntuDesktopEndToEndTest,
+            // where the real XFCE session and X display are running. Do not probe GUI apps in this headless test.
             val requiredPrograms = programs.map { it.command } + listOf(
                 "novnc_proxy", "Xtigervnc", "tigervncserver",
                 "thunar", "mousepad", "xfce4-settings-manager", "xfce4-appfinder",
