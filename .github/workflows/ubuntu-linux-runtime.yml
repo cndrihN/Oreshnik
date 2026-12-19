@@ -21,6 +21,7 @@ on:
   pull_request:
     branches:
       - main
+  # Supports an explicit main-branch release run after API-based fast-forward promotion.
   workflow_dispatch:
 
 permissions:
