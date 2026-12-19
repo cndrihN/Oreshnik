@@ -76,7 +76,7 @@ class UbuntuDesktopService : Service() {
                     check(manager.isInstalled()) {
                         "Ubuntu is not ready yet. Complete Ubuntu runtime setup in Oreshnik Settings first."
                     }
-                    val xstartup = File(manager.rootfs, "root/.vnc/xstartup")
+                    val xstartup = File(manager.rootfs, "root/.config/tigervnc/xstartup")
                     xstartup.parentFile?.mkdirs()
                     xstartup.writeText("#!/bin/sh\nexec dbus-run-session -- startxfce4\n")
                     xstartup.setExecutable(true, false)
@@ -89,14 +89,21 @@ class UbuntuDesktopService : Service() {
                         }.also { credentials.edit().putString(KEY_VNC_PASSWORD, it).apply() }
                     val script = """
                         set -eu
-                        mkdir -p /root/.vnc
+                        # TigerVNC now uses XDG's ~/.config/tigervnc location. Preserve
+                        # any legacy state without triggering the wrapper's failing auto-migration.
+                        if [ -d /root/.vnc ]; then
+                          legacy_dir="/root/.vnc.legacy.$(date +%s)"
+                          mv /root/.vnc "$legacy_dir"
+                          echo "Preserved legacy TigerVNC data at $legacy_dir"
+                        fi
+                        mkdir -p /root/.config/tigervnc
                         if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
                         elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
                         else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
-                        printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > /root/.vnc/passwd
+                        printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > /root/.config/tigervnc/passwd
                         chmod 600 /root/.vnc/passwd
                         if ! pgrep -a -x Xtigervnc 2>/dev/null | grep -qE ' :1($| )'; then
-                          tigervncserver :1 -localhost yes -SecurityTypes VncAuth -PasswordFile /root/.vnc/passwd -geometry 1280x720 -depth 24
+                          tigervncserver :1 -localhost yes -SecurityTypes VncAuth -PasswordFile /root/.config/tigervnc/passwd -geometry 1280x720 -depth 24
                         fi
                         XFCE_READY=0
                         for attempt in $(seq 1 40); do
@@ -112,7 +119,7 @@ class UbuntuDesktopService : Service() {
                         done
                         if [ "${'$'}XFCE_READY" -ne 1 ]; then
                           echo 'XFCE session did not become ready on display :1.' >&2
-                          for logfile in /root/.vnc/*.log; do
+                          for logfile in /root/.config/tigervnc/*.log; do
                             [ -f "${'$'}logfile" ] && tail -n 100 "${'$'}logfile" >&2 || true
                           done
                           ps -ef >&2 || true

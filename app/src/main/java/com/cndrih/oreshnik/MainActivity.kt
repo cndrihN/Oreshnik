@@ -8001,7 +8001,8 @@ class MainActivity : AppCompatActivity() {
                 localBindings["workspace_command_run"] = descriptor.id
 
                 val pipelineStepProperties = JSONObject()
-                    .put("command", JSONObject().put("type", "string").put("enum", JSONArray(availableCommands)))
+                    .put("command", JSONObject().put("type", "string")
+                        .put("description", "Required installed Ubuntu command name without arguments, for example python3, rg or git."))
                     .put("args", JSONObject().put("type", "array").put("items", JSONObject().put("type", "string")))
                     .put("label", JSONObject().put("type", "string"))
                     .put("role", JSONObject().put("type", "string").put("enum", JSONArray(listOf("run", "diagnose", "repair", "verify"))))

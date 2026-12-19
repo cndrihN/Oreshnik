@@ -332,9 +332,12 @@ class NvidiaWorkspaceAgentEndToEndTest {
         label: String
     ) {
         assertEquals(label + " did not complete successfully: " + run.detail.take(300), "completed", run.status)
+        val toolRequestEvents = run.events.filter { it.label.startsWith("Tool requested:") }
         assertTrue(
-            label + " never recorded a model-issued tool request.",
-            run.events.any { it.label.startsWith("Tool requested:") }
+            label + " never recorded a model-issued tool request " +
+                "(status=${run.status}; detail=${run.detail.take(600)}; " +
+                "events=${run.events.joinToString { it.label.take(160) }.take(1200)}).",
+            toolRequestEvents.isNotEmpty()
         )
         assertTrue("Task has no owning Chat session or placeholder.", run.conversationId.isNotBlank() && run.placeholderTimestamp > 0L)
 

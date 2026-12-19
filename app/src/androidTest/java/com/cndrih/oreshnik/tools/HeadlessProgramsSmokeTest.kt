@@ -67,7 +67,7 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("nuclei", listOf("-version")),
             ProgramCase("httpx", listOf("-version")),
             ProgramCase("subfinder", listOf("-version")),
-            ProgramCase("gobuster", listOf("version")),
+            ProgramCase("gobuster", listOf("--help")),
             ProgramCase("ffuf", listOf("-V")),
             ProgramCase("sqlmap", listOf("--version")),
             ProgramCase("dirsearch", listOf("--version")),
