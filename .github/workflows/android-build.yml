@@ -167,6 +167,14 @@ jobs:
           cp previous-apks/Oreshnik-release.apk Oreshnik-release.apk
           echo "Reusing the already signed release APK; only instrumentation will be rebuilt."
 
+      - name: Stage previously built unminified debug target APK
+        if: inputs.instrumentation_only
+        run: |
+          set -euo pipefail
+          test -s previous-apks/Oreshnik-debug.apk
+          cp previous-apks/Oreshnik-debug.apk Oreshnik-debug.apk
+          echo "Reusing the unminified debug APK as the instrumentation target."
+
       - name: Build APKs and copy to repository root
         if: inputs.instrumentation_only != true
         run: |
@@ -279,6 +287,11 @@ jobs:
           fi
           echo "Verified kotlin/jvm/internal/Intrinsics in instrumentation DEX."
           ls -lh Oreshnik-androidTest.apk
+      - name: Verify instrumentation references against unminified debug target
+        run: |
+          set -euo pipefail
+          test -s Oreshnik-debug.apk
+          python3 .github/scripts/verify-instrumentation-classpath.py Oreshnik-debug.apk Oreshnik-androidTest.apk
       - name: Verify root APK outputs
         run: |
           set -euo pipefail
