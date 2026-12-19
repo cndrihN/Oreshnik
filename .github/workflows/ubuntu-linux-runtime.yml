@@ -937,6 +937,12 @@ jobs:
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" | tee "$REPORT/instrumentation-package.txt"
           mark_step "unminified-debug-and-instrumentation-apks-installed"
 
+          echo "===== Wake and unlock Android 16 before instrumentation ====="
+          adb -s "$D" shell settings put global stay_on_while_plugged_in 7
+          adb -s "$D" shell input keyevent KEYCODE_WAKEUP
+          adb -s "$D" shell wm dismiss-keyguard
+          adb -s "$D" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS
+
           echo "===== Run Android instrumentation (Ubuntu/Python/APT test included) ====="
           set +e
           timeout 60m adb -s "$D" shell am instrument -w -r \
