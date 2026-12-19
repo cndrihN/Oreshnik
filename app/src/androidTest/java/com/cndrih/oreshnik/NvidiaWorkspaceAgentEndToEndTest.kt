@@ -280,11 +280,32 @@ class NvidiaWorkspaceAgentEndToEndTest {
             WorkspaceTaskPolicy.requiresSwarm(prompt)
         )
         var failure: String? = null
+        var previousSessionId: String? = null
         scenario.onActivity { activity ->
             runCatching {
                 assertFalse("A previous Chat task is still running.", activity.activeTaskJob?.isActive == true)
-                activity.send(prompt)
+                previousSessionId = activity.sessionStore.activeId()
+                // Keep every live provider/tool probe in a clean Chat session. Otherwise the
+                // next model inherits the previous model's direct/pipeline tool transcripts.
+                activity.startNewSession(null)
             }.onFailure { failure = it.message ?: it.javaClass.simpleName }
+        }
+        assertTrue("Could not request a clean Chat session: " + failure.orEmpty(), failure == null)
+        val sessionDeadline = SystemClock.elapsedRealtime() + 20_000L
+        var isolatedSessionReady = false
+        while (!isolatedSessionReady && SystemClock.elapsedRealtime() < sessionDeadline) {
+            scenario.onActivity { activity ->
+                val currentSessionId = activity.sessionStore.activeId()
+                isolatedSessionReady = !currentSessionId.isNullOrBlank() &&
+                    currentSessionId != previousSessionId && activity.messages.isEmpty() &&
+                    activity.activeTaskJob?.isActive != true
+            }
+            if (!isolatedSessionReady) SystemClock.sleep(100L)
+        }
+        assertTrue("Oreshnik did not finish creating a fresh isolated Chat session for " + expectedTool, isolatedSessionReady)
+        scenario.onActivity { activity ->
+            runCatching { activity.send(prompt) }
+                .onFailure { failure = it.message ?: it.javaClass.simpleName }
         }
         assertTrue("Could not submit the " + expectedTool + " test to Oreshnik Chat: " + failure.orEmpty(), failure == null)
         return awaitTaskRun(scenario, token, expectedTool)
@@ -332,13 +353,6 @@ class NvidiaWorkspaceAgentEndToEndTest {
         label: String
     ) {
         assertEquals(label + " did not complete successfully: " + run.detail.take(300), "completed", run.status)
-        val toolRequestEvents = run.events.filter { it.label.startsWith("Tool requested:") }
-        assertTrue(
-            label + " never recorded a model-issued tool request " +
-                "(status=${run.status}; detail=${run.detail.take(600)}; " +
-                "events=${run.events.joinToString { it.label.take(160) }.take(1200)}).",
-            toolRequestEvents.isNotEmpty()
-        )
         assertTrue("Task has no owning Chat session or placeholder.", run.conversationId.isNotBlank() && run.placeholderTimestamp > 0L)
 
         var stepEvidence = ""
@@ -351,6 +365,14 @@ class NvidiaWorkspaceAgentEndToEndTest {
                 .firstOrNull { it.role == "assistant" && it.createdAt == run.placeholderTimestamp }
                 ?.content.orEmpty()
         }
+        val toolRequestEvents = run.events.filter { it.label.startsWith("Tool requested:") }
+        assertTrue(
+            label + " never recorded a model-issued tool request " +
+                "(status=${run.status}; detail=${run.detail.take(600)}; " +
+                "events=${run.events.joinToString { it.label.take(160) }.take(1200)}; " +
+                "assistantReply=${chatReply.take(1000)}).",
+            toolRequestEvents.isNotEmpty()
+        )
         // The execution timeline is the authoritative record of the actual tool result. Some
         // successful pipeline adapters persist their result as a completed tool step rather than
         // a TaskRun "success" event; validate the real output and recovery marker below instead.
