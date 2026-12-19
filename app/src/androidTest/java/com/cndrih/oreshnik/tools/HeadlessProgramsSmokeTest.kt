@@ -87,9 +87,10 @@ class HeadlessProgramsSmokeTest {
 import subprocess, time, socket, urllib.request, base64, os
 vnc_log = open('/tmp/oreshnik-xvnc-smoke.log', 'w')
 proxy_log = open('/tmp/oreshnik-novnc-smoke.log', 'w')
+# Run Xtigervnc directly; -fg belongs to the tigervncserver wrapper, not this binary.
 vnc = subprocess.Popen(
     ['Xtigervnc', ':99', '-geometry', '640x480', '-rfbport', '59199',
-     '-localhost', 'yes', '-SecurityTypes', 'None', '-fg'],
+     '-localhost', 'yes', '-SecurityTypes', 'None'],
     stdout=vnc_log, stderr=vnc_log
 )
 proxy = None
