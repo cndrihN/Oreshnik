@@ -104,6 +104,7 @@ class UbuntuDesktopService : Service() {
                         for stale in websockify Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
                           pkill -KILL -x "${'$'}stale" 2>/dev/null || true
                         done
+                        rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
                         rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
 
                         # Launch Xtigervnc directly. Ubuntu's tigervncserver wrapper attempts an
@@ -170,6 +171,1241 @@ class UbuntuDesktopService : Service() {
                           ps -ef >&2 || true
                           exit 74
                         fi
+                        # Persist proof from this PRoot process view. Later workspace commands run
+                        # in independent PRoot instances and cannot reliably enumerate these PIDs.
+                        READY_FILE=/tmp/oreshnik-xfce-session-ready
+                        READY_TMP="${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{READY_FILE}.tmp"
+                        {
+                          printf 'display=:1\n'
+                          printf 'Xtigervnc=%s\n' "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}XVNC_PID"
+                          for component in xfce4-session xfce4-panel xfdesktop xfwm4; do
+                            component_pid="${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(pgrep -xo "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}component")"
+                            test -n "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}component_pid"
+                            printf '%s=%s\n' "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}component" "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}component_pid"
+                          done
+                        } > "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}READY_TMP"
+                        mv "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}READY_TMP" "${'
+                    """.trimIndent()
+                    val workspace = WorkspaceFolderAccess(applicationContext).root
+                    val args = manager.commandArguments("bash", listOf("-c", script), workspace)
+                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                        .redirectErrorStream(true)
+                        .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
+                        .also(manager::configureProot)
+                        .start()
+                    var ready = false
+                    for (attempt in 0 until 120) {
+                        if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
+                        ready = runCatching {
+                            Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
+                            true
+                        }.getOrDefault(false)
+                        if (ready) break
+                        delay(500)
+                    }
+                    check(ready) { "Ubuntu desktop did not open its local VNC gateway on port 6080. Check Ubuntu runtime logs." }
+                    sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
+                    AppFileLogger.info("UbuntuDesktop", "XFCE desktop and noVNC gateway are ready on localhost:6080.")
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
+                    sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
+                    stopDesktop()
+                    }
+                }
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                            pkill -TERM -x websockify 2>/dev/null || true
+                            pkill -TERM -x Xtigervnc 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val PREFS = "ubuntu_desktop_credentials"
+        private const val KEY_VNC_PASSWORD = "vnc_password"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}READY_FILE"
                         echo 'TigerVNC framebuffer and XFCE session, panel, desktop and window manager are ready.'
                         exec websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901
                     """.trimIndent()
