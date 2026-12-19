@@ -178,7 +178,16 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                 }
             }.getOrDefault(false)
             if (!complete) return@withTransaction false
-            if (sessions.isNotEmpty()) dao.putSessions(metadataOnly(sessions))
+
+            // Do not use INSERT OR REPLACE for a parent conversation row here. SQLite implements
+            // REPLACE as DELETE + INSERT, which triggers ON DELETE CASCADE and destroys the
+            // normalized conversation_messages rows we just verified. Update only the payload.
+            sessions.forEach { session ->
+                val compactedPayload = JSONObject(session.payloadJson).apply { remove("messages") }.toString()
+                check(dao.updateSessionPayload(session.id, compactedPayload) == 1) {
+                    "Conversation metadata disappeared while compacting session ${session.id}."
+                }
+            }
             true
         }
     }

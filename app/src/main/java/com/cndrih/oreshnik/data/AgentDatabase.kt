@@ -69,6 +69,10 @@ interface AgentDataDao {
     @Query("DELETE FROM conversation_sessions")
     suspend fun deleteAllSessions()
 
+    /** Update a metadata row in place; REPLACE would cascade-delete normalized child messages. */
+    @Query("UPDATE conversation_sessions SET payloadJson = :payloadJson WHERE id = :sessionId")
+    suspend fun updateSessionPayload(sessionId: String, payloadJson: String): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun putMessages(items: List<ConversationMessageEntity>)
 

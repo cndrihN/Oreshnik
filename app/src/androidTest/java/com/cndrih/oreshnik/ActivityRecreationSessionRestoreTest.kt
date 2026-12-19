@@ -41,6 +41,15 @@ class ActivityRecreationSessionRestoreTest {
             assertTrue("The test transcript was not saved to Room.",
                 sessionStore.saveInRoom(created.id, transcript, agentId))
             assertEquals(transcript, sessionStore.findFromRoom(created.id)?.messages)
+
+            // MainActivity runs this startup path before restoring the active chat. It compacts
+            // the legacy payload to metadata-only after confirming normalized child rows exist.
+            // This regression catches REPLACE-triggered ON DELETE CASCADE data loss.
+            sessionStore.ensureInitializedInRoom(agentId, emptyList())
+            assertEquals("Startup compaction deleted normalized transcript rows.",
+                transcript, sessionStore.findFromRoom(created.id)?.messages)
+            assertEquals("Active-session restoration lost the transcript after compaction.",
+                transcript, sessionStore.activeFromRoom()?.messages)
             assertEquals(created.id, sessionStore.activeId())
             assertEquals(created.id, sessionStore.activateFromRoom(created.id).id)
 

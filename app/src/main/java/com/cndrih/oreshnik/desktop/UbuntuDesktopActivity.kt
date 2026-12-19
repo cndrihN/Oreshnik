@@ -153,6 +153,6 @@ class UbuntuDesktopActivity : AppCompatActivity() {
 
     companion object {
         private const val DESKTOP_URL =
-            "http://127.0.0.1:6080/vnc.html?host=127.0.0.1&port=6080&autoconnect=true&resize=remote&reconnect=true"
+            "http://127.0.0.1:6080/vnc.html?host=127.0.0.1&port=6080&autoconnect=true&resize=remote"
     }
 }
