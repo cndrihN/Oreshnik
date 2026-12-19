@@ -46,6 +46,8 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 dependencies {
+    // The target APK needs Kotlin runtime classes in its own classloader; androidTestImplementation is not visible to the installed app.
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.core:core-ktx:1.17.0")
     // Native vector animation for the Oreshnik brand mark across splash, chat and About.

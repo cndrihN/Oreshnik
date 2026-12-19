@@ -192,6 +192,177 @@ jobs:
           fi
           echo "Verified kotlin/jvm/internal/Intrinsics in instrumentation DEX."
           ls -lh Oreshnik-androidTest.apk
+      - name: Verify release APK includes the Kotlin runtime
+        if: inputs.instrumentation_only != true
+        run: |
+          set -euo pipefail
+          RELEASE_APK="Oreshnik-release-unsigned.apk"
+          test -s "$RELEASE_APK"
+          mapfile -t RELEASE_DEX_FILES < <(unzip -Z1 "$RELEASE_APK" | grep -E '^classes([0-9]+)?[.]dex        run: |
+          set -euo pipefail
+          test -s Oreshnik-androidTest.apk
+          if [[ "${{ inputs.instrumentation_only }}" == "true" ]]; then
+            test -s Oreshnik-release.apk
+            echo "Release APK is reused from the last successful APK build."
+            ls -lh Oreshnik-release.apk Oreshnik-androidTest.apk
+          else
+            test -s Oreshnik-debug.apk
+            test -s Oreshnik-release-unsigned.apk
+            ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk Oreshnik-androidTest.apk
+          fi
+      - name: Sign and verify release APK
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          INSTRUMENTATION_ONLY: ${{ inputs.instrumentation_only }}
+          ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
+          ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
+          ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
+          ANDROID_SIGNING_KEY_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          for secret_name in ANDROID_SIGNING_KEYSTORE_BASE64 ANDROID_SIGNING_KEYSTORE_PASSWORD ANDROID_SIGNING_KEY_ALIAS ANDROID_SIGNING_KEY_PASSWORD; do
+            if [ -z "${!secret_name:-}" ]; then
+              echo "::error::Missing GitHub Actions secret: ${secret_name}. Add all four ANDROID_SIGNING_* secrets before running a release build."
+              exit 1
+            fi
+          done
+
+          KEYSTORE_PATH="$RUNNER_TEMP/oreshnik-release.keystore"
+          printf '%s' "$ANDROID_SIGNING_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+          chmod 600 "$KEYSTORE_PATH"
+          test -s "$KEYSTORE_PATH"
+
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          if [[ "$INSTRUMENTATION_ONLY" != "true" ]]; then
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-type JKS \
+              --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+              --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+              --out Oreshnik-release.apk \
+              Oreshnik-release-unsigned.apk
+          fi
+          "$APKSIGNER" sign \
+            --ks "$KEYSTORE_PATH" \
+            --ks-type JKS \
+            --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+            --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
+            --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+            --out "$RUNNER_TEMP/oreshnik-androidTest-release-signed.apk" \
+            Oreshnik-androidTest.apk
+          mv "$RUNNER_TEMP/oreshnik-androidTest-release-signed.apk" Oreshnik-androidTest.apk
+
+          "$APKSIGNER" verify --verbose --print-certs Oreshnik-release.apk | tee signing-verification.txt
+          "$APKSIGNER" verify --verbose --print-certs Oreshnik-androidTest.apk | tee androidTest-signing-verification.txt
+          RELEASE_CERT="$("$APKSIGNER" verify --print-certs Oreshnik-release.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          TEST_CERT="$("$APKSIGNER" verify --print-certs Oreshnik-androidTest.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          test -n "$RELEASE_CERT"
+          test "$RELEASE_CERT" = "$TEST_CERT" || {
+            echo "::error::Release APK and instrumentation APK must use the same signing certificate."
+            exit 1
+          }
+          test -s Oreshnik-release.apk
+          test -s Oreshnik-androidTest.apk
+      - name: Prepare versioned APK release assets
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
+        run: |
+          set -euo pipefail
+          test -s Oreshnik-debug.apk
+          test -s Oreshnik-release.apk
+          test -s Oreshnik-androidTest.apk
+          {
+            echo "Application: Oreshnik"
+            echo "Application ID: com.cndrih.oreshnik"
+            echo "Build number: $GITHUB_RUN_NUMBER"
+            echo "Run ID: $GITHUB_RUN_ID"
+            echo "Commit: $GITHUB_SHA"
+            echo "Branch: $GITHUB_REF_NAME"
+            echo "Built at (UTC): $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+            echo "Debug APK: Oreshnik-debug.apk"
+            echo "Release APK: Oreshnik-release.apk (signed with the Oreshnik release certificate)."
+            echo "Instrumentation test APK: Oreshnik-androidTest.apk (signed with the same release certificate as Oreshnik-release.apk)."
+          } > BUILD-INFO.txt
+          sha256sum Oreshnik-debug.apk Oreshnik-release.apk Oreshnik-androidTest.apk > SHA256SUMS
+          ls -lh Oreshnik-debug.apk Oreshnik-release.apk BUILD-INFO.txt SHA256SUMS
+      - name: Publish versioned GitHub Release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.include_ubuntu_runtime != true
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: Oreshnik build ${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            Oreshnik-debug.apk
+            Oreshnik-release.apk
+            Oreshnik-androidTest.apk
+            BUILD-INFO.txt
+            SHA256SUMS
+      - name: Package updated source code
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          from zipfile import ZIP_DEFLATED, ZipFile
+
+          root = Path(".")
+          output = root / "Oreshnik-updated-source.zip"
+          excluded_names = {
+              "Oreshnik-updated-source.zip",
+              "build.log",
+          }
+          excluded_parts = {".git", ".gradle", "build", ".idea"}
+          with ZipFile(output, "w", ZIP_DEFLATED, compresslevel=1) as archive:
+              for path in root.rglob("*"):
+                  if not path.is_file():
+                      continue
+                  if path == output or path.name in excluded_names:
+                      continue
+                  if path.suffix.lower() in {".apk", ".aab"}:
+                      continue
+                  if any(part in excluded_parts for part in path.parts):
+                      continue
+                  archive.write(path, path.as_posix())
+          PY
+          test -s Oreshnik-updated-source.zip
+          unzip -tq Oreshnik-updated-source.zip
+          ls -lh Oreshnik-updated-source.zip
+      - name: Upload updated source ZIP
+        continue-on-error: true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
+        uses: actions/upload-artifact@v7
+        with:
+          name: Oreshnik-updated-source
+          path: Oreshnik-updated-source.zip
+          if-no-files-found: error
+      - name: Upload root APK artifacts
+        continue-on-error: true
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: Oreshnik-apks
+          path: |
+            Oreshnik-debug.apk
+            Oreshnik-release.apk
+            Oreshnik-androidTest.apk
+            build.log
+            app/build/outputs/mapping/release/mapping.txt
+          if-no-files-found: warn
+)
+          test "${#RELEASE_DEX_FILES[@]}" -gt 0
+          RELEASE_DEX_STRINGS="$RUNNER_TEMP/oreshnik-release-dex-strings.txt"
+          : > "$RELEASE_DEX_STRINGS"
+          for dex in "${RELEASE_DEX_FILES[@]}"; do
+            unzip -p "$RELEASE_APK" "$dex" | strings >> "$RELEASE_DEX_STRINGS"
+          done
+          if ! grep -F 'Lkotlin/jvm/internal/Intrinsics;' "$RELEASE_DEX_STRINGS" >/dev/null; then
+            echo "::error::Release APK is missing kotlin.jvm.internal.Intrinsics; Kotlin runtime must be packaged in the target application."
+            exit 1
+          fi
+          echo "Verified Kotlin runtime in the target release APK."
       - name: Verify root APK outputs
         run: |
           set -euo pipefail
