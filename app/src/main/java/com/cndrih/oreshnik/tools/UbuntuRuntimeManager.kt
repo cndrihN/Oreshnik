@@ -316,8 +316,12 @@ internal class UbuntuRuntimeManager(context: Context) {
         }
     }
 
-    fun isCommandAvailable(command: String): Boolean {
-        if (!isInstalled() || !command.matches(Regex("[A-Za-z0-9_.+@-]{1,96}"))) return false
+    /** Resolve commands case-insensitively but return the real on-disk spelling.
+     * Ubuntu paths are case-sensitive; some upstream packages ship capitalized binaries
+     * (for example TigerVNC's Xtigervnc).
+     */
+    fun resolveCommandName(command: String): String? {
+        if (!isInstalled() || !command.matches(Regex("[A-Za-z0-9_.+@-]{1,96}"))) return null
         val locations = listOf(
             "usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin",
             "opt/android-sdk/platform-tools", "opt/android-sdk/cmdline-tools/latest/bin",
@@ -325,15 +329,22 @@ internal class UbuntuRuntimeManager(context: Context) {
             "opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/bin",
             "opt/android-sdk/cmake/4.1.2/bin"
         )
-        return locations.any { relative ->
-            val candidate = File(rootfs, "$relative/$command")
-            candidate.isFile || runCatching { Files.isSymbolicLink(candidate.toPath()) }.getOrDefault(false)
+        fun exists(file: File): Boolean = file.isFile ||
+            runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
+        for (relative in locations) {
+            val entries = File(rootfs, relative).listFiles().orEmpty()
+            entries.firstOrNull { it.name == command && exists(it) }?.let { return it.name }
+            entries.firstOrNull { it.name.equals(command, ignoreCase = true) && exists(it) }?.let { return it.name }
         }
+        return null
     }
+
+    fun isCommandAvailable(command: String): Boolean = resolveCommandName(command) != null
 
     fun commandArguments(command: String, args: List<String>, project: File): List<String> {
         require(isInstalled()) { "Ubuntu is not prepared. Run workspace_command capabilities to initialize it." }
-        require(isCommandAvailable(command)) { "Ubuntu command '$command' is not installed." }
+        val resolvedCommand = resolveCommandName(command)
+            ?: error("Ubuntu command '$command' is not installed.")
         refreshResolverFile()
         val guestArgs = args.map { argument ->
             argument.replace(project.canonicalPath, "/workspace")
@@ -395,7 +406,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             "COMPOSER_HOME=/root/.composer",
             "npm_config_cache=/root/.npm",
             "LD_LIBRARY_PATH=$sdkLibraryPath",
-            command
+            resolvedCommand
         ) + guestArgs
     }
 
