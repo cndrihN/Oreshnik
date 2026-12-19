@@ -201,6 +201,7 @@ finally:
         val previousCategoryValues = smokeCategories.associateWith { key ->
             if (categoryPreferences.contains(key)) categoryPreferences.getBoolean(key, true) else null
         }
+        val failures = mutableListOf<String>()
 
         try {
             val categoryEditor = categoryPreferences.edit()
