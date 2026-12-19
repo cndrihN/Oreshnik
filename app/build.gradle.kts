@@ -82,6 +82,9 @@ dependencies {
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
     androidTestImplementation("androidx.tracing:tracing:1.2.0")
+    // AndroidX Test Runner 1.6.x resolves androidx.tracing.Trace from tracing-ktx at 1.2.0.
+    // The class moves into the core tracing artifact only from 1.3.0 onward.
+    androidTestImplementation("androidx.tracing:tracing-ktx:1.2.0")
     // The release APK is R8-shrunk; keep Kotlin runtime classes in the instrumentation APK itself.
     androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
     testImplementation("junit:junit:4.13.2")
