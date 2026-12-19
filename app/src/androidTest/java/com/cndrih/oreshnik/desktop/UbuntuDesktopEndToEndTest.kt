@@ -71,13 +71,16 @@ class UbuntuDesktopEndToEndTest {
                 assertNotNull("Selecting Ubuntu desktop did not open UbuntuDesktopActivity.", desktopActivity)
                 instrumentation.waitForIdleSync()
 
+                // Probe only websockify for readiness. Bare TCP connections to 5901
+                // are unauthenticated RFB attempts and can trip TigerVNC's IP blacklist
+                // before the authenticated handshake below gets a chance to run.
                 val gatewayReady = waitUntil(75_000L) {
-                    canConnect(5901, 250) && canConnect(6080, 250)
+                    canConnect(6080, 250)
                 }
                 if (!gatewayReady) {
                     val log = java.io.File(ubuntu.persistentLogDirectory, "desktop-session.log")
                     throw AssertionError(
-                        "Ubuntu desktop did not bring up both TigerVNC :1 and noVNC :6080. desktop-session.log: " +
+                        "Ubuntu desktop did not bring up the noVNC gateway on port 6080. desktop-session.log: " +
                             log.takeIf { it.isFile }?.readText()?.takeLast(5000).orEmpty()
                     )
                 }
