@@ -1,4 +1,8 @@
 # Keep metadata used for Java/Kotlin reflection and AndroidX components.
+# The AndroidX instrumentation runner (a separate APK/classloader) resolves this class
+# by its canonical binary name while creating the target application. R8 must not rename it.
+-keep class kotlin.jvm.internal.Intrinsics { *; }
+
 -keepattributes Signature,InnerClasses,EnclosingMethod,*Annotation*
 
 # The PHP runner exposes native methods called from the embedded PHP runtime.
