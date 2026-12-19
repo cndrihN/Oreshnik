@@ -80,7 +80,7 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("baksmali", listOf("--version")),
             ProgramCase("dexdump", listOf("-h")),
             ProgramCase("Xtigervnc", listOf("-help")),
-            ProgramCase("sh", listOf("-c", "PASSWD_TOOL=\\$(command -v vncpasswd || command -v tigervncpasswd); test -n \\"\\$PASSWD_TOOL\\" && printf 'Oreshnik-CI-Smoke-Password\\n' | \\"\\$PASSWD_TOOL\\" -f >/dev/null && printf VNC_PASSWORD_FILTER_OK")),
+            ProgramCase("sh", listOf("-c", "if command -v vncpasswd >/dev/null 2>&1; then printf 'Oreshnik-CI-Smoke-Password\\n' | vncpasswd -f >/dev/null; else printf 'Oreshnik-CI-Smoke-Password\\n' | tigervncpasswd -f >/dev/null; fi; printf VNC_PASSWORD_FILTER_OK")),
             ProgramCase("websockify", listOf("--help")),
             ProgramCase("sh", listOf("-c", "mkdir -p /tmp/oreshnik-tigervnc-wrapper-home && HOME=/tmp/oreshnik-tigervnc-wrapper-home tigervncserver -list")),
             ProgramCase("python3", listOf("-c", """
