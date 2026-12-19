@@ -242,15 +242,15 @@ class UbuntuDesktopEndToEndTest {
                                 """
                                 (function () {
                                     const root = document.documentElement;
-                                    return JSON.stringify({
-                                        ready: document.readyState,
-                                        title: document.title,
-                                        body: !!document.body,
-                                        noVNCLoading: !!root && root.classList.contains('noVNC_loading'),
-                                        noVNCContainer: !!document.getElementById('noVNC_container'),
-                                        connectButton: !!document.getElementById('noVNC_connect_button'),
-                                        controlBar: !!document.getElementById('noVNC_control_bar')
-                                    });
+                                    return {
+                                    ready: document.readyState,
+                                    title: document.title,
+                                    body: !!document.body,
+                                    noVNCLoading: !!root && root.classList.contains('noVNC_loading'),
+                                    noVNCContainer: !!document.getElementById('noVNC_container'),
+                                    connectButton: !!document.getElementById('noVNC_connect_button'),
+                                    controlBar: !!document.getElementById('noVNC_control_bar')
+                                };
                                 })()
                                 """.trimIndent()
                             ) { value ->
