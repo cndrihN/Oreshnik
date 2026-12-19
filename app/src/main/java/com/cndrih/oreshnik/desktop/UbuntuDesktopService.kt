@@ -92,7 +92,6 @@ class UbuntuDesktopService : Service() {
                         # TigerVNC now uses XDG's ~/.config/tigervnc location. Preserve
                         # any legacy state without triggering the wrapper's failing auto-migration.
                         if [ -d /root/.vnc ]; then
-                          legacy_dir="/root/.vnc.legacy.$(date +%s)"
                           mv /root/.vnc /root/.vnc.legacy.$(date +%s)
                           echo "Preserved legacy TigerVNC data in a timestamped .vnc.legacy directory."
                         fi
