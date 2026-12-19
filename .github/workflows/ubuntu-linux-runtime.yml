@@ -716,7 +716,7 @@ jobs:
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
           cleanup_nvidia_ci_config() {
             rm -f "$RELEASE_DIR/nvidia-ci-config.json"
-            adb -s "$D" shell run-as "$PACKAGE" rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
+            adb -s "$D" shell rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
           }
           trap 'status=$?; trap - EXIT; cleanup_nvidia_ci_config; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
@@ -899,15 +899,24 @@ jobs:
           fi
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-androidTest.apk"
           test -s "$RELEASE_DIR/nvidia-ci-config.json"
-          # Android's run-as working directory is not a stable path contract. Use the
-          # package's credential-encrypted data directory explicitly and verify it first.
-          adb -s "$D" shell run-as "$PACKAGE" sh -c 'id; printf "run-as-pwd="; pwd; printf "run-as-home=%s\\n" "$HOME"'
-          adb -s "$D" shell run-as "$PACKAGE" mkdir -p "$APP_FILES_DIR"
-          adb -s "$D" shell run-as "$PACKAGE" test -d "$APP_FILES_DIR"
-          adb -s "$D" shell run-as "$PACKAGE" ls -ld "$APP_FILES_DIR" | tee "$REPORT/app-private-files-dir.txt"
-          adb -s "$D" shell run-as "$PACKAGE" sh -c 'umask 077; cat > /data/user/0/com.cndrih.oreshnik/files/.nvidia-ci-config.json' < "$RELEASE_DIR/nvidia-ci-config.json"
+          # Keep the installed APK release-signed and non-debuggable. The Oracle
+          # Redroid device exposes a root ADB shell, so stage the temporary CI config
+          # with the installed app's UID instead of using run-as (debug builds only).
+          ADB_SHELL_UID="$(adb -s "$D" shell id -u | tr -d '\r')"
+          [[ "$ADB_SHELL_UID" == "0" ]] || { echo "::error::Root ADB shell is required to stage the NVIDIA test config without making the release APK debuggable."; exit 1; }
+          APP_OWNER="$(adb -s "$D" shell stat -c '%u:%g' "/data/user/0/$PACKAGE" | tr -d '\r')"
+          [[ "$APP_OWNER" =~ ^[0-9]+:[0-9]+$ ]] || { echo "::error::Could not resolve the installed app data-directory owner."; exit 1; }
+          adb -s "$D" shell mkdir -p "$APP_FILES_DIR"
+          adb -s "$D" shell chown "$APP_OWNER" "$APP_FILES_DIR"
+          adb -s "$D" shell chmod 700 "$APP_FILES_DIR"
+          adb -s "$D" shell sh -c 'umask 077; cat > /data/user/0/com.cndrih.oreshnik/files/.nvidia-ci-config.json' < "$RELEASE_DIR/nvidia-ci-config.json"
           rm -f "$RELEASE_DIR/nvidia-ci-config.json"
-          adb -s "$D" shell run-as "$PACKAGE" test -s "$APP_FILES_DIR/.nvidia-ci-config.json"
+          adb -s "$D" shell chown "$APP_OWNER" "$APP_FILES_DIR/.nvidia-ci-config.json"
+          adb -s "$D" shell chmod 600 "$APP_FILES_DIR/.nvidia-ci-config.json"
+          adb -s "$D" shell restorecon "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
+          adb -s "$D" shell test -s "$APP_FILES_DIR/.nvidia-ci-config.json"
+          adb -s "$D" shell ls -ldn "$APP_FILES_DIR" | tee "$REPORT/app-private-files-dir.txt"
+          adb -s "$D" shell ls -ln "$APP_FILES_DIR/.nvidia-ci-config.json" | tee "$REPORT/nvidia-ci-config-file.txt"
           mark_step "nvidia-ci-config-staged-in-app-private-storage"
           adb -s "$D" shell pm path "$PACKAGE" | tee "$REPORT/package-path.txt"
           grep -q 'package:' "$REPORT/package-path.txt"
@@ -947,7 +956,7 @@ jobs:
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           # Defensive cleanup also runs if the instrumentation process is interrupted.
-          adb -s "$D" shell run-as "$PACKAGE" rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
+          adb -s "$D" shell rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
           adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
           adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
           if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
