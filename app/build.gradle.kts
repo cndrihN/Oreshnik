@@ -81,11 +81,9 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    // Keep AndroidJUnitRunner's androidx.tracing.Trace API aligned with its 1.2.0 runtime.
+    // The debug target must retain it; R8 removes it from the minified release target.
     androidTestImplementation("androidx.tracing:tracing:1.2.0")
-    // AndroidX 1.2.0 ships androidx.tracing.Trace from tracing-ktx; 1.3.0 consolidates it into tracing.
-    // AndroidJUnitRunner loads this class from the target app's classloader, so the Oracle
-    // instrumentation target must be the unminified debug APK (checked by a DEX guard).
-    androidTestImplementation("androidx.tracing:tracing-ktx:1.2.0")
     // The release APK is R8-shrunk; keep Kotlin runtime classes in the instrumentation APK itself.
     androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
     testImplementation("junit:junit:4.13.2")
