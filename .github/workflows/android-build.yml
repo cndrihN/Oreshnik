@@ -13,6 +13,16 @@ on:
         required: false
         type: string
         default: ""
+      instrumentation_only:
+        description: "Reuse a previously signed release APK and rebuild only the Android instrumentation APK."
+        required: false
+        type: boolean
+        default: false
+      previous_apk_artifact_run_id:
+        description: "Workflow run ID containing the verified Oreshnik-apks artifact for instrumentation-only repair."
+        required: false
+        type: string
+        default: ""
   workflow_dispatch:
 
 concurrency:
@@ -36,7 +46,7 @@ jobs:
         with:
           fetch-depth: 0
       - name: Normalize APK names on existing releases
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/normalize-release-apk-assets.sh
@@ -57,9 +67,11 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Run Android unit tests for runtime and package approval
+        if: inputs.instrumentation_only != true
         run: gradle --no-daemon testDebugUnitTest --stacktrace
 
       - name: Reclaim runner disk space for Android APK packaging
+        if: inputs.instrumentation_only != true
         run: |
           set -euo pipefail
           echo "Disk before cleanup:"
@@ -85,6 +97,7 @@ jobs:
             exit 1
           fi
       - name: Bundle Android Hev SOCKS5 VPN tunnel
+        if: inputs.instrumentation_only != true
         run: |
           set -euo pipefail
           mkdir -p app/src/main/assets/third-party/hev
@@ -100,11 +113,12 @@ jobs:
           printf 'Hev Socks5 Tunnel %s (MIT)\nAndroid ABI: arm64-v8a, x86_64\n' "$HEV_VERSION" > app/src/main/assets/third-party/hev/NOTICE.txt
           ls -lh app/src/main/jniLibs/{arm64-v8a,x86_64}/libhev-socks5-tunnel.so
       - name: Bundle Android-specific Frida server
+        if: inputs.instrumentation_only != true
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash .github/scripts/bundle-frida-server.sh
       - name: Download bundled Ubuntu ARM64 root filesystem
-        if: inputs.include_ubuntu_runtime
+        if: inputs.include_ubuntu_runtime && inputs.instrumentation_only != true
         uses: actions/download-artifact@v8
         with:
           name: oreshnik-ubuntu-arm64-rootfs
@@ -112,7 +126,7 @@ jobs:
           run-id: ${{ inputs.rootfs_artifact_run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Stage verified Android PRoot bridge and Ubuntu metadata
-        if: inputs.include_ubuntu_runtime
+        if: inputs.include_ubuntu_runtime && inputs.instrumentation_only != true
         run: |
           set -euo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
@@ -135,7 +149,25 @@ jobs:
           test -s app/src/main/assets/ubuntu-runtime.properties
           mkdir -p app/src/main/assets/third-party
           curl -fL https://raw.githubusercontent.com/termux/proot/master/COPYING -o app/src/main/assets/third-party/PROOT-GPL-2.0.txt
+      - name: Download previously verified release APK for instrumentation-only repair
+        if: inputs.instrumentation_only
+        uses: actions/download-artifact@v8
+        with:
+          name: Oreshnik-apks
+          path: previous-apks
+          run-id: ${{ inputs.previous_apk_artifact_run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Stage previously signed release APK
+        if: inputs.instrumentation_only
+        run: |
+          set -euo pipefail
+          test -s previous-apks/Oreshnik-release.apk
+          cp previous-apks/Oreshnik-release.apk Oreshnik-release.apk
+          echo "Reusing the already signed release APK; only instrumentation will be rebuilt."
+
       - name: Build APKs and copy to repository root
+        if: inputs.instrumentation_only != true
         run: |
           set -o pipefail
           gradle :app:copyApksToProjectRoot --stacktrace --info 2>&1 | tee build.log
@@ -147,16 +179,31 @@ jobs:
           test -s "$TEST_APK"
           cp "$TEST_APK" Oreshnik-androidTest.apk
           test -s Oreshnik-androidTest.apk
+          mapfile -t DEX_FILES < <(unzip -Z1 Oreshnik-androidTest.apk | grep -E '^classes([0-9]+)?[.]dex$')
+          test "${#DEX_FILES[@]}" -gt 0
+          if ! for dex in "${DEX_FILES[@]}"; do unzip -p Oreshnik-androidTest.apk "$dex" | strings; done | grep -Fq 'kotlin/jvm/internal/Intrinsics'; then
+            echo "::error::Instrumentation APK is missing kotlin/jvm/internal/Intrinsics; Kotlin runtime packaging is incomplete."
+            exit 1
+          fi
+          echo "Verified kotlin/jvm/internal/Intrinsics in instrumentation DEX."
           ls -lh Oreshnik-androidTest.apk
       - name: Verify root APK outputs
         run: |
-          test -s Oreshnik-debug.apk
-          test -s Oreshnik-release-unsigned.apk
+          set -euo pipefail
+          test -s Oreshnik-release.apk
           test -s Oreshnik-androidTest.apk
-          ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk Oreshnik-androidTest.apk
+          if [[ "${{ inputs.instrumentation_only }}" != "true" ]]; then
+            test -s Oreshnik-debug.apk
+            test -s Oreshnik-release-unsigned.apk
+            ls -lh Oreshnik-debug.apk Oreshnik-release-unsigned.apk
+          else
+            echo "Release APK is reused from the last successful APK build."
+          fi
+          ls -lh Oreshnik-release.apk Oreshnik-androidTest.apk
       - name: Sign and verify release APK
         if: github.event_name == 'push' && github.ref == 'refs/heads/main'
         env:
+          INSTRUMENTATION_ONLY: ${{ inputs.instrumentation_only }}
           ANDROID_SIGNING_KEYSTORE_BASE64: ${{ secrets.ANDROID_SIGNING_KEYSTORE_BASE64 }}
           ANDROID_SIGNING_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_SIGNING_KEYSTORE_PASSWORD }}
           ANDROID_SIGNING_KEY_ALIAS: ${{ secrets.ANDROID_SIGNING_KEY_ALIAS }}
@@ -176,14 +223,16 @@ jobs:
           test -s "$KEYSTORE_PATH"
 
           APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
-          "$APKSIGNER" sign \
-            --ks "$KEYSTORE_PATH" \
-            --ks-type JKS \
-            --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
-            --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
-            --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
-            --out Oreshnik-release.apk \
-            Oreshnik-release-unsigned.apk
+          if [[ "$INSTRUMENTATION_ONLY" != "true" ]]; then
+            "$APKSIGNER" sign \
+              --ks "$KEYSTORE_PATH" \
+              --ks-type JKS \
+              --ks-key-alias "$ANDROID_SIGNING_KEY_ALIAS" \
+              --ks-pass env:ANDROID_SIGNING_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_SIGNING_KEY_PASSWORD \
+              --out Oreshnik-release.apk \
+              Oreshnik-release-unsigned.apk
+          fi
           "$APKSIGNER" sign \
             --ks "$KEYSTORE_PATH" \
             --ks-type JKS \
@@ -206,7 +255,7 @@ jobs:
           test -s Oreshnik-release.apk
           test -s Oreshnik-androidTest.apk
       - name: Prepare versioned APK release assets
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
         run: |
           set -euo pipefail
           test -s Oreshnik-debug.apk
@@ -243,7 +292,7 @@ jobs:
             BUILD-INFO.txt
             SHA256SUMS
       - name: Package updated source code
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
         run: |
           python - <<'PY'
           from pathlib import Path
@@ -273,7 +322,7 @@ jobs:
           ls -lh Oreshnik-updated-source.zip
       - name: Upload updated source ZIP
         continue-on-error: true
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
         uses: actions/upload-artifact@v7
         with:
           name: Oreshnik-updated-source

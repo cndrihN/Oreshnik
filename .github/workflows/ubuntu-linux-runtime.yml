@@ -39,7 +39,9 @@ jobs:
     outputs:
       rootfs_changed: ${{ steps.plan.outputs.rootfs_changed }}
       android_changed: ${{ steps.plan.outputs.android_changed }}
+      instrumentation_only: ${{ steps.plan.outputs.instrumentation_only }}
       artifact_run_id: ${{ steps.previous.outputs.run_id }}
+      apk_artifact_run_id: ${{ steps.previous.outputs.apk_run_id }}
       previous_rootfs_sha: ${{ steps.previous.outputs.rootfs_sha }}
     steps:
       - name: Check out repository history
@@ -57,6 +59,7 @@ jobs:
           set -euo pipefail
           ROOTFS_CHANGED=false
           ANDROID_CHANGED=false
+          INSTRUMENTATION_ONLY=false
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             ROOTFS_CHANGED=true
@@ -71,28 +74,37 @@ jobs:
               ANDROID_CHANGED=true
             else
               git diff --name-only "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files.txt"
-              while IFS= read -r changed; do
-                [[ -n "$changed" ]] || continue
-                case "$changed" in
-                  .github/scripts/build-ubuntu-rootfs.sh|ubuntu-runtime/*)
-                    ROOTFS_CHANGED=true
-                    ;;
-                esac
-                case "$changed" in
-                  app/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml|.github/scripts/bundle-frida-server.sh)
-                    ANDROID_CHANGED=true
-                    ;;
-                esac
-              done < "$RUNNER_TEMP/changed-files.txt"
+              if [[ -s "$RUNNER_TEMP/changed-files.txt" ]]; then
+                INSTRUMENTATION_ONLY=true
+                while IFS= read -r changed; do
+                  [[ -n "$changed" ]] || continue
+                  case "$changed" in
+                    app/build.gradle.kts|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml) ;;
+                    *) INSTRUMENTATION_ONLY=false ;;
+                  esac
+                  case "$changed" in
+                    .github/scripts/build-ubuntu-rootfs.sh|ubuntu-runtime/*)
+                      ROOTFS_CHANGED=true
+                      ;;
+                  esac
+                  case "$changed" in
+                    app/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml|.github/scripts/bundle-frida-server.sh)
+                      ANDROID_CHANGED=true
+                      ;;
+                  esac
+                done < "$RUNNER_TEMP/changed-files.txt"
+              fi
             fi
           fi
 
           echo "rootfs_changed=$ROOTFS_CHANGED" >> "$GITHUB_OUTPUT"
           echo "android_changed=$ANDROID_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "instrumentation_only=$INSTRUMENTATION_ONLY" >> "$GITHUB_OUTPUT"
           echo "Changed files:"
           cat "$RUNNER_TEMP/changed-files.txt" 2>/dev/null || true
           echo "Rootfs inputs changed: $ROOTFS_CHANGED"
           echo "Android inputs changed: $ANDROID_CHANGED"
+          echo "Instrumentation-only repair: $INSTRUMENTATION_ONLY"
 
       - name: Find latest run with verified rootfs and APK artifacts
         id: previous
@@ -100,75 +112,46 @@ jobs:
         uses: actions/github-script@v7
         env:
           ANDROID_CHANGED: ${{ steps.diff.outputs.android_changed }}
+          INSTRUMENTATION_ONLY: ${{ steps.diff.outputs.instrumentation_only }}
         with:
           script: |
             const { owner, repo } = context.repo;
-            const targetBranch = (context.ref || "").replace(/^refs\/heads\//, "");
-            core.info("Target branch derived from Git ref: " + targetBranch);
-            const runs = await github.paginate(
-              github.rest.actions.listWorkflowRuns,
-              {
-                owner,
-                repo,
-                workflow_id: 456074793,
-                per_page: 100
-              }
-            );
-            core.info("Previous workflow runs returned: " + runs.length + "; current branch: " + targetBranch);
-
+            const targetBranch = (context.ref || "").replace(/^refs\\/heads\\//, "");
+            const instrumentationOnly = process.env.INSTRUMENTATION_ONLY === "true";
+            const androidInputsChanged = process.env.ANDROID_CHANGED === "true";
+            core.info("Target branch: " + targetBranch + "; instrumentation-only: " + instrumentationOnly);
+            const runs = await github.paginate(github.rest.actions.listWorkflowRuns, { owner, repo, workflow_id: 456074793, per_page: 100 });
+            let rootfsRun = null;
+            let apkRun = null;
             for (const run of runs) {
-              if (run.id === context.runId || run.status !== "completed") continue;
-              if (run.head_branch !== targetBranch) continue;
-              core.info("Checking prior run " + run.id + " on " + run.head_branch + " (status=" + run.status + ").");
-
-              const jobResult = await github.rest.actions.listJobsForWorkflowRun({
-                owner, repo, run_id: run.id, per_page: 100
-              });
-              const jobs = jobResult.data.jobs || [];
-              // Only a run that built the rootfs itself can establish its source provenance.
-              // A later run that merely reuses an artifact must never reset that provenance.
-              const rootfsPassed = jobs.some(job =>
-                job.name === "Build Ubuntu ARM64 userspace and toolchain" &&
-                job.conclusion === "success"
-              );
-              const androidPassed = jobs.some(job =>
-                (job.name.startsWith("Build full Oreshnik APK") ||
-                 job.name === "Reuse verified Oreshnik APK and instrumentation artifacts") &&
-                job.conclusion === "success"
-              );
-              if (!rootfsPassed) continue;
-
-              const artifactResult = await github.rest.actions.listWorkflowRunArtifacts({
-                owner, repo, run_id: run.id, per_page: 100
-              });
-              const artifacts = artifactResult.data.artifacts || [];
-              const rootfsArtifact = artifacts.find(item =>
-                item.name === "oreshnik-ubuntu-arm64-rootfs" && !item.expired
-              );
-              const apkArtifact = artifacts.find(item =>
-                item.name === "Oreshnik-apks" && !item.expired
-              );
-              const reportArtifact = artifacts.find(item =>
-                item.name === "Oreshnik-Ubuntu-Oracle-Android16-report" && !item.expired
-              );
-
-              const androidInputsChanged = process.env.ANDROID_CHANGED === "true";
-              const reusableApksAvailable = androidPassed && apkArtifact && reportArtifact;
-              if (rootfsArtifact && (androidInputsChanged || reusableApksAvailable)) {
-                core.setOutput("run_id", String(run.id));
-                core.setOutput("rootfs_sha", run.head_sha);
-                if (androidInputsChanged) {
-                  core.info("Reusing only the verified Ubuntu rootfs from exact source commit " + run.head_sha +
-                    " (run " + run.id + "); Android inputs changed, so APK and instrumentation packages will be rebuilt.");
-                } else {
-                  core.info("Reusing verified rootfs and APK artifacts from run " + run.run_number + " (" + run.id + ").");
-                }
-                return;
+              if (run.id === context.runId || run.status !== "completed" || run.head_branch !== targetBranch) continue;
+              const jr = await github.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: run.id, per_page: 100 });
+              const jobs = jr.data.jobs || [];
+              const rootfsPassed = jobs.some(job => job.name === "Build Ubuntu ARM64 userspace and toolchain" && job.conclusion === "success");
+              const androidPassed = jobs.some(job => job.name.startsWith("Build full Oreshnik APK") && job.conclusion === "success");
+              if (!rootfsRun && rootfsPassed) {
+                const ar = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: run.id, per_page: 100 });
+                if ((ar.data.artifacts || []).some(item => item.name === "oreshnik-ubuntu-arm64-rootfs" && !item.expired)) rootfsRun = run;
               }
+              if (!apkRun && androidPassed) {
+                const ar = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: run.id, per_page: 100 });
+                const artifacts = ar.data.artifacts || [];
+                const apkArtifact = artifacts.find(item => item.name === "Oreshnik-apks" && !item.expired);
+                const reportArtifact = artifacts.find(item => item.name === "Oreshnik-Ubuntu-Oracle-Android16-report" && !item.expired);
+                if (apkArtifact && (instrumentationOnly || (!androidInputsChanged && reportArtifact))) apkRun = run;
+              }
+              if (rootfsRun && (instrumentationOnly ? apkRun : (androidInputsChanged || apkRun))) break;
             }
-
-            core.info("No prior run with the required verified, unexpired artifacts was found; a fresh build will be forced.");
-
+            if (rootfsRun) {
+              core.setOutput("run_id", String(rootfsRun.id));
+              core.setOutput("rootfs_sha", rootfsRun.head_sha);
+              core.info("Reusing verified Ubuntu rootfs from run " + rootfsRun.run_number + " (" + rootfsRun.id + ").");
+            }
+            if (apkRun) {
+              core.setOutput("apk_run_id", String(apkRun.id));
+              core.info("Reusing signed release APK from successful APK build run " + apkRun.run_number + " (" + apkRun.id + ").");
+            }
+            if (!rootfsRun || (instrumentationOnly && !apkRun)) core.info("Reusable artifacts missing; planner will fall back to a complete build.");
       - name: Verify previous rootfs artifact source provenance
         id: provenance
         env:
@@ -190,11 +173,14 @@ jobs:
           ROOTFS_RAW: ${{ steps.diff.outputs.rootfs_changed }}
           ANDROID_RAW: ${{ steps.diff.outputs.android_changed }}
           REUSE_AVAILABLE: ${{ steps.previous.outputs.run_id != '' }}
+          PREVIOUS_APK_RUN_ID: ${{ steps.previous.outputs.apk_run_id }}
+          INSTRUMENTATION_RAW: ${{ steps.diff.outputs.instrumentation_only }}
           PREVIOUS_ROOTFS_MATCHES: ${{ steps.provenance.outputs.matches }}
         run: |
           set -euo pipefail
           ROOTFS_CHANGED="$ROOTFS_RAW"
           ANDROID_CHANGED="$ANDROID_RAW"
+          INSTRUMENTATION_ONLY="$INSTRUMENTATION_RAW"
 
           # Artifact reuse is valid only when the artifact came from a real rootfs
           # build and its source inputs still match this commit. A run that only
@@ -205,12 +191,18 @@ jobs:
           fi
           if [[ "$ROOTFS_CHANGED" == "true" ]]; then
             ANDROID_CHANGED=true
+            INSTRUMENTATION_ONLY=false
           fi
-
+          if [[ "$INSTRUMENTATION_ONLY" == "true" && -z "$PREVIOUS_APK_RUN_ID" ]]; then
+            echo "No reusable signed release APK was found; falling back to a complete Android build."
+            INSTRUMENTATION_ONLY=false
+          fi
           echo "rootfs_changed=$ROOTFS_CHANGED" >> "$GITHUB_OUTPUT"
           echo "android_changed=$ANDROID_CHANGED" >> "$GITHUB_OUTPUT"
+          echo "instrumentation_only=$INSTRUMENTATION_ONLY" >> "$GITHUB_OUTPUT"
           echo "Rootfs build required: $ROOTFS_CHANGED"
           echo "Android APK build required: $ANDROID_CHANGED"
+          echo "Instrumentation-only repair: $INSTRUMENTATION_ONLY"
 
   ubuntu-rootfs:
     name: Build Ubuntu ARM64 userspace and toolchain
@@ -361,6 +353,8 @@ jobs:
     with:
       include_ubuntu_runtime: true
       rootfs_artifact_run_id: ${{ needs.detect-changes.outputs.artifact_run_id }}
+      instrumentation_only: ${{ needs.detect-changes.outputs.instrumentation_only == 'true' }}
+      previous_apk_artifact_run_id: ${{ needs.detect-changes.outputs.apk_artifact_run_id }}
     secrets: inherit
 
   reuse-apks:
