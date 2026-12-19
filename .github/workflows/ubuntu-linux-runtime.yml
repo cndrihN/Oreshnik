@@ -88,7 +88,7 @@ jobs:
                       # only the instrumentation APK for this narrowly scoped dependency diff.
                       if git diff --unified=0 "$BASE_SHA" "$GITHUB_SHA" -- app/build.gradle.kts |
                         grep -E '^[+-]' |
-                        grep -Ev '^(---|\\+\\+\\+|[+-][[:space:]]*(//|androidTestImplementation\\("androidx\\.tracing:tracing(-ktx)?:1\\.2\\.0"\\)))' |
+                        grep -Ev '^(---|\+\+\+|[+-][[:space:]]*(//|androidTestImplementation\("androidx\.tracing:tracing(-ktx)?:1\.2\.0"\)))' |
                         grep -q .; then
                         INSTRUMENTATION_ONLY=false
                       fi
