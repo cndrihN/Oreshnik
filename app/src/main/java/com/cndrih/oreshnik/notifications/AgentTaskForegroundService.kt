@@ -106,8 +106,8 @@ class AgentTaskForegroundService : Service() {
             "AgentTaskService",
             "Android dataSync foreground-service time budget expired; cancelling the active task"
         )
-        (application as? OreshnikApplication)?.activeAgentTask?.cancel(
-            CancellationException("Android dataSync foreground-service time budget expired")
+        (application as? OreshnikApplication)?.cancelActiveAgentTasks(
+            "Android dataSync foreground-service time budget expired"
         )
         releaseTaskWakeLock()
         stopSelf(startId)

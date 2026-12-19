@@ -334,14 +334,43 @@ class MainActivity : AppCompatActivity() {
     private var interviewAudioCandidatesCache: List<MediaModelCandidate> = emptyList()
     private var interviewVisionCandidatesProvider = ""
     private var interviewVisionCandidatesCache: List<MediaModelCandidate> = emptyList()
-    internal val liveSteps = mutableListOf<String>()
-    internal var liveStartedAt = 0L
-    internal var liveStepLabel: TextView? = null
-    internal var liveSheetRefresh: (() -> Unit)? = null
+    private val fallbackLiveSteps = mutableListOf<String>()
+    private var fallbackLiveStartedAt = 0L
+    private var fallbackLiveStepLabel: TextView? = null
+    private var fallbackLiveSheetRefresh: (() -> Unit)? = null
+    private val fallbackStreamBuffer = StringBuilder()
+    private var fallbackLiveAnswer: LinearLayout? = null
+
+    // Compatibility properties resolve to the executing task or the selected conversation.
+    internal val liveSteps: MutableList<String>
+        get() = (application as? OreshnikApplication)?.currentAgentExecution()?.liveSteps ?: fallbackLiveSteps
+    internal var liveStartedAt: Long
+        get() = (application as? OreshnikApplication)?.currentAgentExecution()?.liveStartedAt ?: fallbackLiveStartedAt
+        set(value) {
+            val execution = (application as? OreshnikApplication)?.currentAgentExecution()
+            if (execution != null) execution.liveStartedAt = value else fallbackLiveStartedAt = value
+        }
+    internal var liveStepLabel: TextView?
+        get() = (application as? OreshnikApplication)?.currentAgentExecution()?.liveStepLabel ?: fallbackLiveStepLabel
+        set(value) {
+            val execution = (application as? OreshnikApplication)?.currentAgentExecution()
+            if (execution != null) execution.liveStepLabel = value else fallbackLiveStepLabel = value
+        }
+    internal var liveSheetRefresh: (() -> Unit)?
+        get() = (application as? OreshnikApplication)?.currentAgentExecution()?.liveSheetRefresh ?: fallbackLiveSheetRefresh
+        set(value) {
+            val execution = (application as? OreshnikApplication)?.currentAgentExecution()
+            if (execution != null) execution.liveSheetRefresh = value else fallbackLiveSheetRefresh = value
+        }
     internal val thumbCache = android.util.LruCache<String, android.graphics.Bitmap>(30)
-    // Streaming response text and a full-width container that can render live Markdown/code blocks.
-    internal val streamBuffer = StringBuilder()
-    internal var liveAnswer: LinearLayout? = null
+    internal val streamBuffer: StringBuilder
+        get() = (application as? OreshnikApplication)?.currentAgentExecution()?.streamBuffer ?: fallbackStreamBuffer
+    internal var liveAnswer: LinearLayout?
+        get() = (application as? OreshnikApplication)?.currentAgentExecution()?.liveAnswer ?: fallbackLiveAnswer
+        set(value) {
+            val execution = (application as? OreshnikApplication)?.currentAgentExecution()
+            if (execution != null) execution.liveAnswer = value else fallbackLiveAnswer = value
+        }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         AppFileLogger.functionEvent("Lifecycle", "MainActivity.onCreate", "START", "restoring=" + (savedInstanceState != null))
@@ -584,7 +613,27 @@ class MainActivity : AppCompatActivity() {
             }.onFailure { error ->
                 AppFileLogger.error("ConversationStore", "Could not inspect Room storage during startup.", error)
             }
-            if (activeTaskJob?.isActive != true) taskRunStore.recoverInterruptedInRoom()
+            val interruptedRuns = taskRunStore.recoverInterruptedInRoom(processStorage.activeAgentTaskPlaceholders())
+            interruptedRuns.forEach { interrupted ->
+                if (interrupted.conversationId.isNotBlank() && interrupted.placeholderTimestamp > 0L) {
+                    runCatching {
+                        val session = sessionStore.findFromRoom(interrupted.conversationId) ?: return@runCatching
+                        val updatedMessages = session.messages.map { message ->
+                            if (message.role == "assistant" &&
+                                message.createdAt == interrupted.placeholderTimestamp &&
+                                message.content.isBlank()
+                            ) message.copy(
+                                content = "This task was interrupted when Oreshnik closed. Your saved conversation is restored. Send a follow-up to continue; completed tool actions are not automatically repeated."
+                            ) else message
+                        }
+                        if (updatedMessages != session.messages) {
+                            sessionStore.saveInRoom(session.id, updatedMessages, session.agentId)
+                        }
+                    }.onFailure { error ->
+                        AppFileLogger.warn("ConversationStore", "Could not add an interruption note to the saved conversation.", error)
+                    }
+                }
+            }
             sessionStore.ensureInitializedInRoom(agentProfileStore.active().id, store.load())
             val restoredSession = withContext(Dispatchers.IO) { sessionStore.activeFromRoom() }
             AppFileLogger.functionEvent(
@@ -607,20 +656,34 @@ class MainActivity : AppCompatActivity() {
                 applicationContext,
                 currentRuntimeBuildVersion()
             )
-            if (!prefs.firstRunSetupComplete) {
-                showFirstRunSetup()
-            } else {
-                // Restore live MCP sessions off the UI thread. Connection attempts are separately
-                // throttled and time-bounded inside connectMcp so slow servers cannot stall navigation.
-                withContext(Dispatchers.IO) {
-                    mcpStore.list().filter { it.enabled }.forEach { profile ->
-                        mcpAccountStore.list(profile.id)
-                            .filter { it.status == McpAccount.Status.CONNECTED }
-                            .forEach { account -> connectMcp(profile, account, automaticReconnect = true) }
+            val restoreMcpSessions = prefs.firstRunSetupComplete
+            if (!restoreMcpSessions) showFirstRunSetup()
+
+            // Make the chat UI ready before optional external MCP handshakes are scheduled.
+            markMainActivityReady()
+            if (restoreMcpSessions) {
+                (application as OreshnikApplication).agentTaskScope.launch(Dispatchers.IO) {
+                    if (!com.cndrih.oreshnik.mcp.McpReconnectPresentationPolicy.hasValidatedInternet(applicationContext)) {
+                        AppFileLogger.info("McpRestore", "Skipped startup MCP reconnect: no validated Internet connection.")
+                        return@launch
+                    }
+                    runCatching {
+                        mcpStore.list().filter { it.enabled }.forEach { profile ->
+                            mcpAccountStore.list(profile.id).forEach { account ->
+                                val online = com.cndrih.oreshnik.mcp.McpReconnectPresentationPolicy.hasValidatedInternet(applicationContext)
+                                if (com.cndrih.oreshnik.mcp.McpReconnectPresentationPolicy.shouldAttemptAutomaticReconnect(
+                                        profileEnabled = profile.enabled,
+                                        accountConnected = account.status == McpAccount.Status.CONNECTED,
+                                        hasValidatedInternet = online
+                                    )
+                                ) connectMcp(profile, account, automaticReconnect = true)
+                            }
+                        }
+                    }.onFailure { error ->
+                        AppFileLogger.warn("McpRestore", "Could not schedule all startup MCP reconnects; chat remains usable.", error)
                     }
                 }
             }
-            markMainActivityReady()
         }
     }
 
@@ -2385,6 +2448,9 @@ class MainActivity : AppCompatActivity() {
 
     internal fun chat() {
         AppFileLogger.functionEvent("Navigation", "chat", "ENTER", "projectActive=" + (chatProjectId != null) + " incognito=" + incognito)
+        if (::sessionStore.isInitialized) {
+            (application as? OreshnikApplication)?.setVisibleConversation(sessionStore.activeId(), incognito)
+        }
         closeBrowserPanelIfConversationChanged()
         liveStepLabel = null
         liveAnswer = null
@@ -3996,10 +4062,11 @@ class MainActivity : AppCompatActivity() {
         val index = messages.lastIndex
         val taskAgent = agentProfileStore.active()
         val appTaskState = application as OreshnikApplication
-        appTaskState.activeAgentSessionId = taskSessionId
-        appTaskState.activeAgentIncognito = isIncognito
-        appTaskState.activeAgentPlaceholderTimestamp = placeholder.createdAt
-        appTaskState.agentTaskFollowUpGate.begin()
+        appTaskState.setVisibleConversation(taskSessionId, isIncognito)
+        val taskExecutionState = appTaskState.createAgentExecution(
+            taskSessionId, isIncognito, placeholder.createdAt
+        )
+        taskExecutionState.followUpGate.begin()
         runCatching { com.cndrih.oreshnik.notifications.AgentTaskForegroundService.start(applicationContext) }
             .onFailure { AppFileLogger.error("AgentTaskService", "Could not start the background task foreground service.", it) }
         val taskModel = taskAgent.model.ifBlank { prefs.model }
@@ -4010,7 +4077,7 @@ class MainActivity : AppCompatActivity() {
         streamBuffer.setLength(0)
         liveStartedAt = System.currentTimeMillis()
         step("note", "Reading your message")
-        activeTaskJob = (application as OreshnikApplication).agentTaskScope.launch {
+        val taskJob = (application as OreshnikApplication).agentTaskScope.launch(AgentTaskContextElement(taskExecutionState)) {
             var runId = ""
             // Incognito chats are never written to history, memory or the task log.
             suspend fun persist() {
@@ -4082,7 +4149,7 @@ class MainActivity : AppCompatActivity() {
                     conversationId = taskSessionId.orEmpty(),
                     placeholderTimestamp = placeholder.createdAt
                 )
-                activeTaskRunId = runId.ifBlank { null }
+                taskExecutionState.runId = runId.ifBlank { null }
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
                 val taskRequiresSwarm = com.cndrih.oreshnik.agents.WorkspaceTaskPolicy.requiresSwarm(text)
@@ -4506,15 +4573,26 @@ class MainActivity : AppCompatActivity() {
                     }.toSet()
                     trace("model", "Model request", "Round $rounds · ${toolDefs.first.length()} available tool(s)")
                     streamBuffer.setLength(0)
-                    liveAnswer?.visibility = View.GONE
+                    if (appTaskState.isAgentExecutionVisible(taskExecutionState)) {
+                        taskExecutionState.liveAnswer?.visibility = View.GONE
+                    }
                     val modelStep = step("model", if (rounds == 1) "Asking $taskModel" else "Asking $taskModel (step $rounds)")
                     val modelStartedAt = android.os.SystemClock.elapsedRealtime()
                     val assistant: JSONObject? = try {
                         try {
                             api.streamWithTools(
                                 runtimeMessages, toolDefs.first, activeAgent.model, activeAgent.reasoningEffort,
-                                onToken = { delta -> runOnUiThread { streamBuffer.append(delta); showStreamedText() } },
-                                onNotice = { note -> runOnUiThread { step("note", note) } }
+                                onToken = { delta ->
+                                    runOnUiThread {
+                                        taskExecutionState.streamBuffer.append(delta)
+                                        if (appTaskState.isAgentExecutionVisible(taskExecutionState)) {
+                                            showStreamedText(taskExecutionState.streamBuffer.toString())
+                                        }
+                                    }
+                                },
+                                onNotice = { note ->
+                                    runOnUiThread { step("note", note, taskExecutionState) }
+                                }
                             )
                         } catch (cancelled: CancellationException) {
                             setStepDetail(modelStep, "model=$taskModel round=$rounds", "Provider request cancelled.", "Cancelled")
@@ -5124,7 +5202,7 @@ class MainActivity : AppCompatActivity() {
             } catch (e: CancellationException) {
                 // Keep whatever had already streamed in; otherwise show the stop notice (which is kept out of model context).
                 step("note", "Task cancelled · execution stopped")
-                val partial = streamBuffer.toString().trim()
+                val partial = taskExecutionState.streamBuffer.toString().trim()
                 val placeholderIndex = taskMessages.indexOfFirst { it.role == "assistant" && it.createdAt == placeholder.createdAt }
                 if (placeholderIndex >= 0) taskMessages[placeholderIndex] = placeholder.copy(content = partial.ifEmpty { ChatMessage.TASK_STOPPED })
                 saveSteps()
@@ -5155,19 +5233,18 @@ class MainActivity : AppCompatActivity() {
                 }
                 val taskState = application as OreshnikApplication
                 val currentJob = currentCoroutineContext()[Job]
-                if (taskState.activeAgentTask === currentJob) {
+                if (taskExecutionState.job === currentJob) {
                     taskState.clearAgentProgress(placeholder.createdAt)
-                    taskState.activeAgentTask = null
-                    taskState.activeAgentRunId = null
-                    taskState.activeAgentPlaceholderTimestamp = null
-                    taskState.activeAgentSessionId = null
-                    taskState.activeAgentIncognito = false
-                    taskState.agentTaskFollowUpGate.closeAndDrain()
-                    com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
+                    taskExecutionState.followUpGate.closeAndDrain()
+                    taskState.removeAgentExecution(taskExecutionState)
+                    if (!taskState.hasActiveAgentTasks()) {
+                        com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
+                    }
                     taskState.refreshForegroundChat(taskSessionId, isIncognito, taskMessages.toList(), placeholder.createdAt)
                 }
             }
         }
+        taskExecutionState.job = taskJob
         chat()
     }
 
@@ -5390,9 +5467,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    internal fun showStreamedText() {
+    internal fun showStreamedText(streamedText: String? = null) {
         val view = liveAnswer ?: return
-        val streamed = streamBuffer.toString()
+        val streamed = streamedText ?: streamBuffer.toString()
         if (streamed.isEmpty()) return
 
         val child = chatScroll.getChildAt(0)
@@ -5428,26 +5505,35 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** Persist every timeline mutation so a process death does not erase the in-progress Summary. */
-    private fun persistLiveStepsSnapshot() {
-        val state = application as? OreshnikApplication ?: return
-        val timestamp = state.activeAgentPlaceholderTimestamp ?: return
+    private fun persistLiveStepsSnapshot(executionOverride: AgentTaskExecutionState? = null) {
+        val appState = application as? OreshnikApplication ?: return
+        val execution = executionOverride ?: appState.currentAgentExecution()
+        val timestamp = execution?.placeholderTimestamp ?: appState.activeAgentPlaceholderTimestamp ?: return
         if (!::extrasStore.isInitialized) return
+        val ownerSessionId = execution?.sessionId
+            ?: if (execution?.incognito == true) MessageExtrasStore.INCOGNITO_SESSION_ID
+            else MessageExtrasStore.UNASSIGNED_SESSION_ID
+        val isIncognitoTask = execution?.incognito ?: appState.activeAgentIncognito
+        val steps = execution?.liveSteps ?: liveSteps
         runCatching {
-            val ownerSessionId = state.activeAgentSessionId
-                ?: if (state.activeAgentIncognito) MessageExtrasStore.INCOGNITO_SESSION_ID
-                else MessageExtrasStore.UNASSIGNED_SESSION_ID
-            extrasStore.update(ownerSessionId, "assistant", timestamp, persist = !state.activeAgentIncognito) {
-                it.copy(steps = liveSteps.takeLast(120))
+            extrasStore.update(ownerSessionId, "assistant", timestamp, persist = !isIncognitoTask) {
+                it.copy(steps = steps.takeLast(120))
             }
         }.onFailure { AppFileLogger.error("ChatTimeline", "Could not persist the live Summary timeline", it) }
     }
 
-    /** Records one visible progress event and writes a privacy-safe diagnostic counterpart. */
-    internal fun step(kind: String, text: String): Int {
-        liveSteps.add("$kind|${text.take(520)}")
-        val state = application as? OreshnikApplication
-        val progressTimestamp = state?.activeAgentPlaceholderTimestamp
-        if (state != null && progressTimestamp != null && kind != "source") {
+    /** Records one task-scoped progress event without mutating another chat's view. */
+    internal fun step(
+        kind: String,
+        text: String,
+        executionOverride: AgentTaskExecutionState? = null
+    ): Int {
+        val appState = application as? OreshnikApplication
+        val execution = executionOverride ?: appState?.currentAgentExecution()
+        val steps = execution?.liveSteps ?: liveSteps
+        steps.add("$kind|${text.take(520)}")
+        val progressTimestamp = execution?.placeholderTimestamp ?: appState?.activeAgentPlaceholderTimestamp
+        if (appState != null && progressTimestamp != null && kind != "source") {
             val (title, detail) = when (kind) {
                 "model" -> "AI is thinking" to "Waiting for the model response…"
                 "tool" -> "Running " + text.removePrefix("Using ").take(70) to "Preparing tool execution…"
@@ -5458,39 +5544,51 @@ class MainActivity : AppCompatActivity() {
                     else -> "Searching the web" to "Comparing search results…"
                 }
                 "note" -> when {
-                    text.contains("Writing the answer", true) -> "Writing response" to "Preparing the final answer…"
+                    text.contains("Writing the answer", true) -> "Writing response" to "Preparing the answer…"
                     text.contains("Reading your message", true) -> "AI is working" to "Reading your request…"
                     text.contains("Task completed", true) -> "Finishing response" to "Finalizing the answer…"
                     else -> "AI is working" to text.take(120)
                 }
                 else -> "AI is working" to text.take(120)
             }
-            state.updateAgentProgress(
+            appState.updateAgentProgress(
                 progressTimestamp, title, detail,
                 newOperation = kind in setOf("model", "tool", "web", "note")
             )
         }
-        AppFileLogger.chatStep(state?.activeAgentRunId, kind, text)
-        if (kind != "source") liveStepLabel?.text = text.take(520)
-        persistLiveStepsSnapshot()
-        liveSheetRefresh?.invoke()
-        return liveSteps.lastIndex
+        AppFileLogger.chatStep(execution?.runId ?: appState?.activeAgentRunId, kind, text)
+        val visible = execution == null || appState?.isAgentExecutionVisible(execution) == true
+        if (visible && kind != "source") (execution?.liveStepLabel ?: liveStepLabel)?.text = text.take(520)
+        persistLiveStepsSnapshot(execution)
+        if (visible) (execution?.liveSheetRefresh ?: liveSheetRefresh)?.invoke()
+        return steps.lastIndex
     }
 
-    /** Store bounded, redacted request/response summaries on this device; never log raw tool output globally. */
-    internal fun setStepDetail(index: Int, request: String, response: String, outcome: String? = null) {
-        if (index !in liveSteps.indices) return
-        val previous = liveSteps[index].substringBefore('\u001e')
+    /** Store bounded, redacted request/response summaries on the owning task only. */
+    internal fun setStepDetail(
+        index: Int,
+        request: String,
+        response: String,
+        outcome: String? = null,
+        executionOverride: AgentTaskExecutionState? = null
+    ) {
+        val appState = application as? OreshnikApplication
+        val execution = executionOverride ?: appState?.currentAgentExecution()
+        val steps = execution?.liveSteps ?: liveSteps
+        if (index !in steps.indices) return
+        val previous = steps[index].substringBefore('\u001e')
         val kind = previous.substringBefore('|', "note")
         val label = previous.substringAfter('|', previous)
         val safeLabel = if (outcome.isNullOrBlank()) label else "$outcome · $label"
         val safeRequest = AppFileLogger.redactForDiagnostics(request, 700)
         val safeResponse = AppFileLogger.redactForDiagnostics(response, 1_500)
-        liveSteps[index] = "$kind|$safeLabel" + "\u001e" + safeRequest + "\u001d" + safeResponse
+        steps[index] = "$kind|$safeLabel" + "\u001e" + safeRequest + "\u001d" + safeResponse
         AppFileLogger.functionEvent("ChatTimeline", "stepDetail", "UPDATED",
             "index=$index kind=$kind outcome=${outcome ?: "unspecified"} requestChars=${request.length} responseChars=${response.length}")
-        persistLiveStepsSnapshot()
-        liveSheetRefresh?.invoke()
+        persistLiveStepsSnapshot(execution)
+        if (execution == null || appState?.isAgentExecutionVisible(execution) == true) {
+            (execution?.liveSheetRefresh ?: liveSheetRefresh)?.invoke()
+        }
     }
 
     internal fun prettyArgs(args: Map<String, String>): String = args.entries.joinToString("\n") {

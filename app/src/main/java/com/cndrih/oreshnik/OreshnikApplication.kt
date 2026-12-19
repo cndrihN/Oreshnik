@@ -36,6 +36,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
+import java.util.concurrent.ConcurrentHashMap
 import com.cndrih.oreshnik.mcp.McpSdkConnectionManager
 
 /** App-private diagnostics. Credentials and authorization headers are redacted before persistence. */
@@ -314,24 +315,84 @@ class OreshnikApplication : Application() {
         AdaptiveResourceManager(this)
     }
 
-    /** Shared execution journal state survives Activity recreation inside this process. */
+    /** Durable run history is shared, while live execution state is isolated per conversation. */
     private val _taskRuns = MutableStateFlow<List<TaskRun>>(emptyList())
     val taskRuns: StateFlow<List<TaskRun>> = _taskRuns.asStateFlow()
-    /** All TaskRunStore instances in recreated Activities serialize writes through this process lock. */
     internal val taskRunWriteMutex = Mutex()
     private val agentRecoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val agentExecutions = ConcurrentHashMap<String, AgentTaskExecutionState>()
+    private val idleFollowUpGate = AgentTaskFollowUpGate()
+
+    @Volatile private var visibleConversationKey: String? = null
 
     internal fun publishTaskRuns(snapshot: List<TaskRun>) {
         _taskRuns.value = snapshot.sortedByDescending { it.startedAt }.take(50)
     }
 
-    /** Agent work is process-scoped rather than Activity-scoped so it can continue while the UI is backgrounded. */
+    private fun executionKey(sessionId: String?, incognito: Boolean): String =
+        if (incognito) AgentTaskExecutionState.INCOGNITO_KEY else "session:${sessionId.orEmpty()}"
+
+    /** Called whenever Chat navigation selects a conversation. */
+    internal fun setVisibleConversation(sessionId: String?, incognito: Boolean) {
+        val key = executionKey(sessionId, incognito)
+        visibleConversationKey = key
+        val progress = agentExecutions[key]?.progress
+        foregroundActivity?.get()?.let { activity ->
+            activity.runOnUiThread {
+                if (visibleConversationKey == key) activity.renderAgentProgress(progress)
+            }
+        }
+    }
+
+    /** Task coroutine context takes precedence over the selected conversation. */
+    internal fun currentAgentExecution(): AgentTaskExecutionState? =
+        AgentTaskExecutionContext.current() ?: visibleConversationKey?.let(agentExecutions::get)
+
+    internal fun isAgentExecutionVisible(execution: AgentTaskExecutionState): Boolean =
+        visibleConversationKey == execution.key
+
+    /** Register one independent task for a conversation. A task in another chat is unaffected. */
+    internal fun createAgentExecution(
+        sessionId: String?,
+        incognito: Boolean,
+        placeholderTimestamp: Long
+    ): AgentTaskExecutionState = synchronized(agentExecutions) {
+        val key = executionKey(sessionId, incognito)
+        val existing = agentExecutions[key]
+        check(existing?.job?.isActive != true) {
+            "A task is already running in this conversation."
+        }
+        AgentTaskExecutionState(sessionId, incognito, placeholderTimestamp).also {
+            agentExecutions[key] = it
+        }
+    }
+
+    internal fun removeAgentExecution(execution: AgentTaskExecutionState) {
+        agentExecutions.remove(execution.key, execution)
+    }
+
+    internal fun hasActiveAgentTasks(): Boolean =
+        agentExecutions.values.any { it.job?.isActive == true }
+
+    internal fun activeAgentTaskPlaceholders(): Set<Long> =
+        agentExecutions.values.filter { it.job?.isActive == true }
+            .mapNotNull { it.placeholderTimestamp.takeIf { stamp -> stamp > 0L } }
+            .toSet()
+
+    internal fun cancelActiveAgentTasks(reason: String) {
+        agentExecutions.values.forEach { execution ->
+            execution.job?.takeIf { it.isActive }?.cancel(CancellationException(reason))
+        }
+    }
+
+    /** App-level exception recovery is tied to the coroutine's task, never the selected chat. */
     val agentTaskScope = CoroutineScope(
-        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { _, failure ->
+        SupervisorJob() + Dispatchers.Main.immediate + CoroutineExceptionHandler { coroutineContext, failure ->
             if (failure !is CancellationException) {
                 AppFileLogger.error("AgentCoroutine", "Uncaught process-scoped agent coroutine failure", failure)
-                val runId = activeAgentRunId
-                if (!runId.isNullOrBlank()) {
+                val failedExecution = coroutineContext[AgentTaskContextElement]?.state
+                val runId = failedExecution?.runId
+                if (failedExecution != null && !runId.isNullOrBlank()) {
                     val safeDetail = AppFileLogger.redactForDiagnostics(
                         failure.message ?: failure.javaClass.simpleName,
                         500
@@ -344,22 +405,14 @@ class OreshnikApplication : Application() {
                         }.getOrNull()
                         if (failedRun != null) {
                             withContext(Dispatchers.Main.immediate) {
-                                if (activeAgentRunId == runId) {
-                                    val task = activeAgentTask
-                                    if (task?.isActive == true) {
-                                        task.cancel(CancellationException("Agent task failed unexpectedly."))
-                                    } else {
-                                        activeAgentTask = null
-                                        activeAgentRunId = null
-                                        activeAgentPlaceholderTimestamp = null
-                                        activeAgentSessionId = null
-                                        activeAgentIncognito = false
-                                        clearAgentProgress(failedRun.placeholderTimestamp)
-                                        agentTaskFollowUpGate.closeAndDrain()
-                                        com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
-                                        refreshForegroundChat()
-                                    }
+                                failedExecution.job?.cancel(CancellationException("Agent task failed unexpectedly."))
+                                clearAgentProgress(failedExecution.placeholderTimestamp)
+                                failedExecution.followUpGate.closeAndDrain()
+                                removeAgentExecution(failedExecution)
+                                if (!hasActiveAgentTasks()) {
+                                    com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
                                 }
+                                refreshForegroundChat()
                             }
                         }
                     }
@@ -367,19 +420,32 @@ class OreshnikApplication : Application() {
             }
         }
     )
-    @Volatile var activeAgentTask: Job? = null
-    @Volatile var activeAgentRunId: String? = null
-    @Volatile var activeAgentPlaceholderTimestamp: Long? = null
-    @Volatile var activeAgentSessionId: String? = null
-    @Volatile var activeAgentIncognito: Boolean = false
-    @Volatile var activeAgentProgress: AgentTaskProgress? = null
-        private set
-    @Volatile private var lastProgressDiagnosticAt: Long = 0L
 
-    /**
-     * Publish long-running process state to the active chat without persisting it as assistant text.
-     * ETA is derived only when an operation reports a numeric fraction; otherwise the row remains indeterminate.
-     */
+    /** Compatibility accessors resolve the coroutine task first, then the visible conversation. */
+    var activeAgentTask: Job?
+        get() = currentAgentExecution()?.job
+        set(value) { currentAgentExecution()?.job = value }
+
+    var activeAgentRunId: String?
+        get() = currentAgentExecution()?.runId
+        set(value) { currentAgentExecution()?.runId = value }
+
+    var activeAgentPlaceholderTimestamp: Long?
+        get() = currentAgentExecution()?.placeholderTimestamp
+        set(value) { currentAgentExecution()?.placeholderTimestamp = value ?: 0L }
+
+    var activeAgentSessionId: String?
+        get() = currentAgentExecution()?.sessionId
+        set(value) { currentAgentExecution()?.sessionId = value }
+
+    var activeAgentIncognito: Boolean
+        get() = currentAgentExecution()?.incognito ?: false
+        set(value) { currentAgentExecution()?.incognito = value }
+
+    val activeAgentProgress: AgentTaskProgress?
+        get() = currentAgentExecution()?.progress
+
+    /** Publish progress to the exact task that owns the placeholder. */
     @Synchronized
     fun updateAgentProgress(
         placeholderTimestamp: Long,
@@ -390,8 +456,12 @@ class OreshnikApplication : Application() {
         etaMillis: Long? = null,
         newOperation: Boolean = false
     ) {
+        val execution = AgentTaskExecutionContext.current()
+            ?: agentExecutions.values.firstOrNull { it.placeholderTimestamp == placeholderTimestamp }
+            ?: return
+        if (execution.placeholderTimestamp != placeholderTimestamp) return
         val now = SystemClock.elapsedRealtime()
-        val previous = if (newOperation) null else activeAgentProgress?.takeIf {
+        val previous = if (newOperation) null else execution.progress?.takeIf {
             it.placeholderTimestamp == placeholderTimestamp && it.title == title
         }
         val startedAt = previous?.startedAtElapsedRealtime ?: now
@@ -416,36 +486,47 @@ class OreshnikApplication : Application() {
             startedAtElapsedRealtime = startedAt,
             updatedAtElapsedRealtime = now
         )
-        activeAgentProgress = snapshot
+        execution.progress = snapshot
         if (previous == null || previous.percent != snapshot.percent ||
-            previous.detail != snapshot.detail || now - lastProgressDiagnosticAt >= 5_000L
+            previous.detail != snapshot.detail || now - execution.lastProgressDiagnosticAt >= 5_000L
         ) {
-            lastProgressDiagnosticAt = now
+            execution.lastProgressDiagnosticAt = now
             AppFileLogger.functionEvent(
                 "AgentProgress", "update", "VISIBLE",
                 "title=${snapshot.title} percent=${snapshot.percent ?: "indeterminate"} " +
                     "etaAvailable=${snapshot.etaMillis != null} elapsedMs=$elapsed"
             )
         }
-        foregroundActivity?.get()?.let { activity ->
-            activity.runOnUiThread { activity.renderAgentProgress(snapshot) }
+        if (isAgentExecutionVisible(execution)) {
+            foregroundActivity?.get()?.let { activity ->
+                activity.runOnUiThread {
+                    if (isAgentExecutionVisible(execution)) activity.renderAgentProgress(snapshot)
+                }
+            }
         }
     }
 
     @Synchronized
     fun clearAgentProgress(placeholderTimestamp: Long) {
-        val current = activeAgentProgress
+        val execution = AgentTaskExecutionContext.current()
+            ?: agentExecutions.values.firstOrNull { it.placeholderTimestamp == placeholderTimestamp }
+            ?: return
+        val current = execution.progress
         if (current?.placeholderTimestamp != placeholderTimestamp) return
-        activeAgentProgress = null
+        execution.progress = null
         AppFileLogger.functionEvent("AgentProgress", "clear", "COMPLETE", "elapsedMs=" +
             (SystemClock.elapsedRealtime() - current.startedAtElapsedRealtime).coerceAtLeast(0L))
-        foregroundActivity?.get()?.let { activity ->
-            activity.runOnUiThread { activity.renderAgentProgress(null) }
+        if (isAgentExecutionVisible(execution)) {
+            foregroundActivity?.get()?.let { activity ->
+                activity.runOnUiThread {
+                    if (isAgentExecutionVisible(execution)) activity.renderAgentProgress(null)
+                }
+            }
         }
     }
 
-    /** Shared, synchronized follow-up and composer idempotency gates for the process-scoped task. */
-    internal val agentTaskFollowUpGate = AgentTaskFollowUpGate()
+    internal val agentTaskFollowUpGate: AgentTaskFollowUpGate
+        get() = currentAgentExecution()?.followUpGate ?: idleFollowUpGate
     internal val chatSubmissionGate = ChatSubmissionGate()
 
     private var lastChatMessageTimestamp: Long = 0L

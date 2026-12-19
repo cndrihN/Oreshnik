@@ -165,37 +165,52 @@ class TaskRunStore(context: Context, private val roomMirror: RoomStoreMirror? = 
         failed
     }
 
-    suspend fun recoverInterruptedInRoom() = writeMutex.withLock {
-        val now = System.currentTimeMillis()
-        val elapsed = SystemClock.elapsedRealtime()
-        val bootEpoch = now - elapsed
-        persistRoom(listFromRoom().map { run ->
-            if (run.status != "running") run else {
-                val recoveredSwarm = run.swarmExecution?.let { snapshot ->
-                    SwarmExecutionReducer.reduce(
-                        current = snapshot,
-                        conversationId = run.conversationId,
-                        placeholderTimestamp = run.placeholderTimestamp,
-                        event = SwarmLifecycleEvent(
-                            runId = snapshot.runId,
-                            type = SwarmLifecycleEventType.ORCHESTRATION_FAILED,
-                            atEpochMillis = now,
-                            detail = "Execution was interrupted when Oreshnik closed.",
-                            taskRunId = run.id
-                        ),
-                        eventElapsedRealtime = elapsed,
-                        bootTimeEpoch = bootEpoch
+    /**
+     * Mark only orphaned runs as interrupted. Active placeholders are supplied by the process task
+     * registry so Activity recreation cannot accidentally terminate a task in another conversation.
+     */
+    suspend fun recoverInterruptedInRoom(activePlaceholders: Set<Long> = emptySet()): List<TaskRun> =
+        writeMutex.withLock {
+            val now = System.currentTimeMillis()
+            val elapsed = SystemClock.elapsedRealtime()
+            val bootEpoch = now - elapsed
+            val existing = listFromRoom()
+            val recovered = existing.map { run ->
+                if (run.status != "running" || run.placeholderTimestamp in activePlaceholders) run else {
+                    val recoveredSwarm = run.swarmExecution?.let { snapshot ->
+                        SwarmExecutionReducer.reduce(
+                            current = snapshot,
+                            conversationId = run.conversationId,
+                            placeholderTimestamp = run.placeholderTimestamp,
+                            event = SwarmLifecycleEvent(
+                                runId = snapshot.runId,
+                                type = SwarmLifecycleEventType.ORCHESTRATION_FAILED,
+                                atEpochMillis = now,
+                                detail = "Execution was interrupted when Oreshnik closed.",
+                                taskRunId = run.id
+                            ),
+                            eventElapsedRealtime = elapsed,
+                            bootTimeEpoch = bootEpoch
+                        )
+                    }
+                    run.copy(
+                        status = "interrupted",
+                        finishedAt = now,
+                        detail = "The app process stopped before this task completed. The saved conversation is available to continue.",
+                        events = (run.events + TaskRunEvent(
+                            now, "warning", "Task interrupted",
+                            "The process ended before the model completed. Completed tool actions were not replayed."
+                        )).takeLast(100),
+                        swarmExecution = recoveredSwarm
                     )
                 }
-                run.copy(
-                    status = "failed",
-                    finishedAt = now,
-                    detail = "App closed before this task completed.",
-                    swarmExecution = recoveredSwarm
-                )
             }
-        })
-    }
+            val interruptedIds = recovered.filter { it.status == "interrupted" && existing.any { old ->
+                old.id == it.id && old.status == "running"
+            } }.map { it.id }.toSet()
+            persistRoom(recovered)
+            recovered.filter { it.id in interruptedIds }
+        }
 
     suspend fun clearFinishedInRoom() = writeMutex.withLock {
         val mirror = roomMirror
