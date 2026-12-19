@@ -129,30 +129,71 @@ class UbuntuDesktopEndToEndTest {
                 assertNotNull("The in-app desktop did not expose its user VNC password/copy hint.", credentialHint.get())
                 val clipboardManager = desktopActivity!!.getSystemService(ClipboardManager::class.java)
                 assertNotNull("The desktop activity has no ClipboardManager.", clipboardManager)
+                val clipboard = clipboardManager!!
+
+                // Android restricts clipboard read-back to a foreground/focused app on
+                // modern releases. Confirm the real desktop Activity owns window focus
+                // before tapping the hint and again immediately before reading the clip.
+                val desktopHasFocus = waitUntil(5_000L) {
+                    var focused = false
+                    instrumentation.runOnMainSync {
+                        val activity = desktopActivity!!
+                        focused = !activity.isFinishing && !activity.isDestroyed &&
+                            activity.hasWindowFocus() && activity.window.decorView.isShown
+                    }
+                    focused
+                }
+                assertTrue(
+                    "Ubuntu desktop Activity is not foregrounded; clipboard access would be restricted.",
+                    desktopHasFocus
+                )
+
                 val clipboardChanged = CountDownLatch(1)
                 val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
                     clipboardChanged.countDown()
                 }
-                clipboardManager!!.addPrimaryClipChangedListener(clipboardListener)
+                clipboard.addPrimaryClipChangedListener(clipboardListener)
                 try {
+                    val hintVisible = AtomicReference(false)
+                    val hintClickable = AtomicReference(false)
+                    val clickAccepted = AtomicReference(false)
                     instrumentation.runOnMainSync {
                         val hint = credentialHint.get()!!
-                        assertTrue("The VNC password hint must be visible and clickable.",
-                            hint.isShown && hint.isEnabled && hint.isClickable && hint.hasOnClickListeners())
-                        assertTrue("The VNC password hint click was not handled.", hint.performClick())
+                        hintVisible.set(hint.isShown)
+                        hintClickable.set(hint.isEnabled && hint.isClickable && hint.hasOnClickListeners())
+                        clickAccepted.set(hint.performClick())
                     }
+                    assertTrue("The VNC password hint is not visible.", hintVisible.get())
+                    assertTrue("The VNC password hint is not enabled/clickable.", hintClickable.get())
+                    assertTrue("The VNC password hint click was not handled.", clickAccepted.get())
                     assertTrue("Tapping the VNC password hint did not update the system clipboard.",
                         clipboardChanged.await(5, TimeUnit.SECONDS))
+
+                    val desktopStillHasFocus = waitUntil(3_000L) {
+                        var focused = false
+                        instrumentation.runOnMainSync {
+                            val activity = desktopActivity!!
+                            focused = !activity.isFinishing && !activity.isDestroyed &&
+                                activity.hasWindowFocus() && activity.window.decorView.isShown
+                        }
+                        focused
+                    }
+                    assertTrue(
+                        "Ubuntu desktop lost foreground/window focus before clipboard read-back.",
+                        desktopStillHasFocus
+                    )
+
                     val copiedPassword = AtomicReference<String?>()
                     instrumentation.runOnMainSync {
+                        // Read from the focused desktop Activity's context on its UI thread.
                         copiedPassword.set(
-                            clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(desktopActivity!!)?.toString()
+                            clipboard.primaryClip?.getItemAt(0)?.coerceToText(desktopActivity!!)?.toString()
                         )
                     }
                     assertEquals("Tapping the desktop VNC password hint did not copy the password.",
                         vncPassword, copiedPassword.get())
                 } finally {
-                    clipboardManager.removePrimaryClipChangedListener(clipboardListener)
+                    clipboard.removePrimaryClipChangedListener(clipboardListener)
                 }
 
                 val websocketStatus = websocketHandshake(6080)
