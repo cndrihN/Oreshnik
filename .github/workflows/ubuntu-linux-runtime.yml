@@ -116,7 +116,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const targetBranch = (context.ref || "").replace(/^refs\\/heads\\//, "");
+            const targetBranch = String(context.ref || "").replace("refs/heads/", "");
             const instrumentationOnly = process.env.INSTRUMENTATION_ONLY === "true";
             const androidInputsChanged = process.env.ANDROID_CHANGED === "true";
             core.info("Target branch: " + targetBranch + "; instrumentation-only: " + instrumentationOnly);
