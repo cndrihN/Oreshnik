@@ -101,7 +101,7 @@ class UbuntuDesktopService : Service() {
                         Xtigervnc :1 -desktop "Oreshnik Ubuntu Desktop" \
                           -geometry 1280x720 -depth 24 -rfbport 5901 -localhost yes \
                           -SecurityTypes VncAuth -PasswordFile "${'$'}VNC_DIR/passwd" \
-                          -ac > "${'$}VNC_DIR/Xtigervnc.log" 2>&1 &
+                          -ac > "${'$'}VNC_DIR/Xtigervnc.log" 2>&1 &
                         XVNC_PID=${'$'}!
                         XVNC_READY=0
                         for attempt in ${'$'}(seq 1 60); do
