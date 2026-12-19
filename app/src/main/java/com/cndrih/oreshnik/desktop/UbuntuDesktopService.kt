@@ -124,12 +124,12 @@ class UbuntuDesktopService : Service() {
 
                         export DISPLAY=:1
                         unset XAUTHORITY
-                        dbus-run-session -- startxfce4 > "${'$'}VNC_DIR/xfce.log" 2>&1 &
+                        dbus-run-session -- xfce4-session > "${'$'}VNC_DIR/xfce.log" 2>&1 &
                         XFCE_PID=${'$'}!
                         XFCE_READY=0
                         for attempt in ${'$'}(seq 1 60); do
                           if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
-                            echo 'XFCE session launcher exited early.' >&2
+                            echo 'XFCE session manager exited early.' >&2
                             tail -n 100 "${'$'}VNC_DIR/xfce.log" >&2 || true
                             exit 73
                           fi
@@ -144,7 +144,7 @@ class UbuntuDesktopService : Service() {
                           sleep 0.5
                         done
                         if [ "${'$'}XFCE_READY" -ne 1 ]; then
-                          echo 'XFCE session did not become ready on display :1.' >&2
+                          echo 'XFCE session manager, panel, desktop and window manager did not become ready on display :1.' >&2
                           tail -n 100 "${'$'}VNC_DIR/xfce.log" >&2 || true
                           ps -ef >&2 || true
                           exit 74

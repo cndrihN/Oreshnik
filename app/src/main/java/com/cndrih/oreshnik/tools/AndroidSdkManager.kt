@@ -246,7 +246,6 @@ class AndroidSdkManager(context: Context) {
             "zipalign" to "build-tools/36.0.0/zipalign",
             "apksigner" to "build-tools/36.0.0/apksigner",
             "d8" to "build-tools/36.0.0/d8",
-            "ndk-build" to "ndk/$NDK_VERSION/ndk-build",
             "clang" to "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang",
             "clang++" to "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/clang++",
             "llvm-ar" to "ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-aarch64/bin/llvm-ar",
@@ -272,6 +271,37 @@ class AndroidSdkManager(context: Context) {
                 Os.symlink(guestRelativeTarget, target.absolutePath)
             }.onFailure { AppFileLogger.warn("AndroidSdk", "Unable to create Ubuntu SDK PATH link for $name", it) }
         }
+
+        // ndk-build is a shell launcher that resolves its sibling build/ directory
+        // relative to $0. A symlink under /usr/local/bin changes $0 and makes it
+        // look for /usr/local/bin/build/ndk-build. Use a wrapper that execs the
+        // canonical launcher path inside Ubuntu so its own relative lookup works.
+        val ndkBuildLauncher = File(sdkRoot, "ndk/$NDK_VERSION/ndk-build")
+        val ndkBuildCommand = File(bin, "ndk-build")
+        runCatching {
+            if (ndkBuildCommand.exists() || Files.isSymbolicLink(ndkBuildCommand.toPath())) {
+                Files.delete(ndkBuildCommand.toPath())
+            }
+            require(ndkBuildLauncher.isFile) {
+                "Android NDK launcher is missing: ${ndkBuildLauncher.absolutePath}"
+            }
+            val ndkBuildGuestPath = "/opt/android-sdk/ndk/$NDK_VERSION/ndk-build"
+            ndkBuildCommand.writeText(
+                """
+                #!/bin/sh
+                set -eu
+                if [ ! -x "$ndkBuildGuestPath" ]; then
+                    printf 'Android NDK launcher not found: %s\n' "$ndkBuildGuestPath" >&2
+                    exit 127
+                fi
+                exec "$ndkBuildGuestPath" "${'$'}@"
+                """.trimIndent() + "\n"
+            )
+            Os.chmod(ndkBuildCommand.absolutePath, 0x1ed) // 0755
+        }.onFailure {
+            AppFileLogger.warn("AndroidSdk", "Unable to install the Ubuntu ndk-build command wrapper", it)
+        }
+
     }
 
     /**
