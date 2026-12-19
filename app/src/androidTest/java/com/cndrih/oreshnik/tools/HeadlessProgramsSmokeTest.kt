@@ -26,6 +26,8 @@ class HeadlessProgramsSmokeTest {
         assertTrue("The XAPK must include the bundled Ubuntu ARM64 rootfs.", ubuntu.isBundledPayloadPresent())
         if (!ubuntu.isInstalled()) ubuntu.installBundled()
         assertTrue("Ubuntu ARM64 userspace did not become ready.", ubuntu.isInstalled())
+        val sdk = AndroidSdkManager(context).installOrUpdate()
+        assertTrue("Ubuntu Android SDK/NDK component did not verify: ${sdk.message}", sdk.installed)
 
         val access = WorkspaceFolderAccess(context)
         assertTrue("Headless program smoke tests must use Oreshnik's private workspace.", !access.isExternalSelected)
@@ -203,10 +205,14 @@ finally:
         try {
             val categoryEditor = categoryPreferences.edit()
             smokeCategories.forEach { categoryEditor.putBoolean(it, true) }
-            check(categoryEditor.commit()) { "Could not enable required command categories for isolated runtime smoke tests." }
+            if (!categoryEditor.commit()) {
+                failures += "Could not enable required command categories for isolated runtime smoke tests."
+            }
 
             val tool = WorkspaceCommandTool(context, access)
-            val inventory = tool.availableCommands().toSet()
+            val inventory = runCatching { tool.availableCommands().toSet() }
+                .onFailure { failures += "Could not enumerate Ubuntu workspace commands: ${it.message}" }
+                .getOrDefault(emptySet())
             val requiredPrograms = programs.map { it.command } + listOf(
                 "novnc_proxy", "Xtigervnc", "tigervncserver",
                 "thunar", "mousepad", "xfce4-settings-manager", "xfce4-appfinder",
@@ -217,41 +223,49 @@ finally:
             if (setOf("vncpasswd", "tigervncpasswd").none { it in inventory }) {
                 missing += "vncpasswd or tigervncpasswd"
             }
-            assertTrue("The Ubuntu command inventory is missing bundled programs: $missing", missing.isEmpty())
+            if (missing.isNotEmpty()) failures += "The Ubuntu command inventory is missing bundled programs: $missing"
 
             programs.forEach { program ->
-                val result = tool.execute(
-                    ToolRequest(
-                        arguments = mapOf(
-                            "action" to "run",
-                            "project" to project.name,
-                            "command" to program.command,
-                            "args" to JSONArray(program.args).toString(),
-                            "timeout_seconds" to program.timeoutSeconds.toString()
+                try {
+                    val result = tool.execute(
+                        ToolRequest(
+                            arguments = mapOf(
+                                "action" to "run",
+                                "project" to project.name,
+                                "command" to program.command,
+                                "args" to JSONArray(program.args).toString(),
+                                "timeout_seconds" to program.timeoutSeconds.toString()
+                            )
                         )
                     )
-                )
-                assertTrue(
-                    "${program.command} failed through workspace_command: ${result.output.take(1200)}",
-                    result.success && result.output.contains("Exit code: 0")
-                )
-                val hasExpectedOutput = program.expectedOutputFile?.let { relative ->
-                    val outputFile = File(project, relative).canonicalFile
-                    outputFile.path.startsWith(project.canonicalPath + File.separator) &&
-                        outputFile.isFile && outputFile.length() > 0L
-                } ?: result.output.substringAfter("Exit code: 0").isNotBlank()
-                assertTrue(
-                    "${program.command} produced neither its expected output file nor version/help text through workspace_command.",
-                    hasExpectedOutput
-                )
+                    if (!result.success || !result.output.contains("Exit code: 0")) {
+                        failures += "${program.command} failed through workspace_command: ${result.output.take(1200)}"
+                    }
+                    val hasExpectedOutput = program.expectedOutputFile?.let { relative ->
+                        val outputFile = File(project, relative).canonicalFile
+                        outputFile.path.startsWith(project.canonicalPath + File.separator) &&
+                            outputFile.isFile && outputFile.length() > 0L
+                    } ?: result.output.substringAfter("Exit code: 0").isNotBlank()
+                    if (!hasExpectedOutput) {
+                        failures += "${program.command} produced neither its expected output file nor version/help text through workspace_command."
+                    }
+                } catch (error: Throwable) {
+                    failures += "${program.command} threw ${error.javaClass.simpleName}: ${error.message}"
+                }
             }
         } finally {
             val restoreCategories = categoryPreferences.edit()
             previousCategoryValues.forEach { (key, value) ->
                 if (value == null) restoreCategories.remove(key) else restoreCategories.putBoolean(key, value)
             }
-            check(restoreCategories.commit()) { "Could not restore tool-category settings after the runtime smoke test." }
+            if (!restoreCategories.commit()) {
+                failures += "Could not restore tool-category settings after the runtime smoke test."
+            }
             project.deleteRecursively()
         }
+        assertTrue(
+            "Headless Ubuntu smoke test collected ${failures.size} failure(s):\n" + failures.joinToString("\n"),
+            failures.isEmpty()
+        )
     }
 }
