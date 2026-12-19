@@ -1,0 +1,6 @@
+# Keep actionlint aware that this workflow targets the GitHub-hosted ARM64 image
+# label used by this repository, which may not yet be in actionlint's built-in list.
+paths:
+  .github/workflows/ubuntu-linux-runtime.yml:
+    ignore:
+      - 'label "ubuntu-26\.04-arm" is unknown\. available labels are .+'
