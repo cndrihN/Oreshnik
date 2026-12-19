@@ -101,7 +101,13 @@ class RoomStoreMirror(private val database: AgentDatabase) {
 
     private fun metadataOnly(items: List<ConversationSessionEntity>): List<ConversationSessionEntity> =
         items.map { item ->
-            val payload = JSONObject(item.payloadJson).apply { remove("messages") }
+            val payload = JSONObject(item.payloadJson).apply {
+                // Keep the expected normalized message count, including zero, after removing
+                // the compatibility array. This lets an untouched empty session be verified
+                // on later compaction passes instead of blocking every subsequent pass.
+                optJSONArray("messages")?.let { put("_normalizedMessageCount", it.length()) }
+                remove("messages")
+            }
             item.copy(payloadJson = payload.toString())
         }
 
@@ -169,9 +175,19 @@ class RoomStoreMirror(private val database: AgentDatabase) {
                     val messages = JSONObject(session.payloadJson).optJSONArray("messages")
                     val positions = normalizedPositions[session.id].orEmpty()
                     if (messages == null) {
-                        // A metadata-only row has no original payload length to compare against.
-                        // Do not treat an empty child table as proof that a conversation was saved.
-                        positions.isNotEmpty() && hasCompleteNormalizedMessagePositions(positions)
+                        val payload = JSONObject(session.payloadJson)
+                        val expectedCount = payload.optInt("_normalizedMessageCount", -1)
+                        when {
+                            expectedCount >= 0 ->
+                                hasCompleteNormalizedMessagePositions(positions, expectedCount)
+                            positions.isNotEmpty() ->
+                                hasCompleteNormalizedMessagePositions(positions)
+                            // Legacy metadata-only empty conversations have no count marker.
+                            // Their untouched default title is the only safe indication that
+                            // they were intentionally empty rather than truncated.
+                            session.title == "New conversation" -> true
+                            else -> false
+                        }
                     } else {
                         hasCompleteNormalizedMessagePositions(positions, messages.length())
                     }

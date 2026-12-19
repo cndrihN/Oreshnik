@@ -45,6 +45,10 @@ class ActivityRecreationSessionRestoreTest {
             // MainActivity runs this startup path before restoring the active chat. It compacts
             // the legacy payload to metadata-only after confirming normalized child rows exist.
             // This regression catches REPLACE-triggered ON DELETE CASCADE data loss.
+            assertTrue(
+                "compactSessionPayloadsAndWait() returned false; the regression test did not exercise payload compaction.",
+                application.roomStoreMirror.compactSessionPayloadsAndWait()
+            )
             sessionStore.ensureInitializedInRoom(agentId, emptyList())
             assertEquals("Startup compaction deleted normalized transcript rows.",
                 transcript, sessionStore.findFromRoom(created.id)?.messages)

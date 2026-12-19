@@ -14,6 +14,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.cndrih.oreshnik.MainActivity
 import com.cndrih.oreshnik.R
 import com.cndrih.oreshnik.tools.ToolRequest
+import com.cndrih.oreshnik.tools.AndroidSdkManager
 import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import com.cndrih.oreshnik.tools.WorkspaceCommandTool
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
@@ -43,7 +44,11 @@ class UbuntuDesktopEndToEndTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext.applicationContext
         val ubuntu = UbuntuRuntimeManager(context)
-        assertTrue("The complete XAPK must have installed the Ubuntu ARM64 rootfs first.", ubuntu.isInstalled())
+        assertTrue("The complete XAPK must include the Ubuntu ARM64 rootfs payload.", ubuntu.isBundledPayloadPresent())
+        if (!ubuntu.isInstalled()) ubuntu.installBundled()
+        assertTrue("Ubuntu ARM64 userspace did not become ready.", ubuntu.isInstalled())
+        val sdk = AndroidSdkManager(context).installOrUpdate()
+        assertTrue("Ubuntu Android SDK/NDK component did not verify: ${sdk.message}", sdk.installed)
 
         val monitor = instrumentation.addMonitor(UbuntuDesktopActivity::class.java.name, null, false)
         var desktopActivity: UbuntuDesktopActivity? = null

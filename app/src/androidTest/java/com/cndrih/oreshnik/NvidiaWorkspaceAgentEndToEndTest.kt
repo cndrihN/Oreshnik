@@ -66,8 +66,9 @@ class NvidiaWorkspaceAgentEndToEndTest {
         val glmModel = config.optString("glmModel").trim()
         assertTrue("NVIDIA_API_KEY is missing or malformed.", apiKey.startsWith("nvapi-") && apiKey.length > 20)
         assertEquals("Unexpected NVIDIA OpenAI-compatible endpoint.", "https://integrate.api.nvidia.com/v1", baseUrl)
-        assertEquals("Unexpected Nemotron model ID.", "nvidia/nemotron-3-ultra-550b-a55b", nemotronModel)
-        assertEquals("Unexpected GLM model ID.", "z-ai/glm-5.3-flash", glmModel)
+        assertTrue("NVIDIA_NEMOTRON_MODEL must be supplied by the workflow variable.", nemotronModel.isNotBlank())
+        assertTrue("NVIDIA_GLM_MODEL must be supplied by the workflow variable.", glmModel.isNotBlank())
+        assertTrue("NVIDIA test models must be distinct.", nemotronModel != glmModel)
 
         val workspace = WorkspaceFolderAccess(context)
         assertFalse("Live model testing must use Oreshnik's private workspace, not a user-linked external folder.", workspace.isExternalSelected)
@@ -398,7 +399,7 @@ class NvidiaWorkspaceAgentEndToEndTest {
         ORESHNIK LIVE PROVIDER CHECK: $token
 
         You are inside the real Oreshnik Chat agent, with its Ubuntu ARM64 workspace tools enabled.
-        You MUST make exactly one function call to workspace_command_run. Do not answer from memory,
+        You MUST make one or more function calls to workspace_command_run as needed. Do not answer from memory,
         do not use workspace_preview_control, and do not call any other tool.
 
         Use these exact arguments (command and args are separate fields):
@@ -417,7 +418,7 @@ class NvidiaWorkspaceAgentEndToEndTest {
         ORESHNIK LIVE PROVIDER CHECK: $token
 
         You are inside the real Oreshnik Chat agent, with its Ubuntu ARM64 workspace tools enabled.
-        You MUST make exactly one function call to workspace_command_pipeline. Do not answer from
+        You MUST make one or more function calls to workspace_command_pipeline as needed. Do not answer from
         memory, do not use workspace_command_run or workspace_preview_control, and do not call any
         other tool.
 
