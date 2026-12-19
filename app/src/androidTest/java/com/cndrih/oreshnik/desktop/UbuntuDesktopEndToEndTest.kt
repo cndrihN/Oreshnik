@@ -127,10 +127,33 @@ class UbuntuDesktopEndToEndTest {
                     credentialHint.set(findTextViewContaining(desktopActivity!!.window.decorView, "VNC password:"))
                 }
                 assertNotNull("The in-app desktop did not expose its user VNC password/copy hint.", credentialHint.get())
-                instrumentation.runOnMainSync { credentialHint.get()!!.performClick() }
-                val copiedPassword = (context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as ClipboardManager)
-                    .primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
-                assertEquals("Tapping the desktop VNC password hint did not copy the password.", vncPassword, copiedPassword)
+                val clipboardManager = desktopActivity!!.getSystemService(ClipboardManager::class.java)
+                assertNotNull("The desktop activity has no ClipboardManager.", clipboardManager)
+                val clipboardChanged = CountDownLatch(1)
+                val clipboardListener = ClipboardManager.OnPrimaryClipChangedListener {
+                    clipboardChanged.countDown()
+                }
+                clipboardManager!!.addPrimaryClipChangedListener(clipboardListener)
+                try {
+                    instrumentation.runOnMainSync {
+                        val hint = credentialHint.get()!!
+                        assertTrue("The VNC password hint must be visible and clickable.",
+                            hint.isShown && hint.isEnabled && hint.isClickable && hint.hasOnClickListeners())
+                        assertTrue("The VNC password hint click was not handled.", hint.performClick())
+                    }
+                    assertTrue("Tapping the VNC password hint did not update the system clipboard.",
+                        clipboardChanged.await(5, TimeUnit.SECONDS))
+                    val copiedPassword = AtomicReference<String?>()
+                    instrumentation.runOnMainSync {
+                        copiedPassword.set(
+                            clipboardManager.primaryClip?.getItemAt(0)?.coerceToText(desktopActivity!!)?.toString()
+                        )
+                    }
+                    assertEquals("Tapping the desktop VNC password hint did not copy the password.",
+                        vncPassword, copiedPassword.get())
+                } finally {
+                    clipboardManager.removePrimaryClipChangedListener(clipboardListener)
+                }
 
                 val websocketStatus = websocketHandshake(6080)
                 assertTrue("noVNC WebSocket did not upgrade successfully: $websocketStatus",
