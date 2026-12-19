@@ -82,6 +82,17 @@ jobs:
                   [[ "$changed" == app/schemas/* ]] && { echo "Room schema snapshot only; skipping APK rebuild inputs."; continue; }
                   case "$changed" in
                     .github/workflows/ubuntu-linux-runtime.yml) ;;
+                    app/build.gradle.kts)
+                      # A tracing-only androidTest dependency correction does not change the
+                      # production APK. Reuse the verified release/debug APKs and rebuild
+                      # only the instrumentation APK for this narrowly scoped dependency diff.
+                      if git diff --unified=0 "$BASE_SHA" "$GITHUB_SHA" -- app/build.gradle.kts |
+                        grep -E '^[+-]' |
+                        grep -Ev '^(---|\\+\\+\\+|[+-][[:space:]]*(//|androidTestImplementation\\("androidx\\.tracing:tracing(-ktx)?:1\\.2\\.0"\\)))' |
+                        grep -q .; then
+                        INSTRUMENTATION_ONLY=false
+                      fi
+                      ;;
                     *) INSTRUMENTATION_ONLY=false ;;
                   esac
                   case "$changed" in
