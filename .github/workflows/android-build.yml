@@ -209,7 +209,7 @@ jobs:
                   raise SystemExit("Release APK contains no DEX files.")
               for name in dex_names:
                   dex = package.read(name)
-                  if dex[:4] != b"dex\\n":
+                  if dex[:3] != b"dex" or dex[3] != 0x0a:
                       raise SystemExit(f"{name} is not a DEX file.")
                   string_ids_size, string_ids_off = struct.unpack_from("<II", dex, 56)
                   type_ids_size, type_ids_off = struct.unpack_from("<II", dex, 64)
@@ -218,7 +218,7 @@ jobs:
                   for index in range(string_ids_size):
                       offset = struct.unpack_from("<I", dex, string_ids_off + index * 4)[0]
                       _, offset = read_uleb128(dex, offset)
-                      end = dex.index(b"\\0", offset)
+                      end = dex.index(bytes([0]), offset)
                       strings[index] = dex[offset:end].decode("utf-8", errors="replace")
                   for index in range(class_defs_size):
                       class_idx = struct.unpack_from("<I", dex, class_defs_off + index * 32)[0]
