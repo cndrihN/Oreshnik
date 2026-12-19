@@ -258,7 +258,7 @@ class UbuntuDesktopService : Service() {
                         done
                         sleep 1
                         for stale in websockify Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-                          pkill -KILL -x "${' 2>/dev/null || true
+                          pkill -KILL -x "${'$'}stale" 2>/dev/null || true
                         done
                         rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
 
@@ -533,7 +533,7 @@ class UbuntuDesktopService : Service() {
                         pkill -TERM -x xfconfd 2>/dev/null || true
                         pkill -TERM -x xfce4-notifyd 2>/dev/null || true
                         pkill -TERM -x websockify 2>/dev/null || true
-                        pkill -TERM -x Xtigervnc 2>/dev/null || true
+                          pkill -TERM -x "${'$'}stale" 2>/dev/null || true
                     """.trimIndent()
                     val args = manager.commandArguments("bash", listOf("-c", stopScript), filesDir)
                     ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args).also(manager::configureProot).start().waitFor()
