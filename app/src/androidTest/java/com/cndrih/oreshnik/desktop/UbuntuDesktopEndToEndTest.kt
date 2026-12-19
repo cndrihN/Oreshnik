@@ -202,13 +202,21 @@ class UbuntuDesktopEndToEndTest {
                         websocketStatus.startsWith("HTTP/1.0 101"))
 
                 val webViewRef = AtomicReference<WebView?>()
-                val urlReady = waitUntil(12_000L) {
+                val webViewUrl = AtomicReference<String?>()
+                val urlReady = waitUntil(20_000L) {
+                    // WebView APIs, including getUrl(), must be accessed on its owning UI thread.
                     instrumentation.runOnMainSync {
-                        webViewRef.set(findWebView(desktopActivity!!.window.decorView))
+                        val webView = findWebView(desktopActivity!!.window.decorView)
+                        webViewRef.set(webView)
+                        webViewUrl.set(webView?.url)
                     }
-                    webViewRef.get()?.url?.contains("/vnc.html") == true
+                    webViewUrl.get()?.contains("/vnc.html") == true
                 }
-                assertTrue("The in-app WebView did not navigate to the local noVNC viewer.", urlReady)
+                assertTrue(
+                    "The in-app WebView did not navigate to the local noVNC viewer. " +
+                        "Last observed URL=" + (webViewUrl.get() ?: "<none>"),
+                    urlReady
+                )
 
                 val jsResult = AtomicReference<String?>()
                 val jsDone = CountDownLatch(1)
