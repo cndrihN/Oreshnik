@@ -570,14 +570,18 @@ jobs:
           fi
           ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$APK_NAME"
           sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS
+          sha256sum Oreshnik-ubuntu-runtime.xapk apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk > NVIDIA-TEST-SHA256SUMS
       - name: Upload complete XAPK and build evidence
         if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         uses: actions/upload-artifact@v7
         with:
-          name: Oreshnik-ubuntu-runtime-xapk
+          name: Oreshnik-ubuntu-runtime-nvidia-test-inputs
           path: |
             Oreshnik-ubuntu-runtime.xapk
             XAPK-SHA256SUMS
+            NVIDIA-TEST-SHA256SUMS
+            apks/Oreshnik-debug.apk
+            apks/Oreshnik-androidTest.apk
             ubuntu-runtime/ubuntu-runtime.properties
             ubuntu-runtime/ubuntu-runtime.sha256
             apks/Oreshnik-androidTest.apk
@@ -685,40 +689,14 @@ jobs:
           UPSTREAM_RUN: ${{ github.run_id }}
           MAIN_OBB_NAME: ${{ steps.package-metadata.outputs.main_obb_name }}
           PATCH_OBB_NAME: ${{ steps.package-metadata.outputs.patch_obb_name }}
-          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
-          NVIDIA_API_BASE_URL: ${{ vars.NVIDIA_API_BASE_URL }}
-          NVIDIA_NEMOTRON_MODEL: ${{ vars.NVIDIA_NEMOTRON_MODEL }}
-          NVIDIA_GLM_MODEL: ${{ vars.NVIDIA_GLM_MODEL }}
         run: |
           set -euo pipefail
-          : "${NVIDIA_API_KEY:?NVIDIA_API_KEY repository secret is required for live Chat/tool tests}"
-          : "${NVIDIA_API_BASE_URL:?NVIDIA_API_BASE_URL repository variable is required}"
-          : "${NVIDIA_NEMOTRON_MODEL:?NVIDIA_NEMOTRON_MODEL repository variable is required}"
-          : "${NVIDIA_GLM_MODEL:?NVIDIA_GLM_MODEL repository variable is required}"
-          NVIDIA_CONFIG="$RUNNER_TEMP/oreshnik-nvidia-ci-config.json"
-          python3 - "$NVIDIA_CONFIG" <<'PY'
-          import json
-          import os
-          import pathlib
-          import sys
-          payload = {
-              "apiKey": os.environ["NVIDIA_API_KEY"],
-              "baseUrl": os.environ["NVIDIA_API_BASE_URL"],
-              "nemotronModel": os.environ["NVIDIA_NEMOTRON_MODEL"],
-              "glmModel": os.environ["NVIDIA_GLM_MODEL"],
-          }
-          target = pathlib.Path(sys.argv[1])
-          target.write_text(json.dumps(payload), encoding="utf-8")
-          target.chmod(0o600)
-          PY
           REMOTE_SCRIPT="$RUNNER_TEMP/oreshnik-oracle-android16.sh"
           REMOTE_PATH="/tmp/oreshnik-oracle-android16-$UPSTREAM_RUN.sh"
-          REMOTE_CONFIG_PATH="/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN/nvidia-ci-config.json"
           cat > "$REMOTE_SCRIPT" <<'REMOTE_SCRIPT_CONTENT'
           set -euo pipefail
           D=127.0.0.1:5555
           PACKAGE=com.cndrih.oreshnik
-          APP_FILES_DIR="/data/user/0/$PACKAGE/files"
           RELEASE_DIR="/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN"
           EXTRACT_DIR="$RELEASE_DIR/xapk"
           REPORT="/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN"
@@ -726,11 +704,7 @@ jobs:
           : > "$REPORT/execution-status.txt"
           exec > >(tee -a "$REPORT/remote-execution.log") 2>&1
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
-          cleanup_nvidia_ci_config() {
-            rm -f "$RELEASE_DIR/nvidia-ci-config.json"
-            adb -s "$D" shell rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
-          }
-          trap 'status=$?; trap - EXIT; cleanup_nvidia_ci_config; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          trap 'status=$?; trap - EXIT; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           sha256sum -c XAPK-SHA256SUMS
@@ -909,7 +883,6 @@ jobs:
             adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
             adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME" | tee -a "$REPORT/obb-install.txt"
           fi
-          test -s "$RELEASE_DIR/nvidia-ci-config.json"
           
           echo "===== Launch Oreshnik with its declared launcher activity ====="
           adb -s "$D" logcat -c
@@ -959,22 +932,6 @@ jobs:
           grep -q 'uid=' "$REPORT/debug-target-run-as.txt"
           printf 'Instrumentation target: Oreshnik-debug.apk (unminified, debuggable).\n' | tee "$REPORT/instrumentation-target.txt"
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-androidTest.apk"
-          ADB_SHELL_UID="$(adb -s "$D" shell id -u | tr -d '\r')"
-          [[ "$ADB_SHELL_UID" == "0" ]] || { echo "::error::Root ADB shell is required to stage the NVIDIA test config with the app UID."; exit 1; }
-          APP_OWNER="$(adb -s "$D" shell stat -c '%u:%g' "/data/user/0/$PACKAGE" | tr -d '\r')"
-          [[ "$APP_OWNER" =~ ^[0-9]+:[0-9]+$ ]] || { echo "::error::Could not resolve the installed debug app data-directory owner."; exit 1; }
-          adb -s "$D" shell mkdir -p "$APP_FILES_DIR"
-          adb -s "$D" shell chown "$APP_OWNER" "$APP_FILES_DIR"
-          adb -s "$D" shell chmod 700 "$APP_FILES_DIR"
-          adb -s "$D" shell sh -c 'umask 077; cat > /data/user/0/com.cndrih.oreshnik/files/.nvidia-ci-config.json' < "$RELEASE_DIR/nvidia-ci-config.json"
-          rm -f "$RELEASE_DIR/nvidia-ci-config.json"
-          adb -s "$D" shell chown "$APP_OWNER" "$APP_FILES_DIR/.nvidia-ci-config.json"
-          adb -s "$D" shell chmod 600 "$APP_FILES_DIR/.nvidia-ci-config.json"
-          adb -s "$D" shell restorecon "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
-          adb -s "$D" shell test -s "$APP_FILES_DIR/.nvidia-ci-config.json"
-          adb -s "$D" shell ls -ldn "$APP_FILES_DIR" | tee "$REPORT/app-private-files-dir.txt"
-          adb -s "$D" shell ls -ln "$APP_FILES_DIR/.nvidia-ci-config.json" | tee "$REPORT/nvidia-ci-config-file.txt"
-          mark_step "nvidia-ci-config-staged-in-app-private-storage"
           adb -s "$D" shell pm path "$PACKAGE" | tee "$REPORT/package-path.txt"
           grep -q 'package:' "$REPORT/package-path.txt"
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" | tee "$REPORT/instrumentation-package.txt"
@@ -982,11 +939,13 @@ jobs:
 
           echo "===== Run Android instrumentation (Ubuntu/Python/APT test included) ====="
           set +e
-          adb -s "$D" shell am instrument -w -r "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/instrumentation.txt"
+          timeout 60m adb -s "$D" shell am instrument -w -r \
+            -e timeout_msec 1800000 \
+            -e notClass com.cndrih.oreshnik.NvidiaWorkspaceAgentEndToEndTest \
+            "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/instrumentation.txt"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
           # Defensive cleanup also runs if the instrumentation process is interrupted.
-          adb -s "$D" shell rm -f "$APP_FILES_DIR/.nvidia-ci-config.json" >/dev/null 2>&1 || true
           adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
           adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
           if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
@@ -1034,19 +993,11 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$REMOTE_SCRIPT" "$SSH_USER@$SSH_HOST:$REMOTE_PATH"
-          # Transfer the secret-bearing config over the pinned SSH connection's encrypted stdin;
-          # it is never placed in a command argument, workflow log, report or artifact.
-          cat "$NVIDIA_CONFIG" | ssh -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
-            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-            "$SSH_USER@$SSH_HOST" "umask 077; cat > '$REMOTE_CONFIG_PATH'"
-          rm -f "$NVIDIA_CONFIG"
           ssh -n -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$SSH_USER@$SSH_HOST" \
             "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' bash '$REMOTE_PATH'" < /dev/null
-          rm -f "$NVIDIA_CONFIG"
 
       - name: Retrieve Oracle VM deployment report
         if: always() && (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
