@@ -138,8 +138,8 @@ jobs:
           PROOT_BIN="$(find "$RUNNER_TEMP/proot-package" -type f -name proot -print -quit)"
           PROOT_LOADER="$(find "$RUNNER_TEMP/proot-package" -type f -name loader -print -quit)"
           test -n "$PROOT_BIN" && test -n "$PROOT_LOADER"
-          readelf -h "$PROOT_BIN" | grep -q AArch64
-          readelf -h "$PROOT_LOADER" | grep -q AArch64
+          readelf -h "$PROOT_BIN" | grep 'AArch64' >/dev/null
+          readelf -h "$PROOT_LOADER" | grep 'AArch64' >/dev/null
           cp "$PROOT_BIN" app/src/main/jniLibs/arm64-v8a/libproot_exec.so
           cp "$PROOT_LOADER" app/src/main/jniLibs/arm64-v8a/libproot-loader.so
           chmod 755 app/src/main/jniLibs/arm64-v8a/libproot_exec.so app/src/main/jniLibs/arm64-v8a/libproot-loader.so
@@ -181,7 +181,12 @@ jobs:
           test -s Oreshnik-androidTest.apk
           mapfile -t DEX_FILES < <(unzip -Z1 Oreshnik-androidTest.apk | grep -E '^classes([0-9]+)?[.]dex$')
           test "${#DEX_FILES[@]}" -gt 0
-          if ! for dex in "${DEX_FILES[@]}"; do unzip -p Oreshnik-androidTest.apk "$dex" | strings; done | grep -Fq 'kotlin/jvm/internal/Intrinsics'; then
+          DEX_STRINGS="$RUNNER_TEMP/oreshnik-androidtest-dex-strings.txt"
+          : > "$DEX_STRINGS"
+          for dex in "${DEX_FILES[@]}"; do
+            unzip -p Oreshnik-androidTest.apk "$dex" | strings >> "$DEX_STRINGS"
+          done
+          if ! grep -F 'kotlin/jvm/internal/Intrinsics' "$DEX_STRINGS" >/dev/null; then
             echo "::error::Instrumentation APK is missing kotlin/jvm/internal/Intrinsics; Kotlin runtime packaging is incomplete."
             exit 1
           fi
