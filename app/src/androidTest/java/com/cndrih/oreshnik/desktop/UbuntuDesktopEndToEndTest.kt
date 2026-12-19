@@ -108,6 +108,15 @@ class UbuntuDesktopEndToEndTest {
                     page.second.contains("noVNC", ignoreCase = true) ||
                         page.second.contains("vnc.html", ignoreCase = true))
 
+                // vnc.html loads these same-origin assets before noVNC removes its loading marker.
+                for (asset in listOf("defaults.json", "mandatory.json", "app/ui.js", "app/error-handler.js")) {
+                    val response = fetchHttpPage("http://127.0.0.1:6080/$asset")
+                    assertTrue(
+                        "Websockify did not serve the noVNC asset $asset (HTTP ${response.first}).",
+                        response.first == 200 && response.second.isNotBlank()
+                    )
+                }
+
                 val vncPassword = context.getSharedPreferences(
                     "ubuntu_desktop_credentials", android.content.Context.MODE_PRIVATE
                 ).getString("vnc_password", null)
@@ -218,21 +227,53 @@ class UbuntuDesktopEndToEndTest {
                     urlReady
                 )
 
-                val jsResult = AtomicReference<String?>()
-                val jsDone = CountDownLatch(1)
-                instrumentation.runOnMainSync {
-                    webViewRef.get()!!.evaluateJavascript(
-                        "JSON.stringify({ready:document.readyState,title:document.title,body:!!document.body})"
-                    ) { value ->
-                        jsResult.set(value)
-                        jsDone.countDown()
+                // A URL is available before noVNC's module script has finished UI.start().
+                // Poll the real noVNC initialization marker instead of sampling readyState once.
+                val pageState = AtomicReference<String?>()
+                val viewerInitialized = waitUntil(30_000L) {
+                    val jsDone = CountDownLatch(1)
+                    instrumentation.runOnMainSync {
+                        val webView = webViewRef.get()
+                        if (webView == null) {
+                            pageState.set("<WebView unavailable>")
+                            jsDone.countDown()
+                        } else {
+                            webView.evaluateJavascript(
+                                """
+                                (function () {
+                                    const root = document.documentElement;
+                                    return JSON.stringify({
+                                        ready: document.readyState,
+                                        title: document.title,
+                                        body: !!document.body,
+                                        noVNCLoading: !!root && root.classList.contains('noVNC_loading'),
+                                        noVNCContainer: !!document.getElementById('noVNC_container'),
+                                        connectButton: !!document.getElementById('noVNC_connect_button'),
+                                        controlBar: !!document.getElementById('noVNC_control_bar')
+                                    });
+                                })()
+                                """.trimIndent()
+                            ) { value ->
+                                pageState.set(value)
+                                jsDone.countDown()
+                            }
+                        }
                     }
+                    val callbackCompleted = jsDone.await(2, TimeUnit.SECONDS)
+                    val state = pageState.get().orEmpty()
+                    callbackCompleted &&
+                        state.contains("\"title\":\"noVNC\"") &&
+                        state.contains("\"body\":true") &&
+                        state.contains("\"noVNCLoading\":false") &&
+                        state.contains("\"noVNCContainer\":true") &&
+                        state.contains("\"connectButton\":true") &&
+                        state.contains("\"controlBar\":true")
                 }
-                assertTrue("The noVNC page JavaScript did not finish loading.",
-                    jsDone.await(12, TimeUnit.SECONDS))
-                val pageState = jsResult.get().orEmpty()
-                assertTrue("The in-app noVNC document did not render: $pageState",
-                    pageState.contains("complete") && pageState.contains("noVNC") && pageState.contains("body"))
+                assertTrue(
+                    "The in-app noVNC UI did not finish initialization within 30 seconds. " +
+                        "Last JavaScript state=" + (pageState.get() ?: "<none>"),
+                    viewerInitialized
+                )
 
                 val access = WorkspaceFolderAccess(context)
                 assertFalse("Desktop smoke test must use Oreshnik's private workspace, not an external folder.",
@@ -406,7 +447,9 @@ class UbuntuDesktopEndToEndTest {
         connection.instanceFollowRedirects = false
         return try {
             connection.connect()
-            connection.responseCode to connection.inputStream.bufferedReader().use { it.readText() }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            status to (stream?.bufferedReader()?.use { it.readText() }.orEmpty())
         } finally {
             connection.disconnect()
         }
