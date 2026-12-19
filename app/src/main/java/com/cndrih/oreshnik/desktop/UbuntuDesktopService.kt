@@ -101,7 +101,7 @@ class UbuntuDesktopService : Service() {
                         elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
                         else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
                         printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > /root/.config/tigervnc/passwd
-                        chmod 600 /root/.vnc/passwd
+                        chmod 600 /root/.config/tigervnc/passwd
                         if ! pgrep -a -x Xtigervnc 2>/dev/null | grep -qE ' :1($| )'; then
                           tigervncserver :1 -localhost yes -SecurityTypes VncAuth -PasswordFile /root/.config/tigervnc/passwd -geometry 1280x720 -depth 24
                         fi
