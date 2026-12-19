@@ -8,6 +8,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cndrih.oreshnik.agents.AgentProfileStore
 import com.cndrih.oreshnik.data.ChatMessage
+import com.cndrih.oreshnik.data.LegacyRoomMigration
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
