@@ -102,6 +102,20 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu Android fastboot is unavailable: $fastboot", fastboot.contains("37.0.0"))
         val sdkmanager = run(ubuntu, context, project, "sdkmanager", listOf("--version"), timeoutSeconds = 90)
         assertTrue("Ubuntu Android SDK command-line tools are unavailable: $sdkmanager", sdkmanager.contains("22.0"))
+        val sdkmanagerLink = File(ubuntu.rootfs, "usr/local/bin/sdkmanager").toPath()
+        val sdkmanagerTarget = java.nio.file.Files.readSymbolicLink(sdkmanagerLink)
+        java.nio.file.Files.delete(sdkmanagerLink)
+        try {
+            assertTrue("sdkmanager was not discoverable directly from /opt/android-sdk after removing its convenience PATH link.",
+                ubuntu.availableCommandNames(1200).contains("sdkmanager"))
+            val sdkmanagerFromSdkRoot = run(
+                ubuntu, context, project, "sdkmanager", listOf("--version"), timeoutSeconds = 90
+            )
+            assertTrue("Ubuntu sdkmanager did not execute directly from /opt/android-sdk: $sdkmanagerFromSdkRoot",
+                sdkmanagerFromSdkRoot.contains("22.0"))
+        } finally {
+            java.nio.file.Files.createSymbolicLink(sdkmanagerLink, sdkmanagerTarget)
+        }
         val aapt2 = run(ubuntu, context, project, "aapt2", listOf("version"))
         assertTrue("Ubuntu Android Build Tools aapt2 is unavailable: $aapt2", aapt2.contains("Android Asset Packaging Tool"))
         val clang = run(ubuntu, context, project, "clang", listOf("--version"))

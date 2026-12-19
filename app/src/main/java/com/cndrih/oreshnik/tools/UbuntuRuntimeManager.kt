@@ -290,11 +290,54 @@ internal class UbuntuRuntimeManager(context: Context) {
 
     fun prootExecutable(): File = proot
 
+    /** Discover SDK executables from their native package directories, without manager-created PATH symlinks. */
+    private fun androidSdkCommandDirectories(): List<File> {
+        val directories = mutableListOf(
+            File(androidSdkRoot, "platform-tools"),
+            File(androidSdkRoot, "cmdline-tools/latest/bin")
+        )
+        File(androidSdkRoot, "build-tools").listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .sortedByDescending { it.name }
+            .forEach(directories::add)
+        File(androidSdkRoot, "ndk").listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .sortedByDescending { it.name }
+            .forEach { ndk ->
+                directories += ndk
+                directories += File(ndk, "toolchains/llvm/prebuilt/linux-aarch64/bin")
+            }
+        File(androidSdkRoot, "cmake").listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .sortedByDescending { it.name }
+            .forEach { cmake -> directories += File(cmake, "bin") }
+        return directories.filter { it.isDirectory }.distinctBy { it.canonicalPath }
+    }
+
+    private fun androidSdkLibraryDirectories(): List<File> {
+        val directories = mutableListOf(File(androidSdkRoot, "platform-tools/lib64"))
+        File(androidSdkRoot, "build-tools").listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .forEach { directories += File(it, "lib64") }
+        File(androidSdkRoot, "ndk").listFiles().orEmpty()
+            .filter { it.isDirectory }
+            .forEach { directories += File(it, "toolchains/llvm/prebuilt/linux-aarch64/lib64") }
+        return directories.filter { it.isDirectory }.distinctBy { it.canonicalPath }
+    }
+
+    private fun androidSdkGuestPath(directory: File): String {
+        val relative = androidSdkRoot.toPath().toAbsolutePath().normalize()
+            .relativize(directory.toPath().toAbsolutePath().normalize())
+        return "/opt/android-sdk/" + relative.joinToString("/") { it.toString() }
+    }
+
     fun availableCommandNames(limit: Int = 400): List<String> {
         if (!isInstalled()) return emptyList()
         val names = linkedSetOf<String>()
-        listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin").forEach { directory ->
-            File(rootfs, directory).listFiles().orEmpty().forEach { file ->
+        val commandDirectories = listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin")
+            .map { File(rootfs, it) } + androidSdkCommandDirectories()
+        commandDirectories.forEach { directory ->
+            directory.listFiles().orEmpty().forEach { file ->
                 if (file.name.matches(Regex("[A-Za-z0-9_.+@-]{1,96}")) &&
                     (file.isFile || runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false))) {
                     names += file.name
@@ -339,17 +382,12 @@ internal class UbuntuRuntimeManager(context: Context) {
      */
     fun resolveCommandName(command: String): String? {
         if (!isInstalled() || !command.matches(Regex("[A-Za-z0-9_.+@-]{1,96}"))) return null
-        val locations = listOf(
-            "usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin",
-            "opt/android-sdk/platform-tools", "opt/android-sdk/cmdline-tools/latest/bin",
-            "opt/android-sdk/build-tools/36.0.0",
-            "opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/bin",
-            "opt/android-sdk/cmake/4.1.2/bin"
-        )
+        val locations = listOf("usr/local/bin", "usr/local/sbin", "usr/bin", "usr/sbin", "bin", "sbin")
+            .map { File(rootfs, it) } + androidSdkCommandDirectories()
         fun exists(file: File): Boolean = file.isFile ||
             runCatching { Files.isSymbolicLink(file.toPath()) }.getOrDefault(false)
-        for (relative in locations) {
-            val entries = File(rootfs, relative).listFiles().orEmpty()
+        for (directory in locations) {
+            val entries = directory.listFiles().orEmpty()
             entries.firstOrNull { it.name == command && exists(it) }?.let { return it.name }
             entries.firstOrNull { it.name.equals(command, ignoreCase = true) && exists(it) }?.let { return it.name }
         }
@@ -367,20 +405,16 @@ internal class UbuntuRuntimeManager(context: Context) {
             argument.replace(project.canonicalPath, "/workspace")
         }
         persistentLogDirectory.mkdirs()
-        val sdkPath = listOf(
-            "/opt/android-sdk/cmdline-tools/latest/bin",
-            "/opt/android-sdk/platform-tools",
-            "/opt/android-sdk/build-tools/36.0.0",
-            "/opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/bin",
-            "/opt/android-sdk/cmake/4.1.2/bin"
-        ).joinToString(":")
-        val path = listOf(
-            "/workspace/.venv/bin",
-            "/workspace/node_modules/.bin",
-            "/workspace/vendor/bin",
-            "/opt/oreshnik-python-tools/bin",
-            sdkPath,
-            "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"
+        val sdkPath = androidSdkCommandDirectories().map(::androidSdkGuestPath)
+        val path = (
+            listOf(
+                "/workspace/.venv/bin",
+                "/workspace/node_modules/.bin",
+                "/workspace/vendor/bin",
+                "/opt/oreshnik-python-tools/bin"
+            ) + sdkPath + listOf(
+                "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"
+            )
         ).joinToString(":")
         val javaHome = "/usr/lib/jvm/java-21-openjdk-arm64"
         val deviceBindings = mutableListOf<String>()
@@ -390,11 +424,9 @@ internal class UbuntuRuntimeManager(context: Context) {
         devShmDirectory.mkdirs()
         runCatching { Os.chmod(devShmDirectory.absolutePath, 0x3ff) }
         deviceBindings += listOf("-b", devShmDirectory.canonicalPath + ":/dev/shm")
-        val sdkLibraryPath = listOf(
-            "/opt/android-sdk/build-tools/36.0.0/lib64",
-            "/opt/android-sdk/platform-tools/lib64",
-            "/opt/android-sdk/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-aarch64/lib64",
-            "$javaHome/lib", "$javaHome/lib/server", "$javaHome/lib/jli"
+        val sdkLibraryPath = (
+            androidSdkLibraryDirectories().map(::androidSdkGuestPath) +
+                listOf("$javaHome/lib", "$javaHome/lib/server", "$javaHome/lib/jli")
         ).joinToString(":")
         return listOf(
             "--kill-on-exit",
@@ -447,8 +479,8 @@ internal class UbuntuRuntimeManager(context: Context) {
     }
 
     fun invalidateCommandInventory() {
-        // Resolution checks only the small Ubuntu PATH directories, so package-manager
-        // mutations become visible immediately without recursively scanning the rootfs.
+        // The inventory checks normal Ubuntu bins and the small set of installed SDK package bins.
+        // Newly installed command-line tools become discoverable immediately under /opt/android-sdk.
         AppFileLogger.info("UbuntuRuntime", "Ubuntu command inventory refreshed after package operation.")
     }
 
@@ -469,13 +501,28 @@ internal class UbuntuRuntimeManager(context: Context) {
             "java" to "OpenJDK 21", "gradle" to "Gradle", "kotlinc" to "Kotlin CLI",
             "clang" to "Clang", "smbclient" to "SMB client", "adb" to "ADB"
         ).filter { isCommandAvailable(it.first) }.map { it.second }
-        val sdk = AndroidSdkManager(app).status()
+        val sdkManagerAvailable = isCommandAvailable("sdkmanager")
+        val adbAvailable = isCommandAvailable("adb")
+        val aapt2Available = isCommandAvailable("aapt2")
+        val platforms = File(androidSdkRoot, "platforms").listFiles().orEmpty()
+            .filter { File(it, "android.jar").isFile }.map { it.name }.sorted()
+        val buildTools = File(androidSdkRoot, "build-tools").listFiles().orEmpty()
+            .filter { File(it, "aapt2").isFile }.map { it.name }.sorted()
+        val ndkVersions = File(androidSdkRoot, "ndk").listFiles().orEmpty()
+            .filter { File(it, "source.properties").isFile }.map { it.name }.sorted()
+        val sdkStatus = when {
+            sdkManagerAvailable && adbAvailable && aapt2Available && platforms.isNotEmpty() && buildTools.isNotEmpty() ->
+                "ready · platforms=${platforms.joinToString()} · build-tools=${buildTools.joinToString()} · NDK=${ndkVersions.joinToString().ifBlank { "not installed" }}"
+            sdkManagerAvailable || adbAvailable || aapt2Available || platforms.isNotEmpty() || buildTools.isNotEmpty() ->
+                "partially installed · sdkmanager=${sdkManagerAvailable} · adb=${adbAvailable} · aapt2=${aapt2Available} · platforms=${platforms.joinToString().ifBlank { "none" }} · build-tools=${buildTools.joinToString().ifBlank { "none" }} · NDK=${ndkVersions.joinToString().ifBlank { "none" }}"
+            else -> "not installed yet · ask the AI model to download Google's Linux command-line tools and install the required packages inside Ubuntu"
+        }
         return buildString {
             appendLine("$release · ARM64 userspace via PRoot")
             appendLine(python)
             appendLine("Ubuntu package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
             appendLine("Ubuntu runtimes: ${primaryRuntimes.joinToString(", ").ifBlank { "runtime packages still installing" }}")
-            appendLine("Ubuntu Android developer-toolchain component (/opt/android-sdk): ${if (sdk.installed) "installed and verified in this rootfs" else sdk.message}")
+            appendLine("Ubuntu Android SDK / NDK (/opt/android-sdk): $sdkStatus")
             if (hasBundledRuntimeUpdate()) appendLine("Ubuntu base update: available; current APT, pip and SDK installations have been kept intact.")
             appendLine("APK/reverse-engineering/web-scanning tools: ${security.joinToString(", ").ifBlank { "installable from Ubuntu package sources" }}")
             appendLine("Persistent Linux logs: /var/log/oreshnik (stored in Oreshnik private app storage)")
