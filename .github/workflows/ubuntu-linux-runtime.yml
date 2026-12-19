@@ -81,7 +81,7 @@ jobs:
                   # Room schema JSON is generated metadata; exporting it does not change the APK inputs.
                   [[ "$changed" == app/schemas/* ]] && { echo "Room schema snapshot only; skipping APK rebuild inputs."; continue; }
                   case "$changed" in
-                    .github/workflows/ubuntu-linux-runtime.yml) ;;
+                    .github/workflows/ubuntu-linux-runtime.yml|app/src/androidTest/*) ;;
                     app/build.gradle.kts)
                       # A tracing-only androidTest dependency correction does not change the
                       # production APK. Reuse the verified release/debug APKs and rebuild
