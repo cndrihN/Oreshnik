@@ -28,3 +28,6 @@
 
 # Optional JPEG2000 decoder. PDFBox remains responsible for falling back when it is absent.
 -dontwarn com.gemalto.jp2.**
+
+# JGit locates translation bundles by canonical class name and fills public String fields reflectively.
+-keep class org.eclipse.jgit.**Text { *; }

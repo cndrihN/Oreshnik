@@ -8,6 +8,9 @@ import java.lang.ref.WeakReference
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CancellationException
@@ -43,13 +46,39 @@ object AppFileLogger {
     private const val KEEP_DAYS = 7
     @Volatile private var directory: File? = null
     private val lock = Any()
+    private const val WRITER_THREAD = "OreshnikLogWriter"
+    private val writer = ThreadPoolExecutor(
+        1, 1, 0L, TimeUnit.MILLISECONDS,
+        ArrayBlockingQueue<Runnable>(8192),
+        { task -> Thread(task, WRITER_THREAD).apply { isDaemon = true } },
+        ThreadPoolExecutor.DiscardOldestPolicy()
+    )
+    @Volatile private var cachedDay: String? = null
+    @Volatile private var cachedLogFile: File? = null
     private val stamp = ThreadLocal.withInitial<SimpleDateFormat> { SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS", Locale.US) }
+    private val dayStamp = ThreadLocal.withInitial<SimpleDateFormat> { SimpleDateFormat("yyyy-MM-dd", Locale.US) }
+    private val controlCharacterRegex = Regex("[\\u0000-\\u001f\\u007f]")
+    private val privateKeyRegex = Regex("""(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----""")
+    private val credentialUrlRegex = Regex("""(?i)(https?://)[^/@:\s]+:[^/@\s]+@""")
+    private val commandSecretRegex = Regex("""(?i)(--?(?:password|passwd|token|api-key|secret|authorization)\s+)[^\s]+""")
+    private val headerSecretRegex = Regex("""(?im)^\s*([\w-]*(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|private[_-]?key)[\w-]*\s*:\s*)[^\r\n]*""")
+    private val assignmentSecretRegex = Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy-authorization|cookie|password|passwd|secret|private[_-]?key)(\s*[=:]\s*)([^\s,;&]+)""")
+    private val querySecretRegex = Regex("""(?i)([?&](?:access_token|refresh_token|token|api_key|key|password|secret)=)[^&\s]+""")
+    private val bearerRegex = Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*""")
+    private val jsonSecretRegex = Regex("""(?i)(["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy[_-]?authorization|password|passwd|secret|token|cookie|private[_-]?key)[A-Za-z0-9_.-]*["']?\s*:\s*["']?)([^"'\r\n,;}]+)(["']?)""")
+    private val providerKeyRegex = Regex("""(?i)(?<![A-Za-z0-9])(?:nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{12,})(?![A-Za-z0-9])""")
 
     fun initialize(filesDir: File) {
         synchronized(lock) {
             directory = File(filesDir, "logs").apply { mkdirs() }
-            pruneOldLogs()
-            info("Application", "Diagnostic logging initialized")
+            cachedDay = null
+            cachedLogFile = null
+        }
+        enqueue {
+            synchronized(lock) {
+                pruneOldLogs()
+                appendLineLocked("INFO", "Application", "Diagnostic logging initialized", null, "main")
+            }
         }
     }
 
@@ -106,30 +135,66 @@ object AppFileLogger {
         }
     }
 
-    fun latestText(maxLines: Int = 600): String = synchronized(lock) {
-        val dir = directory ?: return@synchronized "Diagnostic logging is not initialized."
-        val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
-            ?.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name }).orEmpty()
-        if (files.isEmpty()) return@synchronized "No diagnostic entries yet."
-        files.flatMap { file -> runCatching { file.readLines() }.getOrDefault(emptyList()) }
-            .takeLast(maxLines.coerceAtLeast(0)).joinToString("\n")
+    fun latestText(maxLines: Int = 600): String {
+        flushPendingWrites()
+        return synchronized(lock) {
+            val dir = directory ?: return@synchronized "Diagnostic logging is not initialized."
+            val files = dir.listFiles { f -> f.isFile && f.name.endsWith(".txt") }
+                ?.sortedWith(compareBy<File> { it.lastModified() }.thenBy { it.name }).orEmpty()
+            if (files.isEmpty()) return@synchronized "No diagnostic entries yet."
+            files.flatMap { file -> runCatching { file.readLines() }.getOrDefault(emptyList()) }
+                .takeLast(maxLines.coerceAtLeast(0)).joinToString("\n")
+        }
     }
 
-    fun latestFile(): File? = synchronized(lock) {
-        directory?.listFiles { f -> f.isFile && f.name.endsWith(".txt") }?.maxByOrNull { it.lastModified() }
+    fun latestFile(): File? {
+        flushPendingWrites()
+        return synchronized(lock) {
+            directory?.listFiles { f -> f.isFile && f.name.endsWith(".txt") }?.maxByOrNull { it.lastModified() }
+        }
+    }
+
+    private fun enqueue(task: () -> Unit) {
+        runCatching { writer.execute { task() } }
+            .onFailure { Log.e(TAG, "Unable to queue diagnostic log entry", it) }
+    }
+
+    private fun flushPendingWrites() {
+        if (Thread.currentThread().name == WRITER_THREAD) return
+        runCatching { writer.submit(Runnable {}).get(5, TimeUnit.SECONDS) }
+            .onFailure { Log.w(TAG, "Diagnostic log flush did not complete within five seconds", it) }
     }
 
     private fun write(level: String, component: String, message: String, error: Throwable?) {
-        synchronized(lock) {
-            val dir = directory ?: return
-            runCatching {
-                dir.mkdirs()
-                val day = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date())
-                val prefix = "oreshnik-$day"
-                val latestDayFile = dir.listFiles { f ->
-                    f.isFile && f.name.startsWith(prefix) && f.name.endsWith(".txt")
+        if (directory == null) return
+        val sourceThread = Thread.currentThread().name
+        enqueue {
+            synchronized(lock) {
+                appendLineLocked(level, component, message, error, sourceThread)
+            }
+        }
+    }
+
+    private fun appendLineLocked(
+        level: String,
+        component: String,
+        message: String,
+        error: Throwable?,
+        sourceThread: String
+    ) {
+        val dir = directory ?: return
+        runCatching {
+            dir.mkdirs()
+            val day = dayStamp.get().format(Date())
+            val prefix = "oreshnik-" + day
+            val cached = cachedLogFile
+            val file = if (cachedDay == day && cached != null && cached.isFile && cached.length() < MAX_FILE_BYTES) {
+                cached
+            } else {
+                val latestDayFile = dir.listFiles { candidate ->
+                    candidate.isFile && candidate.name.startsWith(prefix) && candidate.name.endsWith(".txt")
                 }?.maxWithOrNull(compareBy<File> { it.lastModified() }.thenBy { it.name })
-                val file = if (latestDayFile != null && latestDayFile.length() < MAX_FILE_BYTES) {
+                val nextFile = if (latestDayFile != null && latestDayFile.length() < MAX_FILE_BYTES) {
                     latestDayFile
                 } else {
                     var suffix = System.currentTimeMillis()
@@ -140,59 +205,67 @@ object AppFileLogger {
                     }
                     candidate
                 }
-                val safeMessage = escapeLogField(redact(message))
-                val detail = error?.let { " | stack=" + escapeLogField(redact(Log.getStackTraceString(it))) }.orEmpty()
-                val safeComponent = escapeLogField(redact(component).take(80))
-                val safeThread = escapeLogField(Thread.currentThread().name)
-                val line = "${stamp.get().format(Date())} [${level}] [$safeComponent] [$safeThread] $safeMessage$detail"
-                val priority = when (level) {
-                    "ERROR" -> Log.ERROR
-                    "WARN" -> Log.WARN
-                    else -> Log.INFO
-                }
-                Log.println(priority, TAG, line)
-                file.appendText(line + "\n")
-            }.onFailure { Log.e(TAG, "Unable to persist diagnostic log", it) }
-        }
+                cachedDay = day
+                cachedLogFile = nextFile
+                nextFile
+            }
+            val safeMessage = escapeLogField(redact(message))
+            val detail = error?.let { " | stack=" + escapeLogField(redact(Log.getStackTraceString(it))) }.orEmpty()
+            val safeComponent = escapeLogField(redact(component).take(80))
+            val safeThread = escapeLogField(sourceThread)
+            val line = stamp.get().format(Date()) + " [" + level + "] [" + safeComponent + "] [" +
+                safeThread + "] " + safeMessage + detail
+            val priority = when (level) {
+                "ERROR" -> Log.ERROR
+                "WARN" -> Log.WARN
+                else -> Log.INFO
+            }
+            Log.println(priority, TAG, line)
+            file.appendText(line + "\n")
+            if (file.length() >= MAX_FILE_BYTES) {
+                cachedDay = null
+                cachedLogFile = null
+            }
+        }.onFailure { Log.e(TAG, "Unable to persist diagnostic log", it) }
     }
 
     private fun escapeLogField(value: String): String = value
         .replace("\\", "\\\\")
         .replace("\r", "\\r")
         .replace("\n", "\\n")
-        .replace(Regex("[\\u0000-\\u001f\\u007f]")) { match ->
+        .replace(controlCharacterRegex) { match ->
             "\\u%04x".format(match.value[0].code)
         }
 
     private fun redact(value: String): String = value
         .replace(
-            Regex("""(?is)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?-----END [A-Z ]*PRIVATE KEY-----"""),
+            privateKeyRegex,
             "[REDACTED PRIVATE KEY]"
         )
         .replace(
-            Regex("""(?i)(https?://)[^/@:\s]+:[^/@\s]+@"""),
+            credentialUrlRegex,
             "$1[REDACTED]@"
         )
         .replace(
-            Regex("""(?i)(--?(?:password|passwd|token|api-key|secret|authorization)\s+)[^\s]+"""),
+            commandSecretRegex,
             "$1[REDACTED]"
         )
         .replace(
-            Regex("""(?im)^\s*([\w-]*(?:authorization|proxy-authorization|cookie|set-cookie|api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|passwd|secret|private[_-]?key)[\w-]*\s*:\s*)[^\r\n]*"""),
+            headerSecretRegex,
             "$1[REDACTED]"
         )
         .replace(
-            Regex("""(?i)(api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy-authorization|cookie|password|passwd|secret|private[_-]?key)(\s*[=:]\s*)([^\s,;&]+)"""),
+            assignmentSecretRegex,
             "$1$2[REDACTED]"
         )
-        .replace(Regex("""(?i)([?&](?:access_token|refresh_token|token|api_key|key|password|secret)=)[^&\s]+"""), "$1[REDACTED]")
-        .replace(Regex("""(?i)Bearer\s+[A-Za-z0-9._~+/-]+=*"""), "Bearer [REDACTED]")
+        .replace(querySecretRegex, "$1[REDACTED]")
+        .replace(bearerRegex, "Bearer [REDACTED]")
         .replace(
-            Regex("""(?i)(["']?[A-Za-z0-9_.-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|client[_-]?secret|authorization|proxy[_-]?authorization|password|passwd|secret|token|cookie|private[_-]?key)[A-Za-z0-9_.-]*["']?\s*:\s*["']?)([^"'\r\n,;}]+)(["']?)"""),
+            jsonSecretRegex,
             "$1[REDACTED]$3"
         )
         .replace(
-            Regex("""(?i)(?<![A-Za-z0-9])(?:nvapi-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|sk-(?:proj-)?[A-Za-z0-9_-]{16,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{12,})(?![A-Za-z0-9])"""),
+            providerKeyRegex,
             "[REDACTED API KEY]"
         )
 

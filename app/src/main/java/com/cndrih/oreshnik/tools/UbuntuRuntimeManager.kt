@@ -14,6 +14,7 @@ import java.io.IOException
 import java.io.SequenceInputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
@@ -37,6 +38,11 @@ internal class UbuntuRuntimeManager(context: Context) {
     private val resolverFile = File(app.cacheDir, "ubuntu-resolv.conf")
     val persistentLogDirectory: File = File(app.filesDir, "logs/ubuntu").apply { mkdirs() }
     val androidSdkRoot: File = File(rootfs, "opt/android-sdk")
+    private val devShmDirectory: File = File(app.cacheDir, "ubuntu-dev-shm").apply {
+        mkdirs()
+        runCatching { Os.chmod(absolutePath, 0x3ff) }
+    }
+    private val sha256Pattern = Regex("[a-f0-9]{64}")
 
     private fun obbFiles(): List<File> {
         // Android expansion files are limited to main + patch. Both files contain
@@ -60,7 +66,7 @@ internal class UbuntuRuntimeManager(context: Context) {
     private fun expectedSha256(): String {
         val value = app.assets.open("ubuntu-runtime.sha256").bufferedReader().use { it.readText() }
             .trim().substringBefore(' ').lowercase(Locale.ROOT)
-        require(value.matches(Regex("[a-f0-9]{64}"))) { "The bundled Ubuntu runtime checksum is invalid." }
+        require(sha256Pattern.matches(value)) { "The bundled Ubuntu runtime checksum is invalid." }
         return value
     }
 
@@ -68,14 +74,21 @@ internal class UbuntuRuntimeManager(context: Context) {
         Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a" &&
             runCatching { obbFiles().all { it.isFile && it.length() > 0L } && expectedSha256().isNotBlank() }.getOrDefault(false)
 
-    fun isInstalled(): Boolean {
-        val expected = runCatching { expectedSha256() }.getOrNull() ?: return false
-        return marker.isFile && runCatching { marker.readText().trim() == expected }.getOrDefault(false) &&
-            File(rootfs, "usr/bin/env").isFile &&
-            File(rootfs, "usr/bin/python3").let { it.isFile || Files.isSymbolicLink(it.toPath()) } &&
-            File(rootfs, "bin/bash").let { it.isFile || Files.isSymbolicLink(it.toPath()) } &&
-            proot.isFile && proot.canExecute() && prootLoader.isFile && prootLoader.canExecute()
+    private fun installedRuntimeSha256(): String? =
+        runCatching { if (marker.isFile) marker.readText().trim() else null }.getOrNull()
+            ?.takeIf { sha256Pattern.matches(it) }
+
+    fun hasBundledRuntimeUpdate(): Boolean {
+        val installed = installedRuntimeSha256() ?: return false
+        val bundled = runCatching { expectedSha256() }.getOrNull() ?: return false
+        return installed != bundled
     }
+
+    fun isInstalled(): Boolean = installedRuntimeSha256() != null &&
+        File(rootfs, "usr/bin/env").isFile &&
+        File(rootfs, "usr/bin/python3").let { it.isFile || Files.isSymbolicLink(it.toPath()) } &&
+        File(rootfs, "bin/bash").let { it.isFile || Files.isSymbolicLink(it.toPath()) } &&
+        proot.isFile && proot.canExecute() && prootLoader.isFile && prootLoader.canExecute()
 
     fun installBundled(onProgress: ((String, Int, Int, Long) -> Unit)? = null): String {
         require(Build.SUPPORTED_ABIS.firstOrNull() == "arm64-v8a") {
@@ -91,8 +104,16 @@ internal class UbuntuRuntimeManager(context: Context) {
         synchronized(INSTALL_MONITOR) {
             val expected = expectedSha256()
             if (isInstalled()) {
-                onProgress?.invoke("Ubuntu runtime already prepared", 1, 1, 0L)
-                return "Ubuntu ARM64 runtime is already prepared and ready."
+                if (!hasBundledRuntimeUpdate()) {
+                    onProgress?.invoke("Ubuntu runtime already prepared", 1, 1, 0L)
+                    return "Ubuntu ARM64 runtime is already prepared and ready."
+                }
+                onProgress?.invoke("New Ubuntu base available; keeping installed packages and SDK", 1, 1, 0L)
+                AppFileLogger.warn("UbuntuRuntime", "A newer Ubuntu base is bundled; automatic replacement was skipped to preserve user-installed packages and SDKs.")
+                return "Your existing Ubuntu runtime and its APT, pip and Android SDK changes were preserved. A newer base is available, but it was not applied because replacing the root filesystem would erase those changes."
+            }
+            require(!rootfs.exists()) {
+                "An existing Ubuntu root filesystem could not be validated. It was left untouched to protect installed packages and user data."
             }
 
             val archives = obbFiles()
@@ -100,10 +121,6 @@ internal class UbuntuRuntimeManager(context: Context) {
                 "One or more Ubuntu runtime OBB expansion files are missing. Install the complete Oreshnik XAPK so its APK and main/patch OBB files are installed together."
             }
             val archiveBytes = archives.sumOf { it.length() }
-            val actual = sha256(archives)
-            require(actual == expected) {
-                "Ubuntu runtime OBB integrity check failed. Expected $expected but received $actual."
-            }
 
             val runtimeParent = rootfs.parentFile ?: error("Ubuntu runtime parent directory is unavailable.")
             runtimeParent.mkdirs()
@@ -127,7 +144,6 @@ internal class UbuntuRuntimeManager(context: Context) {
                 deleteRecursively()
                 mkdirs()
             }
-            val backup = File(runtimeParent, "ubuntu.previous")
             val startNanos = System.nanoTime()
             val extractedBytes = AtomicLong(0L)
             var entries = 0
@@ -136,9 +152,10 @@ internal class UbuntuRuntimeManager(context: Context) {
             val rootPath = staging.toPath().toAbsolutePath().normalize()
             val directoryModes = mutableListOf<Pair<File, Int>>()
             try {
-                TarArchiveInputStream(
-                    BufferedInputStream(GZIPInputStream(BufferedInputStream(combinedObbInputStream(archives)), 128 * 1024))
-                ).use { tar ->
+                val archiveDigest = MessageDigest.getInstance("SHA-256")
+                val digestingInput = DigestInputStream(combinedObbInputStream(archives), archiveDigest)
+                val gzipInput = GZIPInputStream(BufferedInputStream(digestingInput, 128 * 1024), 128 * 1024)
+                TarArchiveInputStream(gzipInput).use { tar ->
                     while (true) {
                         val entry = tar.nextEntry ?: break
                         entries++
@@ -193,14 +210,23 @@ internal class UbuntuRuntimeManager(context: Context) {
                                 }
                                 FileOutputStream(output).use { stream ->
                                     val buffer = ByteArray(64 * 1024)
+                                    var lastProgressBytes = extractedBytes.get()
                                     while (true) {
                                         val count = tar.read(buffer)
                                         if (count < 0) break
                                         val total = extractedBytes.addAndGet(count.toLong())
                                         require(total <= maxExpandedBytes) {
-                                            "Ubuntu runtime expands beyond the supported 7 GiB safety limit."
+                                            "Ubuntu runtime expands beyond the supported 12 GiB safety limit."
                                         }
                                         stream.write(buffer, 0, count)
+                                        if (total - lastProgressBytes >= 32L * 1024L * 1024L) {
+                                            val elapsedMs = ((System.nanoTime() - startNanos) / 1_000_000L).coerceAtLeast(1L)
+                                            val estimatedTotal = maxOf(total, archiveBytes * 3L)
+                                            val eta = ((estimatedTotal - total).coerceAtLeast(0L) * elapsedMs / total)
+                                                .coerceAtMost(86_400_000L)
+                                            onProgress?.invoke("Extracting ${entry.name} (${total / (1024L * 1024L)} MiB)", entries, maxEntries, eta)
+                                            lastProgressBytes = total
+                                        }
                                     }
                                 }
                                 Os.chmod(output.absolutePath, entry.mode and 0x1ff)
@@ -216,6 +242,14 @@ internal class UbuntuRuntimeManager(context: Context) {
                             onProgress?.invoke(entry.name, entries, maxEntries, eta)
                         }
                     }
+                    // Tar can stop at its end marker before gzip reaches EOF. Drain the
+                    // compressed stream so the digest covers every OBB byte and its trailer.
+                    val drainBuffer = ByteArray(128 * 1024)
+                    while (gzipInput.read(drainBuffer) != -1) { }
+                }
+                val actual = archiveDigest.digest().joinToString("") { "%02x".format(it) }
+                require(actual == expected) {
+                    "Ubuntu runtime OBB integrity check failed. Expected $expected but received $actual."
                 }
 
                 directoryModes.asReversed().forEach { (directory, mode) ->
@@ -237,18 +271,9 @@ internal class UbuntuRuntimeManager(context: Context) {
                 // Write the integrity marker before activation so the new runtime is never
                 // visible as ready until every extraction and permission step has completed.
                 File(staging, ".oreshnik-runtime-ready").writeText(expected)
-                if (backup.exists()) backup.deleteRecursively()
-                val hadPreviousRuntime = rootfs.exists()
-                if (hadPreviousRuntime && !rootfs.renameTo(backup)) {
-                    throw IOException("Unable to preserve the previous Ubuntu runtime for rollback.")
-                }
                 if (!staging.renameTo(rootfs)) {
-                    if (backup.exists() && !backup.renameTo(rootfs)) {
-                        throw IOException("Unable to activate Ubuntu and restore the previous runtime.")
-                    }
                     throw IOException("Unable to activate the newly extracted Ubuntu runtime.")
                 }
-                backup.deleteRecursively()
                 onProgress?.invoke("Ubuntu ARM64 runtime prepared", entries, entries, 0L)
                 AppFileLogger.info(
                     "UbuntuRuntime",
@@ -257,16 +282,8 @@ internal class UbuntuRuntimeManager(context: Context) {
                 return "Ubuntu ARM64 runtime installed and verified. Extracted ${extractedBytes.get() / (1024 * 1024)} MiB across $entries entries."
             } catch (error: Exception) {
                 staging.deleteRecursively()
-                // If activation failed after moving the old runtime aside, restore it.
-                if (!rootfs.exists() && backup.exists()) {
-                    if (!backup.renameTo(rootfs)) {
-                        AppFileLogger.error("UbuntuRuntime", "Ubuntu runtime rollback could not restore the previous rootfs.")
-                    }
-                }
                 AppFileLogger.error("UbuntuRuntime", "Ubuntu runtime extraction failed", error)
                 throw IOException("Unable to prepare the bundled Ubuntu runtime: ${error.message ?: error.javaClass.simpleName}", error)
-            } finally {
-                if (backup.exists() && isInstalled()) backup.deleteRecursively()
             }
         }
     }
@@ -366,6 +383,13 @@ internal class UbuntuRuntimeManager(context: Context) {
             "/usr/local/sbin", "/usr/local/bin", "/usr/sbin", "/usr/bin", "/sbin", "/bin"
         ).joinToString(":")
         val javaHome = "/usr/lib/jvm/java-21-openjdk-arm64"
+        val deviceBindings = mutableListOf<String>()
+        listOf("/dev/random", "/dev/pts", "/dev/ptmx", "/dev/tty").forEach { device ->
+            if (File(device).exists()) deviceBindings += listOf("-b", "$device:$device")
+        }
+        devShmDirectory.mkdirs()
+        runCatching { Os.chmod(devShmDirectory.absolutePath, 0x3ff) }
+        deviceBindings += listOf("-b", devShmDirectory.canonicalPath + ":/dev/shm")
         val sdkLibraryPath = listOf(
             "/opt/android-sdk/build-tools/36.0.0/lib64",
             "/opt/android-sdk/platform-tools/lib64",
@@ -380,7 +404,8 @@ internal class UbuntuRuntimeManager(context: Context) {
             "-b", "/dev/null:/dev/null",
             "-b", "/dev/zero:/dev/zero",
             "-b", "/dev/urandom:/dev/urandom",
-            "-b", "/proc:/proc",
+            "-b", "/proc:/proc"
+        ) + deviceBindings + listOf(
             "-b", resolverFile.absolutePath + ":/etc/resolv.conf",
             "-b", persistentLogDirectory.canonicalPath + ":/var/log/oreshnik",
             "-b", project.canonicalPath + ":/workspace",
@@ -451,6 +476,7 @@ internal class UbuntuRuntimeManager(context: Context) {
             appendLine("Ubuntu package management: ${packageTools.joinToString(", ").ifBlank { "APT not available" }}")
             appendLine("Ubuntu runtimes: ${primaryRuntimes.joinToString(", ").ifBlank { "runtime packages still installing" }}")
             appendLine("Ubuntu Android developer-toolchain component (/opt/android-sdk): ${if (sdk.installed) "installed and verified in this rootfs" else sdk.message}")
+            if (hasBundledRuntimeUpdate()) appendLine("Ubuntu base update: available; current APT, pip and SDK installations have been kept intact.")
             appendLine("APK/reverse-engineering/web-scanning tools: ${security.joinToString(", ").ifBlank { "installable from Ubuntu package sources" }}")
             appendLine("Persistent Linux logs: /var/log/oreshnik (stored in Oreshnik private app storage)")
             appendLine("APT, pip, npm, Composer, Go and Cargo installations persist across Oreshnik restarts.")
@@ -481,18 +507,6 @@ internal class UbuntuRuntimeManager(context: Context) {
         }
     }
 
-    private fun sha256(files: List<File>): String {
-        val digest = MessageDigest.getInstance("SHA-256")
-        combinedObbInputStream(files).use { input ->
-            val buffer = ByteArray(128 * 1024)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                digest.update(buffer, 0, count)
-            }
-        }
-        return digest.digest().joinToString("") { "%02x".format(it) }
-    }
 
     companion object {
         private val INSTALL_MONITOR = Any()

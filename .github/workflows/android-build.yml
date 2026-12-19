@@ -172,6 +172,20 @@ jobs:
         run: |
           set -o pipefail
           gradle :app:copyApksToProjectRoot --stacktrace --info 2>&1 | tee build.log
+      - name: Verify exported Room database schema v3
+        if: inputs.instrumentation_only != true
+        run: |
+          set -euo pipefail
+          SCHEMA="app/schemas/com.cndrih.oreshnik.data.AgentDatabase/3.json"
+          test -s "$SCHEMA" || { echo "::error::Room database schema version 3 was not exported by KSP."; exit 1; }
+          python3 - "$SCHEMA" <<'PY'
+          import json, sys
+          from pathlib import Path
+          schema = json.loads(Path(sys.argv[1]).read_text(encoding="utf-8"))
+          if schema.get("database", {}).get("version") != 3:
+              raise SystemExit("Room schema export does not describe database version 3.")
+          print("Verified exported Room database schema v3.")
+          PY
       - name: Verify release APK defines the canonical Kotlin Intrinsics class
         if: inputs.instrumentation_only != true
         run: |
@@ -418,4 +432,5 @@ jobs:
             Oreshnik-androidTest.apk
             build.log
             app/build/outputs/mapping/release/mapping.txt
+            app/schemas/**
           if-no-files-found: warn

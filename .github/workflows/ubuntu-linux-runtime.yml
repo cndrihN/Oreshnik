@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: oreshnik-ubuntu-runtime-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   detect-changes:
@@ -78,6 +78,8 @@ jobs:
                 INSTRUMENTATION_ONLY=true
                 while IFS= read -r changed; do
                   [[ -n "$changed" ]] || continue
+                  # Room schema JSON is generated metadata; exporting it does not change the APK inputs.
+                  [[ "$changed" == app/schemas/* ]] && { echo "Room schema snapshot only; skipping APK rebuild inputs."; continue; }
                   case "$changed" in
                     .github/workflows/ubuntu-linux-runtime.yml) ;;
                     *) INSTRUMENTATION_ONLY=false ;;
@@ -965,6 +967,31 @@ jobs:
           mark_step "ubuntu-runtime-instrumentation-passed"
           printf 'Android 16, Oreshnik install/launch and Ubuntu runtime instrumentation passed.\n' > "$REPORT/oracle-android16-pass.txt"
           echo "Ubuntu runtime deployment and Android instrumentation completed."
+          # Drop the 3+ GiB extracted copy only after every device test passes.
+          rm -rf "$EXTRACT_DIR"
+
+          # Keep the current and immediately preceding XAPK snapshots for rollback/debugging.
+          RELEASE_ROOT="/opt/oreshnik/releases/ubuntu-runtime"
+          mapfile -t OLD_RELEASES < <(
+            find "$RELEASE_ROOT" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' \
+              -printf '%T@ %p\n' | sort -nr | awk 'NR > 2 { $1=""; sub(/^ /, ""); print }'
+          )
+          for old_release in "${OLD_RELEASES[@]}"; do
+            [[ -n "$old_release" ]] && rm -rf -- "$old_release"
+          done
+
+          # Preserve only the newest prior Android data snapshot; report files live elsewhere.
+          BACKUP_ROOT="/opt/oreshnik/redroid-data"
+          mapfile -t OLD_BACKUPS < <(
+            find "$BACKUP_ROOT" -mindepth 1 -maxdepth 1 -type d -name 'android16-pre-ashmem-*' \
+              -printf '%T@ %p\n' | sort -nr | awk 'NR > 1 { $1=""; sub(/^ /, ""); print }'
+          )
+          for old_backup in "${OLD_BACKUPS[@]}"; do
+            [[ -n "$old_backup" ]] && rm -rf -- "$old_backup"
+          done
+
+          echo "Pruned extracted XAPK contents and old Oracle snapshots after successful Android instrumentation."
+          df -h /opt/oreshnik
           rm -f "$0"
           
           REMOTE_SCRIPT_CONTENT

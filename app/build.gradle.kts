@@ -81,6 +81,7 @@ dependencies {
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test:core:1.6.1")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation("androidx.tracing:tracing:2.0.5")
     // The release APK is R8-shrunk; keep Kotlin runtime classes in the instrumentation APK itself.
     androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
     testImplementation("junit:junit:4.13.2")

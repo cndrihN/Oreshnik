@@ -106,7 +106,7 @@ class UbuntuDesktopActivity : AppCompatActivity() {
         status.text = "Preparing XFCE desktop and local VNC session…"
         // Service may already have opened the gateway before this Activity registered.
         Thread {
-            repeat(40) {
+            repeat(120) {
                 val connected = runCatching {
                     java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", 6080), 350) }
                     true

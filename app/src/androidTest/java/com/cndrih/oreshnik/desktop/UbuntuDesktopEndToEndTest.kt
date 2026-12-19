@@ -175,6 +175,10 @@ class UbuntuDesktopEndToEndTest {
                     export DISPLAY=:1
                     export XAUTHORITY=/root/.Xauthority
                     test -S /tmp/.X11-unix/X1
+                    test -d /dev/pts
+                    test -c /dev/pts/ptmx
+                    test -d /dev/shm
+                    test -r /dev/random
                     pgrep -x xfce4-session >/dev/null || { echo "missing xfce4-session"; ps -ef; exit 31; }
                     pgrep -x xfce4-panel >/dev/null || { echo "missing xfce4-panel"; ps -ef; exit 31; }
                     pgrep -x xfdesktop >/dev/null || { echo "missing xfdesktop"; ps -ef; exit 31; }

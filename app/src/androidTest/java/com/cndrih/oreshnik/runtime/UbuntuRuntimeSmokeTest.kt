@@ -142,6 +142,41 @@ class UbuntuRuntimeSmokeTest {
         assertTrue("Ubuntu Java source compilation/execution failed: $javaCompileResult",
             javaCompileResult.contains("ubuntu-jdk-ok"))
 
+        val deviceNodes = run(
+            ubuntu, context, project, "sh",
+            listOf("-c", "set -eu; test -d /dev/pts; test -c /dev/pts/ptmx; test -d /dev/shm; test -r /dev/random; echo UBUNTU_PSEUDO_DEVICES_OK")
+        )
+        assertTrue("Ubuntu /dev/pts, /dev/shm or /dev/random is unavailable: $deviceNodes",
+            deviceNodes.contains("UBUNTU_PSEUDO_DEVICES_OK"))
+
+        val multiprocessingScript = File(project, "multiprocessing-smoke.py")
+        multiprocessingScript.writeText("""
+            import multiprocessing
+
+            def child(queue):
+                queue.put("python-multiprocessing-spawn-ok")
+
+            if __name__ == "__main__":
+                context = multiprocessing.get_context("spawn")
+                queue = context.Queue()
+                process = context.Process(target=child, args=(queue,))
+                process.start()
+                value = queue.get(timeout=20)
+                process.join(timeout=20)
+                if process.is_alive():
+                    process.terminate()
+                    process.join(timeout=5)
+                    raise SystemExit("spawned Python child did not exit")
+                if process.exitcode != 0:
+                    raise SystemExit("spawned Python child exited with " + str(process.exitcode))
+                print(value)
+        """.trimIndent())
+        val multiprocessingResult = run(
+            ubuntu, context, project, "python3", listOf("multiprocessing-smoke.py"), timeoutSeconds = 60
+        )
+        assertTrue("Ubuntu Python multiprocessing/spawn failed: $multiprocessingResult",
+            multiprocessingResult.contains("python-multiprocessing-spawn-ok"))
+
         val pythonProcess = run(
             ubuntu, context, project, "python3",
             listOf("-c", "import subprocess,sys; print(sys.version_info.major); print(subprocess.check_output(['/usr/bin/env','bash','-lc','printf child-ok'], text=True))")
