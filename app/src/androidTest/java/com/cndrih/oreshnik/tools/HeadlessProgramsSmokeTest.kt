@@ -82,7 +82,7 @@ class HeadlessProgramsSmokeTest {
             ProgramCase("Xtigervnc", listOf("-help")),
             ProgramCase("sh", listOf("-c", "printf 'Oreshnik-CI-Smoke-Password\\n' | vncpasswd -f >/dev/null && printf VNC_PASSWORD_FILTER_OK")),
             ProgramCase("websockify", listOf("--help")),
-            ProgramCase("tigervncserver", listOf("-list")),
+            ProgramCase("sh", listOf("-c", "mkdir -p /tmp/oreshnik-tigervnc-wrapper-home && HOME=/tmp/oreshnik-tigervnc-wrapper-home tigervncserver -list")),
             ProgramCase("python3", listOf("-c", """
 import subprocess, time, socket, urllib.request, base64, os
 vnc_log = open('/tmp/oreshnik-xvnc-smoke.log', 'w')
