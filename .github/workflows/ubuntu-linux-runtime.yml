@@ -99,9 +99,11 @@ jobs:
             fi
           fi
 
-          echo "rootfs_changed=$ROOTFS_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "android_changed=$ANDROID_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "instrumentation_only=$INSTRUMENTATION_ONLY" >> "$GITHUB_OUTPUT"
+          {
+            echo "rootfs_changed=$ROOTFS_CHANGED"
+            echo "android_changed=$ANDROID_CHANGED"
+            echo "instrumentation_only=$INSTRUMENTATION_ONLY"
+          } >> "$GITHUB_OUTPUT"
           echo "Changed files:"
           cat "$RUNNER_TEMP/changed-files.txt" 2>/dev/null || true
           echo "Rootfs inputs changed: $ROOTFS_CHANGED"
@@ -199,9 +201,11 @@ jobs:
             echo "No reusable signed release APK was found; falling back to a complete Android build."
             INSTRUMENTATION_ONLY=false
           fi
-          echo "rootfs_changed=$ROOTFS_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "android_changed=$ANDROID_CHANGED" >> "$GITHUB_OUTPUT"
-          echo "instrumentation_only=$INSTRUMENTATION_ONLY" >> "$GITHUB_OUTPUT"
+          {
+            echo "rootfs_changed=$ROOTFS_CHANGED"
+            echo "android_changed=$ANDROID_CHANGED"
+            echo "instrumentation_only=$INSTRUMENTATION_ONLY"
+          } >> "$GITHUB_OUTPUT"
           echo "Rootfs build required: $ROOTFS_CHANGED"
           echo "Android APK build required: $ANDROID_CHANGED"
           echo "Instrumentation-only repair: $INSTRUMENTATION_ONLY"
