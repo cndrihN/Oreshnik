@@ -5,6 +5,7 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/android-build.yml'
+      - '.github/workflows/ubuntu-linux-runtime.yml'
       - '.github/scripts/normalize-release-apk-assets.sh'
       - '.github/workflows/validate-android-workflow.yml'
 
@@ -20,4 +21,4 @@ jobs:
       - name: Validate workflow
         uses: rhysd/actionlint@v1.7.7
         with:
-          args: -color .github/workflows/android-build.yml
+          args: -color .github/workflows/android-build.yml .github/workflows/ubuntu-linux-runtime.yml
