@@ -95,7 +95,10 @@ class AndroidSdkManager(context: Context) {
                 "Ubuntu needs approximately ${requiredFreeBytes / (1024 * 1024 * 1024)} GiB free to add the Android developer-toolchain component. Available: ${ubuntu.rootfs.usableSpace / (1024 * 1024 * 1024)} GiB."
             }
             if (status().installed) {
-                // Repair guest-relative command links for SDKs installed by earlier app versions.
+                // Repair executable bits and guest-relative command links for SDKs installed
+                // by earlier app versions. In particular, the NDK launcher calls build/ndk-build.
+                prepareRequiredExecutables(sdkRoot)
+                normalizeNdkClangEntrypoints(sdkRoot)
                 installCommandLinks()
                 configureGradleAapt2()
                 return@withContext status()
@@ -335,6 +338,7 @@ class AndroidSdkManager(context: Context) {
             "cmdline-tools/latest/bin/sdkmanager",
             "cmdline-tools/latest/bin/avdmanager",
             "ndk/$NDK_VERSION/ndk-build",
+            "ndk/$NDK_VERSION/build/ndk-build",
             "cmake/3.22.1/bin/cmake",
             "cmake/3.22.1/bin/ninja",
             "cmake/4.1.2/bin/cmake",

@@ -86,6 +86,16 @@ class UbuntuDesktopService : Service() {
                         }.also { credentials.edit().putString(KEY_VNC_PASSWORD, it).apply() }
                     val script = """
                         set -eu
+                        # Clear stale GUI daemons from an interrupted session before reusing :1.
+                        for stale in websockify Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
+                          pkill -TERM -x "$stale" 2>/dev/null || true
+                        done
+                        sleep 1
+                        for stale in websockify Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
+                          pkill -KILL -x "$stale" 2>/dev/null || true
+                        done
+                        rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+
                         # Launch Xtigervnc directly. Ubuntu's tigervncserver wrapper attempts an
                         # automatic ~/.vnc -> ~/.config/tigervnc migration and fails on a
                         # persistent rootfs that already has both directories.
@@ -159,7 +169,7 @@ class UbuntuDesktopService : Service() {
                         .also(manager::configureProot)
                         .start()
                     var ready = false
-                    for (attempt in 0 until 40) {
+                    for (attempt in 0 until 120) {
                         if (desktopProcess?.isAlive != true) error("Ubuntu desktop process exited. Check Settings > Ubuntu runtime logs.")
                         ready = runCatching {
                             Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
@@ -191,6 +201,10 @@ class UbuntuDesktopService : Service() {
                         pkill -TERM -x xfce4-panel 2>/dev/null || true
                         pkill -TERM -x xfdesktop 2>/dev/null || true
                         pkill -TERM -x xfwm4 2>/dev/null || true
+                        pkill -TERM -x xfsettingsd 2>/dev/null || true
+                        pkill -TERM -x xfconfd 2>/dev/null || true
+                        pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        pkill -TERM -x websockify 2>/dev/null || true
                         pkill -TERM -x Xtigervnc 2>/dev/null || true
                     """.trimIndent()
                     val args = manager.commandArguments("bash", listOf("-c", stopScript), filesDir)

@@ -71,7 +71,7 @@ class UbuntuDesktopEndToEndTest {
                 assertNotNull("Selecting Ubuntu desktop did not open UbuntuDesktopActivity.", desktopActivity)
                 instrumentation.waitForIdleSync()
 
-                val gatewayReady = waitUntil(50_000L) {
+                val gatewayReady = waitUntil(75_000L) {
                     canConnect(5901, 250) && canConnect(6080, 250)
                 }
                 if (!gatewayReady) {
