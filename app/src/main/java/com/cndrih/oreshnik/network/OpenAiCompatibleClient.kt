@@ -18,6 +18,12 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
+/**
+ * Resolves an OpenAI-compatible route from a provider base URL.
+ * An explicit version path segment (for example v1, v1beta, or v4) is preserved;
+ * otherwise the default /v1 prefix is added. Providers with custom route layouts
+ * should include their version segment in the configured base URL.
+ */
 internal fun resolveOpenAiCompatibleEndpoint(baseUrl: String, path: String): String {
     val base = baseUrl.trim().trimEnd('/')
     require(base.startsWith("https://") || base.startsWith("http://")) {
@@ -36,7 +42,16 @@ internal fun resolveOpenAiCompatibleEndpoint(baseUrl: String, path: String): Str
 class ProviderHttpException(
     val statusCode: Int,
     val responseExcerpt: String
-) : IOException("HTTP $statusCode: $responseExcerpt")
+) : IOException("HTTP $statusCode: $responseExcerpt") {
+    /** True only when a structured client error explicitly rejects the streaming parameter. */
+    internal fun explicitlyRejectsStreamParameter(): Boolean {
+        if (statusCode != 400 && statusCode != 422) return false
+        val body = runCatching { JSONObject(responseExcerpt) }.getOrNull() ?: return false
+        val details = body.optJSONObject("error") ?: body
+        val parameter = details.optString("param").ifBlank { details.optString("parameter") }
+        return parameter.equals("stream", ignoreCase = true)
+    }
+}
 
 class OpenAiCompatibleClient(
     private val prefs: AgentPreferences,
@@ -108,6 +123,7 @@ class OpenAiCompatibleClient(
         val candidates = (listOf(body.optString("model")) + configuredFallbacks)
             .filter { it.isNotBlank() }.distinct().take(5)
         val failures = mutableListOf<String>()
+        var rejectedStreamParameter = false
 
         for (candidate in candidates) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -615,6 +631,9 @@ class OpenAiCompatibleClient(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (failure is ProviderHttpException && failure.explicitlyRejectsStreamParameter()) {
+                    rejectedStreamParameter = true
+                }
                 AppFileLogger.warn("ProviderFallback", "Streaming candidate failed model=$candidate type=${failure.javaClass.simpleName}: ${AppFileLogger.redactForDiagnostics(failure.message ?: "request failed", 300)}", failure)
                 failures += "$candidate: ${failure.message ?: "request failed"}"
                 if (!shouldTryAnotherModel(failure)) break
@@ -634,6 +653,9 @@ class OpenAiCompatibleClient(
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (failure: Exception) {
+                if (failure is ProviderHttpException && failure.explicitlyRejectsStreamParameter()) {
+                    rejectedStreamParameter = true
+                }
                 if (candidateEmitted) throw failure
                 val safeDetail = AppFileLogger.redactForDiagnostics(failure.message ?: "stream failed", 300)
                 AppFileLogger.warn("ProviderFallback", "Stream failed before output model=$candidate type=${failure.javaClass.simpleName}: $safeDetail", failure)
@@ -641,7 +663,7 @@ class OpenAiCompatibleClient(
                 if (!shouldTryAnotherModel(failure)) break
             }
         }
-        if (failures.any { it.contains("stream", ignoreCase = true) }) {
+        if (rejectedStreamParameter) {
             val message = completeWithTools(messages, tools, modelOverride, reasoningOverride, onNotice = onNotice)
             val text = message.text("content")
             if (text.isNotEmpty()) onToken(text)

@@ -5,6 +5,14 @@ import org.junit.Test
 
 class OpenAiCompatibleEndpointTest {
     @Test
+    fun baseUrlWithCustomVersionedPrefixIsPreserved() {
+        assertEquals(
+            "https://api.example.com/proxy/v2/chat/completions",
+            resolveOpenAiCompatibleEndpoint("https://api.example.com/proxy/v2", "chat/completions")
+        )
+    }
+
+    @Test
     fun appendsV1ToUnversionedHosts() {
         assertEquals(
             "https://api.example.com/v1/chat/completions",
