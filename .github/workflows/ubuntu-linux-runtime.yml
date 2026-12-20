@@ -1421,8 +1421,8 @@ jobs:
 
           echo "===== Reclaim duplicate OBB/XAPK staging copies before Android SDK provisioning =====" | tee "$REPORT/storage-cleanup.txt"
           # The debug APK and instrumentation APK are now installed and no more
-          # package uninstalls occur in this job. Verify the live package OBBs first;
-          # then remove their redundant rootfs-keyed safety cache.
+          # package uninstalls occur in this job. The rootfs-keyed OBB cache is normally
+          # emptied by the restore mv; remove only any residual files left by a copy fallback.
           for name in "$MAIN_OBB_NAME" "$PATCH_OBB_NAME"; do
             [[ -n "$name" ]] || continue
             timeout 20 adb -s "$D" shell test -s "$DEVICE_OBB_DIR/$name"
@@ -1433,10 +1433,10 @@ jobs:
           timeout 15 adb -s "$D" shell rmdir /sdcard/Android/obb/.oreshnik-cache 2>/dev/null || true
           echo "Removed temporary OBB safety cache (${DEVICE_OBB_CACHE_KIB:-unknown} KiB)." | tee -a "$REPORT/storage-cleanup.txt"
 
-          # The host-side extracted OBBs are redundant now: both verified OBBs are
-          # installed in Android's package OBB directory, and both APKs are installed.
-          # Keeping this ~2.9 GiB staging copy until test completion starves the
-          # app-private Ubuntu rootfs of the ~5.5 GiB required for a fresh SDK install.
+          # The host-side extracted OBBs are a second physical copy of the OBB payloads
+          # already installed in Android's package OBB directory. The retained XAPK
+          # archive remains available for rollback/reuse, so this unpacked ~2.9 GiB
+          # staging copy is no longer needed and must be removed before SDK provisioning.
           STAGED_OBB_BYTES="$(du -sb "$EXTRACT_DIR/Android/obb/$PACKAGE" | awk '{print $1}')"
           rm -rf "$EXTRACT_DIR"
           test ! -e "$EXTRACT_DIR"
