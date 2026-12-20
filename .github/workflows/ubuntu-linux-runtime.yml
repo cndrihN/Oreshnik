@@ -832,7 +832,7 @@ jobs:
           : > "$REPORT/execution-status.txt"
           exec > >(tee -a "$REPORT/remote-execution.log") 2>&1
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
-          trap 'status=$?; trap - EXIT; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          trap 'status=$?; trap - EXIT; if [[ -s "$REPORT/disabled-home-packages.txt" ]]; then while IFS= read -r home_package; do [[ -n "$home_package" ]] || continue; timeout 15 adb -s "$D" shell pm enable --user 0 "$home_package" >> "$REPORT/home-package-restore.txt" 2>&1 || true; done < "$REPORT/disabled-home-packages.txt"; fi; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\\tremote-exit=%s\\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
@@ -1154,77 +1154,53 @@ jobs:
           [[ "$ANDROID_ABI" == "arm64-v8a" ]]
           mark_step "android16-release-sdk-and-arm64-verified"
 
-          echo "===== Disable the Android 16 task-snapshot path that deadlocked WindowManager ====="
-          # The previous Oracle run proves that app launch reached RESUMED. Android 16
-          # system_server was then killed while ScreenCapture.captureLayers() ran inside
-          # TaskSnapshotController. Disable framework task snapshots in this test-only
-          # Redroid image before installing/launching the application.
-          SNAPSHOT_OVERLAY_NAME="OreshnikDisableTaskSnapshots"
-          SNAPSHOT_OVERLAY_ID="com.android.shell:${SNAPSHOT_OVERLAY_NAME}"
-          timeout 15 adb -s "$D" shell device_config put resource_manager rro_control_for_android_no_overlayable true
-          SNAPSHOT_RRO_FLAG="$(timeout 15 adb -s "$D" shell device_config get resource_manager rro_control_for_android_no_overlayable 2>&1 | tr -d '\r')"
-          printf 'rro_control_for_android_no_overlayable=%s\n' "$SNAPSHOT_RRO_FLAG" | tee "$REPORT/task-snapshot-overlay-flag.txt"
-          [[ "$SNAPSHOT_RRO_FLAG" == "true" ]] || {
-            echo "::error::Android 16 could not enable the framework RRO control flag."
-            exit 1
+          echo "===== Isolate Oreshnik launch from the Redroid HOME task snapshot deadlock ====="
+          # Shell-owned fabricated overlays are wiped during boot, and TaskSnapshotController
+          # reads config_disableTaskSnapshots once at construction. A late shell overlay plus
+          # reboot therefore cannot disable snapshots reliably. The captured Watchdog trace
+          # shows ScreenCapture blocking while WindowManager snapshots the outgoing HOME task.
+          # Remove the active HOME resolver for this test session before launching Oreshnik.
+          HOME_PACKAGES_FILE="$REPORT/disabled-home-packages.txt"
+          : > "$HOME_PACKAGES_FILE"
+          : > "$REPORT/home-package-disable.txt"
+          resolve_home_component() {
+            timeout 10 adb -s "$D" shell cmd package resolve-activity --brief --user 0 \
+              -a android.intent.action.MAIN -c android.intent.category.HOME 2>&1 |
+              tr -d '\r' | grep -Eo '[A-Za-z0-9_.]+/[A-Za-z0-9_.$]+' | tail -n 1 || true
           }
 
-          SNAPSHOT_OVERLAYS="$(timeout 15 adb -s "$D" shell cmd overlay list --user 0 android 2>&1 || true)"
-          if ! grep -Fq "$SNAPSHOT_OVERLAY_ID" <<< "$SNAPSHOT_OVERLAYS"; then
-            if ! timeout 20 adb -s "$D" shell cmd overlay fabricate --target android --name "$SNAPSHOT_OVERLAY_NAME" android:bool/config_disableTaskSnapshots 0x12 0x1 > "$REPORT/task-snapshot-overlay-fabricate.txt" 2>&1; then
-              cat "$REPORT/task-snapshot-overlay-fabricate.txt"
-              echo "::error::Could not fabricate the Android task-snapshot disable overlay."
+          for attempt in $(seq 1 8); do
+            HOME_COMPONENT="$(resolve_home_component)"
+            [[ -n "$HOME_COMPONENT" ]] || break
+            HOME_PACKAGE="${HOME_COMPONENT%%/*}"
+            case "$HOME_PACKAGE" in
+              android|com.android.systemui)
+                echo "::error::Refusing to disable protected Android HOME package $HOME_PACKAGE."
+                exit 1
+                ;;
+            esac
+            if grep -Fxq "$HOME_PACKAGE" "$HOME_PACKAGES_FILE"; then
+              echo "::error::HOME resolver still selects already-disabled package $HOME_PACKAGE."
               exit 1
             fi
-          fi
-          timeout 15 adb -s "$D" shell cmd overlay enable --user 0 "$SNAPSHOT_OVERLAY_ID"
-          SNAPSHOT_LOOKUP="$(timeout 15 adb -s "$D" shell cmd overlay lookup --user 0 android android:bool/config_disableTaskSnapshots 2>&1 | tr -d '\r')"
-          printf '%s\n' "$SNAPSHOT_LOOKUP" | tee "$REPORT/task-snapshot-overlay-before-reboot.txt"
-          if ! grep -Eiq 'true|0x0*1' <<< "$SNAPSHOT_LOOKUP"; then
-            echo "::error::Android framework still reports config_disableTaskSnapshots=false."
-            timeout 15 adb -s "$D" shell cmd overlay list --user 0 android > "$REPORT/task-snapshot-overlays.txt" 2>&1 || true
+            echo "Disabling HOME package $HOME_PACKAGE ($HOME_COMPONENT) for the Android launch regression." |
+              tee -a "$REPORT/home-package-disable.txt"
+            timeout 15 adb -s "$D" shell pm disable-user --user 0 "$HOME_PACKAGE" |
+              tee -a "$REPORT/home-package-disable.txt"
+            echo "$HOME_PACKAGE" >> "$HOME_PACKAGES_FILE"
+            sleep 1
+          done
+
+          REMAINING_HOME="$(resolve_home_component)"
+          if [[ -n "$REMAINING_HOME" ]]; then
+            echo "::error::Android still resolves a HOME activity after isolation: $REMAINING_HOME"
             exit 1
           fi
-
-          echo "===== Reboot Android 16 to apply the system_server framework resource ====="
           timeout 15 adb -s "$D" shell settings put global window_animation_scale 0
           timeout 15 adb -s "$D" shell settings put global transition_animation_scale 0
           timeout 15 adb -s "$D" shell settings put global animator_duration_scale 0
-          timeout 15 adb -s "$D" shell reboot
-          timeout 120 adb -s "$D" wait-for-device
-          adb connect "$D" >/dev/null
-          ANDROID_BOOTED=false
-          for attempt in $(seq 1 90); do
-            BOOT="$(timeout 8 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
-            if [[ "$BOOT" == "1" ]]; then
-              ANDROID_BOOTED=true
-              break
-            fi
-            sleep 2
-          done
-          if [[ "$ANDROID_BOOTED" != "true" ]]; then
-            echo "::error::Android 16 did not complete reboot after applying the task-snapshot overlay."
-            sudo docker logs --tail 250 oreshnik-android16 > "$REPORT/container-after-snapshot-overlay.log" 2>&1 || true
-            timeout 30 adb -s "$D" logcat -b all -d -v threadtime > "$REPORT/android16-overlay-reboot-logcat.txt" 2>&1 || true
-            exit 1
-          fi
-          SNAPSHOT_OVERLAYS="$(timeout 15 adb -s "$D" shell cmd overlay list --user 0 android 2>&1 | tr -d '\r')"
-          printf '%s\n' "$SNAPSHOT_OVERLAYS" | tee "$REPORT/task-snapshot-overlays-after-reboot.txt"
-          grep -Fq "[x] $SNAPSHOT_OVERLAY_ID" <<< "$SNAPSHOT_OVERLAYS" || {
-            echo "::error::Task-snapshot overlay did not remain enabled after Android reboot."
-            exit 1
-          }
-          SNAPSHOT_LOOKUP="$(timeout 15 adb -s "$D" shell cmd overlay lookup --user 0 android android:bool/config_disableTaskSnapshots 2>&1 | tr -d '\r')"
-          printf '%s\n' "$SNAPSHOT_LOOKUP" | tee "$REPORT/task-snapshot-overlay-after-reboot.txt"
-          grep -Eiq 'true|0x0*1' <<< "$SNAPSHOT_LOOKUP" || {
-            echo "::error::Android did not apply config_disableTaskSnapshots=true after reboot."
-            exit 1
-          }
-          [[ "$(timeout 10 adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')" == "36" ]]
-          [[ "$(timeout 10 adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')" == "arm64-v8a" ]]
-          timeout 10 adb -s "$D" shell test -c /dev/tun
-          timeout 10 adb -s "$D" shell test -c /dev/ashmem
-          mark_step "android16-task-snapshots-disabled-and-verified"
+          timeout 15 adb -s "$D" shell dumpsys activity recents > "$REPORT/recents-before-oreshnik-launch.txt"
+          mark_step "android16-home-task-isolated-for-oreshnik-launch"
           
           echo "===== Prepare verified device-side OBB cache and install release APK ====="
           DEVICE_OBB_DIR="/sdcard/Android/obb/$PACKAGE"
