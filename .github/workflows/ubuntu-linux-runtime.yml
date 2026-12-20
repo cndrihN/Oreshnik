@@ -1022,8 +1022,21 @@ jobs:
             echo "::warning::No readable Ashmem initialization line in dmesg; misc-device and /dev/ashmem checks passed." | tee -a "$REPORT/ashmem-build.txt"
           }
           mark_step "ashmem-module-built-loaded-and-device-verified"
-          
-          echo "===== Reuse or create Android 16 test container with Ashmem exposed =====" | tee -a "$REPORT/deployment.txt"
+
+          echo "===== Prepare host TUN device for Android VpnService =====" | tee -a "$REPORT/deployment.txt"
+          # Redroid's Android framework opens /dev/tun. The Oracle Linux host exposes
+          # the same kernel TUN device as /dev/net/tun, so map it to /dev/tun below.
+          sudo modprobe tun
+          sudo install -d -m 0755 /dev/net
+          if [[ ! -c /dev/net/tun ]]; then
+            sudo mknod -m 0666 /dev/net/tun c 10 200
+          fi
+          test -c /dev/net/tun
+          sudo chmod 0666 /dev/net/tun
+          ls -l /dev/net/tun | tee -a "$REPORT/deployment.txt"
+          mark_step "host-tun-device-ready"
+
+          echo "===== Reuse or create Android 16 test container with Ashmem and VPN TUN exposed =====" | tee -a "$REPORT/deployment.txt"
           DATA_DIR="/opt/oreshnik/redroid-data/android16"
           BACKUP_DIR="/opt/oreshnik/redroid-data/android16-pre-ashmem-$UPSTREAM_RUN"
           REDROID_IMAGE="redroid/redroid:16.0.0_64only-latest"
@@ -1033,7 +1046,9 @@ jobs:
             EXISTING_IMAGE="$(sudo docker inspect --format '{{.Config.Image}}' oreshnik-android16 2>/dev/null || true)"
             EXISTING_DEVICES="$(sudo docker inspect --format '{{range .HostConfig.Devices}}{{println .PathOnHost .PathInContainer .CgroupPermissions}}{{end}}' oreshnik-android16 2>/dev/null || true)"
             if [[ "$EXISTING_RUNNING" == "true" && "$EXISTING_IMAGE" == "$REDROID_IMAGE" ]] &&
-               grep -Fq "/dev/ashmem /dev/ashmem rwm" <<< "$EXISTING_DEVICES"; then
+               grep -Fq "/dev/ashmem /dev/ashmem rwm" <<< "$EXISTING_DEVICES" &&
+               grep -Fq "/dev/net/tun /dev/tun rwm" <<< "$EXISTING_DEVICES" &&
+               sudo docker exec oreshnik-android16 test -c /dev/tun >/dev/null 2>&1; then
               # Docker's running state does not prove Android has booted. Refresh the
               # ADB transport and require a fully booted SDK 36 device before reuse.
               timeout 10 adb disconnect "$D" >/dev/null 2>&1 || true
@@ -1058,7 +1073,7 @@ jobs:
           fi
 
           if [[ "$CONTAINER_REUSE" == true ]]; then
-            echo "Reusing the healthy Android 16 container with the verified Ashmem device mapping." | tee -a "$REPORT/deployment.txt"
+            echo "Reusing the healthy Android 16 container with verified Ashmem and /dev/tun device mappings." | tee -a "$REPORT/deployment.txt"
           else
             sudo docker rm -f oreshnik-android16 >/dev/null 2>&1 || true
             if [[ -e "$BACKUP_DIR" ]]; then
@@ -1073,13 +1088,21 @@ jobs:
               --name oreshnik-android16 \
               --restart unless-stopped \
               --privileged \
+              --cap-add=NET_ADMIN \
+              --cap-add=NET_RAW \
+              --cap-add=MKNOD \
+              --sysctl net.ipv6.conf.all.disable_ipv6=0 \
               --memory 12g \
               --cpus 2 \
               --device /dev/ashmem:/dev/ashmem:rwm \
+              --device /dev/net/tun:/dev/tun:rwm \
               -v "$DATA_DIR:/data" \
               -p 127.0.0.1:5555:5555 \
               "$REDROID_IMAGE" \
               androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1 | tee -a "$REPORT/deployment.txt"
+            sudo docker exec oreshnik-android16 test -c /dev/tun
+            sudo docker exec oreshnik-android16 ls -l /dev/tun | tee -a "$REPORT/deployment.txt"
+            mark_step "android16-tun-device-exposed"
           fi
           mark_step "android16-container-created"
           
