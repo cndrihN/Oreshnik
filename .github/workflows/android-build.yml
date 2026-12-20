@@ -521,7 +521,7 @@ jobs:
           ls -lh Oreshnik-updated-source.zip
       - name: Upload updated source ZIP
         continue-on-error: true
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         uses: actions/upload-artifact@v7
         with:
           name: Oreshnik-updated-source
