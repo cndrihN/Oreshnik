@@ -3,13 +3,16 @@ package com.cndrih.oreshnik
 import android.content.Context
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.TextView
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.VpnService
 import android.os.SystemClock
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
 import com.cndrih.oreshnik.device.RootAccessManager
 import com.cndrih.oreshnik.network.OreshnikProxySelector
 import com.cndrih.oreshnik.network.PublicProxyRepository
@@ -317,20 +320,30 @@ class SettingsNetworkCaptureRegressionTest {
     }
 
     @Test
-    fun vpnTunnelStartsAndStopsWhenAndroidConsentIsAlreadyGranted() {
+    fun vpnTunnelStartsAndStopsAfterAndroidConsentApproval() {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        Assume.assumeFalse("Do not replace an already-running VPN.", OreshnikVpnService.isActive(context))
+        Assume.assumeFalse("Do not replace an already-running Oreshnik VPN.", OreshnikVpnService.isActive(context))
         val connectivity = context.getSystemService(ConnectivityManager::class.java)
         val anotherVpnActive = connectivity.allNetworks.any { network ->
             connectivity.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
         }
         Assume.assumeFalse("Another VPN is already active on this device.", anotherVpnActive)
-        Assume.assumeTrue("Android VPN consent has not already been granted; the test will not bypass the system consent screen.",
-            android.net.VpnService.prepare(context) == null)
 
-        val port = 10_000 + (System.nanoTime() % 49_000L).toInt()
         var stopped = false
         ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            val consentIntent = VpnService.prepare(context)
+            if (consentIntent != null) {
+                scenario.onActivity { activity ->
+                    activity.startActivityForResult(consentIntent, VPN_CONSENT_REQUEST_CODE)
+                }
+                assertTrue(
+                    "The Android VPN confirmation was not approved. The test never bypasses Android's system consent.",
+                    waitForVpnConsentApproval(context)
+                )
+            }
+            assertNull("Android did not retain VPN consent after the system approval.", VpnService.prepare(context))
+
+            val port = 10_000 + (System.nanoTime() % 49_000L).toInt()
             try {
                 scenario.onActivity { activity ->
                     OreshnikVpnService.start(activity, "socks5://127.0.0.1:$port")
@@ -350,6 +363,50 @@ class SettingsNetworkCaptureRegressionTest {
             }
         }
         assertTrue("Oreshnik VPN service did not stop and release its tunnel.", stopped)
+    }
+
+    /**
+     * Approves only the positive action on Android's real VpnService confirmation screen.
+     * This does not grant VPN permission through a shell/app-op or bypass system consent.
+     */
+    private fun waitForVpnConsentApproval(context: Context): Boolean {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val uiAutomation = instrumentation.uiAutomation
+        val deadline = SystemClock.elapsedRealtime() + 20_000L
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (VpnService.prepare(context) == null) return true
+            val root = runCatching { uiAutomation.rootInActiveWindow }.getOrNull()
+            if (root != null) {
+                runCatching { clickPositiveVpnConsentAction(root) }
+            }
+            SystemClock.sleep(200L)
+        }
+        return VpnService.prepare(context) == null
+    }
+
+    private fun clickPositiveVpnConsentAction(node: AccessibilityNodeInfo): Boolean {
+        val acceptedLabels = setOf("ok", "allow", "start", "start now", "allow connection")
+        val label = sequenceOf(node.text, node.contentDescription)
+            .mapNotNull { it?.toString()?.trim()?.lowercase() }
+            .firstOrNull { it in acceptedLabels }
+        if (label != null && node.isEnabled) {
+            var target: AccessibilityNodeInfo? = node
+            while (target != null) {
+                if (target.isClickable) {
+                    return target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                }
+                target = target.parent
+            }
+        }
+        for (index in 0 until node.childCount) {
+            val child = node.getChild(index) ?: continue
+            if (clickPositiveVpnConsentAction(child)) return true
+        }
+        return false
+    }
+
+    private companion object {
+        const val VPN_CONSENT_REQUEST_CODE = 7601
     }
 
     private fun collectText(root: View): Set<String> {
