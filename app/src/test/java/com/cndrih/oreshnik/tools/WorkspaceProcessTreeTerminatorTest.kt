@@ -20,6 +20,8 @@ class WorkspaceProcessTreeTerminatorTest {
         assertTrue(script.contains("987654"))
         assertTrue(script.contains("/proc/"))
         assertTrue(script.contains("process_start_time"))
+        assertTrue(script.contains("printf '%s\\n'"))
+        assertFalse(script.contains("printf '%s\\\\n'"))
     }
 
     @Test
