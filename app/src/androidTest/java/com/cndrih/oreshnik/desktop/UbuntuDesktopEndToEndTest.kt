@@ -109,6 +109,29 @@ class UbuntuDesktopEndToEndTest {
                     set -eu
                     test -s /root/.Xauthority
                     stat -c '%a' /root/.Xauthority | grep -qx 600
+                    python3 - <<'PY'
+                    import pathlib
+                    import socket
+                    import struct
+
+                    data = pathlib.Path("/root/.Xauthority").read_bytes()
+                    offset = 0
+                    family = struct.unpack_from(">H", data, offset)[0]
+                    offset += 2
+                    fields = []
+                    for _ in range(4):
+                        length = struct.unpack_from(">H", data, offset)[0]
+                        offset += 2
+                        fields.append(data[offset:offset + length])
+                        offset += length
+                    assert offset == len(data), "Xauthority record contains trailing or missing bytes"
+                    assert family == 0, f"Expected FamilyInternet (0), got {family}"
+                    assert fields[0] == socket.inet_aton("127.0.0.1"), "Xauthority address must be raw IPv4 bytes"
+                    assert fields[1] == b"100", "Xauthority display number is wrong"
+                    assert fields[2] == b"MIT-MAGIC-COOKIE-1", "Xauthority protocol is wrong"
+                    assert len(fields[3]) == 16, "Xauthority cookie must be exactly 128 bits"
+                    print("XAUTHORITY_FAMILY_IPV4_DISPLAY_AND_COOKIE_FORMAT_OK")
+                    PY
                     grep -Fxq 'display=127.0.0.1:100' /tmp/oreshnik-xfce-session-ready
 
                     # An explicitly empty authority file prevents libX11 from falling
