@@ -585,6 +585,8 @@ jobs:
           }
           (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
           PY
+          cp "$XAPK_ROOT/manifest.json" "$GITHUB_WORKSPACE/Oreshnik-xapk-manifest.json"
+          cp "$XAPK_ROOT/$APK_NAME" "$GITHUB_WORKSPACE/Oreshnik-xapk-release.apk"
           (cd "$XAPK_ROOT" && zip -0qr "$GITHUB_WORKSPACE/Oreshnik-ubuntu-runtime.xapk" .)
           test -s Oreshnik-ubuntu-runtime.xapk
           unzip -tq Oreshnik-ubuntu-runtime.xapk
@@ -686,6 +688,7 @@ jobs:
           [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch."; exit 1; }
 
       - name: Transfer XAPK, instrumentation APK and hashes to Oracle VM
+        id: transfer
         if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
@@ -693,20 +696,52 @@ jobs:
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
         run: |
           set -euo pipefail
-          REMOTE_DIR="/opt/oreshnik/releases/ubuntu-runtime/${GITHUB_RUN_ID}"
+          REMOTE_DIR="/opt/oreshnik/releases/ubuntu-runtime/$GITHUB_RUN_ID"
+          ROOTFS_SHA="$(tr -d '[:space:]' < ubuntu-runtime/ubuntu-runtime.sha256)"
           ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$SSH_USER@$SSH_HOST" "mkdir -p '$REMOTE_DIR'"
-          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
-            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
-            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-            Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS \
-            ubuntu-runtime/ubuntu-runtime.sha256 \
-            apks/Oreshnik-debug.apk \
-            apks/Oreshnik-androidTest.apk \
-            "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
 
+          CACHED_XAPK_DIR="$(
+            ssh -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+              "$SSH_USER@$SSH_HOST" "EXPECTED_ROOTFS_SHA='$ROOTFS_SHA' bash -s" <<'REMOTE_CACHE_PROBE'
+          set -euo pipefail
+          ROOT="/opt/oreshnik/releases/ubuntu-runtime"
+          while IFS= read -r candidate; do
+            [[ -s "$candidate/ubuntu-runtime.sha256" ]] || continue
+            [[ -s "$candidate/Oreshnik-ubuntu-runtime.xapk" ]] || continue
+            CANDIDATE_SHA="$(tr -d '[:space:]' < "$candidate/ubuntu-runtime.sha256")"
+            if [[ "$CANDIDATE_SHA" == "$EXPECTED_ROOTFS_SHA" ]]; then
+              printf '%s\n' "$candidate"
+              exit 0
+            fi
+          done < <(find "$ROOT" -mindepth 1 -maxdepth 1 -type d -name '[0-9]*' -print | sort -r)
+          REMOTE_CACHE_PROBE
+          )"
+
+          if [[ -n "$CACHED_XAPK_DIR" ]]; then
+            echo "Matching Ubuntu rootfs OBB archive found on Oracle; skipping multi-gigabyte XAPK transfer."
+            scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+              Oreshnik-xapk-manifest.json Oreshnik-xapk-release.apk \
+              ubuntu-runtime/ubuntu-runtime.sha256 \
+              apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk \
+              "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+          else
+            echo "No matching Oracle rootfs OBB cache exists; transferring the complete XAPK once."
+            scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+              -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+              -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+              Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS \
+              ubuntu-runtime/ubuntu-runtime.sha256 \
+              apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk \
+              "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+          fi
+          echo "cached_xapk_dir=$CACHED_XAPK_DIR" >> "$GITHUB_OUTPUT"
       - name: Install XAPK contents and run Ubuntu, Python, APT and Android regression tests
         if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
@@ -716,6 +751,7 @@ jobs:
           UPSTREAM_RUN: ${{ github.run_id }}
           MAIN_OBB_NAME: ${{ steps.package-metadata.outputs.main_obb_name }}
           PATCH_OBB_NAME: ${{ steps.package-metadata.outputs.patch_obb_name }}
+          CACHED_XAPK_DIR: ${{ steps.transfer.outputs.cached_xapk_dir }}
         run: |
           set -euo pipefail
           REMOTE_SCRIPT="$RUNNER_TEMP/oreshnik-oracle-android16.sh"
@@ -734,8 +770,71 @@ jobs:
           trap 'status=$?; trap - EXIT; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
-          sha256sum -c XAPK-SHA256SUMS
-          unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
+          EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
+          rm -rf "$EXTRACT_DIR"
+          mkdir -p "$EXTRACT_DIR/Android/obb/$PACKAGE"
+
+          if [[ -s "$RELEASE_DIR/Oreshnik-ubuntu-runtime.xapk" ]]; then
+            sha256sum -c XAPK-SHA256SUMS
+            unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
+          elif [[ -n "$CACHED_XAPK_DIR" ]]; then
+            case "$CACHED_XAPK_DIR" in
+              /opt/oreshnik/releases/ubuntu-runtime/[0-9]*) ;;
+              *) echo "::error::Unsafe cached XAPK source path."; exit 1 ;;
+            esac
+            CACHED_XAPK="$CACHED_XAPK_DIR/Oreshnik-ubuntu-runtime.xapk"
+            test -s "$CACHED_XAPK"
+            test -s "$CACHED_XAPK_DIR/XAPK-SHA256SUMS"
+            test "$(tr -d '[:space:]' < "$CACHED_XAPK_DIR/ubuntu-runtime.sha256")" = "$EXPECTED_ROOTFS_SHA"
+            (cd "$CACHED_XAPK_DIR" && sha256sum -c XAPK-SHA256SUMS)
+
+            python3 - "$CACHED_XAPK" "$PACKAGE" "$REPORT/cached-obb-paths.txt" <<'PY'
+          import json
+          import pathlib
+          import sys
+          import zipfile
+
+          archive_path = pathlib.Path(sys.argv[1])
+          package = sys.argv[2]
+          output = pathlib.Path(sys.argv[3])
+          with zipfile.ZipFile(archive_path) as archive:
+              manifest = json.loads(archive.read("manifest.json").decode("utf-8"))
+              entries = manifest.get("expansions", [])
+              if not 1 <= len(entries) <= 2:
+                  raise SystemExit("Cached XAPK must contain one main OBB and optional patch OBB.")
+              names = set(archive.namelist())
+              paths = []
+              for entry in entries:
+                  name = entry.get("file", "")
+                  path = pathlib.PurePosixPath(name)
+                  if path.is_absolute() or ".." in path.parts or path.parts[:3] != ("Android", "obb", package):
+                      raise SystemExit("Unsafe OBB path in cached XAPK: " + name)
+                  if name not in names:
+                      raise SystemExit("Cached XAPK is missing OBB member: " + name)
+                  paths.append(name)
+              if not pathlib.PurePosixPath(paths[0]).name.startswith("main."):
+                  raise SystemExit("Cached XAPK main OBB entry is not first.")
+              if len(paths) == 2 and not pathlib.PurePosixPath(paths[1]).name.startswith("patch."):
+                  raise SystemExit("Cached XAPK patch OBB entry is invalid.")
+          output.write_text("\n".join(paths) + "\n", encoding="utf-8")
+          PY
+            CACHED_MAIN_ENTRY="$(sed -n '1p' "$REPORT/cached-obb-paths.txt")"
+            unzip -p "$CACHED_XAPK" "$CACHED_MAIN_ENTRY" > "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
+            if [[ -n "$PATCH_OBB_NAME" ]]; then
+              CACHED_PATCH_ENTRY="$(sed -n '2p' "$REPORT/cached-obb-paths.txt")"
+              test -n "$CACHED_PATCH_ENTRY"
+              unzip -p "$CACHED_XAPK" "$CACHED_PATCH_ENTRY" > "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
+            else
+              test "$(wc -l < "$REPORT/cached-obb-paths.txt")" -eq 1
+            fi
+            cp "$RELEASE_DIR/Oreshnik-xapk-release.apk" "$EXTRACT_DIR/$PACKAGE.apk"
+            cp "$RELEASE_DIR/Oreshnik-xapk-manifest.json" "$EXTRACT_DIR/manifest.json"
+            ln "$CACHED_XAPK" "$RELEASE_DIR/Oreshnik-ubuntu-runtime.xapk"
+            (cd "$RELEASE_DIR" && sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS)
+          else
+            echo "::error::No complete XAPK and no verified same-rootfs OBB cache were transferred."
+            exit 1
+          fi
           test -s "$EXTRACT_DIR/$PACKAGE.apk"
           test -s "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
           ROOTFS_PARTS=("$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME")
@@ -1066,7 +1165,7 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$SSH_USER@$SSH_HOST" \
-            "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' bash '$REMOTE_PATH'" < /dev/null
+            "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' CACHED_XAPK_DIR='$CACHED_XAPK_DIR' bash '$REMOTE_PATH'" < /dev/null
 
       - name: Retrieve Oracle VM deployment report
         if: always() && (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
