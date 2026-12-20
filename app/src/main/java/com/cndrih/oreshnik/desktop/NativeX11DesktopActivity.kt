@@ -29,6 +29,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var receiverRegistered = false
     private var stoppedByService = false
     private var desktopServiceStarted = false
+    private var nativeStartFailed = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
 
@@ -40,13 +41,19 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     status.setBackgroundColor(0x88000000.toInt())
                 }
                 UbuntuDesktopService.ACTION_FAILED -> {
-                    status.text = "Ubuntu desktop failed: " +
+                    nativeStartFailed = true
+                    status.text = "Native X11 could not start. Tap here to open the VNC fallback.\n" +
                         (intent.getStringExtra(UbuntuDesktopService.EXTRA_ERROR) ?: "Unknown error")
                     status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    status.isClickable = true
+                    status.setOnClickListener {
+                        startActivity(Intent(this@NativeX11DesktopActivity, UbuntuDesktopActivity::class.java))
+                        finish()
+                    }
                 }
                 UbuntuDesktopService.ACTION_STOPPED -> {
                     stoppedByService = true
-                    finish()
+                    if (!nativeStartFailed) finish()
                 }
             }
         }
