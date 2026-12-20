@@ -319,7 +319,7 @@ class UbuntuDesktopService : Service() {
         mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
         echo NATIVE_X11_XFCE_READY
         wait "@@XFCE_PID"
-    """.trimIndent().replace("__COOKIE_HEX__", cookieHex).replace("@@", "\\$")
+    """.trimIndent().replace("__COOKIE_HEX__", cookieHex).replace("@@", "\$")
     private fun stopDesktop() {
         scope.launch {
             lifecycleMutex.withLock {
