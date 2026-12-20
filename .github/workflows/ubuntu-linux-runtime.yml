@@ -40,6 +40,7 @@ jobs:
       rootfs_changed: ${{ steps.plan.outputs.rootfs_changed }}
       android_changed: ${{ steps.plan.outputs.android_changed }}
       instrumentation_only: ${{ steps.plan.outputs.instrumentation_only }}
+      instrumentation_changed: ${{ steps.plan.outputs.instrumentation_changed }}
       artifact_run_id: ${{ steps.previous.outputs.run_id }}
       apk_artifact_run_id: ${{ steps.previous.outputs.apk_run_id }}
       previous_rootfs_sha: ${{ steps.previous.outputs.rootfs_sha }}
@@ -60,6 +61,7 @@ jobs:
           ROOTFS_CHANGED=false
           ANDROID_CHANGED=false
           INSTRUMENTATION_ONLY=false
+          INSTRUMENTATION_CHANGED=false
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             ROOTFS_CHANGED=true
@@ -81,8 +83,12 @@ jobs:
                   # Room schema JSON is generated metadata; exporting it does not change the APK inputs.
                   [[ "$changed" == app/schemas/* ]] && { echo "Room schema snapshot only; skipping APK rebuild inputs."; continue; }
                   case "$changed" in
-                    .github/workflows/ubuntu-linux-runtime.yml|app/src/androidTest/*) ;;
+                    .github/workflows/ubuntu-linux-runtime.yml) ;;
+                    app/src/androidTest/*)
+                      INSTRUMENTATION_CHANGED=true
+                      ;;
                     app/build.gradle.kts)
+                      INSTRUMENTATION_CHANGED=true
                       # A tracing-only androidTest dependency correction does not change the
                       # production APK. Reuse the verified release/debug APKs and rebuild
                       # only the instrumentation APK for this narrowly scoped dependency diff.
@@ -114,6 +120,7 @@ jobs:
             echo "rootfs_changed=$ROOTFS_CHANGED"
             echo "android_changed=$ANDROID_CHANGED"
             echo "instrumentation_only=$INSTRUMENTATION_ONLY"
+            echo "instrumentation_changed=$INSTRUMENTATION_CHANGED"
           } >> "$GITHUB_OUTPUT"
           echo "Changed files:"
           cat "$RUNNER_TEMP/changed-files.txt" 2>/dev/null || true
@@ -227,12 +234,14 @@ jobs:
           REUSE_AVAILABLE: ${{ steps.previous.outputs.run_id != '' }}
           PREVIOUS_APK_RUN_ID: ${{ steps.previous.outputs.apk_run_id }}
           INSTRUMENTATION_RAW: ${{ steps.diff.outputs.instrumentation_only }}
+          INSTRUMENTATION_CHANGED_RAW: ${{ steps.diff.outputs.instrumentation_changed }}
           PREVIOUS_ROOTFS_MATCHES: ${{ steps.provenance.outputs.matches }}
         run: |
           set -euo pipefail
           ROOTFS_CHANGED="$ROOTFS_RAW"
           ANDROID_CHANGED="$ANDROID_RAW"
           INSTRUMENTATION_ONLY="$INSTRUMENTATION_RAW"
+          INSTRUMENTATION_CHANGED="$INSTRUMENTATION_CHANGED_RAW"
 
           # Artifact reuse is valid only when the artifact came from a real rootfs
           # build and its source inputs still match this commit. A run that only
@@ -253,6 +262,7 @@ jobs:
             echo "rootfs_changed=$ROOTFS_CHANGED"
             echo "android_changed=$ANDROID_CHANGED"
             echo "instrumentation_only=$INSTRUMENTATION_ONLY"
+            echo "instrumentation_changed=$INSTRUMENTATION_CHANGED"
           } >> "$GITHUB_OUTPUT"
           echo "Rootfs build required: $ROOTFS_CHANGED"
           echo "Android APK build required: $ANDROID_CHANGED"
@@ -392,7 +402,7 @@ jobs:
       - detect-changes
       - ubuntu-rootfs
       - reuse-rootfs
-    if: ${{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.ubuntu-rootfs.result == 'success' || (needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) }}
+    if: ${{ !cancelled() && needs.detect-changes.outputs.android_changed == 'true' && (needs.detect-changes.outputs.instrumentation_changed == 'true' || needs.detect-changes.outputs.instrumentation_only != 'true') && (needs.ubuntu-rootfs.result == 'success' || (needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) }}
     uses: ./.github/workflows/android-build.yml
     with:
       include_ubuntu_runtime: true
@@ -450,6 +460,7 @@ jobs:
       (needs.ubuntu-rootfs.result == 'success' ||
        (needs.detect-changes.outputs.rootfs_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) &&
       (needs.android-native-build.result == 'success' ||
+       (needs.android-native-build.result == 'skipped' && needs.detect-changes.outputs.android_changed == 'true' && needs.detect-changes.outputs.apk_artifact_run_id != '') ||
        (needs.detect-changes.outputs.android_changed != 'true' && needs.detect-changes.outputs.artifact_run_id != '')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
@@ -468,14 +479,22 @@ jobs:
           github-token: ${{ github.token }}
 
       - name: Download APK and instrumentation artifacts from the full Android build
-        if: needs.detect-changes.outputs.android_changed == 'true'
+        if: needs.android-native-build.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: Oreshnik-apks
           path: apks
-          run-id: ${{ needs.detect-changes.outputs.android_changed == 'true' && github.run_id || needs.detect-changes.outputs.artifact_run_id }}
+          run-id: ${{ github.run_id }}
           github-token: ${{ github.token }}
 
+      - name: Download previously verified APKs when only deployment workflow changed
+        if: needs.android-native-build.result == 'skipped' && needs.detect-changes.outputs.apk_artifact_run_id != ''
+        uses: actions/download-artifact@v8
+        with:
+          name: Oreshnik-apks
+          path: apks
+          run-id: ${{ needs.detect-changes.outputs.apk_artifact_run_id }}
+          github-token: ${{ github.token }}
       - name: Download previously packaged XAPK and regression APK
         if: false
         uses: actions/download-artifact@v8
