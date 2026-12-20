@@ -792,7 +792,7 @@ jobs:
           : > "$REPORT/execution-status.txt"
           exec > >(tee -a "$REPORT/remote-execution.log") 2>&1
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
-          trap 'status=$?; trap - EXIT; rm -f "$RELEASE_DIR/nvidia-ci-config.json" "$APP_NVIDIA_CONFIG"; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          trap 'status=$?; trap - EXIT; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
@@ -1230,6 +1230,7 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$NVIDIA_CONFIG" "$SSH_USER@$SSH_HOST:/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN/nvidia-ci-config.json"
+          rm -f "$NVIDIA_CONFIG"
           ssh -n -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
