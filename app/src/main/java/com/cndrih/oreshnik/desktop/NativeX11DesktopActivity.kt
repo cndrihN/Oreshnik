@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.Color
+import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.WindowManager
@@ -18,11 +19,11 @@ import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import java.security.SecureRandom
 
 /**
- * Native Android-hosted X11 display for the Ubuntu PRoot desktop.
+ * Primary embedded Android X11 display for the Ubuntu PRoot desktop.
  *
- * The embedded X server listens only on 127.0.0.1 and requires a fresh
- * per-session MIT-MAGIC-COOKIE-1 credential. The PRoot desktop connects to
- * DISPLAY=127.0.0.1:100; no VNC server, WebSocket proxy or WebView is involved.
+ * If this lightweight X server cannot host the XFCE session, XServer XSDL is
+ * offered as an independent native X.Org fallback. No VNC/RFB/WebSocket path
+ * is retained.
  */
 class NativeX11DesktopActivity : AppCompatActivity() {
     private var displayServer: XServer? = null
@@ -31,6 +32,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var desktopServiceStarted = false
     private var nativeStartFailed = false
     private var fallbackRequested = false
+    private var keepDesktopService = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
 
@@ -38,27 +40,34 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
                 UbuntuDesktopService.ACTION_READY -> {
-                    status.text = "Ubuntu XFCE desktop"
-                    status.setBackgroundColor(0x88000000.toInt())
+                    if (fallbackRequested) {
+                        keepDesktopService = true
+                        status.text = "Ubuntu XFCE is ready in XServer XSDL."
+                        status.setBackgroundColor(0x88000000.toInt())
+                        finish()
+                    } else {
+                        status.text = "Ubuntu XFCE desktop"
+                        status.setBackgroundColor(0x88000000.toInt())
+                    }
                 }
                 UbuntuDesktopService.ACTION_FAILED -> {
+                    val message = intent.getStringExtra(UbuntuDesktopService.EXTRA_ERROR)
+                        ?: "Unknown desktop startup error."
                     nativeStartFailed = true
-                    status.text = "Native X11 could not start. Tap here to open the VNC fallback.\n" +
-                        (intent.getStringExtra(UbuntuDesktopService.EXTRA_ERROR) ?: "Unknown error")
+                    status.text = if (fallbackRequested) {
+                        "XServer XSDL fallback could not start. Tap to retry.\n$message"
+                    } else {
+                        "Embedded X11 could not start. Tap to open the XServer XSDL fallback.\n$message"
+                    }
                     status.setBackgroundColor(0xCC8B1E1E.toInt())
                     status.isClickable = true
-                    status.setOnClickListener {
-                        fallbackRequested = true
-                        status.isClickable = false
-                        status.text = "Stopping native display and opening VNC fallback…"
-                        UbuntuDesktopService.stop(this@NativeX11DesktopActivity)
-                    }
+                    status.setOnClickListener { launchXsdlFallback() }
                 }
                 UbuntuDesktopService.ACTION_STOPPED -> {
                     stoppedByService = true
+                    desktopServiceStarted = false
                     if (fallbackRequested) {
-                        startActivity(Intent(this@NativeX11DesktopActivity, UbuntuDesktopActivity::class.java))
-                        finish()
+                        launchXsdlSession()
                     } else if (!nativeStartFailed) {
                         finish()
                     }
@@ -74,7 +83,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
 
         val manager = UbuntuRuntimeManager(applicationContext)
         if (!manager.isInstalled()) {
-            showUnavailable("Ubuntu runtime is not installed. Complete Ubuntu Linux runtime setup in Settings first.")
+            showUnavailable("Ubuntu runtime is not installed. Complete Ubuntu Linux runtime setup in Settings first.", false)
             return
         }
 
@@ -86,7 +95,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         // XServer uses the conventional IPv4 integer representation for host ACL entries.
         server.accessControlHosts.add(0x7f000001)
         if (!server.start()) {
-            showUnavailable("The native X11 display could not bind to localhost:$X11_PORT.")
+            showUnavailable("The embedded Android X11 server could not bind to localhost:$X11_PORT.", true)
             return
         }
         displayServer = server
@@ -120,9 +129,8 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         ContextCompat.registerReceiver(this, desktopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
 
-        // ScreenView creates the X11 root window from its measured width/height in
-        // onSizeChanged(). Do not start XFCE/accept X11 clients before that first layout:
-        // an early client would negotiate a zero-sized root screen.
+        // ScreenView creates its X11 root window from measured dimensions in onSizeChanged().
+        // Wait until layout before allowing Linux clients to connect.
         screen.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
             override fun onGlobalLayout() {
                 if (!screen.isLaidOut || screen.width <= 0 || screen.height <= 0) return
@@ -135,6 +143,9 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                 } catch (error: Exception) {
                     status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
                     status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    nativeStartFailed = true
+                    status.isClickable = true
+                    status.setOnClickListener { launchXsdlFallback() }
                     server.stop()
                     displayServer = null
                 }
@@ -142,21 +153,86 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         })
     }
 
-    private fun showUnavailable(message: String) {
+    private fun launchXsdlFallback() {
+        val launchIntent = packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
+        if (launchIntent == null) {
+            status.text = "XServer XSDL is not installed. Tap here to install it from Google Play, then return and tap again."
+            status.setBackgroundColor(0xCC6D4C00.toInt())
+            status.isClickable = true
+            status.setOnClickListener {
+                runCatching {
+                    startActivity(
+                        Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse("https://play.google.com/store/apps/details?id=${UbuntuDesktopService.XSDL_PACKAGE}")
+                        )
+                    )
+                }.onFailure {
+                    status.text = "Open Google Play and search for XServer XSDL (package x.org.server)."
+                }
+            }
+            return
+        }
+
+        fallbackRequested = true
+        status.isClickable = false
+        status.text = "Switching to the standalone XServer XSDL display…"
+        displayServer?.stop()
+        displayServer = null
+
+        // Stop the embedded desktop service first if the native session is still alive.
+        // The STOPPED broadcast starts the external XSDL session only after cleanup.
+        if (desktopServiceStarted && !stoppedByService) {
+            UbuntuDesktopService.stop(this)
+        } else {
+            launchXsdlSession(launchIntent)
+        }
+    }
+
+    private fun launchXsdlSession(existingIntent: Intent? = null) {
+        val launchIntent = existingIntent
+            ?: packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
+        if (launchIntent == null) {
+            status.text = "XServer XSDL is no longer installed. Reinstall it from Google Play and tap to retry."
+            status.isClickable = true
+            status.setOnClickListener { launchXsdlFallback() }
+            return
+        }
+
+        try {
+            // Start the foreground service before moving XSDL to the foreground.
+            // The service waits for XSDL's local TCP display on 127.0.0.1:6000.
+            UbuntuDesktopService.startXsdl(this)
+            desktopServiceStarted = true
+            stoppedByService = false
+            keepDesktopService = true
+            startActivity(launchIntent)
+            status.text = "XServer XSDL opened. Select its display settings if prompted; Ubuntu XFCE will start when its X11 display is ready."
+        } catch (error: Exception) {
+            keepDesktopService = false
+            status.text = "Unable to open XServer XSDL: ${error.message ?: error.javaClass.simpleName}"
+            status.setBackgroundColor(0xCC8B1E1E.toInt())
+            status.isClickable = true
+            status.setOnClickListener { launchXsdlFallback() }
+        }
+    }
+
+    private fun showUnavailable(message: String, offerXsdl: Boolean) {
         val text = TextView(this).apply {
-            this.text = "$message\n\nTap to open the legacy VNC desktop viewer."
+            this.text = if (offerXsdl) {
+                "$message\n\nTap to open the XServer XSDL fallback (a separate native Android X11 app)."
+            } else {
+                message
+            }
             setTextColor(Color.WHITE)
             textSize = 15f
             gravity = Gravity.CENTER
             setPadding(28, 28, 28, 28)
             setBackgroundColor(0xFF101216.toInt())
-            isClickable = true
-            setOnClickListener {
-                nativeStartFailed = true
-                startActivity(Intent(this@NativeX11DesktopActivity, UbuntuDesktopActivity::class.java))
-                finish()
-            }
+            isClickable = offerXsdl
+            if (offerXsdl) setOnClickListener { launchXsdlFallback() }
         }
+        status = text
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(text, FrameLayout.LayoutParams(
@@ -170,7 +246,9 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         if (receiverRegistered) runCatching { unregisterReceiver(desktopReceiver) }
         displayServer?.stop()
         displayServer = null
-        if (isFinishing && desktopServiceStarted && !stoppedByService) UbuntuDesktopService.stop(this)
+        if (isFinishing && desktopServiceStarted && !stoppedByService && !keepDesktopService) {
+            UbuntuDesktopService.stop(this)
+        }
         super.onDestroy()
     }
 
