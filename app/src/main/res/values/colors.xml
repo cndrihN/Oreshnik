@@ -1,7 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Light palette: #F8F8F8 app canvas, white cards/dialogs, blue accents -->
-    <color name="md3_primary">#176BFF</color>
+    <color name="brand_primary">#176BFF</color>
+    <color name="brand_primary_dark">#0D47A1</color>
+    <color name="brand_primary_soft">#DCE8FD</color>
+    <color name="md3_primary">@color/brand_primary</color>
     <color name="md3_on_primary">#FFFFFF</color>
     <color name="md3_primary_container">#DCE8FD</color>
     <color name="md3_on_primary_container">#0D47A1</color>
@@ -32,10 +35,10 @@
     <color name="md3_inverse_on_surface">#F5F4EE</color>
     <color name="md3_inverse_primary">#8AB4F8</color>
 
-    <!-- Semantic aliases used across the UI -->
-    <color name="purple_500">#176BFF</color>
-    <color name="purple_700">#0D47A1</color>
-    <color name="purple_200">#DCE8FD</color>
+    <!-- Legacy resource names retained for compatibility; the current brand is cobalt blue. -->
+    <color name="purple_500">@color/brand_primary</color>
+    <color name="purple_700">@color/brand_primary_dark</color>
+    <color name="purple_200">@color/brand_primary_soft</color>
     <color name="brand_soft">#DCE8FD</color>
     <color name="app_background">#F8F8F8</color>
     <color name="toolbar_background">#F8F8F8</color>
@@ -78,8 +81,9 @@
     <color name="modal_divider">#E4EBF7</color>
 
     <!-- New tokens -->
-    <color name="accent_coral">#176BFF</color>
-    <color name="accent_blue">#176BFF</color>
+    <!-- Deprecated accent_coral name is a compatibility alias for the cobalt brand accent. -->
+    <color name="accent_coral">@color/brand_primary</color>
+    <color name="accent_blue">@color/brand_primary</color>
     <color name="card_stroke">#ECEAE2</color>
     <color name="divider">#E4E2DA</color>
     <color name="sheet_background">#FFFFFF</color>

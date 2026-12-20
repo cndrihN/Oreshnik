@@ -31,6 +31,10 @@ This is a manually dispatched supplementary compile/unit-test workflow. It is no
 - XSDL regression requires package `x.org.server` on the Android 16 test device. Missing XSDL is a test failure, not a JUnit assumption/skip.
 - XSDL must be opened before the Ubuntu service begins waiting for its display socket.
 
+## Resource naming
+
+The active brand accent is cobalt blue (`brand_primary`). Older `purple_*` and `accent_coral` color resource names remain as compatibility aliases so older layouts do not break; they no longer describe the rendered color. Notification navigation uses the Activity's manifest `singleTop` mode with `CLEAR_TOP`; a duplicate `SINGLE_TOP` intent flag is unnecessary.
+
 ## Current release gates
 
 A passing APK compilation is not proof that Ubuntu desktop is usable. A release candidate still requires completed Android 16 instrumentation, successful native X11 and XSDL desktop checks, VPN consent/tunnel verification, and the live NVIDIA model/tool test. A final XAPK release must not be published from a cancelled, skipped, or incomplete device run.

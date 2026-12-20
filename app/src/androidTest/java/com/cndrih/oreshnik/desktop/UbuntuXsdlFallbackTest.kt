@@ -48,16 +48,16 @@ class UbuntuXsdlFallbackTest {
         desktopLog.writeText("")
 
         try {
-            // Open XSDL first and wait for its display socket before asking the service to
-            // launch XFCE. This removes the old race where the service exhausted its 60s
-            // socket wait while XSDL was still showing its first-run UI.
+            // Start the foreground service while Oreshnik is foreground, then open
+            // XSDL immediately. Its socket wait is now 120 seconds, long enough for
+            // first-run display setup without delaying the Activity launch.
+            UbuntuDesktopService.startXsdl(context)
             launchIntent!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launchIntent)
             assertTrue(
                 "XServer XSDL did not open its local display on 127.0.0.1:${UbuntuDesktopService.XSDL_PORT}.",
                 waitUntil(90_000L) { canConnect(UbuntuDesktopService.XSDL_PORT, 250) }
             )
-            UbuntuDesktopService.startXsdl(context)
 
             val ready = waitUntil(150_000L) {
                 desktopLog.isFile && runCatching {
