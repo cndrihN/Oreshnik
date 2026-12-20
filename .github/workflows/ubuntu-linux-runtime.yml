@@ -1171,7 +1171,7 @@ jobs:
 
           SNAPSHOT_OVERLAYS="$(timeout 15 adb -s "$D" shell cmd overlay list --user 0 android 2>&1 || true)"
           if ! grep -Fq "$SNAPSHOT_OVERLAY_ID" <<< "$SNAPSHOT_OVERLAYS"; then
-            if ! timeout 20 adb -s "$D" shell cmd overlay fabricate --user 0 --target android --name "$SNAPSHOT_OVERLAY_NAME" android:bool/config_disableTaskSnapshots 0x12 0x1 > "$REPORT/task-snapshot-overlay-fabricate.txt" 2>&1; then
+            if ! timeout 20 adb -s "$D" shell cmd overlay fabricate --target android --name "$SNAPSHOT_OVERLAY_NAME" android:bool/config_disableTaskSnapshots 0x12 0x1 > "$REPORT/task-snapshot-overlay-fabricate.txt" 2>&1; then
               cat "$REPORT/task-snapshot-overlay-fabricate.txt"
               echo "::error::Could not fabricate the Android task-snapshot disable overlay."
               exit 1
