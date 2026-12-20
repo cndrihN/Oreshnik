@@ -90,18 +90,23 @@ class AndroidSdkManager(context: Context) {
             require(ubuntu.isInstalled()) {
                 "Prepare the existing Ubuntu Linux rootfs before adding its Android developer-toolchain component."
             }
-            val requiredFreeBytes = SDK_ARCHIVE_BYTES + SDK_EXPANDED_ESTIMATE_BYTES + 512L * 1024L * 1024L
-            require(ubuntu.rootfs.usableSpace >= requiredFreeBytes) {
-                "Ubuntu needs approximately ${requiredFreeBytes / (1024 * 1024 * 1024)} GiB free to add the Android developer-toolchain component. Available: ${ubuntu.rootfs.usableSpace / (1024 * 1024 * 1024)} GiB."
-            }
             if (status().installed) {
                 // Repair executable bits and guest-relative command links for SDKs installed
                 // by earlier app versions. In particular, the NDK launcher calls build/ndk-build.
+                // An already-complete SDK needs no download or extraction, so it must not be
+                // blocked by the free-space guard below (the installed SDK itself consumes
+                // that space on a reused runtime).
                 prepareRequiredExecutables(sdkRoot)
                 normalizeNdkClangEntrypoints(sdkRoot)
                 installCommandLinks()
                 configureGradleAapt2()
                 return@withContext status()
+            }
+
+            // Only a fresh install needs room for the archive, its expanded tree and headroom.
+            val requiredFreeBytes = SDK_ARCHIVE_BYTES + SDK_EXPANDED_ESTIMATE_BYTES + 512L * 1024L * 1024L
+            require(ubuntu.rootfs.usableSpace >= requiredFreeBytes) {
+                "Ubuntu needs approximately ${requiredFreeBytes / (1024 * 1024 * 1024)} GiB free to add the Android developer-toolchain component. Available: ${ubuntu.rootfs.usableSpace / (1024 * 1024 * 1024)} GiB."
             }
 
             if (!archive.isFile || archive.length() != SDK_ARCHIVE_BYTES || sha256(archive) != SDK_SHA256) {

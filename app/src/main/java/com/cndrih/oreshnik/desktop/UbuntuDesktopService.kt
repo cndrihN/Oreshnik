@@ -240,6 +240,12 @@ class UbuntuDesktopService : Service() {
 
     private fun buildNativeX11Script(cookieHex: String): String = """
         set -eu
+        # Ubuntu 26.04's gdk-pixbuf loads SVG icons through glycin's sandboxed
+        # loader (bwrap). Nested bubblesandbox cannot run inside Oreshnik's PRoot
+        # userspace, so the SVG loader exits early and libwnck aborts xfce4-panel
+        # with `default_icon_at_size: assertion failed (base)` (SIGABRT / 134).
+        # Force glycin's in-process loader; only trusted local icon assets are used.
+        export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
         done
@@ -366,6 +372,8 @@ class UbuntuDesktopService : Service() {
     /** Start XFCE against the standalone XServer XSDL app's native X11 display. */
     private fun buildXsdlScript(): String = """
         set -eu
+        # Avoid glycin's nested bwrap SVG loader (see buildNativeX11Script).
+        export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
         done
