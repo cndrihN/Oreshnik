@@ -1446,7 +1446,11 @@ jobs:
           # Keep these values aligned with AndroidSdkManager.SDK_ARCHIVE_BYTES,
           # SDK_EXPANDED_ESTIMATE_BYTES and its additional 512 MiB safety margin.
           SDK_REQUIRED_BYTES=$((1075905410 + 4 * 1024 * 1024 * 1024 + 512 * 1024 * 1024))
-          DEVICE_DATA_DF="$(timeout 15 adb -s "$D" shell df -k "/data/user/0/$PACKAGE/files" | tr -d '\r')"
+          # A freshly installed app may not have created its files/ directory yet.
+          # run-as starts in the app-private data directory; create files/ as the app
+          # UID and measure that exact filesystem, matching File.usableSpace(rootfs).
+          timeout 15 adb -s "$D" shell run-as "$PACKAGE" mkdir -p files
+          DEVICE_DATA_DF="$(timeout 15 adb -s "$D" shell run-as "$PACKAGE" df -k files | tr -d '\r')"
           printf '%s\n' "$DEVICE_DATA_DF" | tee "$REPORT/android-data-capacity-after-cleanup.txt"
           DEVICE_AVAILABLE_KIB="$(awk 'END {print $4}' <<< "$DEVICE_DATA_DF")"
           if [[ ! "$DEVICE_AVAILABLE_KIB" =~ ^[0-9]+$ ]]; then
