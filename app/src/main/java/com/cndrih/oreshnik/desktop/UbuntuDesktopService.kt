@@ -299,7 +299,7950 @@ class UbuntuDesktopService : Service() {
         XHOST_RESET_SEEN=0
         for attempt in ${'$'}(seq 1 60); do
           XHOST_OUTPUT="${'$'}(xhost 2>/dev/null || true)"
-          if printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control disabled'; then
+          if printf '%s\n' "${'
+        done
+        if [ "${'$'}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'$'}(xhost)"
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(seq 1 60); do
+          XHOST_OUTPUT="${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(xhost 2>/dev/null || true)"
+          if printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control disabled'; then
+            XHOST_RESET_SEEN=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(xhost)"
+        printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control disabled'; then
+            XHOST_RESET_SEEN=1
+            break
+          fi
+          if printf '%s\n' "${'
+        done
+        if [ "${'$'}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'$'}(xhost)"
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(seq 1 60); do
+          XHOST_OUTPUT="${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(xhost 2>/dev/null || true)"
+          if printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control disabled'; then
+            XHOST_RESET_SEEN=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(xhost)"
+        printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control enabled' &&
+             printf '%s\n' "${'
+        done
+        if [ "${'$'}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'$'}(xhost)"
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(seq 1 60); do
+          XHOST_OUTPUT="${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(xhost 2>/dev/null || true)"
+          if printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control disabled'; then
+            XHOST_RESET_SEEN=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}(xhost)"
+        printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'$'}!
+        XFCE_READY=0
+        for attempt in ${'$'}(seq 1 120); do
+          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'$'}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        while kill -0 "${'$'}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'$'}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'$'}XFCE_PID"
+    """.trimIndent()
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 76
+        }
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=${'!}!
+        XFCE_READY=0
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
+    private fun stopDesktop() {
+        scope.launch {
+            lifecycleMutex.withLock {
+                runCatching {
+                    val manager = UbuntuRuntimeManager(applicationContext)
+                    if (manager.isInstalled()) {
+                        val stopScript = """
+                            pkill -TERM -x xfce4-session 2>/dev/null || true
+                            pkill -TERM -x xfce4-panel 2>/dev/null || true
+                            pkill -TERM -x xfdesktop 2>/dev/null || true
+                            pkill -TERM -x xfwm4 2>/dev/null || true
+                            pkill -TERM -x xfsettingsd 2>/dev/null || true
+                            pkill -TERM -x xfconfd 2>/dev/null || true
+                            pkill -TERM -x xfce4-notifyd 2>/dev/null || true
+                        """.trimIndent()
+                        val workspace = WorkspaceFolderAccess(applicationContext).root
+                        val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
+                        val stopProcess = ProcessBuilder(
+                            listOf(manager.prootExecutable().absolutePath) + args
+                        ).also(manager::configureProot).start()
+                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                            stopProcess.destroy()
+                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                stopProcess.destroyForcibly()
+                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                            }
+                        }
+                    }
+                }.onFailure { error ->
+                    AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
+                }
+                desktopProcess?.destroy()
+                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess = null
+                activeDisplayMode = null
+                activeNativeCookieHex = null
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+            }
+        }
+    }
+
+    /** Failsafe for Android versions that still enforce a dataSync time budget. */
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
+        desktopProcess?.let { process ->
+            if (process.isAlive) process.destroyForcibly()
+        }
+        desktopProcess = null
+        stopForeground(STOP_FOREGROUND_REMOVE)
+        stopSelf(startId)
+        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+    }
+
+    override fun onDestroy() {
+        desktopProcess?.destroy()
+        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        scope.cancel()
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    companion object {
+        const val ACTION_READY = "com.cndrih.oreshnik.UBUNTU_DESKTOP_READY"
+        const val ACTION_FAILED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_FAILED"
+        const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
+        const val EXTRA_ERROR = "error"
+        private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
+        private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
+        private const val NOTIFICATION_ID = 740202
+
+        fun start(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+            )
+        }
+
+        fun startNativeX11(context: Context, cookieHex: String) {
+            require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+                "Native X11 authorization cookie must be 128 bits."
+            }
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
+                    .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
+            )
+        }
+
+        fun stop(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
+            )
+        }
+    }
+}
+}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1'; then
             XHOST_RESET_SEEN=1
             break
           fi
