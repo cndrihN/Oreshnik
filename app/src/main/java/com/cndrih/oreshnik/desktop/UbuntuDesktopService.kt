@@ -175,6 +175,28 @@ class UbuntuDesktopService : Service() {
                             "XFCE desktop is ready on XServer XSDL at 127.0.0.1:0."
                         }
                     )
+
+                    // Reap the owner process if XFCE closes or the external XSDL display
+                    // disappears. Do not leave a foreground notification for a dead session.
+                    val managedProcess = desktopProcess
+                    if (managedProcess != null) {
+                        scope.launch {
+                            val exitCode = runCatching { managedProcess.waitFor() }.getOrDefault(-1)
+                            lifecycleMutex.withLock {
+                                if (desktopProcess !== managedProcess) return@withLock
+                                AppFileLogger.info(
+                                    "UbuntuDesktop",
+                                    "Ubuntu desktop process exited with code $exitCode."
+                                )
+                                desktopProcess = null
+                                activeDisplayMode = null
+                                activeNativeCookieHex = null
+                                stopForeground(STOP_FOREGROUND_REMOVE)
+                                stopSelf()
+                                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+                            }
+                        }
+                    }
                 }.onFailure { error ->
                     AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
                     sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
