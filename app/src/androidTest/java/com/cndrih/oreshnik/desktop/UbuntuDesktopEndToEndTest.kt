@@ -78,6 +78,22 @@ class UbuntuDesktopEndToEndTest {
                     )
                 }
 
+                // XFCE can announce readiness and then abort. Snapshot its shell/session
+                // diagnostics before the service receiver closes the Activity and X11 display.
+                SystemClock.sleep(750L)
+                val desktopLogAfterStartup = desktopLog.takeIf { it.isFile }
+                    ?.let { runCatching { it.readText().takeLast(16000) }.getOrDefault("(unable to read desktop-session.log)") }
+                    .orEmpty()
+                val activityFinishing = AtomicReference(false)
+                instrumentation.runOnMainSync {
+                    activityFinishing.set(desktopActivity?.isFinishing == true)
+                }
+                assertFalse(
+                    "The Ubuntu desktop service exited immediately after XFCE readiness. " +
+                        "Captured desktop-session.log:\\n" + desktopLogAfterStartup,
+                    activityFinishing.get()
+                )
+
                 val screenView = AtomicReference<ScreenView?>()
                 val screenVisible = waitUntil(10_000L) {
                     instrumentation.runOnMainSync {
