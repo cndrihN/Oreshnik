@@ -203,7 +203,10 @@ class UbuntuDesktopEndToEndTest {
                     DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority xdpyinfo -display 127.0.0.1:100 >/tmp/oreshnik-native-xdpyinfo.txt
                     grep -q 'dimensions:' /tmp/oreshnik-native-xdpyinfo.txt
                     grep -q 'depth of root window' /tmp/oreshnik-native-xdpyinfo.txt
-                    xwininfo -display 127.0.0.1:100 -root -tree >/tmp/oreshnik-native-root-windows.txt
+                    # Check only the stable root here; XFCE child windows may disappear
+                    # while xwininfo walks the tree immediately after Activity recreation.
+                    xwininfo -display 127.0.0.1:100 -root >/tmp/oreshnik-native-root-window.txt
+                    grep -Eqi 'Window id:.*root window' /tmp/oreshnik-native-root-window.txt
                     echo NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK
                 """.trimIndent())
                 assertTrue("Native X11 authentication or display query failed: " + x11Check.take(5000),
@@ -233,19 +236,40 @@ class UbuntuDesktopEndToEndTest {
                       export XAUTHORITY=/root/.Xauthority
                       thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
                       mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
-                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 12\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
                       cleanup() {
                         pkill -x thunar 2>/dev/null || true
                         pkill -x mousepad 2>/dev/null || true
                         pkill -x xfce4-terminal 2>/dev/null || true
                       }
                       trap cleanup EXIT
-                      sleep 4
-                      xwininfo -display 127.0.0.1:100 -root -tree >/tmp/oreshnik-native-desktop-smoke/windows.txt
                       test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker
-                      grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt
-                      grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt
-                      grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt
+                      windows_ready=false
+                      attempt=0
+                      while [ "$attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "$windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after $attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
                       echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
                       cat /tmp/oreshnik-native-desktop-smoke/windows.txt
                     '
