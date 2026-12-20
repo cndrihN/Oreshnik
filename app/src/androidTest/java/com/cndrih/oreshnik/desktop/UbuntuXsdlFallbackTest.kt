@@ -2,7 +2,6 @@ package com.cndrih.oreshnik.desktop
 
 import android.content.Intent
 import android.os.SystemClock
-import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cndrih.oreshnik.tools.AndroidSdkManager
@@ -67,187 +66,42 @@ class UbuntuXsdlFallbackTest {
                 )
             }
 
+            val shell = """
+                set -eu
+                export DISPLAY=127.0.0.1:0
+                unset XAUTHORITY
+                XHOST_OUTPUT="${'$'}(xhost 2>/dev/null)"
+                printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+                printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1'
+                xdpyinfo -display "${'$'}DISPLAY" >/tmp/oreshnik-xsdl-xdpyinfo.txt
+                grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
+                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
+                mkdir -p /tmp/oreshnik-xsdl-smoke
+                xfce4-terminal --disable-server --title="Oreshnik XSDL Fallback" --command="sh -c 'echo XSDL_TERMINAL_READY > /tmp/oreshnik-xsdl-smoke/terminal-marker; sleep 12'" >/tmp/oreshnik-xsdl-smoke/terminal.log 2>&1 &
+                mousepad /tmp/oreshnik-xsdl-smoke/editor.txt >/tmp/oreshnik-xsdl-smoke/mousepad.log 2>&1 &
+                sleep 4
+                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-smoke/windows.txt
+                test -s /tmp/oreshnik-xsdl-smoke/terminal-marker
+                grep -qi 'Oreshnik XSDL Fallback' /tmp/oreshnik-xsdl-smoke/windows.txt
+                grep -qi 'Mousepad' /tmp/oreshnik-xsdl-smoke/windows.txt
+                echo XSDL_XFCE_GUI_WINDOWS_OK
+            """.trimIndent()
+
             val result = commandTool.execute(
                 ToolRequest(
                     arguments = mapOf(
                         "action" to "run",
                         "project" to ".",
                         "command" to "sh",
-                        "args" to org.json.JSONArray(
-                            listOf(
-                                "-c",
-                                """
-                                set -eu
-                                export DISPLAY=127.0.0.1:0
-                                unset XAUTHORITY
-                                XHOST_OUTPUT="${'
-                                grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
-                                mkdir -p /tmp/oreshnik-xsdl-smoke
-                                xfce4-terminal --disable-server --title="Oreshnik XSDL Fallback" --command="sh -c 'echo XSDL_TERMINAL_READY > /tmp/oreshnik-xsdl-smoke/terminal-marker; sleep 12'" >/tmp/oreshnik-xsdl-smoke/terminal.log 2>&1 &
-                                mousepad /tmp/oreshnik-xsdl-smoke/editor.txt >/tmp/oreshnik-xsdl-smoke/mousepad.log 2>&1 &
-                                sleep 4
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-smoke/windows.txt
-                                test -s /tmp/oreshnik-xsdl-smoke/terminal-marker
-                                grep -qi 'Oreshnik XSDL Fallback' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                grep -qi 'Mousepad' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                echo XSDL_XFCE_GUI_WINDOWS_OK
-                                """
-                            )
-                        ).toString(),
+                        "args" to org.json.JSONArray(listOf("-c", shell)).toString(),
                         "timeout_seconds" to "45"
                     )
                 )
             )
-            assertTrue("XSDL Ubuntu GUI smoke test failed: ${result.output.take(6000)}",
-                result.success && result.output.contains("XSDL_XFCE_GUI_WINDOWS_OK"))
-        } finally {
-            UbuntuDesktopService.stop(context)
-            // XServer XSDL owns its own server Activity; the user may leave it open for another session.
-        }
-    }
-
-    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (runCatching { condition() }.getOrDefault(false)) return true
-            SystemClock.sleep(250L)
-        }
-        return runCatching { condition() }.getOrDefault(false)
-    }
-}
-}(xhost 2>/dev/null)"
-                                printf '%s\\n' "${'
-                                grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
-                                mkdir -p /tmp/oreshnik-xsdl-smoke
-                                xfce4-terminal --disable-server --title="Oreshnik XSDL Fallback" --command="sh -c 'echo XSDL_TERMINAL_READY > /tmp/oreshnik-xsdl-smoke/terminal-marker; sleep 12'" >/tmp/oreshnik-xsdl-smoke/terminal.log 2>&1 &
-                                mousepad /tmp/oreshnik-xsdl-smoke/editor.txt >/tmp/oreshnik-xsdl-smoke/mousepad.log 2>&1 &
-                                sleep 4
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-smoke/windows.txt
-                                test -s /tmp/oreshnik-xsdl-smoke/terminal-marker
-                                grep -qi 'Oreshnik XSDL Fallback' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                grep -qi 'Mousepad' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                echo XSDL_XFCE_GUI_WINDOWS_OK
-                                """
-                            )
-                        ).toString(),
-                        "timeout_seconds" to "45"
-                    )
-                )
+            assertTrue(
+                "XSDL Ubuntu GUI smoke test failed: ${result.output.take(6000)}",
+                result.success && result.output.contains("XSDL_XFCE_GUI_WINDOWS_OK")
             )
-            assertTrue("XSDL Ubuntu GUI smoke test failed: ${result.output.take(6000)}",
-                result.success && result.output.contains("XSDL_XFCE_GUI_WINDOWS_OK"))
-        } finally {
-            UbuntuDesktopService.stop(context)
-            // XServer XSDL owns its own server Activity; the user may leave it open for another session.
-        }
-    }
-
-    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (runCatching { condition() }.getOrDefault(false)) return true
-            SystemClock.sleep(250L)
-        }
-        return runCatching { condition() }.getOrDefault(false)
-    }
-}
-}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
-                                printf '%s\\n' "${'
-                                grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
-                                mkdir -p /tmp/oreshnik-xsdl-smoke
-                                xfce4-terminal --disable-server --title="Oreshnik XSDL Fallback" --command="sh -c 'echo XSDL_TERMINAL_READY > /tmp/oreshnik-xsdl-smoke/terminal-marker; sleep 12'" >/tmp/oreshnik-xsdl-smoke/terminal.log 2>&1 &
-                                mousepad /tmp/oreshnik-xsdl-smoke/editor.txt >/tmp/oreshnik-xsdl-smoke/mousepad.log 2>&1 &
-                                sleep 4
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-smoke/windows.txt
-                                test -s /tmp/oreshnik-xsdl-smoke/terminal-marker
-                                grep -qi 'Oreshnik XSDL Fallback' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                grep -qi 'Mousepad' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                echo XSDL_XFCE_GUI_WINDOWS_OK
-                                """
-                            )
-                        ).toString(),
-                        "timeout_seconds" to "45"
-                    )
-                )
-            )
-            assertTrue("XSDL Ubuntu GUI smoke test failed: ${result.output.take(6000)}",
-                result.success && result.output.contains("XSDL_XFCE_GUI_WINDOWS_OK"))
-        } finally {
-            UbuntuDesktopService.stop(context)
-            // XServer XSDL owns its own server Activity; the user may leave it open for another session.
-        }
-    }
-
-    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (runCatching { condition() }.getOrDefault(false)) return true
-            SystemClock.sleep(250L)
-        }
-        return runCatching { condition() }.getOrDefault(false)
-    }
-}
-}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1'
-                                xdpyinfo -display "${'
-                                grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
-                                mkdir -p /tmp/oreshnik-xsdl-smoke
-                                xfce4-terminal --disable-server --title="Oreshnik XSDL Fallback" --command="sh -c 'echo XSDL_TERMINAL_READY > /tmp/oreshnik-xsdl-smoke/terminal-marker; sleep 12'" >/tmp/oreshnik-xsdl-smoke/terminal.log 2>&1 &
-                                mousepad /tmp/oreshnik-xsdl-smoke/editor.txt >/tmp/oreshnik-xsdl-smoke/mousepad.log 2>&1 &
-                                sleep 4
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-smoke/windows.txt
-                                test -s /tmp/oreshnik-xsdl-smoke/terminal-marker
-                                grep -qi 'Oreshnik XSDL Fallback' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                grep -qi 'Mousepad' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                echo XSDL_XFCE_GUI_WINDOWS_OK
-                                """
-                            )
-                        ).toString(),
-                        "timeout_seconds" to "45"
-                    )
-                )
-            )
-            assertTrue("XSDL Ubuntu GUI smoke test failed: ${result.output.take(6000)}",
-                result.success && result.output.contains("XSDL_XFCE_GUI_WINDOWS_OK"))
-        } finally {
-            UbuntuDesktopService.stop(context)
-            // XServer XSDL owns its own server Activity; the user may leave it open for another session.
-        }
-    }
-
-    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            if (runCatching { condition() }.getOrDefault(false)) return true
-            SystemClock.sleep(250L)
-        }
-        return runCatching { condition() }.getOrDefault(false)
-    }
-}
-}DISPLAY" >/tmp/oreshnik-xsdl-xdpyinfo.txt
-                                grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
-                                mkdir -p /tmp/oreshnik-xsdl-smoke
-                                xfce4-terminal --disable-server --title="Oreshnik XSDL Fallback" --command="sh -c 'echo XSDL_TERMINAL_READY > /tmp/oreshnik-xsdl-smoke/terminal-marker; sleep 12'" >/tmp/oreshnik-xsdl-smoke/terminal.log 2>&1 &
-                                mousepad /tmp/oreshnik-xsdl-smoke/editor.txt >/tmp/oreshnik-xsdl-smoke/mousepad.log 2>&1 &
-                                sleep 4
-                                xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-smoke/windows.txt
-                                test -s /tmp/oreshnik-xsdl-smoke/terminal-marker
-                                grep -qi 'Oreshnik XSDL Fallback' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                grep -qi 'Mousepad' /tmp/oreshnik-xsdl-smoke/windows.txt
-                                echo XSDL_XFCE_GUI_WINDOWS_OK
-                                """
-                            )
-                        ).toString(),
-                        "timeout_seconds" to "45"
-                    )
-                )
-            )
-            assertTrue("XSDL Ubuntu GUI smoke test failed: ${result.output.take(6000)}",
-                result.success && result.output.contains("XSDL_XFCE_GUI_WINDOWS_OK"))
         } finally {
             UbuntuDesktopService.stop(context)
             // XServer XSDL owns its own server Activity; the user may leave it open for another session.
