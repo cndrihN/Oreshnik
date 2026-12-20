@@ -39,6 +39,7 @@ class UbuntuDesktopService : Service() {
     private var desktopProcess: Process? = null
     private var activeDisplayMode: String? = null
     private var activeNativeCookieHex: String? = null
+    private var activeStartId: Int = 0
 
     override fun onCreate() {
         super.onCreate()
@@ -60,7 +61,6 @@ class UbuntuDesktopService : Service() {
             )
             return START_NOT_STICKY
         }
-        shutdownRequested = false
         val requestedDisplayMode = intent?.getStringExtra(EXTRA_DISPLAY_MODE) ?: MODE_NATIVE_X11
         val nativeCookieHex = intent?.getStringExtra(EXTRA_X11_COOKIE_HEX)
         val validNativeCookie = nativeCookieHex != null && nativeCookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))
@@ -106,6 +106,9 @@ class UbuntuDesktopService : Service() {
 
         scope.launch {
                 lifecycleMutex.withLock {
+                    // Reset after acquiring the lifecycle lock. If an older stop is
+                    // currently running, it must finish before this newer start begins.
+                    shutdownRequested = false
                     if (desktopProcess?.isAlive == true) {
                         if (activeDisplayMode == requestedDisplayMode && activeNativeCookieHex == nativeCookieHex) {
                             // A recreated Activity may attach to the already-running XFCE session.
@@ -154,6 +157,7 @@ class UbuntuDesktopService : Service() {
                         .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
                         .also(manager::configureProot)
                         .start()
+                    activeStartId = startId
                     setSessionActive(true)
                     var ready = false
                     val desktopLog = File(manager.persistentLogDirectory, "desktop-session.log")
@@ -193,6 +197,7 @@ class UbuntuDesktopService : Service() {
                     // Reap the owner process if XFCE closes or the external XSDL display
                     // disappears. Do not leave a foreground notification for a dead session.
                     val managedProcess = desktopProcess
+                    val managedStartId = activeStartId
                     if (managedProcess != null) {
                         scope.launch {
                             val exitCode = runCatching { managedProcess.waitFor() }.getOrDefault(-1)
@@ -211,14 +216,16 @@ class UbuntuDesktopService : Service() {
                                 // destroy this Service instance.
                                 sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
                                 shutdownRequested = true
-                                stopSelf()
+                                // Do not stop a newer service start that arrived after
+                                // this process was created.
+                                stopSelf(managedStartId)
                             }
                         }
                     }
                 }.onFailure { error ->
                     AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
                     sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName).putExtra(EXTRA_ERROR, error.message))
-                    stopDesktop()
+                    stopDesktop(startId = startId)
                     }
                 }
             }
