@@ -123,7 +123,6 @@ class OpenAiCompatibleClient(
         val candidates = (listOf(body.optString("model")) + configuredFallbacks)
             .filter { it.isNotBlank() }.distinct().take(5)
         val failures = mutableListOf<String>()
-        var rejectedStreamParameter = false
 
         for (candidate in candidates) {
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
@@ -621,6 +620,7 @@ class OpenAiCompatibleClient(
             prefs.fallbackModels.split(Regex("[,\\n;]")).map { it.trim() })
             .filter { it.isNotBlank() }.distinct().take(5)
         val failures = mutableListOf<String>()
+        var rejectedStreamParameter = false
 
         for (candidate in candidates) {
             currentCoroutineContext().ensureActive()
