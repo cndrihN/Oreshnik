@@ -45,6 +45,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var xsdlLaunchPending = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
+    private var activityRoot: FrameLayout? = null
 
     private val desktopReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -160,6 +161,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
             FrameLayout.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ))
+        activityRoot = root
         setContentView(root)
 
         val filter = IntentFilter().apply {
@@ -236,7 +238,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         // All ServerSocket start/stop operations share one ordered executor. If the
         // Activity is destroyed while start() is queued or running, onDestroy appends
         // stop() behind it; the start can never happen after the final stop.
-        DISPLAY_LIFECYCLE_EXECUTOR.execute {
+        displayLifecycleExecutor.execute {
             val startResult = runCatching { server.start() }
             runOnUiThread {
                 nativeServerStartPending = false
@@ -406,9 +408,10 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         }
         // Detach the retained ScreenView so it does not keep the old Activity's view tree
         // and window context alive. The next Activity attaches the same ScreenView instance.
-        if (::screen.isInitialized) {
-            (screen.parent as? ViewGroup)?.removeView(screen)
+        if (::screen.isInitialized && screen.parent === activityRoot) {
+            (activityRoot as? ViewGroup)?.removeView(screen)
         }
+        activityRoot = null
         super.onDestroy()
     }
 
@@ -423,7 +426,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
             }
             pendingDisplayShutdown = shutdownComplete
         }
-        DISPLAY_LIFECYCLE_EXECUTOR.execute {
+        displayLifecycleExecutor.execute {
             try {
                 server.stop()
                 Log.i("NativeX11Desktop", "Embedded X11 server stopped ($reason).")
