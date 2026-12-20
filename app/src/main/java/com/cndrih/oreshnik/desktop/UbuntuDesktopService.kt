@@ -12,14 +12,12 @@ import android.os.IBinder
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.cndrih.oreshnik.AppFileLogger
-import com.cndrih.oreshnik.MainActivity
 import com.cndrih.oreshnik.R
 import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import java.io.File
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.security.SecureRandom
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -30,7 +28,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
-/** Owns the Ubuntu XFCE + TigerVNC + noVNC processes while the desktop is open. */
+/** Owns Ubuntu XFCE while the embedded X11 or XServer XSDL display is open. */
 class UbuntuDesktopService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
@@ -55,20 +53,29 @@ class UbuntuDesktopService : Service() {
             stopDesktop()
             return START_NOT_STICKY
         }
+        val requestedDisplayMode = intent?.getStringExtra(EXTRA_DISPLAY_MODE) ?: MODE_NATIVE_X11
         val nativeCookieHex = intent?.getStringExtra(EXTRA_X11_COOKIE_HEX)
-        if (nativeCookieHex != null && !nativeCookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
+        val validNativeCookie = nativeCookieHex != null && nativeCookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))
+        if (requestedDisplayMode !in setOf(MODE_NATIVE_X11, MODE_XSDL) ||
+            (requestedDisplayMode == MODE_NATIVE_X11 && !validNativeCookie) ||
+            (requestedDisplayMode == MODE_XSDL && nativeCookieHex != null)) {
             sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName)
-                .putExtra(EXTRA_ERROR, "Native X11 cookie must contain exactly 32 hexadecimal characters."))
+                .putExtra(EXTRA_ERROR, "Invalid Ubuntu desktop display mode or X11 authorization data."))
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        val requestedDisplayMode = if (nativeCookieHex == null) "vnc" else "native-x11"
+        val notificationIntent = if (requestedDisplayMode == MODE_XSDL) {
+            packageManager.getLaunchIntentForPackage(XSDL_PACKAGE)
+                ?: Intent(this, NativeX11DesktopActivity::class.java)
+        } else {
+            Intent(this, NativeX11DesktopActivity::class.java)
+        }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
             .setContentTitle("Ubuntu desktop is running")
             .setContentText("Tap to return to the Ubuntu desktop.")
             .setContentIntent(PendingIntent.getActivity(
-                this, NOTIFICATION_ID, Intent(this, if (nativeCookieHex == null) UbuntuDesktopActivity::class.java else NativeX11DesktopActivity::class.java),
+                this, NOTIFICATION_ID, notificationIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             ))
             .setOngoing(true)
@@ -103,105 +110,28 @@ class UbuntuDesktopService : Service() {
                         "Ubuntu is not ready yet. Complete Ubuntu runtime setup in Oreshnik Settings first."
                     }
 
-                    val credentials = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                    val vncPassword = credentials.getString(KEY_VNC_PASSWORD, null)
-                        ?: buildString(8) {
-                            val alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
-                            val random = SecureRandom()
-                            repeat(8) { append(alphabet[random.nextInt(alphabet.length)]) }
-                        }.also { credentials.edit().putString(KEY_VNC_PASSWORD, it).apply() }
-                    val legacyScript = """
-                        set -eu
-                        # Clear stale GUI daemons from an interrupted session before reusing :1.
-                        for stale in websockify Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-                          pkill -TERM -x "${'$'}stale" 2>/dev/null || true
-                        done
-                        sleep 1
-                        for stale in websockify Xtigervnc xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-                          pkill -KILL -x "${'$'}stale" 2>/dev/null || true
-                        done
-                        rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
-                        rm -f /tmp/.X1-lock /tmp/.X11-unix/X1
+                    if (requestedDisplayMode == MODE_XSDL) {
+                        var xsdlReady = false
+                        for (attempt in 0 until 120) {
+                            xsdlReady = runCatching {
+                                Socket().use { socket ->
+                                    socket.connect(InetSocketAddress("127.0.0.1", XSDL_PORT), 350)
+                                }
+                                true
+                            }.getOrDefault(false)
+                            if (xsdlReady) break
+                            delay(500)
+                        }
+                        check(xsdlReady) {
+                            "XServer XSDL did not open its local X11 display on 127.0.0.1:$XSDL_PORT. Keep XSDL open and try again."
+                        }
+                    }
+                    val script = when (requestedDisplayMode) {
+                        MODE_NATIVE_X11 -> buildNativeX11Script(nativeCookieHex!!)
+                        MODE_XSDL -> buildXsdlScript()
+                        else -> error("Unsupported Ubuntu desktop display mode.")
+                    }
 
-                        # Launch Xtigervnc directly. Ubuntu's tigervncserver wrapper attempts an
-                        # automatic ~/.vnc -> ~/.config/tigervnc migration and fails on a
-                        # persistent rootfs that already has both directories.
-                        VNC_DIR=/root/.config/tigervnc
-                        mkdir -p "${'$'}VNC_DIR"
-                        if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
-                        elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
-                        else echo 'TigerVNC password utility is missing.' >&2; exit 127; fi
-                        printf '%s\n' '$vncPassword' | "${'$'}VNC_PASSWD" -f > "${'$'}VNC_DIR/passwd"
-                        chmod 600 "${'$'}VNC_DIR/passwd"
-                        test "${'$'}(stat -c '%a' "${'$'}VNC_DIR/passwd")" = 600
-
-                        Xtigervnc :1 -desktop "Oreshnik Ubuntu Desktop" \
-                          -geometry 1280x720 -depth 24 -rfbport 5901 -localhost yes \
-                          -UseBlacklist=0 \
-                          -SecurityTypes VncAuth -PasswordFile "${'$'}VNC_DIR/passwd" \
-                          -ac > "${'$'}VNC_DIR/Xtigervnc.log" 2>&1 &
-                        XVNC_PID=${'$'}!
-                        XVNC_READY=0
-                        for attempt in ${'$'}(seq 1 60); do
-                          if ! kill -0 "${'$'}XVNC_PID" 2>/dev/null; then
-                            echo 'Xtigervnc exited before opening display :1.' >&2
-                            tail -n 100 "${'$'}VNC_DIR/Xtigervnc.log" >&2 || true
-                            exit 71
-                          fi
-                          if test -S /tmp/.X11-unix/X1; then
-                            XVNC_READY=1
-                            break
-                          fi
-                          sleep 0.5
-                        done
-                        if [ "${'$'}XVNC_READY" -ne 1 ]; then
-                          echo 'Xtigervnc did not create display :1.' >&2
-                          tail -n 100 "${'$'}VNC_DIR/Xtigervnc.log" >&2 || true
-                          exit 72
-                        fi
-
-                        export DISPLAY=:1
-                        unset XAUTHORITY
-                        dbus-run-session -- xfce4-session > "${'$'}VNC_DIR/xfce.log" 2>&1 &
-                        XFCE_PID=${'$'}!
-                        XFCE_READY=0
-                        for attempt in ${'$'}(seq 1 60); do
-                          if ! kill -0 "${'$'}XFCE_PID" 2>/dev/null; then
-                            echo 'XFCE session manager exited early.' >&2
-                            tail -n 100 "${'$'}VNC_DIR/xfce.log" >&2 || true
-                            exit 73
-                          fi
-                          if pgrep -x xfce4-session >/dev/null 2>&1 &&
-                             pgrep -x xfce4-panel >/dev/null 2>&1 &&
-                             pgrep -x xfdesktop >/dev/null 2>&1 &&
-                             pgrep -x xfwm4 >/dev/null 2>&1 &&
-                             test -S /tmp/.X11-unix/X1; then
-                            XFCE_READY=1
-                            break
-                          fi
-                          sleep 0.5
-                        done
-                        if [ "${'$'}XFCE_READY" -ne 1 ]; then
-                          echo 'XFCE session manager, panel, desktop and window manager did not become ready on display :1.' >&2
-                          tail -n 100 "${'$'}VNC_DIR/xfce.log" >&2 || true
-                          ps -ef >&2 || true
-                          exit 74
-                        fi
-                        # Persist proof from this PRoot process view. Later workspace commands run
-                        # in independent PRoot instances and cannot reliably enumerate these PIDs.
-                        {
-                          printf 'display=:1\n'
-                          printf 'Xtigervnc=%s\n' "${'$'}XVNC_PID"
-                          printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
-                          printf 'xfce4-panel=%s\n' "${'$'}(pgrep -xo xfce4-panel)"
-                          printf 'xfdesktop=%s\n' "${'$'}(pgrep -xo xfdesktop)"
-                          printf 'xfwm4=%s\n' "${'$'}(pgrep -xo xfwm4)"
-                        } > /tmp/oreshnik-xfce-session-ready.tmp
-                        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
-                        echo 'TigerVNC framebuffer and XFCE session, panel, desktop and window manager are ready.'
-                        exec websockify --web=/usr/share/novnc 127.0.0.1:6080 127.0.0.1:5901
-                    """.trimIndent()
-                    val script = if (nativeCookieHex == null) legacyScript else buildNativeX11Script(nativeCookieHex)
                     activeDisplayMode = requestedDisplayMode
                     activeNativeCookieHex = nativeCookieHex
                     val workspace = WorkspaceFolderAccess(applicationContext).root
@@ -218,26 +148,32 @@ class UbuntuDesktopService : Service() {
                             val details = desktopLog.takeIf { it.isFile }?.readText()?.takeLast(5000).orEmpty()
                             error("Ubuntu desktop process exited. Desktop log: $details")
                         }
-                        ready = if (nativeCookieHex == null) {
-                            runCatching {
-                                Socket().use { socket -> socket.connect(InetSocketAddress("127.0.0.1", 6080), 350) }
-                                true
-                            }.getOrDefault(false)
+                        val readyMarker = if (requestedDisplayMode == MODE_NATIVE_X11) {
+                            "NATIVE_X11_XFCE_READY"
                         } else {
-                            desktopLog.isFile && runCatching { desktopLog.readText().contains("NATIVE_X11_XFCE_READY") }.getOrDefault(false)
+                            "XSDL_XFCE_READY"
                         }
+                        ready = desktopLog.isFile && runCatching {
+                            desktopLog.readText().contains(readyMarker)
+                        }.getOrDefault(false)
                         if (ready) break
                         delay(500)
                     }
                     check(ready) {
-                        if (nativeCookieHex == null) "Ubuntu desktop did not open its local VNC gateway on port 6080."
-                        else "Native X11 display did not finish starting XFCE on 127.0.0.1:100."
+                        if (requestedDisplayMode == MODE_NATIVE_X11) {
+                            "The embedded Android X11 display did not finish starting XFCE on 127.0.0.1:100."
+                        } else {
+                            "XFCE did not finish starting on XServer XSDL display 127.0.0.1:0."
+                        }
                     }
                     sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
                     AppFileLogger.info(
                         "UbuntuDesktop",
-                        if (nativeCookieHex == null) "XFCE desktop and noVNC gateway are ready on localhost:6080."
-                        else "XFCE desktop is ready on the native Android X11 display."
+                        if (requestedDisplayMode == MODE_NATIVE_X11) {
+                            "XFCE desktop is ready on the embedded Android X11 display."
+                        } else {
+                            "XFCE desktop is ready on XServer XSDL at 127.0.0.1:0."
+                        }
                     )
                 }.onFailure { error ->
                     AppFileLogger.error("UbuntuDesktop", "Unable to start Ubuntu desktop", error)
@@ -321,6 +257,72 @@ class UbuntuDesktopService : Service() {
         echo NATIVE_X11_XFCE_READY
         wait "@@XFCE_PID"
     """.trimIndent().replace("__COOKIE_HEX__", cookieHex).replace("@@", "\$")
+    /** Start XFCE against the standalone XServer XSDL app's native X11 display. */
+    private fun buildXsdlScript(): String = """
+        set -eu
+        for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
+          pkill -TERM -x "@@stale" 2>/dev/null || true
+        done
+        sleep 1
+        for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
+          pkill -KILL -x "@@stale" 2>/dev/null || true
+        done
+        rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
+        mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
+        export DISPLAY=127.0.0.1:0
+        unset XAUTHORITY
+        cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
+        <?xml version="1.0" encoding="UTF-8"?>
+        <channel name="xfwm4" version="1.0">
+          <property name="general" type="empty">
+            <property name="use_compositing" type="bool" value="false"/>
+          </property>
+        </channel>
+        EOF
+        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        XFCE_PID=@@!
+        XFCE_READY=0
+        for attempt in @@(seq 1 120); do
+          if ! kill -0 "@@XFCE_PID" 2>/dev/null; then
+            echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
+            tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+            exit 73
+          fi
+          if pgrep -x xfce4-session >/dev/null 2>&1 &&
+             pgrep -x xfce4-panel >/dev/null 2>&1 &&
+             pgrep -x xfdesktop >/dev/null 2>&1 &&
+             pgrep -x xfwm4 >/dev/null 2>&1 &&
+             xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+            XFCE_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "@@XFCE_READY" -ne 1 ]; then
+          echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
+          tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
+          ps -ef >&2 || true
+          exit 74
+        fi
+        {
+          printf 'display=%s\n' "@@DISPLAY"
+          printf 'xfce4-session=%s\n' "@@(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "@@(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "@@(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "@@(pgrep -xo xfwm4)"
+        } > /tmp/oreshnik-xfce-session-ready.tmp
+        mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
+        echo XSDL_XFCE_READY
+        # Keep the service alive only while the external XSDL display is accepting clients.
+        while kill -0 "@@XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+            echo 'XServer XSDL display disconnected.' >&2
+            exit 75
+          fi
+          sleep 2
+        done
+        wait "@@XFCE_PID"
+    """.trimIndent().replace("@@", "\\$")
     private fun stopDesktop() {
         scope.launch {
             lifecycleMutex.withLock {
@@ -335,8 +337,6 @@ class UbuntuDesktopService : Service() {
                             pkill -TERM -x xfsettingsd 2>/dev/null || true
                             pkill -TERM -x xfconfd 2>/dev/null || true
                             pkill -TERM -x xfce4-notifyd 2>/dev/null || true
-                            pkill -TERM -x websockify 2>/dev/null || true
-                            pkill -TERM -x Xtigervnc 2>/dev/null || true
                         """.trimIndent()
                         val workspace = WorkspaceFolderAccess(applicationContext).root
                         val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
@@ -394,9 +394,12 @@ class UbuntuDesktopService : Service() {
         const val EXTRA_ERROR = "error"
         private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
         private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
+        private const val EXTRA_DISPLAY_MODE = "display_mode"
+        private const val MODE_NATIVE_X11 = "native-x11"
+        private const val MODE_XSDL = "xsdl"
+        const val XSDL_PACKAGE = "x.org.server"
+        const val XSDL_PORT = 6000
         private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
-        private const val PREFS = "ubuntu_desktop_credentials"
-        private const val KEY_VNC_PASSWORD = "vnc_password"
         private const val NOTIFICATION_ID = 740202
 
         fun start(context: Context) {
@@ -413,7 +416,16 @@ class UbuntuDesktopService : Service() {
             ContextCompat.startForegroundService(
                 context.applicationContext,
                 Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_NATIVE_X11)
                     .putExtra(EXTRA_X11_COOKIE_HEX, cookieHex)
+            )
+        }
+
+        fun startXsdl(context: Context) {
+            ContextCompat.startForegroundService(
+                context.applicationContext,
+                Intent(context, UbuntuDesktopService::class.java)
+                    .putExtra(EXTRA_DISPLAY_MODE, MODE_XSDL)
             )
         }
 
