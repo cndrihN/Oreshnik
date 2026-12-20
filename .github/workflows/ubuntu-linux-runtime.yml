@@ -1027,6 +1027,7 @@ jobs:
           # Redroid's Android framework opens /dev/tun. The Oracle Linux host exposes
           # the same kernel TUN device as /dev/net/tun, so map it to /dev/tun below.
           sudo modprobe tun
+          echo tun | sudo tee /etc/modules-load.d/oreshnik-tun.conf >/dev/null
           sudo install -d -m 0755 /dev/net
           if [[ ! -c /dev/net/tun ]]; then
             sudo mknod -m 0666 /dev/net/tun c 10 200
@@ -1047,8 +1048,7 @@ jobs:
             EXISTING_DEVICES="$(sudo docker inspect --format '{{range .HostConfig.Devices}}{{println .PathOnHost .PathInContainer .CgroupPermissions}}{{end}}' oreshnik-android16 2>/dev/null || true)"
             if [[ "$EXISTING_RUNNING" == "true" && "$EXISTING_IMAGE" == "$REDROID_IMAGE" ]] &&
                grep -Fq "/dev/ashmem /dev/ashmem rwm" <<< "$EXISTING_DEVICES" &&
-               grep -Fq "/dev/net/tun /dev/tun rwm" <<< "$EXISTING_DEVICES" &&
-               sudo docker exec oreshnik-android16 test -c /dev/tun >/dev/null 2>&1; then
+               grep -Fq "/dev/net/tun /dev/tun rwm" <<< "$EXISTING_DEVICES"; then
               # Docker's running state does not prove Android has booted. Refresh the
               # ADB transport and require a fully booted SDK 36 device before reuse.
               timeout 10 adb disconnect "$D" >/dev/null 2>&1 || true
@@ -1100,9 +1100,8 @@ jobs:
               -p 127.0.0.1:5555:5555 \
               "$REDROID_IMAGE" \
               androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1 | tee -a "$REPORT/deployment.txt"
-            sudo docker exec oreshnik-android16 test -c /dev/tun
-            sudo docker exec oreshnik-android16 ls -l /dev/tun | tee -a "$REPORT/deployment.txt"
-            mark_step "android16-tun-device-exposed"
+            echo "Configured Docker TUN mapping; Android-side verification will run after ADB boot."
+            mark_step "android16-tun-device-mapped"
           fi
           mark_step "android16-container-created"
           
@@ -1125,6 +1124,18 @@ jobs:
             sleep 4
           done
           mark_step "android16-boot-completed"
+          echo "===== Verify Android-visible VPN TUN character device =====" | tee -a "$REPORT/deployment.txt"
+          adb -s "$D" shell 'ls -l /dev/tun /dev/net/tun 2>&1 || true; grep -i tun /proc/misc || true' | tee -a "$REPORT/deployment.txt"
+          if ! timeout 12 adb -s "$D" shell test -c /dev/tun; then
+            echo "::error::Redroid booted but Android cannot see /dev/tun as a character device."
+            timeout 30 adb -s "$D" logcat -b all -d -v threadtime > "$REPORT/android16-tun-logcat.txt" 2>&1 || true
+            sudo docker inspect oreshnik-android16 > "$REPORT/container-inspect.json" 2>&1 || true
+            sudo docker logs --tail 250 oreshnik-android16 > "$REPORT/container.log" 2>&1 || true
+            sudo dmesg -T > "$REPORT/oracle-host-dmesg.txt" 2>&1 || true
+            exit 1
+          fi
+          adb -s "$D" shell ls -l /dev/tun | tee -a "$REPORT/deployment.txt"
+          mark_step "android16-tun-character-device-verified"
           ANDROID_RELEASE="$(adb -s "$D" shell getprop ro.build.version.release | tr -d '\r')"
           ANDROID_SDK="$(adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')"
           ANDROID_ABI="$(adb -s "$D" shell getprop ro.product.cpu.abi | tr -d '\r')"
