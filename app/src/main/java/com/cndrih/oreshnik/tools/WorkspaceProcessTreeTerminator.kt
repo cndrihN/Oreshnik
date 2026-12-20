@@ -21,7 +21,7 @@ internal object WorkspaceProcessTreeTerminator {
                 set -- ${'$'}stat_tail
                 # The remaining fields start at stat field 3; starttime is field 22.
                 [ "${'$'}#" -ge 20 ] || return 1
-                printf '%s\\n' "${'$'}{20}"
+                printf '%s\n' "${'$'}{20}"
             }
 
             leader_pid="$pid"
@@ -34,7 +34,7 @@ internal object WorkspaceProcessTreeTerminator {
                 for child in ${'$'}(ps -A -o PID,PPID 2>/dev/null | awk -v p="${'$'}parent" 'NR > 1 && ${'$'}2 == p { print ${'$'}1 }'); do
                     collect_tree "${'$'}child"
                 done
-                printf '%s\\n' "${'$'}parent"
+                printf '%s\n' "${'$'}parent"
             }
 
             targets="${'$'}(collect_tree "${'$'}leader_pid")"
@@ -102,7 +102,7 @@ internal object WorkspaceProcessTreeTerminator {
     private fun processStartTimeTicks(pid: Long): String? = runCatching {
         val stat = File("/proc/$pid/stat").readText()
         // comm is enclosed in parentheses and can itself contain whitespace or ')'.
-        val fieldsAfterComm = stat.substring(stat.lastIndexOf(") ") + 2).trim().split(Regex("\\\\s+"))
+        val fieldsAfterComm = stat.substring(stat.lastIndexOf(") ") + 2).trim().split(Regex("\\s+"))
         // The first remaining field is stat field 3 (state); starttime is field 22.
         fieldsAfterComm.getOrNull(19)?.takeIf { it.matches(Regex("^[0-9]+$")) }
     }.getOrNull()
