@@ -18,6 +18,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <queries>
+        <package android:name="x.org.server"/>
         <intent><action android:name="android.speech.RecognitionService"/></intent>
         <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
         <intent><action android:name="android.media.action.IMAGE_CAPTURE"/></intent>
@@ -30,7 +31,7 @@
         </provider>
         <service android:name=".notifications.AgentTaskForegroundService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".desktop.UbuntuDesktopService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Maintains the user-started Ubuntu XFCE desktop for the native Android X11 display or the legacy VNC fallback."/>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Maintains the user-started Ubuntu XFCE desktop for the embedded Android X11 display or the XServer XSDL native X11 fallback."/>
         </service>
         <service android:name=".interview.InterviewAudioCaptureService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="microphone"/>
         <service android:name=".interview.ScreenRecordingService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaProjection"/>
@@ -46,7 +47,6 @@
         </activity>
         <activity android:name=".MainActivity" android:exported="true" android:launchMode="singleTop" android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|fontScale|layoutDirection"/>
-        <activity android:name=".desktop.UbuntuDesktopActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|smallestScreenSize"/>
         <activity android:name=".desktop.NativeX11DesktopActivity" android:exported="false" android:screenOrientation="landscape" android:configChanges="orientation|screenSize|smallestScreenSize"/>
         <activity android:name=".mcp.McpOAuthCallbackActivity" android:exported="true" android:launchMode="singleTop" android:noHistory="true">
             <intent-filter>
