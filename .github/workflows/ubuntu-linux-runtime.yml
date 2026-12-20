@@ -149,6 +149,43 @@ jobs:
                 if ((ar.data.artifacts || []).some(item => item.name === "oreshnik-ubuntu-arm64-rootfs" && !item.expired)) rootfsRun = run;
               }
               if (!apkRun && androidPassed) {
+                // A green APK job from an older commit is reusable only when every production
+                // APK input is identical to the current commit. Instrumentation-only edits may
+                // reuse it; changed app/main or Gradle inputs must trigger a fresh APK build.
+                let productionInputsMatch = false;
+                try {
+                  const { execFileSync } = require("child_process");
+                  const changedFiles = execFileSync(
+                    "git",
+                    ["diff", "--name-only", run.head_sha, context.sha],
+                    { encoding: "utf8" }
+                  ).split("\\n").filter(Boolean);
+                  const apkInputChanged = changedFiles.some(path =>
+                    (path.startsWith("app/") &&
+                      !path.startsWith("app/src/androidTest/") &&
+                      !path.startsWith("app/schemas/")) ||
+                    path.startsWith("gradle/") ||
+                    [
+                      "build.gradle.kts",
+                      "settings.gradle.kts",
+                      "gradle.properties",
+                      "gradlew",
+                      "gradlew.bat",
+                      ".github/scripts/bundle-frida-server.sh",
+                      ".github/scripts/verify-instrumentation-classpath.py",
+                      ".github/workflows/android-build.yml"
+                    ].includes(path)
+                  );
+                  productionInputsMatch = !apkInputChanged;
+                } catch (error) {
+                  core.warning("Could not establish APK source provenance for run " + run.run_number +
+                    "; refusing to reuse its APK artifact. " + String(error));
+                }
+                if (!productionInputsMatch) {
+                  core.info("Not reusing APK artifact from run " + run.run_number +
+                    " because production APK inputs differ from the current commit.");
+                  continue;
+                }
                 const ar = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: run.id, per_page: 100 });
                 const artifacts = ar.data.artifacts || [];
                 const apkArtifact = artifacts.find(item => item.name === "Oreshnik-apks" && !item.expired);
