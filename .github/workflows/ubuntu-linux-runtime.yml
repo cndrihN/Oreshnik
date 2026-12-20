@@ -107,7 +107,7 @@ jobs:
                     *) INSTRUMENTATION_ONLY=false ;;
                   esac
                   case "$changed" in
-                    app/src/main/java/*|app/src/androidTest/*|xserver/*|.github/workflows/ubuntu-linux-runtime.yml|.github/workflows/android-build.yml) ;;
+                    app/src/main/java/*|app/src/androidTest/*|xserver/*|.github/workflows/ubuntu-linux-runtime.yml|.github/workflows/oreshnik-android-vm-setup.yml|.github/workflows/android-build.yml) ;;
                     *) APK_REBUILD_ONLY_CANDIDATE=false ;;
                   esac
                   case "$changed" in
@@ -205,6 +205,7 @@ jobs:
                     path.startsWith("app/src/androidTest/") ||
                     path.startsWith("xserver/") ||
                     path === ".github/workflows/ubuntu-linux-runtime.yml" ||
+                    path === ".github/workflows/oreshnik-android-vm-setup.yml" ||
                     path === ".github/workflows/android-build.yml" ||
                     path.startsWith("app/schemas/")
                   );
