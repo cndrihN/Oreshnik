@@ -134,22 +134,22 @@ jobs:
             test -s "$LIB" || { echo "::error::Hev JNI shared library missing for $ABI."; exit 1; }
 
             # A shared object must be ET_DYN and must not have an executable PT_INTERP.
-            "$LLVM_READELF" -h "$LIB" | grep -Eq 'Type:[[:space:]]+DYN'
-            if "$LLVM_READELF" -l "$LIB" | grep -q 'INTERP'; then
+            "$LLVM_READELF" -h "$LIB" | grep -E 'Type:[[:space:]]+DYN' >/dev/null
+            if "$LLVM_READELF" -l "$LIB" | grep 'INTERP' >/dev/null; then
               echo "::error::Hev output for $ABI is a PIE executable, not a JNI shared library."
               exit 1
             fi
-            "$LLVM_NM" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fxq JNI_OnLoad
+            "$LLVM_NM" -D --defined-only "$LIB" | awk '{print $NF}' | grep -Fx JNI_OnLoad >/dev/null
             for JNI_METHOD in TProxyStartService TProxyStopService TProxyIsRunning TProxyGetStats; do
-              strings "$LIB" | grep -Fxq "$JNI_METHOD" || {
+              strings "$LIB" | grep -Fx "$JNI_METHOD" >/dev/null || {
                 echo "::error::Hev JNI library for $ABI does not register $JNI_METHOD."
                 exit 1
               }
             done
 
             case "$ABI" in
-              arm64-v8a) "$LLVM_READELF" -h "$LIB" | grep -q 'AArch64' ;;
-              x86_64) "$LLVM_READELF" -h "$LIB" | grep -q 'X86-64' ;;
+              arm64-v8a) "$LLVM_READELF" -h "$LIB" | grep 'AArch64' >/dev/null ;;
+              x86_64) "$LLVM_READELF" -h "$LIB" | grep 'X86-64' >/dev/null ;;
             esac
             cp "$LIB" "app/src/main/jniLibs/$ABI/libhev-socks5-tunnel.so"
             echo "Verified actual Hev JNI shared library for $ABI."
