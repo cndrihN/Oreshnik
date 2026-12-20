@@ -28,6 +28,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var displayServer: XServer? = null
     private var receiverRegistered = false
     private var stoppedByService = false
+    private var desktopServiceStarted = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
 
@@ -106,6 +107,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
 
         try {
             UbuntuDesktopService.startNativeX11(this, cookieHex)
+            desktopServiceStarted = true
         } catch (error: Exception) {
             status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
             status.setBackgroundColor(0xCC8B1E1E.toInt())
@@ -136,7 +138,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         if (receiverRegistered) runCatching { unregisterReceiver(desktopReceiver) }
         displayServer?.stop()
         displayServer = null
-        if (isFinishing && !stoppedByService) UbuntuDesktopService.stop(this)
+        if (isFinishing && desktopServiceStarted && !stoppedByService) UbuntuDesktopService.stop(this)
         super.onDestroy()
     }
 
