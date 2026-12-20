@@ -40,6 +40,7 @@ jobs:
       rootfs_changed: ${{ steps.plan.outputs.rootfs_changed }}
       android_changed: ${{ steps.plan.outputs.android_changed }}
       instrumentation_only: ${{ steps.plan.outputs.instrumentation_only }}
+      apk_rebuild_only: ${{ steps.plan.outputs.apk_rebuild_only }}
       instrumentation_changed: ${{ steps.plan.outputs.instrumentation_changed }}
       artifact_run_id: ${{ steps.previous.outputs.run_id }}
       apk_artifact_run_id: ${{ steps.previous.outputs.apk_run_id }}
@@ -62,6 +63,7 @@ jobs:
           ANDROID_CHANGED=false
           INSTRUMENTATION_ONLY=false
           INSTRUMENTATION_CHANGED=false
+          APK_REBUILD_ONLY_CANDIDATE=false
 
           if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
             ROOTFS_CHANGED=true
@@ -78,6 +80,7 @@ jobs:
               git diff --name-only "$BASE_SHA" "$GITHUB_SHA" > "$RUNNER_TEMP/changed-files.txt"
               if [[ -s "$RUNNER_TEMP/changed-files.txt" ]]; then
                 INSTRUMENTATION_ONLY=true
+                APK_REBUILD_ONLY_CANDIDATE=true
                 while IFS= read -r changed; do
                   [[ -n "$changed" ]] || continue
                   # Room schema JSON is generated metadata; exporting it does not change the APK inputs.
@@ -102,6 +105,10 @@ jobs:
                     *) INSTRUMENTATION_ONLY=false ;;
                   esac
                   case "$changed" in
+                    app/src/main/java/*|app/src/androidTest/*|.github/workflows/ubuntu-linux-runtime.yml|.github/workflows/android-build.yml) ;;
+                    *) APK_REBUILD_ONLY_CANDIDATE=false ;;
+                  esac
+                  case "$changed" in
                     .github/scripts/build-ubuntu-rootfs.sh|ubuntu-runtime/*)
                       ROOTFS_CHANGED=true
                       ;;
@@ -121,12 +128,15 @@ jobs:
             echo "android_changed=$ANDROID_CHANGED"
             echo "instrumentation_only=$INSTRUMENTATION_ONLY"
             echo "instrumentation_changed=$INSTRUMENTATION_CHANGED"
+            echo "apk_rebuild_only_candidate=$APK_REBUILD_ONLY_CANDIDATE"
           } >> "$GITHUB_OUTPUT"
           echo "Changed files:"
           cat "$RUNNER_TEMP/changed-files.txt" 2>/dev/null || true
           echo "Rootfs inputs changed: $ROOTFS_CHANGED"
           echo "Android inputs changed: $ANDROID_CHANGED"
           echo "Instrumentation-only repair: $INSTRUMENTATION_ONLY"
+          echo "APK-only source rebuild: $APK_REBUILD_ONLY"
+          echo "APK-only rebuild candidate: $APK_REBUILD_ONLY_CANDIDATE"
 
       - name: Find latest run with verified rootfs and APK artifacts
         id: previous
@@ -135,13 +145,16 @@ jobs:
         env:
           ANDROID_CHANGED: ${{ steps.diff.outputs.android_changed }}
           INSTRUMENTATION_ONLY: ${{ steps.diff.outputs.instrumentation_only }}
+          APK_REBUILD_ONLY_CANDIDATE: ${{ steps.diff.outputs.apk_rebuild_only_candidate }}
         with:
           script: |
             const { owner, repo } = context.repo;
             const targetBranch = String(context.ref || "").replace("refs/heads/", "");
             const instrumentationOnly = process.env.INSTRUMENTATION_ONLY === "true";
+            const apkRebuildOnlyCandidate = process.env.APK_REBUILD_ONLY_CANDIDATE === "true";
             const androidInputsChanged = process.env.ANDROID_CHANGED === "true";
-            core.info("Target branch: " + targetBranch + "; instrumentation-only: " + instrumentationOnly);
+            core.info("Target branch: " + targetBranch + "; instrumentation-only: " + instrumentationOnly +
+              "; APK-only rebuild candidate: " + apkRebuildOnlyCandidate);
             const runs = await github.paginate(github.rest.actions.listWorkflowRuns, { owner, repo, workflow_id: 456074793, per_page: 100 });
             let rootfsRun = null;
             let apkRun = null;
@@ -184,6 +197,18 @@ jobs:
                     ].includes(path)
                   );
                   productionInputsMatch = !apkInputChanged;
+                  const nativePayloadInputsMatch = changedFiles.every(path =>
+                    path.startsWith("app/src/main/java/") ||
+                    path.startsWith("app/src/androidTest/") ||
+                    path === ".github/workflows/ubuntu-linux-runtime.yml" ||
+                    path === ".github/workflows/android-build.yml" ||
+                    path.startsWith("app/schemas/")
+                  );
+                  if (!productionInputsMatch && apkRebuildOnlyCandidate && nativePayloadInputsMatch) {
+                    core.info("Reusing only the verified native/runtime payload from run " + run.run_number +
+                      "; production APK source has changed and will be rebuilt.");
+                    productionInputsMatch = true;
+                  }
                 } catch (error) {
                   core.warning("Could not establish APK source provenance for run " + run.run_number +
                     "; refusing to reuse its APK artifact. " + String(error));
@@ -197,9 +222,9 @@ jobs:
                 const artifacts = ar.data.artifacts || [];
                 const apkArtifact = artifacts.find(item => item.name === "Oreshnik-apks" && !item.expired);
                 const reportArtifact = artifacts.find(item => item.name === "Oreshnik-Ubuntu-Oracle-Android16-report" && !item.expired);
-                if (apkArtifact && (instrumentationOnly || (!androidInputsChanged && reportArtifact))) apkRun = run;
+                if (apkArtifact && (instrumentationOnly || apkRebuildOnlyCandidate || (!androidInputsChanged && reportArtifact))) apkRun = run;
               }
-              if (rootfsRun && (instrumentationOnly ? apkRun : (androidInputsChanged || apkRun))) break;
+              if (rootfsRun && ((instrumentationOnly || apkRebuildOnlyCandidate) ? apkRun : (androidInputsChanged || apkRun))) break;
             }
             if (rootfsRun) {
               core.setOutput("run_id", String(rootfsRun.id));
@@ -235,6 +260,7 @@ jobs:
           PREVIOUS_APK_RUN_ID: ${{ steps.previous.outputs.apk_run_id }}
           INSTRUMENTATION_RAW: ${{ steps.diff.outputs.instrumentation_only }}
           INSTRUMENTATION_CHANGED_RAW: ${{ steps.diff.outputs.instrumentation_changed }}
+          APK_REBUILD_ONLY_CANDIDATE_RAW: ${{ steps.diff.outputs.apk_rebuild_only_candidate }}
           PREVIOUS_ROOTFS_MATCHES: ${{ steps.provenance.outputs.matches }}
         run: |
           set -euo pipefail
@@ -242,6 +268,7 @@ jobs:
           ANDROID_CHANGED="$ANDROID_RAW"
           INSTRUMENTATION_ONLY="$INSTRUMENTATION_RAW"
           INSTRUMENTATION_CHANGED="$INSTRUMENTATION_CHANGED_RAW"
+          APK_REBUILD_ONLY=false
 
           # Artifact reuse is valid only when the artifact came from a real rootfs
           # build and its source inputs still match this commit. A run that only
@@ -258,11 +285,18 @@ jobs:
             echo "No reusable signed release APK was found; falling back to a complete Android build."
             INSTRUMENTATION_ONLY=false
           fi
+          if [[ "$ROOTFS_CHANGED" == "false" &&
+                "$INSTRUMENTATION_ONLY" != "true" &&
+                "$APK_REBUILD_ONLY_CANDIDATE_RAW" == "true" &&
+                -n "$PREVIOUS_APK_RUN_ID" ]]; then
+            APK_REBUILD_ONLY=true
+          fi
           {
             echo "rootfs_changed=$ROOTFS_CHANGED"
             echo "android_changed=$ANDROID_CHANGED"
             echo "instrumentation_only=$INSTRUMENTATION_ONLY"
             echo "instrumentation_changed=$INSTRUMENTATION_CHANGED"
+            echo "apk_rebuild_only=$APK_REBUILD_ONLY"
           } >> "$GITHUB_OUTPUT"
           echo "Rootfs build required: $ROOTFS_CHANGED"
           echo "Android APK build required: $ANDROID_CHANGED"
@@ -408,6 +442,7 @@ jobs:
       include_ubuntu_runtime: true
       rootfs_artifact_run_id: ${{ needs.detect-changes.outputs.artifact_run_id }}
       instrumentation_only: ${{ needs.detect-changes.outputs.instrumentation_only == 'true' }}
+      apk_rebuild_only: ${{ needs.detect-changes.outputs.apk_rebuild_only == 'true' }}
       previous_apk_artifact_run_id: ${{ needs.detect-changes.outputs.apk_artifact_run_id }}
     secrets: inherit
 
