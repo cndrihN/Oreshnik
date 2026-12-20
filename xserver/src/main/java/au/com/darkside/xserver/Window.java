@@ -56,6 +56,11 @@ public class Window extends Resource {
     private static final int FullyObscured = 2;
     private static final int NotViewable = 3;
 
+    // X11 GetWindowAttributes map-state values (Unmapped, Unviewable, Viewable).
+    private static final byte MapStateUnmapped = 0;
+    private static final byte MapStateUnviewable = 1;
+    private static final byte MapStateViewable = 2;
+
     private static final int AttrBackgroundPixmap = 0;
     private static final int AttrBackgroundPixel = 1;
     private static final int AttrBorderPixmap = 2;
@@ -2427,7 +2432,7 @@ public class Window extends Resource {
                     ErrorCode.write(client, ErrorCode.Length, opcode, 0);
                 } else {
                     int vid = _xServer.getRootVisual().getId();
-                    byte mapState = !_isMapped ? (byte) 0 : (isViewable() ? (byte) 2 : (byte) 1);
+                    byte mapState = !_isMapped ? MapStateUnmapped : (isViewable() ? MapStateViewable : MapStateUnviewable);
 
                     synchronized (io) {
                         Util.writeReplyHeader(client, (byte) 2);
