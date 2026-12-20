@@ -112,15 +112,26 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         ContextCompat.registerReceiver(this, desktopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
 
-        try {
-            UbuntuDesktopService.startNativeX11(this, cookieHex)
-            desktopServiceStarted = true
-        } catch (error: Exception) {
-            status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
-            status.setBackgroundColor(0xCC8B1E1E.toInt())
-            server.stop()
-            displayServer = null
-        }
+        // ScreenView creates the X11 root window from its measured width/height in
+        // onSizeChanged(). Do not start XFCE/accept X11 clients before that first layout:
+        // an early client would negotiate a zero-sized root screen.
+        screen.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
+            override fun onGlobalLayout() {
+                if (!screen.isLaidOut || screen.width <= 0 || screen.height <= 0) return
+                if (screen.viewTreeObserver.isAlive) {
+                    screen.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                }
+                try {
+                    UbuntuDesktopService.startNativeX11(this@NativeX11DesktopActivity, cookieHex)
+                    desktopServiceStarted = true
+                } catch (error: Exception) {
+                    status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
+                    status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    server.stop()
+                    displayServer = null
+                }
+            }
+        })
     }
 
     private fun showUnavailable(message: String) {
