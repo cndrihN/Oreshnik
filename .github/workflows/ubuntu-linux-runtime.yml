@@ -30,7 +30,7 @@ permissions:
 
 concurrency:
   group: oreshnik-ubuntu-runtime-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   detect-changes:
