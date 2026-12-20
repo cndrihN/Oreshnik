@@ -88,7 +88,11 @@ jobs:
                   # Room schema JSON is generated metadata; exporting it does not change the APK inputs.
                   [[ "$changed" == app/schemas/* ]] && { echo "Room schema snapshot only; skipping APK rebuild inputs."; continue; }
                   case "$changed" in
-                    .github/workflows/ubuntu-linux-runtime.yml) ;;
+                    .github/workflows/ubuntu-linux-runtime.yml)
+                      # Rebuild androidTest against current sources after a workflow-only correction;
+                      # otherwise an interrupted prior run could leave a stale instrumentation APK reusable.
+                      INSTRUMENTATION_CHANGED=true
+                      ;;
                     app/src/androidTest/*)
                       INSTRUMENTATION_CHANGED=true
                       ;;
