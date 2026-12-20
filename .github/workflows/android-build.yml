@@ -18,8 +18,13 @@ on:
         required: false
         type: boolean
         default: false
+      apk_rebuild_only:
+        description: "Rebuild production/debug and instrumentation APKs while reusing verified native runtime libraries and generated assets from a previous APK artifact."
+        required: false
+        type: boolean
+        default: false
       previous_apk_artifact_run_id:
-        description: "Workflow run ID containing the verified Oreshnik-apks artifact for instrumentation-only repair."
+        description: "Workflow run ID containing the verified Oreshnik-apks artifact for instrumentation-only or APK-only repair."
         required: false
         type: string
         default: ""
@@ -47,7 +52,7 @@ jobs:
           fetch-depth: 0
       # One-time migration; enable only when a legacy release still has old APK filenames.
       - name: Normalize APK names on existing releases
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true && vars.NORMALIZE_LEGACY_RELEASE_APK_ASSETS == 'true'
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true && inputs.apk_rebuild_only != true && vars.NORMALIZE_LEGACY_RELEASE_APK_ASSETS == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/scripts/normalize-release-apk-assets.sh
@@ -68,11 +73,11 @@ jobs:
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-36' 'build-tools;36.0.0'
 
       - name: Run Android unit tests for runtime and package approval
-        if: inputs.instrumentation_only != true
+        if: inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         run: gradle --no-daemon testDebugUnitTest --stacktrace
 
       - name: Reclaim runner disk space for Android APK packaging
-        if: inputs.instrumentation_only != true
+        if: inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         run: |
           set -euo pipefail
           echo "Disk before cleanup:"
@@ -98,7 +103,7 @@ jobs:
             exit 1
           fi
       - name: Build and bundle Android Hev SOCKS5 VPN JNI library
-        if: inputs.instrumentation_only != true
+        if: inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         run: |
           set -euo pipefail
           mkdir -p app/src/main/assets/third-party/hev
@@ -166,12 +171,12 @@ jobs:
             "$HEV_VERSION" "$HEV_COMMIT" > app/src/main/assets/third-party/hev/NOTICE.txt
           ls -lh app/src/main/jniLibs/{arm64-v8a,x86_64}/libhev-socks5-tunnel.so
       - name: Bundle Android-specific Frida server
-        if: inputs.instrumentation_only != true
+        if: inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: bash .github/scripts/bundle-frida-server.sh
       - name: Download bundled Ubuntu ARM64 root filesystem
-        if: inputs.include_ubuntu_runtime && inputs.instrumentation_only != true
+        if: inputs.include_ubuntu_runtime && inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         uses: actions/download-artifact@v8
         with:
           name: oreshnik-ubuntu-arm64-rootfs
@@ -179,7 +184,7 @@ jobs:
           run-id: ${{ inputs.rootfs_artifact_run_id || github.run_id }}
           github-token: ${{ github.token }}
       - name: Stage verified Android PRoot bridge and Ubuntu metadata
-        if: inputs.include_ubuntu_runtime && inputs.instrumentation_only != true
+        if: inputs.include_ubuntu_runtime && inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         run: |
           set -euo pipefail
           mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/assets
@@ -202,14 +207,51 @@ jobs:
           test -s app/src/main/assets/ubuntu-runtime.properties
           mkdir -p app/src/main/assets/third-party
           curl -fL https://raw.githubusercontent.com/termux/proot/master/COPYING -o app/src/main/assets/third-party/PROOT-GPL-2.0.txt
-      - name: Download previously verified release APK for instrumentation-only repair
-        if: inputs.instrumentation_only
+      - name: Download previous verified APK artifact for targeted rebuild
+        if: inputs.instrumentation_only || inputs.apk_rebuild_only
         uses: actions/download-artifact@v8
         with:
           name: Oreshnik-apks
           path: previous-apks
           run-id: ${{ inputs.previous_apk_artifact_run_id }}
           github-token: ${{ github.token }}
+
+      - name: Stage verified runtime native libraries and generated assets for APK-only rebuild
+        if: inputs.apk_rebuild_only
+        run: |
+          set -euo pipefail
+          RELEASE_APK="previous-apks/Oreshnik-release.apk"
+          test -s "$RELEASE_APK"
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --verbose "$RELEASE_APK"
+          REUSE_ROOT="$RUNNER_TEMP/oreshnik-reused-apk-payload"
+          rm -rf "$REUSE_ROOT"
+          mkdir -p "$REUSE_ROOT" app/src/main/jniLibs app/src/main/assets
+          unzip -oq "$RELEASE_APK" \
+            'lib/arm64-v8a/libhev-socks5-tunnel.so' \
+            'lib/arm64-v8a/libproot_exec.so' \
+            'lib/arm64-v8a/libproot-loader.so' \
+            'lib/x86_64/libhev-socks5-tunnel.so' \
+            'assets/frida-server.zip' \
+            'assets/ubuntu-runtime.properties' \
+            'assets/ubuntu-runtime.sha256' \
+            'assets/third-party/PROOT-GPL-2.0.txt' \
+            'assets/third-party/hev/LICENSE' \
+            'assets/third-party/hev/NOTICE.txt' \
+            -d "$REUSE_ROOT"
+          mkdir -p app/src/main/jniLibs/arm64-v8a app/src/main/jniLibs/x86_64
+          cp "$REUSE_ROOT/lib/arm64-v8a/"*.so app/src/main/jniLibs/arm64-v8a/
+          cp "$REUSE_ROOT/lib/x86_64/"*.so app/src/main/jniLibs/x86_64/
+          cp -a "$REUSE_ROOT/assets/." app/src/main/assets/
+          for LIB in app/src/main/jniLibs/arm64-v8a/libhev-socks5-tunnel.so app/src/main/jniLibs/arm64-v8a/libproot_exec.so app/src/main/jniLibs/arm64-v8a/libproot-loader.so; do
+            test -s "$LIB"
+            readelf -h "$LIB" | grep 'AArch64' >/dev/null
+          done
+          test -s app/src/main/jniLibs/x86_64/libhev-socks5-tunnel.so
+          test -s app/src/main/assets/frida-server.zip
+          test -s app/src/main/assets/ubuntu-runtime.properties
+          test -s app/src/main/assets/ubuntu-runtime.sha256
+          unzip -tq app/src/main/assets/frida-server.zip
+          echo "Verified reuse of signed APK runtime payloads; only updated APK sources will be rebuilt."
 
       - name: Stage previously signed release APK
         if: inputs.instrumentation_only
@@ -449,7 +491,7 @@ jobs:
             BUILD-INFO.txt
             SHA256SUMS
       - name: Package updated source code
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.instrumentation_only != true && inputs.apk_rebuild_only != true
         run: |
           python - <<'PY'
           from pathlib import Path
