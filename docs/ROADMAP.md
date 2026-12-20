@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 - Native Kotlin Android app with classic Material Components / Material Design 2.
-- Cobalt-blue palette and DayNight light/dark theme.
+- Lime-accent palette and DayNight light/dark theme.
 - OpenAI-compatible model discovery, fallback model IDs, and streaming chat completions.
 - API-key encryption using Android Keystore (AES-GCM).
 - Local conversation persistence, session search, JSON import/export, and bounded task-run history.

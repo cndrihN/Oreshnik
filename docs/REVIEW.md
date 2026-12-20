@@ -33,7 +33,7 @@ This is a manually dispatched supplementary compile/unit-test workflow. It is no
 
 ## Resource naming
 
-The active brand accent is cobalt blue (`brand_primary`). Older `purple_*` and `accent_coral` color resource names remain as compatibility aliases so older layouts do not break; they no longer describe the rendered color. Notification navigation uses the Activity's manifest `singleTop` mode with `CLEAR_TOP`; a duplicate `SINGLE_TOP` intent flag is unnecessary.
+The active brand accent is lime (`brand_primary`). Older `purple_*` and `accent_coral` color resource names remain as compatibility aliases so older layouts do not break; they no longer describe the rendered color. Notification navigation uses the Activity's manifest `singleTop` mode with `CLEAR_TOP`; a duplicate `SINGLE_TOP` intent flag is unnecessary.
 
 ## Current release gates
 

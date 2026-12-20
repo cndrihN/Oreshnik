@@ -1422,7 +1422,7 @@ jobs:
             STARTED_TESTS=$(grep -c 'I TestRunner: started:' "$REPORT/relevant-logcat.txt" || true)
             FINISHED_TESTS=$(grep -c 'I TestRunner: finished:' "$REPORT/relevant-logcat.txt" || true)
             FAILED_TESTS=$(grep -E 'E TestRunner: failed:' "$REPORT/relevant-logcat.txt" |
-              sed -E 's/^.*failed: ([^(]+)\(.*$/\1/' | sort -u | paste -sd, -)
+              sed -E 's/^.*failed: ([^(]+)\(.*$/\1/' | sort -u | paste -sd, - || true)
             ASSUMED_TESTS=$(grep -c 'E TestRunner: assumption failed:' "$REPORT/relevant-logcat.txt" || true)
             if [[ -n "$FAILED_TESTS" ]]; then
               echo "::error::Android instrumentation tests failed: $FAILED_TESTS"
