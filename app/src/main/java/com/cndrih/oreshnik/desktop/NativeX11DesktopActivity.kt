@@ -320,6 +320,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         val launchIntent = existingIntent
             ?: packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
         if (launchIntent == null) {
+            clearAbandonedXsdlHandoff()
             status.text = "XServer XSDL is not installed. Reinstall it from Google Play and tap to retry."
             status.isClickable = true
             status.setOnClickListener { launchXsdlFallback() }
