@@ -243,7 +243,21 @@ class UbuntuDesktopEndToEndTest {
                         pkill -x xfce4-terminal 2>/dev/null || true
                       }
                       trap cleanup EXIT
-                      test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "$launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "$marker_ready" != true ]; then
+                        echo "Terminal did not start its command within $launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
                       windows_ready=false
                       attempt=0
                       while [ "$attempt" -lt 12 ]; do
