@@ -987,14 +987,36 @@ jobs:
             EXISTING_DEVICES="$(sudo docker inspect --format '{{range .HostConfig.Devices}}{{println .PathOnHost .PathInContainer .CgroupPermissions}}{{end}}' oreshnik-android16 2>/dev/null || true)"
             if [[ "$EXISTING_RUNNING" == "true" && "$EXISTING_IMAGE" == "$REDROID_IMAGE" ]] &&
                grep -Fq "/dev/ashmem /dev/ashmem rwm" <<< "$EXISTING_DEVICES"; then
-              CONTAINER_REUSE=true
+              # Docker's running state does not prove Android has booted. Refresh the
+              # ADB transport and require a fully booted SDK 36 device before reuse.
+              timeout 10 adb disconnect "$D" >/dev/null 2>&1 || true
+              { timeout 10 adb connect "$D" 2>&1 || true; } | tee -a "$REPORT/deployment.txt"
+              EXISTING_ADB_STATE="$(timeout 10 adb -s "$D" get-state 2>/dev/null || true)"
+              EXISTING_BOOT=""
+              if [[ "$EXISTING_ADB_STATE" == "device" ]]; then
+                EXISTING_BOOT="$(timeout 12 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+              fi
+              EXISTING_SDK=""
+              if [[ "$EXISTING_BOOT" == "1" ]]; then
+                EXISTING_SDK="$(timeout 12 adb -s "$D" shell getprop ro.build.version.sdk 2>/dev/null | tr -d '\r' || true)"
+              fi
+              if [[ "$EXISTING_ADB_STATE" == "device" && "$EXISTING_BOOT" == "1" && "$EXISTING_SDK" == "36" ]]; then
+                CONTAINER_REUSE=true
+                echo "Existing Android 16 container passed ADB, boot-complete and SDK 36 health checks." | tee -a "$REPORT/deployment.txt"
+              else
+                echo "Existing Android container is stale (adb_state=$EXISTING_ADB_STATE boot=$EXISTING_BOOT sdk=$EXISTING_SDK); preserving its data and recreating it." | tee -a "$REPORT/deployment.txt"
+                timeout 10 adb disconnect "$D" >/dev/null 2>&1 || true
+              fi
             fi
           fi
 
           if [[ "$CONTAINER_REUSE" == true ]]; then
-            echo "Reusing the running Android 16 container with the verified Ashmem device mapping." | tee -a "$REPORT/deployment.txt"
+            echo "Reusing the healthy Android 16 container with the verified Ashmem device mapping." | tee -a "$REPORT/deployment.txt"
           else
             sudo docker rm -f oreshnik-android16 >/dev/null 2>&1 || true
+            if [[ -e "$BACKUP_DIR" ]]; then
+              BACKUP_DIR="${BACKUP_DIR}-attempt-${GITHUB_RUN_ATTEMPT:-1}"
+            fi
             if [[ -d "$DATA_DIR" ]]; then
               sudo mv "$DATA_DIR" "$BACKUP_DIR"
               echo "Previous Android data preserved at $BACKUP_DIR" | tee -a "$REPORT/deployment.txt"
