@@ -338,6 +338,9 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     stoppedByService = false
                     keepDesktopService = true
                     status.text = "XServer XSDL opened. Ubuntu XFCE will start when its X11 display is ready."
+                    // A recreated Activity used only to resume a persisted hand-off has no
+                    // receiver attached; close its placeholder after handing off to XSDL.
+                    if (!receiverRegistered) finish()
                 } catch (error: Exception) {
                     keepDesktopService = false
                     status.text = "Unable to open XServer XSDL: ${error.message ?: error.javaClass.simpleName}"
@@ -400,6 +403,11 @@ class NativeX11DesktopActivity : AppCompatActivity() {
             }
         } else {
             Log.i("NativeX11Desktop", "Activity destroyed without finishing; retaining the native X11 session for recreation.")
+        }
+        // Detach the retained ScreenView so it does not keep the old Activity's view tree
+        // and window context alive. The next Activity attaches the same ScreenView instance.
+        if (::screen.isInitialized) {
+            (screen.parent as? ViewGroup)?.removeView(screen)
         }
         super.onDestroy()
     }
