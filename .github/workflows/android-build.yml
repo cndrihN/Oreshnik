@@ -126,8 +126,14 @@ jobs:
           test -x "$LLVM_READELF"
           test -x "$LLVM_NM"
 
-          "$NDK_BUILD" -C "$HEV_SOURCE" APP_MODULES=hev-socks5-tunnel \
-            APP_ABI="arm64-v8a x86_64" APP_PLATFORM=android-26 -j"$(nproc)"
+          # Hev's Android.mk is at the source root; ndk-build expects it under jni/.
+          # Match the upstream CI layout, where jni is a symlink to the project root.
+          ln -sfn . "$HEV_SOURCE/jni"
+          (
+            cd "$HEV_SOURCE"
+            "$NDK_BUILD" APP_MODULES=hev-socks5-tunnel \
+              APP_ABI="arm64-v8a x86_64" APP_PLATFORM=android-26 -j"$(nproc)"
+          )
 
           for ABI in arm64-v8a x86_64; do
             LIB="$HEV_SOURCE/libs/$ABI/libhev-socks5-tunnel.so"
