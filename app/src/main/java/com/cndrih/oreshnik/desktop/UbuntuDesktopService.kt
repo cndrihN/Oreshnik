@@ -297,7 +297,7 @@ class UbuntuDesktopService : Service() {
         # only Oreshnik's IPv4 loopback connection before starting desktop clients.
         xhost - +127.0.0.1
         XHOST_OUTPUT=@@(xhost)
-        printf '%s\n' "${'
+        printf '%s\n' "@@XHOST_OUTPUT@@" | grep -Fq '127.0.0.1' || {
           echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
           exit 76
         }
