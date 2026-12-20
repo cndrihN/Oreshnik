@@ -219,22 +219,37 @@ class UbuntuDesktopService : Service() {
         rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
         mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
         DISPLAY_COOKIE_HEX='__COOKIE_HEX__' python3 - <<'PY'
+        import hashlib
         import os
-        import struct
         import socket
+        import struct
+
         cookie = bytes.fromhex(os.environ["DISPLAY_COOKIE_HEX"])
         if len(cookie) != 16:
-            raise SystemExit("X11 cookie must be exactly 16 bytes")
-        values = (socket.inet_aton("127.0.0.1"), b"100", b"MIT-MAGIC-COOKIE-1", cookie)
+            raise SystemExit("X11 authorization cookie must be exactly 16 bytes")
+
+        records = (
+            (0, socket.inet_aton("127.0.0.1"), b"100"),
+            (65535, b"", b"100"),
+        )
         with open("/root/.Xauthority", "wb") as authority:
-            authority.write(struct.pack(">H", 0))
-            for value in values:
-                authority.write(struct.pack(">H", len(value)))
-                authority.write(value)
+            for family, address, number in records:
+                fields = (address, number, b"MIT-MAGIC-COOKIE-1", cookie)
+                authority.write(struct.pack(">H", family))
+                for value in fields:
+                    authority.write(struct.pack(">H", len(value)))
+                    authority.write(value)
         os.chmod("/root/.Xauthority", 0o600)
+        print("XAUTHORITY_COOKIE_SHA256=" + hashlib.sha256(cookie).hexdigest())
+        print("XAUTHORITY_RECORDS=FamilyInternet,FamilyWild")
         PY
         export DISPLAY=127.0.0.1:100
         export XAUTHORITY=/root/.Xauthority
+        xdpyinfo -display "$DISPLAY" >/tmp/oreshnik-x11-authenticated-startup.txt 2>&1 || {
+          echo "Embedded X11 authorization failed before XFCE launch." >&2
+          cat /tmp/oreshnik-x11-authenticated-startup.txt >&2
+          exit 72
+        }
         cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
         <?xml version="1.0" encoding="UTF-8"?>
         <channel name="xfwm4" version="1.0">
@@ -243,7 +258,8 @@ class UbuntuDesktopService : Service() {
           </property>
         </channel>
         EOF
-        dbus-run-session -- xfce4-session > /root/.config/xfce4/native-xfce.log 2>&1 &
+        dbus-run-session -- env DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority \
+          xfce4-session > /root/.config/xfce4/native-xfce.log 2>&1 &
         XFCE_PID=${'$'}!
         XFCE_READY=0
         for attempt in ${'$'}(seq 1 120); do
@@ -328,7 +344,8 @@ class UbuntuDesktopService : Service() {
           </property>
         </channel>
         EOF
-        dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
+        dbus-run-session -- env DISPLAY=127.0.0.1:0 \
+          xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
         XFCE_PID=${'$'}!
         XFCE_READY=0
         for attempt in ${'$'}(seq 1 120); do
