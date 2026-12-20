@@ -172,7 +172,7 @@ class UbuntuDesktopEndToEndTest {
                     grep -q 'xfdesktop=' /tmp/oreshnik-xfce-session-ready
                     grep -q 'xfwm4=' /tmp/oreshnik-xfce-session-ready
                     echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
-                """.trimIndent())
+                """.trimIndent(), diagnosticLog = desktopLog)
                 assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
                     sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
 
@@ -222,7 +222,8 @@ class UbuntuDesktopEndToEndTest {
     private suspend fun runWorkspace(
         commandTool: WorkspaceCommandTool,
         script: String,
-        timeoutSeconds: Long = 60
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null
     ): String {
         val result = commandTool.execute(
             ToolRequest(
@@ -235,8 +236,15 @@ class UbuntuDesktopEndToEndTest {
                 )
             )
         )
-        assertTrue("Ubuntu workspace command failed: " + result.output.take(3500),
-            result.success && result.output.contains("Exit code: 0"))
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
         return result.output
     }
 
