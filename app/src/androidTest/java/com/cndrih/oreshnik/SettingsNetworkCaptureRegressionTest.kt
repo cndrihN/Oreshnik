@@ -366,6 +366,25 @@ class SettingsNetworkCaptureRegressionTest {
             }
         }
         assertTrue("Oreshnik VPN service did not stop and release its tunnel.", stopped)
+
+        // The app-level flag can flip while Android still keeps the tun0 default route
+        // registered. A zombie VPN blackholes every other socket on the device (including
+        // the CI adb transport), so require the framework network itself to disappear
+        // before any later test starts.
+        val frameworkDeadline = SystemClock.elapsedRealtime() + 15_000L
+        var frameworkTunnelGone = false
+        while (SystemClock.elapsedRealtime() < frameworkDeadline) {
+            frameworkTunnelGone = connectivity.allNetworks.none { network ->
+                connectivity.getNetworkCapabilities(network)
+                    ?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true
+            }
+            if (frameworkTunnelGone) break
+            SystemClock.sleep(200L)
+        }
+        assertTrue(
+            "Android retained a VPN network after OreshnikVpnService stopped; the tun default route would blackhole device traffic.",
+            frameworkTunnelGone
+        )
     }
 
     /**

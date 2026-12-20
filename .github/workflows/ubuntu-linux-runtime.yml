@@ -1405,9 +1405,16 @@ jobs:
             "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/instrumentation.txt"
           TEST_EXIT=${PIPESTATUS[0]}
           set -e
+          # A dropped adb transport ("waiting for device") must not hang diagnostics:
+          # reconnect once, then bound every adb call with a timeout.
+          if grep -Fq 'waiting for device' "$REPORT/instrumentation.txt"; then
+            echo "::warning::adb lost the Android container during instrumentation; reconnecting before diagnostics."
+            timeout 10 adb disconnect "$D" >/dev/null 2>&1 || true
+            timeout 15 adb connect "$D" >/dev/null 2>&1 || true
+          fi
           # Defensive cleanup also runs if the instrumentation process is interrupted.
-          adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
-          adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
+          timeout 30 adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
+          timeout 30 adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
           if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
             echo "Android 16 Ubuntu instrumentation tests failed."
             exit 1

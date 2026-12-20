@@ -37,6 +37,7 @@ class OreshnikVpnService : VpnService() {
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val tunnelMutex = Mutex()
     @Volatile private var activeConfigFile: File? = null
+    @Volatile private var frameworkTunPfd: ParcelFileDescriptor? = null
     private var detachedTunFd = -1
 
     override fun onCreate() {
@@ -77,6 +78,7 @@ class OreshnikVpnService : VpnService() {
                         } catch (error: Exception) {
                             runCatching { TProxyService.TProxyStopService() }
                             closeDetachedTunFd()
+                            closeFrameworkTunPfd()
                             val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)
                             cleanupConfigIfStopped()
                             state.edit().putBoolean(KEY_ACTIVE, stillRunning).apply()
@@ -138,6 +140,7 @@ class OreshnikVpnService : VpnService() {
             if (!stopped && TProxyService.TProxyIsRunning()) {
                 throw IllegalStateException("The existing SOCKS5 tunnel could not be stopped; the new proxy was not applied.")
             }
+            closeFrameworkTunPfd()
             cleanupConfigIfStopped()
             state.edit().putBoolean(KEY_ACTIVE, false).remove(KEY_URL).apply()
         } else {
@@ -166,7 +169,12 @@ class OreshnikVpnService : VpnService() {
         builder.addDisallowedApplication(packageName)
 
         val pfd = builder.establish() ?: error("Android did not create the VPN interface. Grant the system VPN request and retry.")
-        detachedTunFd = pfd.detachFd()
+        // Retain the framework descriptor: closing it is what tears down Android's tun0
+        // network. Hev receives a duplicate only. If the native side were the sole owner,
+        // a stopped hev loop could leave a zombie VPN default route that blackholes every
+        // other socket on the device (including the CI adb transport).
+        frameworkTunPfd = pfd
+        detachedTunFd = pfd.dup().detachFd()
         withContext(Dispatchers.Main) { startForegroundCompat() }
         val configDir = File(cacheDir, "vpn").apply {
             require(mkdirs() || isDirectory) { "Unable to create private VPN configuration storage." }
@@ -205,10 +213,12 @@ class OreshnikVpnService : VpnService() {
         val started = TProxyService.TProxyStartService(config.absolutePath, fd)
         if (!started) {
             closeDetachedTunFd()
+            closeFrameworkTunPfd()
             cleanupConfigIfStopped()
             error("Hev SOCKS5 tunnel refused to start. Check the upstream host, port and credentials.")
         }
-        // Hev owns the detached descriptor after a successful start. Do not close it again from onDestroy.
+        // Hev owns the duplicated descriptor after a successful start. The framework
+        // descriptor stays with the service so stop always tears down tun0.
         detachedTunFd = -1
         state.edit().putBoolean(KEY_ACTIVE, true).putString(KEY_URL, rawUrl).apply()
         AppFileLogger.info("VpnService", "Device-wide SOCKS5 VPN started for $host:$port")
@@ -222,6 +232,11 @@ class OreshnikVpnService : VpnService() {
             runCatching { ParcelFileDescriptor.adoptFd(detachedTunFd).close() }
             detachedTunFd = -1
         }
+    }
+
+    private fun closeFrameworkTunPfd() {
+        frameworkTunPfd?.let { pfd -> runCatching { pfd.close() } }
+        frameworkTunPfd = null
     }
 
     private fun cleanupConfigIfStopped() {
@@ -239,6 +254,10 @@ class OreshnikVpnService : VpnService() {
         runCatching { TProxyService.TProxyStopService() }
             .onFailure { AppFileLogger.error("VpnService", "Native tunnel stop failed.", it) }
         closeDetachedTunFd()
+        // Always close the framework descriptor, even if the native loop lags behind:
+        // this is what removes Android's tun0 default route. Leaving it open keeps a
+        // zombie VPN that routes device traffic (and adb) into a dead tunnel.
+        closeFrameworkTunPfd()
         val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)
         if (stillRunning) {
             // Preserve the config while the native process may still be reading it, and keep
@@ -279,6 +298,7 @@ class OreshnikVpnService : VpnService() {
         runCatching { TProxyService.TProxyStopService() }
             .onFailure { AppFileLogger.error("VpnService", "Native tunnel cleanup failed during service destruction.", it) }
         closeDetachedTunFd()
+        closeFrameworkTunPfd()
         val stillRunning = runCatching { TProxyService.TProxyIsRunning() }.getOrDefault(true)
         cleanupConfigIfStopped()
         state.edit().putBoolean(KEY_ACTIVE, stillRunning).apply()
