@@ -7,6 +7,7 @@ on:
       - main
     paths:
       - 'app/**'
+      - 'xserver/**'
       - 'gradle/**'
       - 'build.gradle.kts'
       - 'settings.gradle.kts'
@@ -106,7 +107,7 @@ jobs:
                     *) INSTRUMENTATION_ONLY=false ;;
                   esac
                   case "$changed" in
-                    app/src/main/java/*|app/src/androidTest/*|.github/workflows/ubuntu-linux-runtime.yml|.github/workflows/android-build.yml) ;;
+                    app/src/main/java/*|app/src/androidTest/*|xserver/*|.github/workflows/ubuntu-linux-runtime.yml|.github/workflows/android-build.yml) ;;
                     *) APK_REBUILD_ONLY_CANDIDATE=false ;;
                   esac
                   case "$changed" in
@@ -115,7 +116,7 @@ jobs:
                       ;;
                   esac
                   case "$changed" in
-                    app/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml|.github/scripts/bundle-frida-server.sh|.github/scripts/verify-instrumentation-classpath.py)
+                    app/*|xserver/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml|.github/scripts/bundle-frida-server.sh|.github/scripts/verify-instrumentation-classpath.py)
                       ANDROID_CHANGED=true
                       ;;
                   esac
@@ -182,9 +183,10 @@ jobs:
                     { encoding: "utf8" }
                   ).split("\n").filter(Boolean);
                   const apkInputChanged = changedFiles.some(path =>
-                    (path.startsWith("app/") &&
+                    ((path.startsWith("app/") &&
                       !path.startsWith("app/src/androidTest/") &&
                       !path.startsWith("app/schemas/")) ||
+                      path.startsWith("xserver/")) ||
                     path.startsWith("gradle/") ||
                     [
                       "build.gradle.kts",
@@ -201,6 +203,7 @@ jobs:
                   const nativePayloadInputsMatch = changedFiles.every(path =>
                     path.startsWith("app/src/main/java/") ||
                     path.startsWith("app/src/androidTest/") ||
+                    path.startsWith("xserver/") ||
                     path === ".github/workflows/ubuntu-linux-runtime.yml" ||
                     path === ".github/workflows/android-build.yml" ||
                     path.startsWith("app/schemas/")
