@@ -80,6 +80,35 @@ class UbuntuDesktopEndToEndTest {
                     )
                 }
 
+                // Recreate the host Activity while XFCE is connected. The retained XServer,
+                // port 6100 listener, X11 cookie and foreground service must survive it.
+                val recreationMonitor = instrumentation.addMonitor(
+                    NativeX11DesktopActivity::class.java.name, null, false
+                )
+                try {
+                    instrumentation.runOnMainSync {
+                        requireNotNull(desktopActivity).recreate()
+                    }
+                    val recreatedActivity = instrumentation.waitForMonitorWithTimeout(
+                        recreationMonitor, 20_000L
+                    ) as? NativeX11DesktopActivity
+                    assertNotNull(
+                        "Native desktop Activity recreation did not produce a replacement instance.",
+                        recreatedActivity
+                    )
+                    desktopActivity = recreatedActivity
+                    val retainedSession = waitUntil(15_000L) {
+                        canConnect(NativeX11DesktopActivity.X11_PORT, 250) &&
+                            UbuntuDesktopService.isSessionActive(context)
+                    }
+                    assertTrue(
+                        "Activity recreation orphaned the embedded X11 listener or stopped XFCE.",
+                        retainedSession
+                    )
+                } finally {
+                    instrumentation.removeMonitor(recreationMonitor)
+                }
+
                 // XFCE can announce readiness and then abort. Snapshot its shell/session
                 // diagnostics before the service receiver closes the Activity and X11 display.
                 SystemClock.sleep(750L)
