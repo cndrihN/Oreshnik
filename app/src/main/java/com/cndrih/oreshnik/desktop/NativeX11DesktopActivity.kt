@@ -118,7 +118,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         val session = synchronized(displaySessionLock) {
             val existing = retainedDisplayServer
             if (existing != null) {
-                existing to requireNotNull(retainedNativeCookie).copyOf()
+                Triple(existing, requireNotNull(retainedNativeCookie).copyOf(), true)
             } else {
                 val cookie = savedInstanceState?.getByteArray(STATE_X11_COOKIE)
                     ?.takeIf { it.size == 16 }
@@ -137,11 +137,15 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                 server.accessControlHosts.add(0x7f000001)
                 retainedDisplayServer = server
                 retainedNativeCookie = cookie.copyOf()
-                server to cookie
+                Triple(server, cookie, false)
             }
         }
         val server = session.first
         val cookie = session.second
+        // A recreated Activity must reattach to the existing display, not call XServer.start()
+        // again. Reinitializing the retained server invalidates live X11 drawable/window IDs.
+        val retainedSessionActive = session.third && UbuntuDesktopService.isSessionActive(this)
+        desktopServiceStarted = retainedSessionActive
         nativeAuthorizationCookie = cookie.copyOf()
         val cookieHex = cookie.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         displayServer = server
@@ -187,6 +191,12 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                 if (!screen.isLaidOut || screen.width <= 0 || screen.height <= 0) return
                 if (screen.viewTreeObserver.isAlive) {
                     screen.viewTreeObserver.removeOnGlobalLayoutListener(this)
+                }
+                if (retainedSessionActive) {
+                    status.text = "Ubuntu XFCE desktop"
+                    status.setBackgroundColor(0x88000000.toInt())
+                    Log.i("NativeX11Desktop", "Reattached to the retained X11 server and active XFCE service.")
+                    return
                 }
                 startNativeDesktopWhenDisplayStable(cookieHex)
             }
