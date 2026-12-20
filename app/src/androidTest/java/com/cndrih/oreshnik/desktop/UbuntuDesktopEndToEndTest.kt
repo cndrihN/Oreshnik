@@ -134,6 +134,7 @@ class UbuntuDesktopEndToEndTest {
                     set -eu
                     DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority                       xprop -display 127.0.0.1:100 -root _NET_SUPPORTING_WM_CHECK                       >/tmp/oreshnik-native-wm-check.txt 2>&1 || true
                     cat /tmp/oreshnik-native-wm-check.txt
+                    grep -q 'window id #' /tmp/oreshnik-native-wm-check.txt
                     grep -q 'xfce4-session=' /tmp/oreshnik-xfce-session-ready
                     grep -q 'xfce4-panel=' /tmp/oreshnik-xfce-session-ready
                     grep -q 'xfdesktop=' /tmp/oreshnik-xfce-session-ready
@@ -176,8 +177,7 @@ class UbuntuDesktopEndToEndTest {
             } finally {
                 desktopActivity?.let { activity ->
                     runCatching { instrumentation.runOnMainSync { activity.finish() } }
-                }
-                UbuntuDesktopService.stop(context)
+                } ?: UbuntuDesktopService.stop(context)
                 val stopped = waitUntil(12_000L) {
                     !canConnect(NativeX11DesktopActivity.X11_PORT, 200)
                 }
