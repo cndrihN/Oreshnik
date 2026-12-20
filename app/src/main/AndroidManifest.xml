@@ -30,7 +30,7 @@
         </provider>
         <service android:name=".notifications.AgentTaskForegroundService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="dataSync"/>
         <service android:name=".desktop.UbuntuDesktopService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="specialUse">
-            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Maintains the user-started Ubuntu XFCE desktop and local VNC/noVNC session while the desktop viewer is open."/>
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="Maintains the user-started Ubuntu XFCE desktop for the native Android X11 display or the legacy VNC fallback."/>
         </service>
         <service android:name=".interview.InterviewAudioCaptureService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="microphone"/>
         <service android:name=".interview.ScreenRecordingService" android:exported="false" android:stopWithTask="false" android:foregroundServiceType="mediaProjection"/>
