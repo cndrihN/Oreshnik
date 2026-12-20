@@ -618,36 +618,6 @@ jobs:
           fi
           ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$APK_NAME"
           sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS
-          sha256sum Oreshnik-ubuntu-runtime.xapk apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk > NVIDIA-TEST-SHA256SUMS
-      - name: Upload complete XAPK and build evidence
-        if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
-        uses: actions/upload-artifact@v7
-        with:
-          name: Oreshnik-ubuntu-runtime-nvidia-test-inputs
-          path: |
-            Oreshnik-ubuntu-runtime.xapk
-            XAPK-SHA256SUMS
-            NVIDIA-TEST-SHA256SUMS
-            apks/Oreshnik-debug.apk
-            apks/Oreshnik-androidTest.apk
-            ubuntu-runtime/ubuntu-runtime.properties
-            ubuntu-runtime/ubuntu-runtime.sha256
-            apks/Oreshnik-androidTest.apk
-          if-no-files-found: error
-          retention-days: 30
-
-      - name: Verify reused XAPK and regression test APK
-        if: false
-        run: |
-          set -euo pipefail
-          test -s Oreshnik-ubuntu-runtime.xapk
-          test -s XAPK-SHA256SUMS
-          sha256sum -c XAPK-SHA256SUMS
-          unzip -tq Oreshnik-ubuntu-runtime.xapk
-          test -s apks/Oreshnik-androidTest.apk
-          test -s ubuntu-runtime/ubuntu-runtime.sha256
-          echo "Reusing the previously packaged and checksum-verified XAPK from run ${{ needs.detect-changes.outputs.artifact_run_id }}."
-
       - name: Prepare Oracle deployment OBB metadata
         if: needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true'
         id: package-metadata
