@@ -41,6 +41,8 @@ class UbuntuDesktopEndToEndTest {
         val monitor = instrumentation.addMonitor(NativeX11DesktopActivity::class.java.name, null, false)
         var desktopActivity: NativeX11DesktopActivity? = null
         val desktopLog = File(ubuntu.persistentLogDirectory, "desktop-session.log")
+        // Never allow a stale READY marker from a previous attempt to satisfy this run.
+        desktopLog.writeText("")
 
         ActivityScenario.launch(MainActivity::class.java).use { mainScenario ->
             try {
@@ -225,11 +227,18 @@ class UbuntuDesktopEndToEndTest {
             } finally {
                 desktopActivity?.let { activity ->
                     runCatching { instrumentation.runOnMainSync { activity.finish() } }
-                } ?: UbuntuDesktopService.stop(context)
-                val stopped = waitUntil(12_000L) {
-                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200)
                 }
-                assertTrue("Native Android X11 server did not stop after closing the desktop.", stopped)
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
                 instrumentation.removeMonitor(monitor)
             }
         }

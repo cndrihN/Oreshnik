@@ -12,14 +12,13 @@ import com.cndrih.oreshnik.tools.WorkspaceFolderAccess
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
-import org.junit.Assume.assumeTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
 
 /**
- * Optional integration test. It skips on CI devices without XServer XSDL installed.
- * Install XServer XSDL (package x.org.server) to execute this test on a device.
+ * Required integration test. The Android 16 regression device must have XServer XSDL
+ * installed (package x.org.server); absence is a test failure, never a silent skip.
  */
 @RunWith(AndroidJUnit4::class)
 class UbuntuXsdlFallbackTest {
@@ -28,9 +27,9 @@ class UbuntuXsdlFallbackTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext.applicationContext
         val launchIntent = context.packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
-        assumeTrue(
-            "XServer XSDL is not installed; install package x.org.server to run this optional fallback test.",
-            launchIntent != null
+        assertNotNull(
+            "XServer XSDL must be installed on the Android 16 regression device (package x.org.server).",
+            launchIntent
         )
 
         val ubuntu = UbuntuRuntimeManager(context)
@@ -48,11 +47,18 @@ class UbuntuXsdlFallbackTest {
         desktopLog.writeText("")
 
         try {
-            UbuntuDesktopService.startXsdl(context)
+            // Open XSDL first and wait for its display socket before asking the service to
+            // launch XFCE. This removes the old race where the service exhausted its 60s
+            // socket wait while XSDL was still showing its first-run UI.
             launchIntent!!.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             context.startActivity(launchIntent)
+            assertTrue(
+                "XServer XSDL did not open its local display on 127.0.0.1:${UbuntuDesktopService.XSDL_PORT}.",
+                waitUntil(90_000L) { canConnect(UbuntuDesktopService.XSDL_PORT, 250) }
+            )
+            UbuntuDesktopService.startXsdl(context)
 
-            val ready = waitUntil(100_000L) {
+            val ready = waitUntil(150_000L) {
                 desktopLog.isFile && runCatching {
                     desktopLog.readText().contains("XSDL_XFCE_READY")
                 }.getOrDefault(false)
@@ -104,9 +110,16 @@ class UbuntuXsdlFallbackTest {
             )
         } finally {
             UbuntuDesktopService.stop(context)
+            val serviceStopped = waitUntil(20_000L) { !UbuntuDesktopService.isSessionActive(context) }
+            assertTrue("Ubuntu foreground service did not stop after XSDL regression cleanup.", serviceStopped)
             // XServer XSDL owns its own server Activity; the user may leave it open for another session.
         }
     }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
 
     private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
         val deadline = SystemClock.elapsedRealtime() + timeoutMs

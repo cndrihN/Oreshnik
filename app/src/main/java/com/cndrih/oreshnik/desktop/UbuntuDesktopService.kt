@@ -31,7 +31,11 @@ import java.util.concurrent.TimeUnit
 /** Owns Ubuntu XFCE while the embedded X11 or XServer XSDL display is open. */
 class UbuntuDesktopService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    // Shutdown is deliberately independent from the startup/reaper scope: stopSelf()
+    // may trigger onDestroy while this coroutine is still delivering ACTION_STOPPED.
+    private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    @Volatile private var shutdownRequested = false
     private var desktopProcess: Process? = null
     private var activeDisplayMode: String? = null
     private var activeNativeCookieHex: String? = null
@@ -50,9 +54,13 @@ class UbuntuDesktopService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopDesktop()
+            stopDesktop(
+                switchToXsdl = intent.getBooleanExtra(EXTRA_XSDL_HANDOFF, false),
+                startId = startId
+            )
             return START_NOT_STICKY
         }
+        shutdownRequested = false
         val requestedDisplayMode = intent?.getStringExtra(EXTRA_DISPLAY_MODE) ?: MODE_NATIVE_X11
         val nativeCookieHex = intent?.getStringExtra(EXTRA_X11_COOKIE_HEX)
         val validNativeCookie = nativeCookieHex != null && nativeCookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))
@@ -69,7 +77,7 @@ class UbuntuDesktopService : Service() {
                 ?: Intent(this, NativeX11DesktopActivity::class.java)
         } else {
             Intent(this, NativeX11DesktopActivity::class.java).addFlags(
-                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+                Intent.FLAG_ACTIVITY_CLEAR_TOP
             )
         }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
@@ -117,7 +125,7 @@ class UbuntuDesktopService : Service() {
 
                     if (requestedDisplayMode == MODE_XSDL) {
                         var xsdlReady = false
-                        for (attempt in 0 until 120) {
+                        for (attempt in 0 until 240) {
                             xsdlReady = runCatching {
                                 Socket().use { socket ->
                                     socket.connect(InetSocketAddress("127.0.0.1", XSDL_PORT), 350)
@@ -128,7 +136,7 @@ class UbuntuDesktopService : Service() {
                             delay(500)
                         }
                         check(xsdlReady) {
-                            "XServer XSDL did not open its local X11 display on 127.0.0.1:$XSDL_PORT. Keep XSDL open and try again."
+                            "XServer XSDL did not open its local X11 display on 127.0.0.1:$XSDL_PORT within 120 seconds. Keep XSDL open and try again."
                         }
                     }
                     val script = when (requestedDisplayMode) {
@@ -146,6 +154,7 @@ class UbuntuDesktopService : Service() {
                         .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
                         .also(manager::configureProot)
                         .start()
+                    setSessionActive(true)
                     var ready = false
                     val desktopLog = File(manager.persistentLogDirectory, "desktop-session.log")
                     for (attempt in 0 until 120) {
@@ -196,9 +205,13 @@ class UbuntuDesktopService : Service() {
                                 desktopProcess = null
                                 activeDisplayMode = null
                                 activeNativeCookieHex = null
+                                setSessionActive(false)
                                 stopForeground(STOP_FOREGROUND_REMOVE)
-                                stopSelf()
+                                // Deliver the completion signal before asking Android to
+                                // destroy this Service instance.
                                 sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+                                shutdownRequested = true
+                                stopSelf()
                             }
                         }
                     }
@@ -456,8 +469,9 @@ class UbuntuDesktopService : Service() {
         done
         wait "${'$'}XFCE_PID"
     """.trimIndent()
-    private fun stopDesktop() {
-        scope.launch {
+    private fun stopDesktop(switchToXsdl: Boolean = false, startId: Int? = null) {
+        shutdownRequested = true
+        shutdownScope.launch {
             lifecycleMutex.withLock {
                 runCatching {
                     val manager = UbuntuRuntimeManager(applicationContext)
@@ -492,29 +506,72 @@ class UbuntuDesktopService : Service() {
                 desktopProcess = null
                 activeDisplayMode = null
                 activeNativeCookieHex = null
+                setSessionActive(false)
+
+                if (switchToXsdl) {
+                    statePreferences().edit().putBoolean(KEY_PENDING_XSDL_HANDOFF, true).commit()
+                }
                 stopForeground(STOP_FOREGROUND_REMOVE)
-                stopSelf()
-                sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+                if (switchToXsdl) postXsdlHandoffNotification()
+
+                // Store the hand-off before the broadcast and broadcast before stopSelf.
+                // A recreated Activity can recover from the preference if it missed this event.
+                sendBroadcast(
+                    Intent(ACTION_STOPPED)
+                        .setPackage(packageName)
+                        .putExtra(EXTRA_XSDL_HANDOFF, switchToXsdl)
+                )
+                if (startId != null) stopSelf(startId) else stopSelf()
             }
+            shutdownScope.cancel()
         }
+    }
+
+    private fun postXsdlHandoffNotification() {
+        val openActivity = Intent(this, NativeX11DesktopActivity::class.java).addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+        )
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            HANDOFF_NOTIFICATION_ID,
+            openActivity,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val notification = NotificationCompat.Builder(this, CHANNEL_ID)
+            .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
+            .setContentTitle("Continue Ubuntu desktop switch")
+            .setContentText("Tap to open XServer XSDL and continue the desktop session.")
+            .setContentIntent(pendingIntent)
+            .setAutoCancel(true)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
+            .build()
+        getSystemService(NotificationManager::class.java)
+            .notify(HANDOFF_NOTIFICATION_ID, notification)
+    }
+
+    private fun statePreferences() =
+        getSharedPreferences(STATE_PREFERENCES, Context.MODE_PRIVATE)
+
+    private fun setSessionActive(active: Boolean) {
+        statePreferences().edit().putBoolean(KEY_SESSION_ACTIVE, active).apply()
     }
 
     /** Failsafe for Android versions that still enforce a dataSync time budget. */
     override fun onTimeout(startId: Int, fgsType: Int) {
         AppFileLogger.error("UbuntuDesktop", "Foreground-service time budget expired; stopping the desktop.")
-        desktopProcess?.let { process ->
-            if (process.isAlive) process.destroyForcibly()
-        }
-        desktopProcess = null
-        stopForeground(STOP_FOREGROUND_REMOVE)
-        stopSelf(startId)
-        sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
+        stopDesktop(startId = startId)
     }
 
     override fun onDestroy() {
-        desktopProcess?.destroy()
-        if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+        if (!shutdownRequested) {
+            desktopProcess?.destroy()
+            if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+            desktopProcess = null
+            setSessionActive(false)
+        }
         scope.cancel()
+        // Do not cancel shutdownScope here. stopDesktop() owns its completion and
+        // broadcasts ACTION_STOPPED before stopSelf() causes this callback.
         super.onDestroy()
     }
 
@@ -526,6 +583,7 @@ class UbuntuDesktopService : Service() {
         const val ACTION_STOPPED = "com.cndrih.oreshnik.UBUNTU_DESKTOP_STOPPED"
         const val EXTRA_ERROR = "error"
         private const val ACTION_STOP = "com.cndrih.oreshnik.STOP_UBUNTU_DESKTOP"
+        private const val EXTRA_XSDL_HANDOFF = "switch_to_xsdl"
         private const val EXTRA_X11_COOKIE_HEX = "native_x11_cookie_hex"
         private const val EXTRA_DISPLAY_MODE = "display_mode"
         private const val MODE_NATIVE_X11 = "native-x11"
@@ -534,6 +592,10 @@ class UbuntuDesktopService : Service() {
         const val XSDL_PORT = 6000
         private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
         private const val NOTIFICATION_ID = 740202
+        private const val HANDOFF_NOTIFICATION_ID = NOTIFICATION_ID + 2
+        private const val STATE_PREFERENCES = "ubuntu_desktop_service_state"
+        private const val KEY_SESSION_ACTIVE = "session_active"
+        private const val KEY_PENDING_XSDL_HANDOFF = "pending_xsdl_handoff"
 
         fun startNativeX11(context: Context, cookieHex: String) {
             require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
@@ -559,6 +621,29 @@ class UbuntuDesktopService : Service() {
             context.applicationContext.startService(
                 Intent(context, UbuntuDesktopService::class.java).setAction(ACTION_STOP)
             )
+        }
+
+        fun stopForXsdl(context: Context) {
+            context.applicationContext.startService(
+                Intent(context, UbuntuDesktopService::class.java)
+                    .setAction(ACTION_STOP)
+                    .putExtra(EXTRA_XSDL_HANDOFF, true)
+            )
+        }
+
+        fun isSessionActive(context: Context): Boolean =
+            context.applicationContext.getSharedPreferences(STATE_PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean(KEY_SESSION_ACTIVE, false)
+
+        fun hasPendingXsdlHandoff(context: Context): Boolean =
+            context.applicationContext.getSharedPreferences(STATE_PREFERENCES, Context.MODE_PRIVATE)
+                .getBoolean(KEY_PENDING_XSDL_HANDOFF, false)
+
+        fun clearPendingXsdlHandoff(context: Context) {
+            context.applicationContext.getSharedPreferences(STATE_PREFERENCES, Context.MODE_PRIVATE)
+                .edit().putBoolean(KEY_PENDING_XSDL_HANDOFF, false).apply()
+            context.applicationContext.getSystemService(NotificationManager::class.java)
+                .cancel(HANDOFF_NOTIFICATION_ID)
         }
     }
 }

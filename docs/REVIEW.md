@@ -1,36 +1,40 @@
-# Oreshnik review notes
+# Oreshnik engineering review
 
-## How it was checked
-No Kotlin compiler, Gradle or network was available, so nothing was compiled or run on a device. The review was static:
-brace/paren balance on all 40 Kotlin files, every `R.drawable/string/color/menu/id/style` reference against `res/`,
-cross-file class and member resolution, manifest/FileProvider wiring, and a line-by-line read of the new chat code
-(attachments, camera/video, web search, thinking summary, retry, incognito, voice mode). **Run CI before trusting this.**
+## Review scope
 
-## Fixed in this zip
-| Area | Problem | Fix |
-| --- | --- | --- |
-| Layout | Composer scrolled away on long chats; no scroll-to-bottom | Composer pinned outside the ScrollView; auto-scroll |
-| Replies | No Markdown rendering | `MarkdownRenderer` (headings, emphasis, code, lists, quotes, links, tables) |
-| Replies | Text + code block overlapped (children of a FrameLayout card) | Vertical column inside the card |
-| Code panel | Highlight regexes never matched keywords/numbers; dark-theme colours on light panel | Rewritten, theme-aware |
-| Drawer | Recents list built once, never refreshed | Refreshes on every open |
-| Dialogs | Literal `\n` in root/MCP approval dialogs, agent list, provider cards | Real newlines |
-| Gradle | `kotlinOptions {}` is removed in recent Kotlin Gradle plugins | `compilerOptions` DSL |
+This document describes the current repository layout and validation path. It replaces earlier review notes that referred to an older UI implementation, palette, streaming implementation, Kotlin-file count, and Python/Chaquopy toolchain. Those historical claims are not a reliable description of current `main`.
 
-## Verified OK (no change needed)
-All resource references resolve; both menus are handled (`action_new_chat` via the else branch); FileProvider authority and
-`file_paths.xml` match the camera code; `<queries>` cover speech, TTS and camera; every screen resets the body; web tools are
-only sent when the toggle is on; retry, incognito, thumbs and the thinking sheet are wired end to end; androidTest imports resolve.
+## Ubuntu desktop architecture
 
-## Recommended next (not done)
-1. **Compile first.** Highest-risk new code: `ui/MarkdownRenderer.kt`, `proseView`/`addMessageContent`, `shell()`/`chat()` composer docking.
-2. **Stream replies.** The agent loop uses non-streaming `completeWithTools`; `streamChat` is unused. Claude streams tokens. Add SSE with `tool_calls` delta accumulation.
-3. **Survive rotation.** The agent job lives in `lifecycleScope`, so rotating the phone cancels a running task. Move it to a ViewModel or foreground service.
-4. **Message list performance.** `chat()` rebuilds every bubble on each update. Move to RecyclerView and update only the changed row; split the 3.6k-line `MainActivity` into per-screen classes.
-5. **Backup gap.** Attachments, thumbs feedback and thinking steps live in SharedPreferences (`MessageExtrasStore`), so database export/import loses them. Deleting a chat also leaves files in `filesDir/attachments`; add cleanup. Keys are `role_createdAt`, which can collide.
-6. **Web search hardening.** `fetch` checks only the first host, so a redirect to a private address bypasses the check; `execute()` is not cancelled by Stop. DuckDuckGo HTML scraping is brittle: allow a configurable search API (SearXNG, Brave, Tavily).
-7. **History hygiene.** "Request error: ..." and "Task stopped by you." are saved as assistant messages and sent back to the model. Filter them from model context.
-8. **Modern APIs.** Replace `onActivityResult` with Activity Result contracts (photo picker, TakePicture, CaptureVideo).
-9. **Dead code.** `bottomNavigation` is never created; `bottom_nav_menu.xml` and the drawables `ic_artifacts`, `ic_chevron_down`, `ic_new_chat`, `ic_send` are unused. Wire them (an Artifacts panel is a natural Claude feature) or remove.
-10. **Claude parity still missing:** streaming, edit-and-resend of a user message, scroll-to-bottom button, artifacts panel, per-message model label.
-11. **Toolchain versions** (Kotlin 2.2.21, KSP 2.2.21-2.0.4, Chaquopy 17.2.0, AGP 8.13.2) could not be verified offline; confirm they resolve in CI.
+- `NativeX11DesktopActivity` hosts the embedded Android X11 `ScreenView` on display `127.0.0.1:100` (TCP port 6100).
+- `UbuntuDesktopService` owns the Ubuntu PRoot/XFCE process and its foreground notification.
+- X11 authorization uses a per-session 128-bit `MIT-MAGIC-COOKIE-1` value. The cookie is retained when the Activity is recreated so an already-running XFCE process can reconnect.
+- XServer lifecycle changes must be serialized. A start queued before Activity teardown must complete before its corresponding stop; a non-finishing Activity recreation must not destroy the process-owned server/session.
+- XServer XSDL is an external fallback using display `127.0.0.1:0` (TCP port 6000). Switching to it is persisted by the service so a destroyed Activity can resume the hand-off.
+
+## Automated validation
+
+### `.github/workflows/ubuntu-linux-runtime.yml`
+
+This is the primary automated Android/Ubuntu validation path. It runs for pushes to `main` and `feat/ubuntu-linux-runtime`, and for pull requests targeting `main`. It builds or reuses verified APK/rootfs artifacts, deploys to the Oracle Android 16 device, runs Android instrumentation, and then runs the NVIDIA provider/tool integration suite as a separately staged instrumentation invocation.
+
+The NVIDIA test is excluded from the first broad instrumentation invocation because it requires a short-lived secret configuration file. It is still a mandatory later step in the same workflow job; the job fails unless it returns a positive test summary.
+
+### `.github/workflows/android-ci.yml`
+
+This is a manually dispatched supplementary compile/unit-test workflow. It is not the primary push/PR gate; the Ubuntu runtime workflow already performs the Android build and device regression on the configured branches.
+
+## Desktop regression expectations
+
+- Native desktop tests must clear `desktop-session.log` before each run so a stale readiness marker cannot pass a new attempt.
+- Cleanup must confirm that port 6100 is closed and that the Ubuntu foreground service reports no active session.
+- XSDL regression requires package `x.org.server` on the Android 16 test device. Missing XSDL is a test failure, not a JUnit assumption/skip.
+- XSDL must be opened before the Ubuntu service begins waiting for its display socket.
+
+## Current release gates
+
+A passing APK compilation is not proof that Ubuntu desktop is usable. A release candidate still requires completed Android 16 instrumentation, successful native X11 and XSDL desktop checks, VPN consent/tunnel verification, and the live NVIDIA model/tool test. A final XAPK release must not be published from a cancelled, skipped, or incomplete device run.
+
+## Notes
+
+This file is a maintenance snapshot, not a substitute for current build logs or the Oracle device report. Confirm source and test status against the commit and workflow run being evaluated.

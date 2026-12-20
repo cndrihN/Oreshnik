@@ -39,6 +39,8 @@ class SettingsNetworkCaptureRegressionTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val proxyPrefs = context.getSharedPreferences("public_proxy_settings", Context.MODE_PRIVATE)
         val proxySnapshot = HashMap(proxyPrefs.all)
+        val categoryPrefs = context.getSharedPreferences("tool_categories", Context.MODE_PRIVATE)
+        val categorySnapshot = HashMap(categoryPrefs.all)
         // Avoid a live public-proxy directory request in a UI-only settings inventory test.
         val proxyFixtureUrl = "socks5://127.0.0.1:1081"
         proxyPrefs.edit()
@@ -216,6 +218,7 @@ class SettingsNetworkCaptureRegressionTest {
         }
         } finally {
             restorePreferences(proxyPrefs, proxySnapshot)
+            restorePreferences(categoryPrefs, categorySnapshot)
         }
     }
 

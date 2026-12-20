@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -20,7 +21,7 @@ import au.com.darkside.xserver.XServer
 import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import java.security.SecureRandom
 import java.util.concurrent.CompletableFuture
-import java.util.concurrent.TimeUnit
+import java.util.concurrent.Executors
 
 /**
  * Primary embedded Android X11 display for the Ubuntu PRoot desktop.
@@ -41,6 +42,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var nativeServerStartPending = false
     private var nativeGeometryWaitStartedAtMs = 0L
     private var nativeAuthorizationCookie: ByteArray? = null
+    private var xsdlLaunchPending = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
 
@@ -95,29 +97,50 @@ class NativeX11DesktopActivity : AppCompatActivity() {
             return
         }
 
-        // Reuse this session cookie across configuration-driven Activity recreation.
-        // The foreground service's existing XFCE process authenticates with this cookie.
-        val cookie = savedInstanceState?.getByteArray(STATE_X11_COOKIE)
-            ?.takeIf { it.size == 16 }
-            ?.copyOf()
-            ?: ByteArray(16).also(SecureRandom()::nextBytes)
+        // A completed service hand-off is persisted because the Activity receiver may
+        // be destroyed before ACTION_STOPPED is delivered.
+        if (UbuntuDesktopService.hasPendingXsdlHandoff(this)) {
+            fallbackRequested = true
+            showUnavailable("Resuming the XServer XSDL desktop switch…", false)
+            launchXsdlSession()
+            return
+        }
+
+        // Keep the native XServer process-owned across non-finishing Activity recreation.
+        // The service and its XFCE process continue using the same cookie and display.
+        val session = synchronized(displaySessionLock) {
+            val existing = retainedDisplayServer
+            if (existing != null) {
+                existing to requireNotNull(retainedNativeCookie).copyOf()
+            } else {
+                val cookie = savedInstanceState?.getByteArray(STATE_X11_COOKIE)
+                    ?.takeIf { it.size == 16 }
+                    ?.copyOf()
+                    ?: ByteArray(16).also(SecureRandom()::nextBytes)
+                val server = XServer(applicationContext, X11_PORT, null)
+                server.setAuthorizationCookie(cookie)
+                val configuredCookie = requireNotNull(server.getAuthorizationCookie()) {
+                    "The embedded X11 server did not retain its authorization cookie."
+                }
+                check(configuredCookie.contentEquals(cookie)) {
+                    "The embedded X11 server changed its authorization cookie during configuration."
+                }
+                server.setAccessControl(true)
+                // XServer uses the conventional IPv4 integer representation for host ACL entries.
+                server.accessControlHosts.add(0x7f000001)
+                retainedDisplayServer = server
+                retainedNativeCookie = cookie.copyOf()
+                server to cookie
+            }
+        }
+        val server = session.first
+        val cookie = session.second
         nativeAuthorizationCookie = cookie.copyOf()
-        val server = XServer(applicationContext, X11_PORT, null)
-        server.setAuthorizationCookie(cookie)
-        val configuredCookie = requireNotNull(server.getAuthorizationCookie()) {
-            "The embedded X11 server did not retain its authorization cookie."
-        }
-        check(configuredCookie.contentEquals(cookie)) {
-            "The embedded X11 server changed its authorization cookie during configuration."
-        }
-        val cookieHex = configuredCookie.joinToString("") { "%02x".format(it.toInt() and 0xff) }
-        server.setAccessControl(true)
-        // XServer uses the conventional IPv4 integer representation for host ACL entries.
-        server.accessControlHosts.add(0x7f000001)
-        // Start listening only after the first ScreenView layout and any previous
-        // asynchronous XServer shutdown have completed.
+        val cookieHex = cookie.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         displayServer = server
         screen = server.screen
+        // A retained ScreenView may still be attached to the previous Activity's root.
+        (screen.parent as? ViewGroup)?.removeView(screen)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         root.addView(screen, FrameLayout.LayoutParams(
@@ -209,22 +232,15 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private fun startNativeDisplayServerAndDesktop(cookieHex: String) {
         val server = displayServer ?: return
         nativeServerStartPending = true
-        Thread({
-            val startResult = runCatching {
-                synchronized(displayLifecycleLock) {
-                    pendingDisplayShutdown.get(DISPLAY_SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)
-                    check(!activityDestroyed) { "The desktop Activity was destroyed before X11 startup." }
-                    server.start()
-                }
-            }
+
+        // All ServerSocket start/stop operations share one ordered executor. If the
+        // Activity is destroyed while start() is queued or running, onDestroy appends
+        // stop() behind it; the start can never happen after the final stop.
+        DISPLAY_LIFECYCLE_EXECUTOR.execute {
+            val startResult = runCatching { server.start() }
             runOnUiThread {
                 nativeServerStartPending = false
-                if (activityDestroyed || isFinishing || isDestroyed) {
-                    if (startResult.getOrNull() == true) {
-                        stopDisplayServerAsync("Activity destroyed during X11 startup")
-                    }
-                    return@runOnUiThread
-                }
+                if (activityDestroyed || isFinishing || isDestroyed) return@runOnUiThread
                 if (startResult.getOrNull() != true) {
                     val detail = startResult.exceptionOrNull()?.message
                     nativeStartFailed = true
@@ -250,9 +266,6 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     stopDisplayServerAsync("Ubuntu desktop service start failed")
                 }
             }
-        }, "oreshnik-x11-start").apply {
-            isDaemon = true
-            start()
         }
     }
 
@@ -282,40 +295,57 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         status.text = "Switching to the standalone XServer XSDL display…"
         stopDisplayServerAsync("XSDL fallback")
 
-        // Stop the embedded desktop service first if the native session is still alive.
-        // The STOPPED broadcast starts the external XSDL session only after cleanup.
+        // The service persists the hand-off before broadcasting STOPPED. A new Activity
+        // can resume it from saved state if this Activity is destroyed before that broadcast.
         if (desktopServiceStarted && !stoppedByService) {
-            UbuntuDesktopService.stop(this)
+            UbuntuDesktopService.stopForXsdl(this)
         } else {
             launchXsdlSession(launchIntent)
         }
     }
 
     private fun launchXsdlSession(existingIntent: Intent? = null) {
+        if (xsdlLaunchPending) return
         val launchIntent = existingIntent
             ?: packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
         if (launchIntent == null) {
-            status.text = "XServer XSDL is no longer installed. Reinstall it from Google Play and tap to retry."
+            status.text = "XServer XSDL is not installed. Reinstall it from Google Play and tap to retry."
             status.isClickable = true
             status.setOnClickListener { launchXsdlFallback() }
             return
         }
 
-        try {
-            // Start the foreground service before moving XSDL to the foreground.
-            // The service waits for XSDL's local TCP display on 127.0.0.1:6000.
-            UbuntuDesktopService.startXsdl(this)
-            desktopServiceStarted = true
-            stoppedByService = false
-            keepDesktopService = true
-            startActivity(launchIntent)
-            status.text = "XServer XSDL opened. Select its display settings if prompted; Ubuntu XFCE will start when its X11 display is ready."
-        } catch (error: Exception) {
-            keepDesktopService = false
-            status.text = "Unable to open XServer XSDL: ${error.message ?: error.javaClass.simpleName}"
-            status.setBackgroundColor(0xCC8B1E1E.toInt())
-            status.isClickable = true
-            status.setOnClickListener { launchXsdlFallback() }
+        xsdlLaunchPending = true
+        val displayShutdown = synchronized(displaySessionLock) { pendingDisplayShutdown }
+        displayShutdown.whenComplete { _, shutdownError ->
+            runOnUiThread {
+                xsdlLaunchPending = false
+                if (activityDestroyed || isFinishing || isDestroyed) return@runOnUiThread
+                if (shutdownError != null) {
+                    status.text = "Unable to stop the embedded X11 display before switching: ${shutdownError.message}"
+                    status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    return@runOnUiThread
+                }
+                try {
+                    // Bring XSDL forward first, then start the foreground service. The service
+                    // waits for its local display socket and no longer burns its startup window
+                    // while the external application is still launching.
+                    launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launchIntent)
+                    UbuntuDesktopService.startXsdl(this@NativeX11DesktopActivity)
+                    UbuntuDesktopService.clearPendingXsdlHandoff(this@NativeX11DesktopActivity)
+                    desktopServiceStarted = true
+                    stoppedByService = false
+                    keepDesktopService = true
+                    status.text = "XServer XSDL opened. Ubuntu XFCE will start when its X11 display is ready."
+                } catch (error: Exception) {
+                    keepDesktopService = false
+                    status.text = "Unable to open XServer XSDL: ${error.message ?: error.javaClass.simpleName}"
+                    status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    status.isClickable = true
+                    status.setOnClickListener { launchXsdlFallback() }
+                }
+            }
         }
     }
 
@@ -352,28 +382,40 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
+        if (UbuntuDesktopService.hasPendingXsdlHandoff(this)) {
+            fallbackRequested = true
+            launchXsdlSession()
+        }
     }
 
     override fun onDestroy() {
         activityDestroyed = true
         if (receiverRegistered) runCatching { unregisterReceiver(desktopReceiver) }
-        stopDisplayServerAsync("Activity destroyed")
-        // Native XFCE depends on this Activity's embedded X server. Stop it whenever
-        // the host Activity is destroyed; XSDL hand-off is the only detached session.
-        if (desktopServiceStarted && !stoppedByService && !keepDesktopService) {
-            UbuntuDesktopService.stop(this)
+        if (isFinishing) {
+            // Only an explicit close tears down the retained native session. Configuration
+            // and system-driven recreation keep the foreground XFCE session and XServer.
+            stopDisplayServerAsync("Activity finishing")
+            if (desktopServiceStarted && !stoppedByService && !keepDesktopService) {
+                UbuntuDesktopService.stop(this)
+            }
+        } else {
+            Log.i("NativeX11Desktop", "Activity destroyed without finishing; retaining the native X11 session for recreation.")
         }
         super.onDestroy()
     }
 
-    private fun stopDisplayServerAsync(reason: String) {
-        val server = displayServer ?: return
+    private fun stopDisplayServerAsync(reason: String): CompletableFuture<Unit> {
+        val server = displayServer ?: return synchronized(displaySessionLock) { pendingDisplayShutdown }
         displayServer = null
         val shutdownComplete = CompletableFuture<Unit>()
-        synchronized(displayLifecycleLock) {
+        synchronized(displaySessionLock) {
+            if (retainedDisplayServer === server) {
+                retainedDisplayServer = null
+                retainedNativeCookie = null
+            }
             pendingDisplayShutdown = shutdownComplete
         }
-        Thread({
+        DISPLAY_LIFECYCLE_EXECUTOR.execute {
             try {
                 server.stop()
                 Log.i("NativeX11Desktop", "Embedded X11 server stopped ($reason).")
@@ -382,10 +424,8 @@ class NativeX11DesktopActivity : AppCompatActivity() {
             } finally {
                 shutdownComplete.complete(Unit)
             }
-        }, "oreshnik-x11-shutdown").apply {
-            isDaemon = true
-            start()
         }
+        return shutdownComplete
     }
 
     companion object {
@@ -394,8 +434,12 @@ class NativeX11DesktopActivity : AppCompatActivity() {
 
         private const val STATE_X11_COOKIE = "native_x11_cookie"
         private const val NATIVE_GEOMETRY_WAIT_TIMEOUT_MS = 20_000L
-        private const val DISPLAY_SHUTDOWN_WAIT_MS = 20_000L
-        private val displayLifecycleLock = Any()
+        private val displaySessionLock = Any()
+        private val displayLifecycleExecutor = Executors.newSingleThreadExecutor { task ->
+            Thread(task, "oreshnik-x11-lifecycle").apply { isDaemon = true }
+        }
+        private var retainedDisplayServer: XServer? = null
+        private var retainedNativeCookie: ByteArray? = null
         @Volatile private var pendingDisplayShutdown =
             CompletableFuture.completedFuture(Unit)
     }
