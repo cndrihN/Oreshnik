@@ -80,12 +80,16 @@ class WorkspaceSecurityTargetPolicyTest {
         }.exceptionOrNull()
         assertTrue(multiple?.message.orEmpty().contains("exactly one target"))
 
-        val bulk = runCatching {
-            WorkspaceSecurityTargetPolicy.validate(
-                "subfinder", listOf("-dL", "targets.txt"), scopes
-            )
-        }.exceptionOrNull()
-        assertTrue(bulk?.message.orEmpty().contains("Bulk target lists"))
+        listOf(
+            listOf("-dL", "targets.txt"),
+            listOf("-dl", "targets.txt"),
+            listOf("--domain-list", "targets.txt")
+        ).forEach { arguments ->
+            val bulk = runCatching {
+                WorkspaceSecurityTargetPolicy.validate("subfinder", arguments, scopes)
+            }.exceptionOrNull()
+            assertTrue(bulk?.message.orEmpty().contains("Bulk target lists"))
+        }
     }
 
     @Test

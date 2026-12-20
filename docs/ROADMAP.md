@@ -2,7 +2,7 @@
 
 ## Implemented foundation
 - Native Kotlin Android app with classic Material Components / Material Design 2.
-- Purple palette and DayNight light/dark theme.
+- Cobalt-blue palette and DayNight light/dark theme.
 - OpenAI-compatible model discovery, fallback model IDs, and streaming chat completions.
 - API-key encryption using Android Keystore (AES-GCM).
 - Local conversation persistence, session search, JSON import/export, and bounded task-run history.
@@ -69,7 +69,7 @@ Tool execution is denied unless a user has explicitly granted the registered too
 ## Professional skills library
 - Added an offline deterministic catalogue of exactly 10,000 professional workflow skills across 20 disciplines, generated on demand rather than bundled as a large asset.
 - Skills catalogue supports text search, discipline filtering and paged browsing; users explicitly add catalogue entries to their personal skills library.
-- Added RFC 4180 CSV import/export with quoted multiline instructions, duplicate-ID update semantics, required-column validation, UTF-8 document picker support, 5 MB input and 20,000-row safety limits.
+- Added RFC 4180 CSV import/export with quoted multiline instructions, duplicate-ID update semantics, required-column validation, UTF-8 document picker support, 20 MiB character and 10,000-row safety limits.
 - Saved skills now retain their category; CSV includes id, name, description, instructions, category, enabled and updatedAt.
 
-- CSV export now includes a dedicated streaming-by-page action for the complete 10,000-entry professional catalogue, in addition to exporting the user's selected/custom skill library. CSV import accepts up to 10,000 rows and 20 MB with storage safeguards.
+- CSV export now includes a dedicated streaming-by-page action for the complete 10,000-entry professional catalogue, in addition to exporting the user's selected/custom skill library. CSV import enforces the same 10,000-row and 20 MiB character limits with storage safeguards.

@@ -36,7 +36,7 @@ object SkillCsvCodec {
     }
 
     fun decode(csv: String): List<AgentSkill> {
-        require(csv.length <= MAX_CHARS) { "CSV file exceeds the 5 MB limit" }
+        require(csv.length <= MAX_CHARS) { "CSV file exceeds the 20 MiB character limit" }
         val rows = parse(csv).filter { row -> row.any { it.isNotBlank() } }
         require(rows.isNotEmpty()) { "CSV file is empty" }
         val columns = rows.first().map { it.trim().removePrefix("\uFEFF").lowercase() }

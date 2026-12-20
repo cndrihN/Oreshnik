@@ -89,7 +89,7 @@ dependencies {
     // The release APK is R8-shrunk; keep Kotlin runtime classes in the instrumentation APK itself.
     androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
     testImplementation("junit:junit:4.13.2")
-    testImplementation("org.json:json:20240303")
+    testImplementation("org.json:json:20260719")
 }
 
 

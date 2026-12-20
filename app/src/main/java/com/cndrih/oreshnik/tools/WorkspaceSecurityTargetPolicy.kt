@@ -26,7 +26,7 @@ internal object WorkspaceSecurityTargetPolicy {
 
     private val bulkTargetFlags = setOf(
         "-l", "--list", "-list", "--input-list", "-input-file", "--targets", "-targets",
-        "-dl", "--domain-list", "-dl"
+        "-dl", "--domain-list"
     )
 
     private val blockedExploitFlags = setOf(

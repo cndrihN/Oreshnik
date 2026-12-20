@@ -45,7 +45,7 @@ Oreshnik is designed to be more than a basic AI chat client. Users can configure
 
 - Configurable agent profiles, model selection, and reasoning settings.
 - Multi-step model and tool execution with completed, failed, and cancelled task records.
-- Configurable execution safety limit, with presets and a custom maximum from **12 to 100 steps**.
+- Configurable execution safety limit, with presets and a custom maximum from **12 to 5,000 steps**.
 - Deny-by-default local tool permissions with per-tool grants.
 - Explicit confirmation for MCP remote tool calls.
 - Execution traces for model rounds, tool requests, approvals, and outcomes.
