@@ -263,10 +263,11 @@ class UbuntuDesktopService : Service() {
         DISPLAY_COOKIE_HEX='__COOKIE_HEX__' python3 - <<'PY'
         import os
         import struct
+        import socket
         cookie = bytes.fromhex(os.environ["DISPLAY_COOKIE_HEX"])
         if len(cookie) != 16:
             raise SystemExit("X11 cookie must be exactly 16 bytes")
-        values = (b"127.0.0.1", b"100", b"MIT-MAGIC-COOKIE-1", cookie)
+        values = (socket.inet_aton("127.0.0.1"), b"100", b"MIT-MAGIC-COOKIE-1", cookie)
         with open("/root/.Xauthority", "wb") as authority:
             authority.write(struct.pack(">H", 0))  # FamilyInternet is not length-prefixed.
             for value in values:
