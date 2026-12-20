@@ -171,7 +171,14 @@ jobs:
               const androidPassed = jobs.some(job => job.name.startsWith("Build full Oreshnik APK") && job.conclusion === "success");
               if (!rootfsRun && rootfsPassed) {
                 const ar = await github.rest.actions.listWorkflowRunArtifacts({ owner, repo, run_id: run.id, per_page: 100 });
-                if ((ar.data.artifacts || []).some(item => item.name === "oreshnik-ubuntu-arm64-rootfs" && !item.expired)) rootfsRun = run;
+                const artifacts = ar.data.artifacts || [];
+                const hasRootfs = artifacts.some(item => item.name === "oreshnik-ubuntu-arm64-rootfs" && !item.expired);
+                // The deployment-only reuse path downloads the retained regression report
+                // from this same run. A run whose report is missing or expired must not be
+                // selected, or the download step dies with "Artifact not found" (run #444);
+                // skipping it lets the planner fall back to a complete verified build.
+                const hasReport = artifacts.some(item => item.name === "Oreshnik-Ubuntu-Oracle-Android16-report" && !item.expired);
+                if (hasRootfs && (androidInputsChanged || hasReport)) rootfsRun = run;
               }
               if (!apkRun && androidPassed) {
                 // A green APK job from an older commit is reusable only when every production
@@ -1398,12 +1405,20 @@ jobs:
           adb -s "$D" shell am broadcast -a android.intent.action.CLOSE_SYSTEM_DIALOGS
 
           echo "===== Run Android instrumentation (Ubuntu/Python/APT test included) ====="
+          # Stream logcat to disk while the suite runs. A device that dies mid-test
+          # (as the native X11 desktop test can) cannot be dumped afterwards with
+          # `adb logcat -d`, so the only evidence is the streamed buffer.
+          adb -s "$D" logcat -v threadtime > "$REPORT/instrumentation-live-logcat.txt" 2>/dev/null &
+          LIVE_LOGCAT_PID=$!
           set +e
           timeout 60m adb -s "$D" shell am instrument -w -r \
             -e timeout_msec 1800000 \
             -e notClass com.cndrih.oreshnik.NvidiaWorkspaceAgentEndToEndTest \
             "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/instrumentation.txt"
           TEST_EXIT=${PIPESTATUS[0]}
+          # Stop the streaming reader as soon as instrumentation returns.
+          kill "$LIVE_LOGCAT_PID" >/dev/null 2>&1 || true
+          wait "$LIVE_LOGCAT_PID" 2>/dev/null || true
           set -e
           # A dropped adb transport ("waiting for device") must not hang diagnostics:
           # reconnect once, then bound every adb call with a timeout.
@@ -1414,7 +1429,15 @@ jobs:
           fi
           # Defensive cleanup also runs if the instrumentation process is interrupted.
           timeout 30 adb -s "$D" logcat -d -t 12000 > "$REPORT/logcat.txt" || true
-          timeout 30 adb -s "$D" logcat -d -t 12000 | grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|com\.cndrih\.oreshnik' | tail -1000 > "$REPORT/relevant-logcat.txt" || true
+          # If the device died mid-test, `adb logcat -d` returns nothing. Fall back to
+          # the streamed buffer so the runner's TestRunner lines and crash are preserved.
+          if [[ ! -s "$REPORT/logcat.txt" && -s "$REPORT/instrumentation-live-logcat.txt" ]]; then
+            cp "$REPORT/instrumentation-live-logcat.txt" "$REPORT/logcat.txt"
+            echo "::warning::Device unreachable after instrumentation; using streamed logcat capture."
+          fi
+          if [[ -s "$REPORT/logcat.txt" ]]; then
+            grep -E 'FATAL EXCEPTION|AndroidRuntime|UbuntuRuntime|WorkspaceCommand|TestRunner|com\.cndrih\.oreshnik' "$REPORT/logcat.txt" | tail -1000 > "$REPORT/relevant-logcat.txt" || true
+          fi
           if [[ "$TEST_EXIT" -ne 0 ]] || grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/instrumentation.txt"; then
             echo "Android 16 Ubuntu instrumentation tests failed."
             exit 1
