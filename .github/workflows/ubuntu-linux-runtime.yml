@@ -753,10 +753,32 @@ jobs:
           MAIN_OBB_NAME: ${{ steps.package-metadata.outputs.main_obb_name }}
           PATCH_OBB_NAME: ${{ steps.package-metadata.outputs.patch_obb_name }}
           CACHED_XAPK_DIR: ${{ steps.transfer.outputs.cached_xapk_dir }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          NVIDIA_API_BASE_URL: ${{ vars.NVIDIA_API_BASE_URL }}
+          NVIDIA_NEMOTRON_MODEL: ${{ vars.NVIDIA_NEMOTRON_MODEL }}
+          NVIDIA_GLM_MODEL: ${{ vars.NVIDIA_GLM_MODEL }}
         run: |
           set -euo pipefail
           REMOTE_SCRIPT="$RUNNER_TEMP/oreshnik-oracle-android16.sh"
           REMOTE_PATH="/tmp/oreshnik-oracle-android16-$UPSTREAM_RUN.sh"
+          NVIDIA_CONFIG="$RUNNER_TEMP/oreshnik-nvidia-config.json"
+          for name in NVIDIA_API_KEY NVIDIA_API_BASE_URL NVIDIA_NEMOTRON_MODEL NVIDIA_GLM_MODEL; do
+            test -n "\${!name:-}" || { echo "::error::Missing repository secret/variable $name"; exit 1; }
+          done
+          python3 - "$NVIDIA_CONFIG" <<'NVIDIA_CONFIG_JSON'
+          import json
+          import os
+          import pathlib
+          import sys
+          target = pathlib.Path(sys.argv[1])
+          target.write_text(json.dumps({
+              "apiKey": os.environ["NVIDIA_API_KEY"],
+              "baseUrl": os.environ["NVIDIA_API_BASE_URL"],
+              "nemotronModel": os.environ["NVIDIA_NEMOTRON_MODEL"],
+              "glmModel": os.environ["NVIDIA_GLM_MODEL"],
+          }), encoding="utf-8")
+          target.chmod(0o600)
+          NVIDIA_CONFIG_JSON
           cat > "$REMOTE_SCRIPT" <<'REMOTE_SCRIPT_CONTENT'
           set -euo pipefail
           D=127.0.0.1:5555
@@ -764,11 +786,13 @@ jobs:
           RELEASE_DIR="/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN"
           EXTRACT_DIR="$RELEASE_DIR/xapk"
           REPORT="/opt/oreshnik/reports/ubuntu-runtime/$UPSTREAM_RUN"
+          APP_FILES_DIR="/data/user/0/$PACKAGE/files"
+          APP_NVIDIA_CONFIG="$APP_FILES_DIR/.nvidia-ci-config.json"
           mkdir -p "$EXTRACT_DIR" "$REPORT"
           : > "$REPORT/execution-status.txt"
           exec > >(tee -a "$REPORT/remote-execution.log") 2>&1
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
-          trap 'status=$?; trap - EXIT; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          trap 'status=$?; trap - EXIT; rm -f "$RELEASE_DIR/nvidia-ci-config.json" "$APP_NVIDIA_CONFIG"; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
@@ -1127,8 +1151,48 @@ jobs:
           fi
           grep -E 'OK \(|Tests run:|INSTRUMENTATION_CODE:' "$REPORT/instrumentation.txt"
           mark_step "ubuntu-runtime-instrumentation-passed"
-          printf 'Android 16, Oreshnik install/launch and Ubuntu runtime instrumentation passed.\n' > "$REPORT/oracle-android16-pass.txt"
-          echo "Ubuntu runtime deployment and Android instrumentation completed."
+
+          echo "===== Run both NVIDIA models through Oreshnik Chat and real Ubuntu workspace tools ====="
+          NVIDIA_CONFIG_SOURCE="$RELEASE_DIR/nvidia-ci-config.json"
+          test -s "$NVIDIA_CONFIG_SOURCE"
+          ADB_SHELL_UID="$(adb -s "$D" shell id -u | tr -d '\r')"
+          [[ "$ADB_SHELL_UID" == "0" ]] || { echo "::error::Root ADB shell is required to stage NVIDIA test configuration."; exit 1; }
+          APP_OWNER="$(adb -s "$D" shell stat -c '%u:%g' "/data/user/0/$PACKAGE" | tr -d '\r')"
+          [[ "$APP_OWNER" =~ ^[0-9]+:[0-9]+$ ]]
+          adb -s "$D" shell mkdir -p "$APP_FILES_DIR"
+          adb -s "$D" shell chown "$APP_OWNER" "$APP_FILES_DIR"
+          adb -s "$D" shell chmod 700 "$APP_FILES_DIR"
+          adb -s "$D" shell sh -c 'umask 077; cat > /data/user/0/com.cndrih.oreshnik/files/.nvidia-ci-config.json' < "$NVIDIA_CONFIG_SOURCE"
+          adb -s "$D" shell chown "$APP_OWNER" "$APP_NVIDIA_CONFIG"
+          adb -s "$D" shell chmod 600 "$APP_NVIDIA_CONFIG"
+          adb -s "$D" shell restorecon "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true
+          adb -s "$D" shell test -s "$APP_NVIDIA_CONFIG"
+
+          adb -s "$D" logcat -c
+          set +e
+          timeout 60m adb -s "$D" shell am instrument -w -r \
+            -e timeout_msec 1800000 \
+            -e class com.cndrih.oreshnik.NvidiaWorkspaceAgentEndToEndTest \
+            "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1 | tee "$REPORT/nvidia-instrumentation.txt"
+          NVIDIA_TEST_EXIT=\${PIPESTATUS[0]}
+          set -e
+          adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true
+          adb -s "$D" logcat -d -t 12000 > "$REPORT/nvidia-logcat.txt" 2>&1 || true
+          if [[ "$NVIDIA_TEST_EXIT" -ne 0 ]] ||
+             grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$REPORT/nvidia-instrumentation.txt"; then
+            echo "::error::NVIDIA live Chat/workspace instrumentation failed."
+            exit 1
+          fi
+          if ! grep -Eq 'OK \([1-9][0-9]* tests?\)' "$REPORT/nvidia-instrumentation.txt" ||
+             ! grep -Fq 'INSTRUMENTATION_CODE: -1' "$REPORT/nvidia-instrumentation.txt"; then
+            echo "::error::NVIDIA instrumentation returned no positive passing test summary."
+            exit 1
+          fi
+          grep -E 'OK \(|Tests run:|INSTRUMENTATION_CODE:' "$REPORT/nvidia-instrumentation.txt"
+          mark_step "nvidia-live-chat-and-workspace-tests-passed"
+
+          printf 'Android 16, Oreshnik APK, Ubuntu runtime and both NVIDIA model Chat/tool suites passed.\n' > "$REPORT/oracle-android16-pass.txt"
+          echo "Android 16 regression and NVIDIA live provider tests completed on the same installed runtime."
           # Drop the 3+ GiB extracted copy only after every device test passes.
           rm -rf "$EXTRACT_DIR"
 
@@ -1162,6 +1226,10 @@ jobs:
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
             "$REMOTE_SCRIPT" "$SSH_USER@$SSH_HOST:$REMOTE_PATH"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$NVIDIA_CONFIG" "$SSH_USER@$SSH_HOST:/opt/oreshnik/releases/ubuntu-runtime/$UPSTREAM_RUN/nvidia-ci-config.json"
           ssh -n -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
@@ -1192,10 +1260,12 @@ jobs:
           test -s "$REPORT_DIR/ashmem-build.txt"
           test -s "$REPORT_DIR/xapk-manifest.json"
           if [[ -s "$REPORT_DIR/oracle-android16-pass.txt" ]]; then
-            for report in execution-status.txt remote-execution.log device-info.txt obb-install.txt package-path.txt instrumentation-package.txt instrumentation-target.txt debug-target-run-as.txt oreshnik-launch.png foreground-activity.txt instrumentation.txt logcat.txt relevant-logcat.txt; do
+            for report in execution-status.txt remote-execution.log device-info.txt obb-install.txt package-path.txt instrumentation-package.txt instrumentation-target.txt debug-target-run-as.txt oreshnik-launch.png foreground-activity.txt instrumentation.txt logcat.txt relevant-logcat.txt nvidia-instrumentation.txt nvidia-logcat.txt; do
               test -s "$REPORT_DIR/$report" || { echo "::error::Missing required Oracle test evidence: $report"; exit 1; }
             done
             grep -Eq 'OK \([1-9][0-9]* tests?\)' "$REPORT_DIR/instrumentation.txt"
+            grep -Eq 'OK \([1-9][0-9]* tests?\)' "$REPORT_DIR/nvidia-instrumentation.txt"
+            grep -Fq 'INSTRUMENTATION_CODE: -1' "$REPORT_DIR/nvidia-instrumentation.txt"
           fi
           find "$REPORT_DIR" -maxdepth 1 -type f -printf '%f %s bytes\n' | sort
 
