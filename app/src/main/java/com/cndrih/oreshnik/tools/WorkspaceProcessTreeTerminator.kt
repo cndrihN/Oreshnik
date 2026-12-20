@@ -21,7 +21,7 @@ internal object WorkspaceProcessTreeTerminator {
                 set -- $stat_tail
                 # The remaining fields start at stat field 3; starttime is field 22.
                 [ "$#" -ge 20 ] || return 1
-                printf '%s\\n' "${20}"
+                printf '%s\n' "${20}"
             }
 
             leader_pid="$pid"
@@ -34,7 +34,7 @@ internal object WorkspaceProcessTreeTerminator {
                 for child in $(ps -A -o PID,PPID 2>/dev/null | awk -v p="$parent" 'NR > 1 && $2 == p { print $1 }'); do
                     collect_tree "$child"
                 done
-                printf '%s\\n' "$parent"
+                printf '%s\n' "$parent"
             }
 
             targets="$(collect_tree "$leader_pid")"
