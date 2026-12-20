@@ -707,10 +707,11 @@ jobs:
             ssh -T -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
               -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
               -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-              "$SSH_USER@$SSH_HOST" "EXPECTED_ROOTFS_SHA='$ROOTFS_SHA' bash -s" <<'REMOTE_CACHE_PROBE'
+              "$SSH_USER@$SSH_HOST" "EXPECTED_ROOTFS_SHA='$ROOTFS_SHA' CURRENT_RUN_ID='$GITHUB_RUN_ID' bash -s" <<'REMOTE_CACHE_PROBE'
           set -euo pipefail
           ROOT="/opt/oreshnik/releases/ubuntu-runtime"
           while IFS= read -r candidate; do
+            [[ "$candidate" == "$ROOT/$CURRENT_RUN_ID" ]] && continue
             [[ -s "$candidate/ubuntu-runtime.sha256" ]] || continue
             [[ -s "$candidate/Oreshnik-ubuntu-runtime.xapk" ]] || continue
             CANDIDATE_SHA="$(tr -d '[:space:]' < "$candidate/ubuntu-runtime.sha256")"
@@ -774,10 +775,7 @@ jobs:
           rm -rf "$EXTRACT_DIR"
           mkdir -p "$EXTRACT_DIR/Android/obb/$PACKAGE"
 
-          if [[ -s "$RELEASE_DIR/Oreshnik-ubuntu-runtime.xapk" ]]; then
-            sha256sum -c XAPK-SHA256SUMS
-            unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
-          elif [[ -n "$CACHED_XAPK_DIR" ]]; then
+          if [[ -n "$CACHED_XAPK_DIR" ]]; then
             case "$CACHED_XAPK_DIR" in
               /opt/oreshnik/releases/ubuntu-runtime/[0-9]*) ;;
               *) echo "::error::Unsafe cached XAPK source path."; exit 1 ;;
@@ -829,8 +827,11 @@ jobs:
             fi
             cp "$RELEASE_DIR/Oreshnik-xapk-release.apk" "$EXTRACT_DIR/$PACKAGE.apk"
             cp "$RELEASE_DIR/Oreshnik-xapk-manifest.json" "$EXTRACT_DIR/manifest.json"
-            ln "$CACHED_XAPK" "$RELEASE_DIR/Oreshnik-ubuntu-runtime.xapk"
+            ln -f "$CACHED_XAPK" "$RELEASE_DIR/Oreshnik-ubuntu-runtime.xapk"
             (cd "$RELEASE_DIR" && sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS)
+          elif [[ -s "$RELEASE_DIR/Oreshnik-ubuntu-runtime.xapk" ]]; then
+            sha256sum -c XAPK-SHA256SUMS
+            unzip -oq Oreshnik-ubuntu-runtime.xapk -d "$EXTRACT_DIR"
           else
             echo "::error::No complete XAPK and no verified same-rootfs OBB cache were transferred."
             exit 1
