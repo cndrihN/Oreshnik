@@ -136,28 +136,55 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         ContextCompat.registerReceiver(this, desktopReceiver, filter, ContextCompat.RECEIVER_NOT_EXPORTED)
         receiverRegistered = true
 
-        // ScreenView creates its X11 root window from measured dimensions in onSizeChanged().
-        // Wait until layout before allowing Linux clients to connect.
+        // Android first lays this Activity out using the previous (portrait) display bounds.
+        // The forced landscape rotation is applied asynchronously. Starting the X server
+        // before that rotation settles causes ScreenView.onSizeChanged() to replace its root
+        // window while XFCE clients are connecting, leaving invalid X11 drawable/window IDs.
         screen.viewTreeObserver.addOnGlobalLayoutListener(object : android.view.ViewTreeObserver.OnGlobalLayoutListener {
             override fun onGlobalLayout() {
                 if (!screen.isLaidOut || screen.width <= 0 || screen.height <= 0) return
                 if (screen.viewTreeObserver.isAlive) {
                     screen.viewTreeObserver.removeOnGlobalLayoutListener(this)
                 }
-                try {
-                    UbuntuDesktopService.startNativeX11(this@NativeX11DesktopActivity, cookieHex)
-                    desktopServiceStarted = true
-                } catch (error: Exception) {
-                    status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
-                    status.setBackgroundColor(0xCC8B1E1E.toInt())
-                    nativeStartFailed = true
-                    status.isClickable = true
-                    status.setOnClickListener { launchXsdlFallback() }
-                    server.stop()
-                    displayServer = null
-                }
+                startNativeDesktopWhenDisplayStable(cookieHex)
             }
         })
+    }
+
+    /**
+     * Wait for Android's requested landscape transition to finish before starting X11.
+     * Re-check the measured geometry after the delay; if WindowManager is still rotating or
+     * resizing the Activity, wait another full stable interval instead of starting XFCE early.
+     */
+    private fun startNativeDesktopWhenDisplayStable(cookieHex: String) {
+        if (isFinishing || isDestroyed || desktopServiceStarted || nativeStartFailed) return
+        val expectedWidth = screen.width
+        val expectedHeight = screen.height
+        screen.postDelayed({
+            if (isFinishing || isDestroyed || desktopServiceStarted || nativeStartFailed) return@postDelayed
+            val geometryStable = screen.isLaidOut &&
+                screen.width > 0 && screen.height > 0 &&
+                screen.width == expectedWidth && screen.height == expectedHeight &&
+                screen.width >= screen.height
+            if (!geometryStable) {
+                startNativeDesktopWhenDisplayStable(cookieHex)
+                return@postDelayed
+            }
+
+            Log.i("NativeX11Desktop", "Landscape display geometry stabilized at ${screen.width}x${screen.height}; starting Ubuntu X11.")
+            try {
+                UbuntuDesktopService.startNativeX11(this@NativeX11DesktopActivity, cookieHex)
+                desktopServiceStarted = true
+            } catch (error: Exception) {
+                status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
+                status.setBackgroundColor(0xCC8B1E1E.toInt())
+                nativeStartFailed = true
+                status.isClickable = true
+                status.setOnClickListener { launchXsdlFallback() }
+                stopDisplayServerAsync("Ubuntu desktop service start failed")
+                displayServer = null
+            }
+        }, 1_250L)
     }
 
     /**
