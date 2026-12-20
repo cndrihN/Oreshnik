@@ -46,6 +46,8 @@ kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarg
 ksp { arg("room.schemaLocation", "$projectDir/schemas") }
 
 dependencies {
+    // Embedded Java X11 server for the native Ubuntu desktop surface.
+    implementation(project(":xserver"))
     // Keep Kotlin runtime in the target APK itself; instrumentation dependencies live in a separate APK/classloader.
     implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")

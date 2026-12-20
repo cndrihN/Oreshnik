@@ -26,4 +26,4 @@ dependencyResolutionManagement {
 }
 
 rootProject.name = "Oreshnik"
-include(":app")
+include(":app", ":xserver")
