@@ -845,7 +845,7 @@ jobs:
                   restore_exit=$?
                   if [[ "$restore_exit" -eq 0 ]] &&
                      timeout 15 adb -s "$D" shell pm list packages --user 0 -e |
-                       tr -d '\\r' | grep -Fxq "package:$home_package"; then
+                       tr -d '\r' | grep -Fxq "package:$home_package"; then
                     echo "Verified enabled: $home_package"
                     restored=true
                     break
