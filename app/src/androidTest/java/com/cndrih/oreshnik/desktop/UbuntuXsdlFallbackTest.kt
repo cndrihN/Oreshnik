@@ -2,6 +2,7 @@ package com.cndrih.oreshnik.desktop
 
 import android.content.Intent
 import android.os.SystemClock
+import androidx.core.content.ContextCompat
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.cndrih.oreshnik.tools.AndroidSdkManager
@@ -79,7 +80,6 @@ class UbuntuXsdlFallbackTest {
                                 set -eu
                                 export DISPLAY=127.0.0.1:0
                                 unset XAUTHORITY
-                                xhost - +127.0.0.1
                                 XHOST_OUTPUT="${'
                                 grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
                                 xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
@@ -116,8 +116,8 @@ class UbuntuXsdlFallbackTest {
         return runCatching { condition() }.getOrDefault(false)
     }
 }
-}(xhost)"
-                                printf '%s\n' "${'
+}(xhost 2>/dev/null)"
+                                printf '%s\\n' "${'
                                 grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
                                 xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
                                 mkdir -p /tmp/oreshnik-xsdl-smoke
@@ -154,7 +154,7 @@ class UbuntuXsdlFallbackTest {
     }
 }
 }{XHOST_OUTPUT}" | grep -qi 'access control enabled'
-                                printf '%s\n' "${'
+                                printf '%s\\n' "${'
                                 grep -q 'dimensions:' /tmp/oreshnik-xsdl-xdpyinfo.txt
                                 xwininfo -display "${'$'}DISPLAY" -root -tree >/tmp/oreshnik-xsdl-windows.txt
                                 mkdir -p /tmp/oreshnik-xsdl-smoke
