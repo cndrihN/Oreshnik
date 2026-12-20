@@ -1786,7 +1786,11 @@ public class Window extends Resource {
         if (_parent == null)    // No effect on root window.
             return;
 
+        // Explicit destruction must remove this object from both registries.
+        // Otherwise the owning client's disconnect cleanup can later free a new
+        // resource that reused this XID, leaving stale child IDs in QueryTree.
         _xServer.freeResource(_id);
+        if (_client != null) _client.freeResource(this);
         if (_isMapped) unmap();
 
         for (Window w : _children)
