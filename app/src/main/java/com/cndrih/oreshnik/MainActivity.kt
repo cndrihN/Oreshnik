@@ -1459,7 +1459,7 @@ class MainActivity : AppCompatActivity() {
             R.id.nav_tools -> tools()
             R.id.nav_skills -> skills()
             R.id.nav_settings -> settings()
-            R.id.nav_ubuntu_desktop -> startExternalActivity(Intent(this, com.cndrih.oreshnik.desktop.UbuntuDesktopActivity::class.java))
+            R.id.nav_ubuntu_desktop -> startExternalActivity(Intent(this, com.cndrih.oreshnik.desktop.NativeX11DesktopActivity::class.java))
             else -> AppFileLogger.warn("Navigation", "navigateTo received unknown destination id=$itemId")
         }
         markDrawer(itemId)
