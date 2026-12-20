@@ -832,7 +832,35 @@ jobs:
           : > "$REPORT/execution-status.txt"
           exec > >(tee -a "$REPORT/remote-execution.log") 2>&1
           mark_step() { printf '%s\t%s\n' "$(date -Is)" "$1" >> "$REPORT/execution-status.txt"; }
-          trap 'status=$?; trap - EXIT; if [[ -s "$REPORT/disabled-home-packages.txt" ]]; then while IFS= read -r home_package; do [[ -n "$home_package" ]] || continue; timeout 15 adb -s "$D" shell pm enable --user 0 "$home_package" >> "$REPORT/home-package-restore.txt" 2>&1 || true; done < "$REPORT/disabled-home-packages.txt"; fi; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\\tremote-exit=%s\\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          restore_home_packages() {
+            [[ -s "$REPORT/disabled-home-packages.txt" ]] || return 0
+            set +e
+            while IFS= read -r home_package; do
+              [[ -n "$home_package" ]] || continue
+              restored=false
+              for attempt in 1 2 3; do
+                {
+                  echo "Restoring HOME package $home_package (attempt $attempt)."
+                  timeout 20 adb -s "$D" shell pm enable --user 0 "$home_package"
+                  restore_exit=$?
+                  if [[ "$restore_exit" -eq 0 ]] &&
+                     timeout 15 adb -s "$D" shell pm list packages --user 0 -e |
+                       tr -d '\\r' | grep -Fxq "package:$home_package"; then
+                    echo "Verified enabled: $home_package"
+                    restored=true
+                    break
+                  fi
+                  echo "Restore attempt $attempt did not verify for $home_package (exit=$restore_exit)."
+                } >> "$REPORT/home-package-restore.txt" 2>&1
+                sleep 2
+              done
+              if [[ "$restored" != true ]]; then
+                echo "::error::Could not verify restoration of HOME package $home_package." |
+                  tee -a "$REPORT/home-package-restore.txt"
+              fi
+            done < "$REPORT/disabled-home-packages.txt"
+          }
+          trap 'status=$?; trap - EXIT; restore_home_packages; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\\tremote-exit=%s\\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
