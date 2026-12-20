@@ -237,7 +237,30 @@ class UbuntuDesktopEndToEndTest {
                     set -eu
                     wm_ready=false
                     wm_attempt=0
-                    while [ "${'
+                    while [ "${'$'}wm_attempt" -lt 8 ]; do
+                      wm_attempt=${'$'}((wm_attempt + 1))
+                      if DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority \
+                           timeout 4s xdpyinfo -display 127.0.0.1:100 \
+                           >/tmp/oreshnik-native-wm-xdpyinfo.txt 2>&1 &&
+                         DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority \
+                           timeout 4s xprop -display 127.0.0.1:100 -root _NET_SUPPORTING_WM_CHECK \
+                           >/tmp/oreshnik-native-wm-check.txt 2>&1 &&
+                         grep -q 'window id #' /tmp/oreshnik-native-wm-check.txt; then
+                        wm_ready=true
+                        break
+                      fi
+                      sleep 1
+                    done
+                    if [ "${'$'}wm_ready" != true ]; then
+                      echo "X11/WM probe still failed after ${'$'}wm_attempt attempts."
+                      cat /tmp/oreshnik-native-wm-xdpyinfo.txt || true
+                      cat /tmp/oreshnik-native-wm-check.txt || true
+                      xwininfo -display 127.0.0.1:100 -root \
+                        >/tmp/oreshnik-native-wm-root.txt 2>&1 || true
+                      cat /tmp/oreshnik-native-wm-root.txt || true
+                      exit 1
+                    fi
+                    cat /tmp/oreshnik-native-wm-check.txt
                     grep -q 'xfce4-session=' /tmp/oreshnik-xfce-session-ready
                     grep -q 'xfce4-panel=' /tmp/oreshnik-xfce-session-ready
                     grep -q 'xfdesktop=' /tmp/oreshnik-xfce-session-ready
