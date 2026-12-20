@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -159,6 +160,23 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         })
     }
 
+    /**
+     * XServer.stop() closes every active X11 client and may wait on client/resource locks.
+     * Never run that synchronized teardown from Android's main thread during Activity shutdown.
+     */
+    private fun stopDisplayServerAsync(reason: String) {
+        val server = displayServer ?: return
+        displayServer = null
+        Thread({
+            runCatching { server.stop() }
+                .onSuccess { Log.i("NativeX11Desktop", "Embedded X11 server stopped ($reason).") }
+                .onFailure { Log.e("NativeX11Desktop", "Embedded X11 server shutdown failed ($reason).", it) }
+        }, "oreshnik-x11-shutdown").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     private fun launchXsdlFallback() {
         val launchIntent = packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
         if (launchIntent == null) {
@@ -183,8 +201,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         fallbackRequested = true
         status.isClickable = false
         status.text = "Switching to the standalone XServer XSDL display…"
-        displayServer?.stop()
-        displayServer = null
+        stopDisplayServerAsync("XSDL fallback")
 
         // Stop the embedded desktop service first if the native session is still alive.
         // The STOPPED broadcast starts the external XSDL session only after cleanup.
@@ -250,8 +267,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         if (receiverRegistered) runCatching { unregisterReceiver(desktopReceiver) }
-        displayServer?.stop()
-        displayServer = null
+        stopDisplayServerAsync("Activity destroyed")
         if (isFinishing && desktopServiceStarted && !stoppedByService && !keepDesktopService) {
             UbuntuDesktopService.stop(this)
         }
