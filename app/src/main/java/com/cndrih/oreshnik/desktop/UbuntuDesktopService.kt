@@ -35,6 +35,7 @@ class UbuntuDesktopService : Service() {
     // may trigger onDestroy while this coroutine is still delivering ACTION_STOPPED.
     private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lifecycleMutex = Mutex()
+    @Volatile private var latestStartId = 0
     @Volatile private var shutdownRequested = false
     private var desktopProcess: Process? = null
     private var activeDisplayMode: String? = null
@@ -54,6 +55,7 @@ class UbuntuDesktopService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        latestStartId = startId
         if (intent?.action == ACTION_STOP) {
             stopDesktop(
                 switchToXsdl = intent.getBooleanExtra(EXTRA_XSDL_HANDOFF, false),
@@ -106,10 +108,13 @@ class UbuntuDesktopService : Service() {
 
         scope.launch {
                 lifecycleMutex.withLock {
+                    // Ignore a queued start superseded by a newer service command.
+                    if (startId != latestStartId) return@withLock
                     // Reset after acquiring the lifecycle lock. If an older stop is
                     // currently running, it must finish before this newer start begins.
                     shutdownRequested = false
                     if (desktopProcess?.isAlive == true) {
+                        activeStartId = startId
                         if (activeDisplayMode == requestedDisplayMode && activeNativeCookieHex == nativeCookieHex) {
                             // A recreated Activity may attach to the already-running XFCE session.
                             // Re-send READY so the new receiver cannot remain stuck on its spinner.
@@ -197,7 +202,6 @@ class UbuntuDesktopService : Service() {
                     // Reap the owner process if XFCE closes or the external XSDL display
                     // disappears. Do not leave a foreground notification for a dead session.
                     val managedProcess = desktopProcess
-                    val managedStartId = activeStartId
                     if (managedProcess != null) {
                         scope.launch {
                             val exitCode = runCatching { managedProcess.waitFor() }.getOrDefault(-1)
@@ -216,9 +220,9 @@ class UbuntuDesktopService : Service() {
                                 // destroy this Service instance.
                                 sendBroadcast(Intent(ACTION_STOPPED).setPackage(packageName))
                                 shutdownRequested = true
-                                // Do not stop a newer service start that arrived after
-                                // this process was created.
-                                stopSelf(managedStartId)
+                                // Use the latest accepted start ID for this process. Android
+                                // will ignore stopSelf(oldStartId) if a newer start arrived.
+                                stopSelf(activeStartId)
                             }
                         }
                     }
@@ -479,7 +483,11 @@ class UbuntuDesktopService : Service() {
     private fun stopDesktop(switchToXsdl: Boolean = false, startId: Int? = null) {
         shutdownRequested = true
         shutdownScope.launch {
+            var completedStop = false
             lifecycleMutex.withLock {
+                // A newer start supersedes this stop if it arrived before cleanup began.
+                if (startId != null && startId != latestStartId) return@withLock
+                completedStop = true
                 runCatching {
                     val manager = UbuntuRuntimeManager(applicationContext)
                     if (manager.isInstalled()) {
@@ -530,7 +538,7 @@ class UbuntuDesktopService : Service() {
                 )
                 if (startId != null) stopSelf(startId) else stopSelf()
             }
-            shutdownScope.cancel()
+            if (completedStop) shutdownScope.cancel()
         }
     }
 
