@@ -268,7 +268,7 @@ jobs:
             dbus-run-session \
             xfce4-session xfce4-panel xfdesktop xfwm4 xfce4-terminal \
             thunar mousepad xfce4-settings-manager xfce4-appfinder xfce4-screenshooter \
-            xfce4-taskmanager xarchiver ristretto galculator xwininfo xdpyinfo xset; do
+            xfce4-taskmanager xarchiver ristretto galculator xwininfo xdpyinfo xset xhost; do
             if ! sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" bash -c 'command -v "$1" >/dev/null 2>&1' _ "$command"; then
               echo "::error::Ubuntu runtime is missing required command: $command"
               exit 1
