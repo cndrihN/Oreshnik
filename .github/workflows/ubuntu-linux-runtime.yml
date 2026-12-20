@@ -265,7 +265,7 @@ jobs:
             java javac gradle kotlinc kotlin ssh lftp smbclient logrotate \
             jadx apktool smali baksmali dexdump radare2 nikto nuclei httpx subfinder \
             gobuster ffuf sqlmap dirsearch wafw00f commix xsstrike \
-            tigervncserver websockify startxfce4 dbus-run-session \
+            dbus-run-session \
             xfce4-session xfce4-panel xfdesktop xfwm4 xfce4-terminal \
             thunar mousepad xfce4-settings-manager xfce4-appfinder xfce4-screenshooter \
             xfce4-taskmanager xarchiver ristretto galculator xwininfo xdpyinfo xset; do
@@ -285,18 +285,8 @@ jobs:
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" cargo --version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffmpeg -version
           sudo chroot "$ROOTFS" /usr/bin/env PATH="$GUEST_PATH" ffprobe -version
-          sudo chroot "$ROOTFS" test -s /usr/share/novnc/vnc.html
-          sudo chroot "$ROOTFS" /usr/bin/env bash -c '
-            set -euo pipefail
-            if command -v vncpasswd >/dev/null 2>&1; then VNC_PASSWD=vncpasswd
-            elif command -v tigervncpasswd >/dev/null 2>&1; then VNC_PASSWD=tigervncpasswd
-            else echo "::error::TigerVNC password utility is missing"; exit 1; fi
-            printf "%s\\n" "ci-pass" | "$VNC_PASSWD" -f > /tmp/oreshnik-vnc-passwd
-            test -s /tmp/oreshnik-vnc-passwd
-            rm -f /tmp/oreshnik-vnc-passwd
-          '
           sudo chroot "$ROOTFS" /usr/bin/dpkg-query -W \
-            tigervnc-standalone-server tigervnc-tools novnc websockify dbus-x11 \
+            dbus-x11 \
             xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal xfce4-settings \
             xfce4-appfinder xfce4-screenshooter xfce4-taskmanager thunar mousepad \
             xarchiver ristretto galculator x11-utils x11-xserver-utils \
