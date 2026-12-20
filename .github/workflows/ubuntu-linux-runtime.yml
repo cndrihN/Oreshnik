@@ -135,7 +135,6 @@ jobs:
           echo "Rootfs inputs changed: $ROOTFS_CHANGED"
           echo "Android inputs changed: $ANDROID_CHANGED"
           echo "Instrumentation-only repair: $INSTRUMENTATION_ONLY"
-          echo "APK-only source rebuild: $APK_REBUILD_ONLY"
           echo "APK-only rebuild candidate: $APK_REBUILD_ONLY_CANDIDATE"
 
       - name: Find latest run with verified rootfs and APK artifacts
@@ -301,6 +300,7 @@ jobs:
           echo "Rootfs build required: $ROOTFS_CHANGED"
           echo "Android APK build required: $ANDROID_CHANGED"
           echo "Instrumentation-only repair: $INSTRUMENTATION_ONLY"
+          echo "APK-only source rebuild: $APK_REBUILD_ONLY"
 
   ubuntu-rootfs:
     name: Build Ubuntu ARM64 userspace and toolchain
