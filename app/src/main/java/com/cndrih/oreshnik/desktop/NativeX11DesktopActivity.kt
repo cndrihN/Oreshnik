@@ -88,9 +88,15 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         }
 
         val cookie = ByteArray(16).also(SecureRandom()::nextBytes)
-        val cookieHex = cookie.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         val server = XServer(applicationContext, X11_PORT, null)
         server.setAuthorizationCookie(cookie)
+        val configuredCookie = requireNotNull(server.getAuthorizationCookie()) {
+            "The embedded X11 server did not retain its authorization cookie."
+        }
+        check(configuredCookie.contentEquals(cookie)) {
+            "The embedded X11 server changed its authorization cookie during configuration."
+        }
+        val cookieHex = configuredCookie.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         server.setAccessControl(true)
         // XServer uses the conventional IPv4 integer representation for host ACL entries.
         server.accessControlHosts.add(0x7f000001)
