@@ -524,7 +524,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
             override fun onJsAlert(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
                 oreshnikAlertDialogBuilder(context)
-                    .setMessage(message.orEmpty())
+                    .setMessage(BrowserDialogTextPolicy.display(message))
                     .setPositiveButton("OK") { _, _ -> result?.confirm() }
                     .setOnCancelListener { result?.cancel() }
                     .show()
@@ -533,7 +533,7 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
 
             override fun onJsConfirm(view: WebView?, url: String?, message: String?, result: JsResult?): Boolean {
                 val dialog = oreshnikAlertDialogBuilder(context)
-                    .setMessage(message.orEmpty())
+                    .setMessage(BrowserDialogTextPolicy.display(message))
                     .setPositiveButton("OK") { _, _ -> result?.confirm() }
                     .setNegativeButton("Cancel") { _, _ -> result?.cancel() }
                     .create()
@@ -550,8 +550,11 @@ class BrowserUsePanel(context: Context, private val incognito: Boolean = false) 
                 defaultValue: String?,
                 result: JsPromptResult?
             ): Boolean {
-                val input = EditText(context).apply { setText(defaultValue.orEmpty()) }
-                val dialog = oreshnikAlertDialogBuilder(context).setTitle(message.orEmpty()).setView(input)
+                val input = EditText(context).apply {
+                    setText(BrowserDialogTextPolicy.promptDefault(defaultValue))
+                    filters = arrayOf(android.text.InputFilter.LengthFilter(BrowserDialogTextPolicy.MAX_DIALOG_TEXT_CHARS))
+                }
+                val dialog = oreshnikAlertDialogBuilder(context).setTitle(BrowserDialogTextPolicy.display(message)).setView(input)
                     .setPositiveButton("OK") { _, _ -> result?.confirm(input.text.toString()) }
                     .setNegativeButton("Cancel") { _, _ -> result?.cancel() }
                     .create()

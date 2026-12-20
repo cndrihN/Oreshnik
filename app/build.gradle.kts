@@ -49,7 +49,7 @@ dependencies {
     // Embedded Java X11 server for the native Ubuntu desktop surface.
     implementation(project(":xserver"))
     // Keep Kotlin runtime in the target APK itself; instrumentation dependencies live in a separate APK/classloader.
-    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
+    implementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
     coreLibraryDesugaring("com.android.tools:desugar_jdk_libs:2.1.5")
     implementation("androidx.core:core-ktx:1.17.0")
     // Native vector animation for the Oreshnik brand mark across splash, chat and About.
@@ -87,7 +87,7 @@ dependencies {
     // The debug target must retain it; R8 removes it from the minified release target.
     androidTestImplementation("androidx.tracing:tracing:1.2.0")
     // The release APK is R8-shrunk; keep Kotlin runtime classes in the instrumentation APK itself.
-    androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.2.21")
+    androidTestImplementation("org.jetbrains.kotlin:kotlin-stdlib:2.4.21")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

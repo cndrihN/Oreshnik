@@ -20,6 +20,7 @@ import java.net.InetSocketAddress
 import java.net.Socket
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
@@ -34,6 +35,7 @@ class UbuntuDesktopService : Service() {
     // Shutdown is deliberately independent from the startup/reaper scope: stopSelf()
     // may trigger onDestroy while this coroutine is still delivering ACTION_STOPPED.
     private val shutdownScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    @Volatile private var shutdownJob: Job? = null
     private val lifecycleMutex = Mutex()
     @Volatile private var latestStartId = 0
     @Volatile private var shutdownRequested = false
@@ -482,12 +484,10 @@ class UbuntuDesktopService : Service() {
     """.trimIndent()
     private fun stopDesktop(switchToXsdl: Boolean = false, startId: Int? = null) {
         shutdownRequested = true
-        shutdownScope.launch {
-            var completedStop = false
+        val stopJob = shutdownScope.launch {
             lifecycleMutex.withLock {
                 // A newer start supersedes this stop if it arrived before cleanup began.
                 if (startId != null && startId != latestStartId) return@withLock
-                completedStop = true
                 runCatching {
                     val manager = UbuntuRuntimeManager(applicationContext)
                     if (manager.isInstalled()) {
@@ -538,7 +538,10 @@ class UbuntuDesktopService : Service() {
                 )
                 if (startId != null) stopSelf(startId) else stopSelf()
             }
-            if (completedStop) shutdownScope.cancel()
+        }
+        shutdownJob = stopJob
+        stopJob.invokeOnCompletion {
+            if (shutdownJob === stopJob) shutdownJob = null
         }
     }
 
@@ -579,6 +582,7 @@ class UbuntuDesktopService : Service() {
 
     override fun onDestroy() {
         if (!shutdownRequested) {
+            shutdownJob?.cancel()
             desktopProcess?.destroy()
             if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
             desktopProcess = null

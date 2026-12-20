@@ -139,7 +139,7 @@ class InterviewAssistantOverlay(
             id = View.generateViewId()
             text = "Visual"
             textSize = 13f
-            setTextColor(Color.WHITE)
+            setTextColor(ContextCompat.getColor(activity, R.color.interview_overlay_primary_text))
             buttonTintList = ContextCompat.getColorStateList(activity, android.R.color.holo_blue_light)
         }
         modeGroup.addView(audioRadio, RadioGroup.LayoutParams(0, -2, 1f))

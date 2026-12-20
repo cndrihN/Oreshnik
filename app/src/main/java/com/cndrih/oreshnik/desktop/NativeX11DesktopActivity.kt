@@ -43,6 +43,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var nativeGeometryWaitStartedAtMs = 0L
     private var nativeAuthorizationCookie: ByteArray? = null
     private var xsdlLaunchPending = false
+    private var resumingPersistedXsdlHandoff = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
     private var activityRoot: FrameLayout? = null
@@ -101,6 +102,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         // A completed service hand-off is persisted because the Activity receiver may
         // be destroyed before ACTION_STOPPED is delivered.
         if (UbuntuDesktopService.hasPendingXsdlHandoff(this)) {
+            resumingPersistedXsdlHandoff = true
             fallbackRequested = true
             showUnavailable("Resuming the XServer XSDL desktop switch…", false)
             launchXsdlSession()
@@ -274,6 +276,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private fun launchXsdlFallback() {
         val launchIntent = packageManager.getLaunchIntentForPackage(UbuntuDesktopService.XSDL_PACKAGE)
         if (launchIntent == null) {
+            clearAbandonedXsdlHandoff()
             status.text = "XServer XSDL is not installed. Tap here to install it from Google Play, then return and tap again."
             status.setBackgroundColor(0xCC6D4C00.toInt())
             status.isClickable = true
@@ -306,6 +309,12 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         }
     }
 
+    private fun clearAbandonedXsdlHandoff() {
+        if (!resumingPersistedXsdlHandoff) return
+        UbuntuDesktopService.clearPendingXsdlHandoff(this)
+        resumingPersistedXsdlHandoff = false
+    }
+
     private fun launchXsdlSession(existingIntent: Intent? = null) {
         if (xsdlLaunchPending) return
         val launchIntent = existingIntent
@@ -324,6 +333,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                 xsdlLaunchPending = false
                 if (activityDestroyed || isFinishing || isDestroyed) return@runOnUiThread
                 if (shutdownError != null) {
+                    clearAbandonedXsdlHandoff()
                     status.text = "Unable to stop the embedded X11 display before switching: ${shutdownError.message}"
                     status.setBackgroundColor(0xCC8B1E1E.toInt())
                     return@runOnUiThread
@@ -336,6 +346,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     startActivity(launchIntent)
                     UbuntuDesktopService.startXsdl(this@NativeX11DesktopActivity)
                     UbuntuDesktopService.clearPendingXsdlHandoff(this@NativeX11DesktopActivity)
+                    resumingPersistedXsdlHandoff = false
                     desktopServiceStarted = true
                     stoppedByService = false
                     keepDesktopService = true
@@ -344,6 +355,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     // receiver attached; close its placeholder after handing off to XSDL.
                     if (!receiverRegistered) finish()
                 } catch (error: Exception) {
+                    clearAbandonedXsdlHandoff()
                     keepDesktopService = false
                     status.text = "Unable to open XServer XSDL: ${error.message ?: error.javaClass.simpleName}"
                     status.setBackgroundColor(0xCC8B1E1E.toInt())
@@ -388,6 +400,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         if (UbuntuDesktopService.hasPendingXsdlHandoff(this)) {
+            resumingPersistedXsdlHandoff = true
             fallbackRequested = true
             launchXsdlSession()
         }
@@ -397,6 +410,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         activityDestroyed = true
         if (receiverRegistered) runCatching { unregisterReceiver(desktopReceiver) }
         if (isFinishing) {
+            clearAbandonedXsdlHandoff()
             // Only an explicit close tears down the retained native session. Configuration
             // and system-driven recreation keep the foreground XFCE session and XServer.
             stopDisplayServerAsync("Activity finishing")
