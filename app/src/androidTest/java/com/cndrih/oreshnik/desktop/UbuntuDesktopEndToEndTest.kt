@@ -245,7 +245,7 @@ class UbuntuDesktopEndToEndTest {
                       trap cleanup EXIT
                       marker_ready=false
                       launch_attempt=0
-                      while [ "$launch_attempt" -lt 8 ]; do
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
                         launch_attempt=$((launch_attempt + 1))
                         if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
                           marker_ready=true
@@ -253,14 +253,14 @@ class UbuntuDesktopEndToEndTest {
                         fi
                         sleep 1
                       done
-                      if [ "$marker_ready" != true ]; then
-                        echo "Terminal did not start its command within $launch_attempt seconds."
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
                         cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
                         exit 1
                       fi
                       windows_ready=false
                       attempt=0
-                      while [ "$attempt" -lt 12 ]; do
+                      while [ "${'$'}attempt" -lt 12 ]; do
                         attempt=$((attempt + 1))
                         # Retry transient BadWindow responses while XFCE maps client windows.
                         if xwininfo -display 127.0.0.1:100 -root -tree \
@@ -275,8 +275,8 @@ class UbuntuDesktopEndToEndTest {
                         fi
                         sleep 1
                       done
-                      if [ "$windows_ready" != true ]; then
-                        echo "GUI windows did not appear in a stable X11 tree after $attempt attempts."
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
                         cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
                         cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
                         cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
