@@ -116,7 +116,7 @@ jobs:
                       ;;
                   esac
                   case "$changed" in
-                    app/*|xserver/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/scripts/bundle-frida-server.sh|.github/scripts/verify-instrumentation-classpath.py)
+                    app/*|xserver/*|gradle/*|build.gradle.kts|settings.gradle.kts|gradle.properties|gradlew|gradlew.bat|.github/workflows/android-build.yml|.github/workflows/ubuntu-linux-runtime.yml|.github/scripts/bundle-frida-server.sh|.github/scripts/verify-instrumentation-classpath.py)
                       ANDROID_CHANGED=true
                       ;;
                   esac
