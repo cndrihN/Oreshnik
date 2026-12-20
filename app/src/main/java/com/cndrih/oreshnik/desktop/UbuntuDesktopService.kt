@@ -431,13 +431,6 @@ class UbuntuDesktopService : Service() {
         private const val CHANNEL_ID = "oreshnik_ubuntu_desktop"
         private const val NOTIFICATION_ID = 740202
 
-        fun start(context: Context) {
-            ContextCompat.startForegroundService(
-                context.applicationContext,
-                Intent(context, UbuntuDesktopService::class.java)
-            )
-        }
-
         fun startNativeX11(context: Context, cookieHex: String) {
             require(cookieHex.matches(Regex("^[0-9a-fA-F]{32}$"))) {
                 "Native X11 authorization cookie must be 128 bits."
