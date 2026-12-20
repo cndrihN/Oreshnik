@@ -843,7 +843,7 @@ internal fun MainActivity.projectMemory(id: String) {
         )
         val switchTrackColors = android.content.res.ColorStateList(
             arrayOf(intArrayOf(android.R.attr.state_checked), intArrayOf()),
-            intArrayOf(0xFFB9D0F5.toInt(), 0xFFE2E2E2.toInt())
+            intArrayOf(0xFFD3E8A8.toInt(), 0xFFE2E2E2.toInt())
         )
         switchRow.addView(SwitchMaterial(this).apply {
             isChecked = project.useAccountMemory

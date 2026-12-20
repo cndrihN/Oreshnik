@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Light palette: #F8F8F8 app canvas, white cards/dialogs, blue accents -->
-    <color name="brand_primary">#176BFF</color>
-    <color name="brand_primary_dark">#0D47A1</color>
-    <color name="brand_primary_soft">#DCE8FD</color>
+    <!-- Light palette: #F8F8F8 app canvas, white cards/dialogs, lime accents -->
+    <color name="brand_primary">#65A30D</color>
+    <color name="brand_primary_dark">#4D7C0F</color>
+    <color name="brand_primary_soft">#ECFCCB</color>
     <color name="md3_primary">@color/brand_primary</color>
-    <color name="md3_on_primary">#FFFFFF</color>
-    <color name="md3_primary_container">#DCE8FD</color>
-    <color name="md3_on_primary_container">#0D47A1</color>
+    <color name="md3_on_primary">#141413</color>
+    <color name="md3_primary_container">#ECFCCB</color>
+    <color name="md3_on_primary_container">#365314</color>
     <color name="md3_secondary">#6B6A64</color>
     <color name="md3_on_secondary">#FFFFFF</color>
     <color name="md3_secondary_container">#EFEDE6</color>
     <color name="md3_on_secondary_container">#141413</color>
-    <color name="md3_tertiary">#176BFF</color>
-    <color name="md3_on_tertiary">#FFFFFF</color>
+    <color name="md3_tertiary">#65A30D</color>
+    <color name="md3_on_tertiary">#141413</color>
     <color name="md3_error">#BA1A1A</color>
     <color name="md3_on_error">#FFFFFF</color>
     <color name="md3_background">#F8F8F8</color>
@@ -33,13 +33,13 @@
     <color name="md3_surface_container_highest">#EFEDE6</color>
     <color name="md3_inverse_surface">#262624</color>
     <color name="md3_inverse_on_surface">#F5F4EE</color>
-    <color name="md3_inverse_primary">#8AB4F8</color>
+    <color name="md3_inverse_primary">#A3E635</color>
 
-    <!-- Legacy resource names retained for compatibility; the current brand is cobalt blue. -->
+    <!-- Legacy resource names retained for compatibility; the current brand is lime. -->
     <color name="purple_500">@color/brand_primary</color>
     <color name="purple_700">@color/brand_primary_dark</color>
     <color name="purple_200">@color/brand_primary_soft</color>
-    <color name="brand_soft">#DCE8FD</color>
+    <color name="brand_soft">#ECFCCB</color>
     <color name="app_background">#F8F8F8</color>
     <color name="toolbar_background">#F8F8F8</color>
     <color name="app_canvas">#F8F8F8</color>
@@ -50,8 +50,8 @@
     <color name="surface_card">#FFFFFF</color>
     <color name="text_primary">#141413</color>
     <color name="text_secondary">#6B6A64</color>
-    <color name="user_message">#176BFF</color>
-    <color name="user_message_text">#FFFFFF</color>
+    <color name="user_message">#65A30D</color>
+    <color name="user_message_text">#141413</color>
     <color name="drawer_header">#F8F8F8</color>
     <color name="drawer_header_subtitle">#6B6A64</color>
     <color name="composer_stroke">#DCDCDC</color>
@@ -60,28 +60,28 @@
     <color name="nav_selected">#EFEDE6</color>
     <!-- Selected tab inside the bottom navigation pill (neutral grey measured from the Claude reference) -->
     <color name="nav_pill_selected">#E5E5E5</color>
-    <color name="send_button">#176BFF</color>
-    <color name="send_button_text">#FFFFFF</color>
+    <color name="send_button">#65A30D</color>
+    <color name="send_button_text">#141413</color>
 
     <!-- Shared modal surfaces: separate from ordinary app and chat result cards. -->
     <color name="modal_sheet_background">#FFFFFF</color>
     <color name="modal_dialog_background">#FFFFFF</color>
-    <color name="modal_card_background">#F1F5FF</color>
+    <color name="modal_card_background">#F3F9E5</color>
     <!-- Light Add to Chat cards are neutral grey; the dark token preserves the existing night surface. -->
     <color name="add_to_chat_card_background">#F2F2F4</color>
     <!-- Shared light surface for every app-owned overflow and dropdown menu. -->
     <color name="overflow_menu_background">#FFFFFF</color>
-    <color name="modal_card_nested_background">#E5EEFF</color>
+    <color name="modal_card_nested_background">#ECFCCB</color>
     <color name="modal_primary_text">#111827</color>
     <color name="modal_secondary_text">#5D687A</color>
     <color name="modal_tertiary_text">#8A94A6</color>
     <color name="modal_switch_track">#C5CDD8</color>
     <color name="modal_icon_tint">#111827</color>
-    <color name="modal_handle">#C7D5EC</color>
-    <color name="modal_divider">#E4EBF7</color>
+    <color name="modal_handle">#D3E8A8</color>
+    <color name="modal_divider">#E6F0CD</color>
 
     <!-- New tokens -->
-    <!-- Deprecated accent_coral name is a compatibility alias for the cobalt brand accent. -->
+    <!-- Deprecated accent_coral name is a compatibility alias for the lime brand accent. -->
     <color name="accent_coral">@color/brand_primary</color>
     <color name="accent_blue">@color/brand_primary</color>
     <color name="card_stroke">#ECEAE2</color>
@@ -89,19 +89,19 @@
     <color name="sheet_background">#FFFFFF</color>
     <color name="sheet_card_background">#F5F4EE</color>
     <color name="sheet_handle">#D6D6D6</color>
-    <color name="icon_circle">#DCE9FF</color>
+    <color name="icon_circle">#ECFCCB</color>
     <!-- Chat composer (measured from the Claude app reference) -->
     <color name="composer_button">#F0EFEB</color>
     <color name="composer_hint">#797971</color>
     <color name="composer_icon_soft">#383934</color>
     <color name="code_background">#F3F1EA</color>
-    <color name="chip_background">#E5EEFF</color>
+    <color name="chip_background">#ECFCCB</color>
     <color name="white">#FFFFFF</color>
     <color name="black">#000000</color>
     <color name="danger_red">#BA1A1A</color>
-    <color name="send_active">#176BFF</color>
+    <color name="send_active">#65A30D</color>
     <color name="assistant_avatar_purple">#6558F5</color>
-    <color name="modal_icon_background">#DCE9FF</color>
+    <color name="modal_icon_background">#ECFCCB</color>
     <!-- Interview floating overlay defaults preserve the existing Light Mode appearance. -->
     <color name="interview_overlay_background">#22252B</color>
     <color name="interview_overlay_inner_surface">#191C21</color>
@@ -109,27 +109,27 @@
     <color name="interview_overlay_secondary_text">#BDC6D3</color>
     <color name="interview_overlay_body_text">#EEF1F5</color>
     <color name="modal_icon_danger_background">#FDE8E7</color>
-    <color name="modal_button_secondary_background">#E5EEFF</color>
-    <color name="modal_button_secondary_text">#1558C7</color>
-    <color name="md3_tertiary_container">#DCE8FD</color>
-    <color name="md3_on_tertiary_container">#0D47A1</color>
+    <color name="modal_button_secondary_background">#ECFCCB</color>
+    <color name="modal_button_secondary_text">#365314</color>
+    <color name="md3_tertiary_container">#ECFCCB</color>
+    <color name="md3_on_tertiary_container">#365314</color>
     <color name="md3_error_container">#FFDAD6</color>
     <color name="md3_on_error_container">#410002</color>
-    <color name="md3_surface_dim">#E7EAF1</color>
+    <color name="md3_surface_dim">#EAF0DE</color>
     <color name="md3_surface_bright">#FFFFFF</color>
-    <color name="md3_surface_tint">#176BFF</color>
+    <color name="md3_surface_tint">#65A30D</color>
     <color name="md3_scrim">#000000</color>
     <color name="chat_stop_button_background">#E9ECF1</color>
     <color name="chat_stop_button_icon">#E66F68</color>
     <color name="chat_stop_button_border">#DDE1E8</color>
     <!-- Agent swarm surfaces and progress tracks (light theme). -->
-    <color name="swarm_panel_surface">#F0F4FC</color>
-    <color name="swarm_status_surface">#F5F7FA</color>
+    <color name="swarm_panel_surface">#F3F9E5</color>
+    <color name="swarm_status_surface">#F5F7F0</color>
     <color name="swarm_tile_surface">#FFFFFF</color>
-    <color name="swarm_chip_surface">#DDE9FF</color>
-    <color name="swarm_divider">#DCE2EC</color>
-    <color name="swarm_timeline_line">#90B9F7</color>
-    <color name="swarm_progress_track">#DDE5F2</color>
+    <color name="swarm_chip_surface">#ECFCCB</color>
+    <color name="swarm_divider">#E2E8D8</color>
+    <color name="swarm_timeline_line">#8BC34A</color>
+    <color name="swarm_progress_track">#E6F0CD</color>
     <color name="swarm_success">#159B55</color>
     <color name="swarm_error">#C43D3D</color>
 </resources>

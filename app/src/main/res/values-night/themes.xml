@@ -53,7 +53,7 @@
         <item name="shapeAppearanceCornerLarge">@style/ShapeAppearance.Material3.Corner.Large</item>
     </style>
 
-    <!-- All default Material buttons use Oreshnik's explicit cobalt action color. -->
+    <!-- All default Material buttons use Oreshnik's explicit lime action color. -->
     <style name="Widget.AICN.Button" parent="Widget.Material3.Button">
         <item name="backgroundTint">@color/send_button</item>
         <item name="android:textColor">@color/send_button_text</item>
