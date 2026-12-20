@@ -877,6 +877,27 @@ jobs:
           rm -rf "$EXTRACT_DIR"
           mkdir -p "$EXTRACT_DIR/Android/obb/$PACKAGE"
 
+          # A failed attempt can leave a multi-GiB unpacked OBB tree behind. Keep
+          # the archived XAPK and reports for diagnosis/rollback, but remove only
+          # prior runs' transient extraction directories before staging this run.
+          RELEASE_ROOT="/opt/oreshnik/releases/ubuntu-runtime"
+          echo "===== Reclaim stale XAPK extraction trees from prior failed attempts ====="
+          df -h /opt/oreshnik | tee "$REPORT/storage-before-stale-cleanup.txt"
+          mapfile -t STALE_EXTRACT_DIRS < <(
+            find "$RELEASE_ROOT" -mindepth 2 -maxdepth 2 -type d -name xapk \
+              ! -path "$EXTRACT_DIR" -print 2>/dev/null | sort
+          )
+          for stale_extract in "${STALE_EXTRACT_DIRS[@]}"; do
+            [[ -n "$stale_extract" ]] || continue
+            case "$stale_extract" in
+              "$RELEASE_ROOT"/[0-9]*/xapk) ;;
+              *) echo "::error::Refusing to remove unexpected stale extraction path: $stale_extract"; exit 1 ;;
+            esac
+            echo "Removing stale unpacked XAPK staging tree: $stale_extract"
+            rm -rf -- "$stale_extract"
+          done
+          df -h /opt/oreshnik | tee "$REPORT/storage-after-stale-cleanup.txt"
+
           if [[ -n "$CACHED_XAPK_DIR" ]]; then
             case "$CACHED_XAPK_DIR" in
               /opt/oreshnik/releases/ubuntu-runtime/[0-9]*) ;;
@@ -1397,6 +1418,49 @@ jobs:
           grep -q 'package:' "$REPORT/package-path.txt"
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" | tee "$REPORT/instrumentation-package.txt"
           mark_step "unminified-debug-and-instrumentation-apks-installed"
+
+          echo "===== Reclaim duplicate OBB/XAPK staging copies before Android SDK provisioning =====" | tee "$REPORT/storage-cleanup.txt"
+          # The debug APK and instrumentation APK are now installed and no more
+          # package uninstalls occur in this job. Verify the live package OBBs first;
+          # then remove their redundant rootfs-keyed safety cache.
+          for name in "$MAIN_OBB_NAME" "$PATCH_OBB_NAME"; do
+            [[ -n "$name" ]] || continue
+            timeout 20 adb -s "$D" shell test -s "$DEVICE_OBB_DIR/$name"
+            echo "Verified installed OBB remains present: $name" | tee -a "$REPORT/storage-cleanup.txt"
+          done
+          DEVICE_OBB_CACHE_KIB="$(timeout 15 adb -s "$D" shell du -sk "$DEVICE_OBB_CACHE" 2>/dev/null | tr -d '\r' | awk 'END {print $1}' || true)"
+          timeout 30 adb -s "$D" shell rm -rf "$DEVICE_OBB_CACHE"
+          timeout 15 adb -s "$D" shell rmdir /sdcard/Android/obb/.oreshnik-cache 2>/dev/null || true
+          echo "Removed temporary OBB safety cache (${DEVICE_OBB_CACHE_KIB:-unknown} KiB)." | tee -a "$REPORT/storage-cleanup.txt"
+
+          # The host-side extracted OBBs are redundant now: both verified OBBs are
+          # installed in Android's package OBB directory, and both APKs are installed.
+          # Keeping this ~2.9 GiB staging copy until test completion starves the
+          # app-private Ubuntu rootfs of the ~5.5 GiB required for a fresh SDK install.
+          STAGED_OBB_BYTES="$(du -sb "$EXTRACT_DIR/Android/obb/$PACKAGE" | awk '{print $1}')"
+          rm -rf "$EXTRACT_DIR"
+          test ! -e "$EXTRACT_DIR"
+          echo "Removed temporary XAPK extraction (${STAGED_OBB_BYTES} staged OBB bytes)." | tee -a "$REPORT/storage-cleanup.txt"
+          df -h "$DATA_DIR" /opt/oreshnik | tee -a "$REPORT/storage-cleanup.txt"
+
+          # Keep these values aligned with AndroidSdkManager.SDK_ARCHIVE_BYTES,
+          # SDK_EXPANDED_ESTIMATE_BYTES and its additional 512 MiB safety margin.
+          SDK_REQUIRED_BYTES=$((1075905410 + 4 * 1024 * 1024 * 1024 + 512 * 1024 * 1024))
+          DEVICE_DATA_DF="$(timeout 15 adb -s "$D" shell df -k "/data/user/0/$PACKAGE/files" | tr -d '\r')"
+          printf '%s\n' "$DEVICE_DATA_DF" | tee "$REPORT/android-data-capacity-after-cleanup.txt"
+          DEVICE_AVAILABLE_KIB="$(awk 'END {print $4}' <<< "$DEVICE_DATA_DF")"
+          if [[ ! "$DEVICE_AVAILABLE_KIB" =~ ^[0-9]+$ ]]; then
+            echo "::error::Could not determine Android /data free space after staging cleanup."
+            exit 1
+          fi
+          SDK_REQUIRED_KIB=$(((SDK_REQUIRED_BYTES + 1023) / 1024))
+          DEVICE_AVAILABLE_BYTES=$((DEVICE_AVAILABLE_KIB * 1024))
+          echo "Android /data available after cleanup: $((DEVICE_AVAILABLE_BYTES / 1024 / 1024)) MiB; SDK installer requires at least $((SDK_REQUIRED_BYTES / 1024 / 1024)) MiB." | tee -a "$REPORT/storage-cleanup.txt"
+          if (( DEVICE_AVAILABLE_BYTES < SDK_REQUIRED_BYTES )); then
+            echo "::error::Android /data still lacks fresh SDK install headroom after removing redundant OBB/XAPK copies. Increase Oracle VM storage; refusing to start SDK-dependent instrumentation tests."
+            exit 1
+          fi
+          mark_step "duplicate-obb-xapk-staging-pruned-and-sdk-space-verified"
 
           echo "===== Wake and unlock Android 16 before instrumentation ====="
           adb -s "$D" shell settings put global stay_on_while_plugged_in 7
