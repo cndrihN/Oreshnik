@@ -15,45 +15,45 @@ internal object WorkspaceProcessTreeTerminator {
         if (pid <= 1L || !expectedStartTimeTicks.matches(Regex("^[0-9]+$"))) return null
         return """
             process_start_time() {
-                stat_line="$(cat "/proc/$1/stat" 2>/dev/null)" || return 1
+                stat_line="${'$'}(cat "/proc/${'$'}1/stat" 2>/dev/null)" || return 1
                 # comm is parenthesized and may contain spaces; strip through its final ") ".
-                stat_tail="${stat_line##*) }"
-                set -- $stat_tail
+                stat_tail="${'$'}{stat_line##*) }"
+                set -- ${'$'}stat_tail
                 # The remaining fields start at stat field 3; starttime is field 22.
-                [ "$#" -ge 20 ] || return 1
-                printf '%s\n' "${20}"
+                [ "${'$'}#" -ge 20 ] || return 1
+                printf '%s\\n' "${'$'}{20}"
             }
 
             leader_pid="$pid"
             expected_start_time="$expectedStartTimeTicks"
-            current_start_time="$(process_start_time "$leader_pid")" || exit 0
-            [ "$current_start_time" = "$expected_start_time" ] || exit 0
+            current_start_time="${'$'}(process_start_time "${'$'}leader_pid")" || exit 0
+            [ "${'$'}current_start_time" = "${'$'}expected_start_time" ] || exit 0
 
             collect_tree() {
-                parent="$1"
-                for child in $(ps -A -o PID,PPID 2>/dev/null | awk -v p="$parent" 'NR > 1 && $2 == p { print $1 }'); do
-                    collect_tree "$child"
+                parent="${'$'}1"
+                for child in ${'$'}(ps -A -o PID,PPID 2>/dev/null | awk -v p="${'$'}parent" 'NR > 1 && ${'$'}2 == p { print ${'$'}1 }'); do
+                    collect_tree "${'$'}child"
                 done
-                printf '%s\n' "$parent"
+                printf '%s\\n' "${'$'}parent"
             }
 
-            targets="$(collect_tree "$leader_pid")"
-            current_start_time="$(process_start_time "$leader_pid")" || exit 0
-            [ "$current_start_time" = "$expected_start_time" ] || exit 0
+            targets="${'$'}(collect_tree "${'$'}leader_pid")"
+            current_start_time="${'$'}(process_start_time "${'$'}leader_pid")" || exit 0
+            [ "${'$'}current_start_time" = "${'$'}expected_start_time" ] || exit 0
 
-            for target in $targets; do
-                current_start_time="$(process_start_time "$leader_pid")" || exit 0
-                [ "$current_start_time" = "$expected_start_time" ] || exit 0
-                kill -TERM "$target" 2>/dev/null || true
+            for target in ${'$'}targets; do
+                current_start_time="${'$'}(process_start_time "${'$'}leader_pid")" || exit 0
+                [ "${'$'}current_start_time" = "${'$'}expected_start_time" ] || exit 0
+                kill -TERM "${'$'}target" 2>/dev/null || true
             done
 
             sleep 0.2
-            current_start_time="$(process_start_time "$leader_pid")" || exit 0
-            [ "$current_start_time" = "$expected_start_time" ] || exit 0
-            for target in $targets; do
-                current_start_time="$(process_start_time "$leader_pid")" || exit 0
-                [ "$current_start_time" = "$expected_start_time" ] || exit 0
-                kill -KILL "$target" 2>/dev/null || true
+            current_start_time="${'$'}(process_start_time "${'$'}leader_pid")" || exit 0
+            [ "${'$'}current_start_time" = "${'$'}expected_start_time" ] || exit 0
+            for target in ${'$'}targets; do
+                current_start_time="${'$'}(process_start_time "${'$'}leader_pid")" || exit 0
+                [ "${'$'}current_start_time" = "${'$'}expected_start_time" ] || exit 0
+                kill -KILL "${'$'}target" 2>/dev/null || true
             done
         """.trimIndent()
     }
@@ -102,7 +102,7 @@ internal object WorkspaceProcessTreeTerminator {
     private fun processStartTimeTicks(pid: Long): String? = runCatching {
         val stat = File("/proc/$pid/stat").readText()
         // comm is enclosed in parentheses and can itself contain whitespace or ')'.
-        val fieldsAfterComm = stat.substring(stat.lastIndexOf(") ") + 2).trim().split(Regex("\\s+"))
+        val fieldsAfterComm = stat.substring(stat.lastIndexOf(") ") + 2).trim().split(Regex("\\\\s+"))
         // The first remaining field is stat field 3 (state); starttime is field 22.
         fieldsAfterComm.getOrNull(19)?.takeIf { it.matches(Regex("^[0-9]+$")) }
     }.getOrNull()
