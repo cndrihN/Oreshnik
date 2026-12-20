@@ -297,7 +297,25 @@ class UbuntuDesktopService : Service() {
         # XSDL's default startup splash runs "xhost +" once. Wait for that
         # startup helper to finish, then immediately restore access control.
         XHOST_RESET_SEEN=0
-        for attempt in ${'
+        for attempt in ${'$'}(seq 1 60); do
+          XHOST_OUTPUT="${'$'}(xhost 2>/dev/null || true)"
+          if printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control disabled'; then
+            XHOST_RESET_SEEN=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}XHOST_RESET_SEEN" -ne 1 ]; then
+          echo 'XServer XSDL did not complete its initial X11 startup access-control step.' >&2
+          exit 76
+        fi
+        xhost - +127.0.0.1
+        XHOST_OUTPUT="${'$'}(xhost)"
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -qi 'access control enabled'
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
+          echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
+          exit 77
+        }
         cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
         <?xml version="1.0" encoding="UTF-8"?>
         <channel name="xfwm4" version="1.0">
