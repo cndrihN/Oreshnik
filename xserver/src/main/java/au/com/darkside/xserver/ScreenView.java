@@ -672,7 +672,7 @@ public class ScreenView extends View {
         }
 
         _rootWindow = new Window(_rootId, _xServer, null, this, null, 0, 0, width, height, 0, false, true);
-        _sharedClipboardWindow = new Window(_xServer.nextFreeResourceId()+1, _xServer, null, this, _rootWindow, -1, -1, 1, 1, 0, true, false); // hidden window managing android <-> xServer clipboard
+        _sharedClipboardWindow = new Window(_xServer.nextFreeResourceId(), _xServer, null, this, _rootWindow, -1, -1, 1, 1, 0, true, false); // hidden window managing android <-> xServer clipboard
         _sharedClipboardWindow.setIsServerWindow(true); // flag as functional server only window (there is a urgent need to introduce interfaces..)
         _sharedClipboardProperty = new Property(_xServer.findAtom("CLIPBOARD").getId(), _xServer.findAtom("CLIPBOARD").getId(), (byte)32); // property which will hold the clipboard data
         _sharedClipboardPrimaryProperty = new Property(_xServer.findAtom("PRIMARY").getId(), _xServer.findAtom("PRIMARY").getId(), (byte)32); // property which will hold the clipboard data
@@ -723,8 +723,8 @@ public class ScreenView extends View {
         _motionWindow = _rootWindow;
         _focusWindow = _rootWindow;
 
-        // Everything set up, so start listening for clients.
-        _xServer.start();
+        // The owning Activity starts the listener after this first layout and
+        // after any previous XServer instance has completed asynchronous shutdown.
     }
 
     /**

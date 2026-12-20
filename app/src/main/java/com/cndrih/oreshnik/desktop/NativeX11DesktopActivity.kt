@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
@@ -18,6 +19,8 @@ import au.com.darkside.xserver.ScreenView
 import au.com.darkside.xserver.XServer
 import com.cndrih.oreshnik.tools.UbuntuRuntimeManager
 import java.security.SecureRandom
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 
 /**
  * Primary embedded Android X11 display for the Ubuntu PRoot desktop.
@@ -34,6 +37,10 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var nativeStartFailed = false
     private var fallbackRequested = false
     private var keepDesktopService = false
+    @Volatile private var activityDestroyed = false
+    private var nativeServerStartPending = false
+    private var nativeGeometryWaitStartedAtMs = 0L
+    private var nativeAuthorizationCookie: ByteArray? = null
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
 
@@ -88,7 +95,13 @@ class NativeX11DesktopActivity : AppCompatActivity() {
             return
         }
 
-        val cookie = ByteArray(16).also(SecureRandom()::nextBytes)
+        // Reuse this session cookie across configuration-driven Activity recreation.
+        // The foreground service's existing XFCE process authenticates with this cookie.
+        val cookie = savedInstanceState?.getByteArray(STATE_X11_COOKIE)
+            ?.takeIf { it.size == 16 }
+            ?.copyOf()
+            ?: ByteArray(16).also(SecureRandom()::nextBytes)
+        nativeAuthorizationCookie = cookie.copyOf()
         val server = XServer(applicationContext, X11_PORT, null)
         server.setAuthorizationCookie(cookie)
         val configuredCookie = requireNotNull(server.getAuthorizationCookie()) {
@@ -101,10 +114,8 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         server.setAccessControl(true)
         // XServer uses the conventional IPv4 integer representation for host ACL entries.
         server.accessControlHosts.add(0x7f000001)
-        if (!server.start()) {
-            showUnavailable("The embedded Android X11 server could not bind to localhost:$X11_PORT.", true)
-            return
-        }
+        // Start listening only after the first ScreenView layout and any previous
+        // asynchronous XServer shutdown have completed.
         displayServer = server
         screen = server.screen
 
@@ -157,48 +168,89 @@ class NativeX11DesktopActivity : AppCompatActivity() {
      * resizing the Activity, wait another full stable interval instead of starting XFCE early.
      */
     private fun startNativeDesktopWhenDisplayStable(cookieHex: String) {
-        if (isFinishing || isDestroyed || desktopServiceStarted || nativeStartFailed) return
+        if (isFinishing || isDestroyed || desktopServiceStarted || nativeStartFailed ||
+            nativeServerStartPending) return
+        if (nativeGeometryWaitStartedAtMs == 0L) {
+            nativeGeometryWaitStartedAtMs = SystemClock.elapsedRealtime()
+        }
+
         val expectedWidth = screen.width
         val expectedHeight = screen.height
         screen.postDelayed({
-            if (isFinishing || isDestroyed || desktopServiceStarted || nativeStartFailed) return@postDelayed
+            if (isFinishing || isDestroyed || desktopServiceStarted || nativeStartFailed ||
+                nativeServerStartPending) return@postDelayed
             val geometryStable = screen.isLaidOut &&
                 screen.width > 0 && screen.height > 0 &&
-                screen.width == expectedWidth && screen.height == expectedHeight &&
-                screen.width >= screen.height
-            if (!geometryStable) {
+                screen.width == expectedWidth && screen.height == expectedHeight
+            val landscapeReady = screen.width >= screen.height
+            val geometryWaitExpired = SystemClock.elapsedRealtime() - nativeGeometryWaitStartedAtMs >=
+                NATIVE_GEOMETRY_WAIT_TIMEOUT_MS
+            if (!geometryStable || (!landscapeReady && !geometryWaitExpired)) {
                 startNativeDesktopWhenDisplayStable(cookieHex)
                 return@postDelayed
             }
-
-            Log.i("NativeX11Desktop", "Landscape display geometry stabilized at ${screen.width}x${screen.height}; starting Ubuntu X11.")
-            try {
-                UbuntuDesktopService.startNativeX11(this@NativeX11DesktopActivity, cookieHex)
-                desktopServiceStarted = true
-            } catch (error: Exception) {
-                status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
-                status.setBackgroundColor(0xCC8B1E1E.toInt())
-                nativeStartFailed = true
-                status.isClickable = true
-                status.setOnClickListener { launchXsdlFallback() }
-                stopDisplayServerAsync("Ubuntu desktop service start failed")
-                displayServer = null
+            if (!landscapeReady) {
+                // X11 also works on portrait/square surfaces. Do not wait forever
+                // when multi-window or foldable geometry cannot become landscape.
+                Log.w("NativeX11Desktop",
+                    "Landscape geometry timeout; using ${screen.width}x${screen.height}.")
+            } else {
+                Log.i("NativeX11Desktop",
+                    "Stable display geometry ${screen.width}x${screen.height}; starting Ubuntu X11.")
             }
+            startNativeDisplayServerAndDesktop(cookieHex)
         }, 1_250L)
     }
 
     /**
-     * XServer.stop() closes every active X11 client and may wait on client/resource locks.
-     * Never run that synchronized teardown from Android's main thread during Activity shutdown.
+     * Serialize XServer start against the previous Activity's asynchronous shutdown.
+     * This prevents rapid reopen from racing ServerSocket release on port 6100.
      */
-    private fun stopDisplayServerAsync(reason: String) {
+    private fun startNativeDisplayServerAndDesktop(cookieHex: String) {
         val server = displayServer ?: return
-        displayServer = null
+        nativeServerStartPending = true
         Thread({
-            runCatching { server.stop() }
-                .onSuccess { Log.i("NativeX11Desktop", "Embedded X11 server stopped ($reason).") }
-                .onFailure { Log.e("NativeX11Desktop", "Embedded X11 server shutdown failed ($reason).", it) }
-        }, "oreshnik-x11-shutdown").apply {
+            val startResult = runCatching {
+                synchronized(displayLifecycleLock) {
+                    pendingDisplayShutdown.get(DISPLAY_SHUTDOWN_WAIT_MS, TimeUnit.MILLISECONDS)
+                    check(!activityDestroyed) { "The desktop Activity was destroyed before X11 startup." }
+                    server.start()
+                }
+            }
+            runOnUiThread {
+                nativeServerStartPending = false
+                if (activityDestroyed || isFinishing || isDestroyed) {
+                    if (startResult.getOrNull() == true) {
+                        stopDisplayServerAsync("Activity destroyed during X11 startup")
+                    }
+                    return@runOnUiThread
+                }
+                if (startResult.getOrNull() != true) {
+                    val detail = startResult.exceptionOrNull()?.message
+                    nativeStartFailed = true
+                    status.text = "The embedded Android X11 server could not bind to localhost:$X11_PORT." +
+                        (detail?.let { "\n$it" } ?: "") +
+                        "\nTap to open the XServer XSDL fallback."
+                    status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    status.isClickable = true
+                    status.setOnClickListener { launchXsdlFallback() }
+                    stopDisplayServerAsync("X11 server startup failed")
+                    return@runOnUiThread
+                }
+
+                try {
+                    UbuntuDesktopService.startNativeX11(this@NativeX11DesktopActivity, cookieHex)
+                    desktopServiceStarted = true
+                } catch (error: Exception) {
+                    nativeStartFailed = true
+                    status.text = "Unable to start Ubuntu desktop: ${error.message ?: error.javaClass.simpleName}"
+                    status.setBackgroundColor(0xCC8B1E1E.toInt())
+                    status.isClickable = true
+                    status.setOnClickListener { launchXsdlFallback() }
+                    stopDisplayServerAsync("Ubuntu desktop service start failed")
+                }
+            }
+        }, "oreshnik-x11-start").apply {
             isDaemon = true
             start()
         }
@@ -292,17 +344,59 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         })
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        nativeAuthorizationCookie?.let { outState.putByteArray(STATE_X11_COOKIE, it.copyOf()) }
+        super.onSaveInstanceState(outState)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+    }
+
     override fun onDestroy() {
+        activityDestroyed = true
         if (receiverRegistered) runCatching { unregisterReceiver(desktopReceiver) }
         stopDisplayServerAsync("Activity destroyed")
-        if (isFinishing && desktopServiceStarted && !stoppedByService && !keepDesktopService) {
+        // Native XFCE depends on this Activity's embedded X server. Stop it whenever
+        // the host Activity is destroyed; XSDL hand-off is the only detached session.
+        if (desktopServiceStarted && !stoppedByService && !keepDesktopService) {
             UbuntuDesktopService.stop(this)
         }
         super.onDestroy()
     }
 
+    private fun stopDisplayServerAsync(reason: String) {
+        val server = displayServer ?: return
+        displayServer = null
+        val shutdownComplete = CompletableFuture<Unit>()
+        synchronized(displayLifecycleLock) {
+            pendingDisplayShutdown = shutdownComplete
+        }
+        Thread({
+            try {
+                server.stop()
+                Log.i("NativeX11Desktop", "Embedded X11 server stopped ($reason).")
+            } catch (error: Throwable) {
+                Log.e("NativeX11Desktop", "Embedded X11 server shutdown failed ($reason).", error)
+            } finally {
+                shutdownComplete.complete(Unit)
+            }
+        }, "oreshnik-x11-shutdown").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
     companion object {
         const val X11_PORT = 6100
         const val X11_DISPLAY = "127.0.0.1:100"
+
+        private const val STATE_X11_COOKIE = "native_x11_cookie"
+        private const val NATIVE_GEOMETRY_WAIT_TIMEOUT_MS = 20_000L
+        private const val DISPLAY_SHUTDOWN_WAIT_MS = 20_000L
+        private val displayLifecycleLock = Any()
+        @Volatile private var pendingDisplayShutdown =
+            CompletableFuture.completedFuture(Unit)
     }
 }

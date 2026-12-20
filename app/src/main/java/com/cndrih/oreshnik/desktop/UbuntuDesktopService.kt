@@ -68,7 +68,9 @@ class UbuntuDesktopService : Service() {
             packageManager.getLaunchIntentForPackage(XSDL_PACKAGE)
                 ?: Intent(this, NativeX11DesktopActivity::class.java)
         } else {
-            Intent(this, NativeX11DesktopActivity::class.java)
+            Intent(this, NativeX11DesktopActivity::class.java).addFlags(
+                Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            )
         }
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
@@ -98,6 +100,9 @@ class UbuntuDesktopService : Service() {
                 lifecycleMutex.withLock {
                     if (desktopProcess?.isAlive == true) {
                         if (activeDisplayMode == requestedDisplayMode && activeNativeCookieHex == nativeCookieHex) {
+                            // A recreated Activity may attach to the already-running XFCE session.
+                            // Re-send READY so the new receiver cannot remain stuck on its spinner.
+                            sendBroadcast(Intent(ACTION_READY).setPackage(packageName))
                             return@withLock
                         }
                         sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName)

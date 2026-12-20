@@ -513,12 +513,12 @@ public class XServer {
      *
      * @param id The resource ID.
      */
-    public int nextFreeResourceId() {
-        int maxKey = 0;  
+    public synchronized int nextFreeResourceId() {
+        int maxKey = 0;
         for (int cur : _resources.keySet())
             if (cur > maxKey)
-                maxKey = cur;  
-        return maxKey++; 
+                maxKey = cur;
+        return maxKey + 1;
     }
 
     /**
