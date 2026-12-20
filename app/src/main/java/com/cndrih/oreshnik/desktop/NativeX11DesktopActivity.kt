@@ -79,6 +79,10 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     stoppedByService = true
                     desktopServiceStarted = false
                     if (fallbackRequested) {
+                        // The service has persisted the hand-off before this broadcast.
+                        // Treat the live transition like a recovered hand-off so any
+                        // missing-app or launch failure clears the stale persisted flag.
+                        resumingPersistedXsdlHandoff = true
                         launchXsdlSession()
                     } else if (!nativeStartFailed) {
                         finish()
