@@ -90,9 +90,11 @@ class UbuntuDesktopService : Service() {
         scope.launch {
                 lifecycleMutex.withLock {
                     if (desktopProcess?.isAlive == true) {
-                        check(activeDisplayMode == requestedDisplayMode && activeNativeCookieHex == nativeCookieHex) {
-                            "A different Ubuntu desktop display session is already running. Close it before switching display modes."
+                        if (activeDisplayMode == requestedDisplayMode && activeNativeCookieHex == nativeCookieHex) {
+                            return@withLock
                         }
+                        sendBroadcast(Intent(ACTION_FAILED).setPackage(packageName)
+                            .putExtra(EXTRA_ERROR, "A different Ubuntu desktop display session is already running. Close it before switching display modes."))
                         return@withLock
                     }
                     runCatching {
@@ -222,9 +224,7 @@ class UbuntuDesktopService : Service() {
                                 true
                             }.getOrDefault(false)
                         } else {
-                            desktopLog.isFile && runCatching {
-                                desktopLog.readText().contains("NATIVE_X11_XFCE_READY")
-                            }.getOrDefault(false)
+                            desktopLog.isFile && runCatching { desktopLog.readText().contains("NATIVE_X11_XFCE_READY") }.getOrDefault(false)
                         }
                         if (ready) break
                         delay(500)
@@ -454,29 +454,20 @@ class UbuntuDesktopService : Service() {
         rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
         mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
 
-        # The embedded X server requires MIT-MAGIC-COOKIE-1. Generate a standard
-        # Xauthority record instead of disabling X11 access control.
+        # Generate the MIT-MAGIC-COOKIE-1 Xauthority record for the local X server.
         DISPLAY_COOKIE_HEX='$cookieHex' python3 - <<'PY'
         import os
         import struct
-
         cookie = bytes.fromhex(os.environ["DISPLAY_COOKIE_HEX"])
         if len(cookie) != 16:
             raise SystemExit("X11 cookie must be exactly 16 bytes")
-        fields = (
-            (0, struct.pack(">H", 0)),  # FamilyInternet
-            (1, b"127.0.0.1"),
-            (2, b"100"),
-            (3, b"MIT-MAGIC-COOKIE-1"),
-            (4, cookie),
-        )
+        values = (struct.pack(">H", 0), b"127.0.0.1", b"100", b"MIT-MAGIC-COOKIE-1", cookie)
         with open("/root/.Xauthority", "wb") as authority:
-            for _, value in fields:
+            for value in values:
                 authority.write(struct.pack(">H", len(value)))
                 authority.write(value)
         os.chmod("/root/.Xauthority", 0o600)
         PY
-
         export DISPLAY=127.0.0.1:100
         export XAUTHORITY=/root/.Xauthority
         cat > /root/.config/xfce4/xfconf/xfce-perchannel-xml/xfwm4.xml <<'EOF'
@@ -487,7 +478,6 @@ class UbuntuDesktopService : Service() {
           </property>
         </channel>
         EOF
-
         dbus-run-session -- xfce4-session > /root/.config/xfce4/native-xfce.log 2>&1 &
         XFCE_PID=${'
         scope.launch {
@@ -760,7 +750,7 @@ class UbuntuDesktopService : Service() {
     }
 }
 }XFCE_PID" 2>/dev/null; then
-            echo 'XFCE session manager exited before the native X11 desktop became ready.' >&2
+            echo 'XFCE session manager exited before native X11 became ready.' >&2
             tail -n 120 /root/.config/xfce4/native-xfce.log >&2 || true
             exit 73
           fi
@@ -953,12 +943,11 @@ class UbuntuDesktopService : Service() {
     }
 }
 }XFCE_READY" -ne 1 ]; then
-          echo 'XFCE session, panel, desktop, window manager or native X11 authentication did not become ready.' >&2
+          echo 'XFCE or authenticated native X11 did not become ready.' >&2
           tail -n 120 /root/.config/xfce4/native-xfce.log >&2 || true
           ps -ef >&2 || true
           exit 74
         fi
-
         {
           printf 'display=%s\n' "${'
         scope.launch {
@@ -1504,7 +1493,6 @@ class UbuntuDesktopService : Service() {
 }
 }XFCE_PID"
     """.trimIndent()
-
     private fun stopDesktop() {
         scope.launch {
             lifecycleMutex.withLock {
