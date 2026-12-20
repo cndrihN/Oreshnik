@@ -44,6 +44,7 @@ jobs:
       instrumentation_changed: ${{ steps.plan.outputs.instrumentation_changed }}
       artifact_run_id: ${{ steps.previous.outputs.run_id }}
       apk_artifact_run_id: ${{ steps.previous.outputs.apk_run_id }}
+      apk_rebuild_required: ${{ steps.previous.outputs.apk_rebuild_required }}
       previous_rootfs_sha: ${{ steps.previous.outputs.rootfs_sha }}
     steps:
       - name: Check out repository history
@@ -157,6 +158,7 @@ jobs:
             const runs = await github.paginate(github.rest.actions.listWorkflowRuns, { owner, repo, workflow_id: 456074793, per_page: 100 });
             let rootfsRun = null;
             let apkRun = null;
+            let apkRebuildRequired = false;
             for (const run of runs) {
               if (run.id === context.runId || run.status !== "completed" || run.head_branch !== targetBranch) continue;
               const jr = await github.rest.actions.listJobsForWorkflowRun({ owner, repo, run_id: run.id, per_page: 100 });
@@ -206,6 +208,7 @@ jobs:
                   if (!productionInputsMatch && apkRebuildOnlyCandidate && nativePayloadInputsMatch) {
                     core.info("Reusing only the verified native/runtime payload from run " + run.run_number +
                       "; production APK source has changed and will be rebuilt.");
+                    apkRebuildRequired = true;
                     productionInputsMatch = true;
                   }
                 } catch (error) {
@@ -232,7 +235,9 @@ jobs:
             }
             if (apkRun) {
               core.setOutput("apk_run_id", String(apkRun.id));
-              core.info("Reusing signed release APK from successful APK build run " + apkRun.run_number + " (" + apkRun.id + ").");
+              core.setOutput("apk_rebuild_required", apkRebuildRequired ? "true" : "false");
+              core.info("Reusing signed release APK runtime payload from run " + apkRun.run_number + " (" + apkRun.id + ").");
+              core.info("Production APK rebuild required: " + apkRebuildRequired);
             }
             if (!rootfsRun || (instrumentationOnly && !apkRun)) core.info("Reusable artifacts missing; planner will fall back to a complete build.");
       - name: Verify previous rootfs artifact source provenance
@@ -260,6 +265,7 @@ jobs:
           INSTRUMENTATION_RAW: ${{ steps.diff.outputs.instrumentation_only }}
           INSTRUMENTATION_CHANGED_RAW: ${{ steps.diff.outputs.instrumentation_changed }}
           APK_REBUILD_ONLY_CANDIDATE_RAW: ${{ steps.diff.outputs.apk_rebuild_only_candidate }}
+          APK_REBUILD_REQUIRED_RAW: ${{ steps.previous.outputs.apk_rebuild_required }}
           PREVIOUS_ROOTFS_MATCHES: ${{ steps.provenance.outputs.matches }}
         run: |
           set -euo pipefail
@@ -285,9 +291,15 @@ jobs:
             INSTRUMENTATION_ONLY=false
           fi
           if [[ "$ROOTFS_CHANGED" == "false" &&
-                "$INSTRUMENTATION_ONLY" != "true" &&
                 "$APK_REBUILD_ONLY_CANDIDATE_RAW" == "true" &&
+                "$APK_REBUILD_REQUIRED_RAW" == "true" &&
                 -n "$PREVIOUS_APK_RUN_ID" ]]; then
+            INSTRUMENTATION_ONLY=false
+            APK_REBUILD_ONLY=true
+          elif [[ "$ROOTFS_CHANGED" == "false" &&
+                  "$INSTRUMENTATION_ONLY" != "true" &&
+                  "$APK_REBUILD_ONLY_CANDIDATE_RAW" == "true" &&
+                  -n "$PREVIOUS_APK_RUN_ID" ]]; then
             APK_REBUILD_ONLY=true
           fi
           {
