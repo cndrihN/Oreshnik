@@ -7,7 +7,7 @@ import java.io.File
 
 class WorkspaceCommandOutputPathPolicyTest {
     private fun withWorkspace(block: (File, File, File) -> Unit) {
-        val parent = createTempDir(prefix = "oreshnik-workspace-policy-")
+        val parent = kotlin.io.path.createTempDirectory("oreshnik-workspace-policy-").toFile()
         try {
             val root = File(parent, "workspace/projects").apply { mkdirs() }
             val project = File(root, "my-app").apply { mkdirs() }
