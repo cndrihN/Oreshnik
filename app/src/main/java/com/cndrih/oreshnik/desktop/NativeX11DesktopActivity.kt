@@ -144,12 +144,18 @@ class NativeX11DesktopActivity : AppCompatActivity() {
 
     private fun showUnavailable(message: String) {
         val text = TextView(this).apply {
-            this.text = message
+            this.text = "$message\n\nTap to open the legacy VNC desktop viewer."
             setTextColor(Color.WHITE)
             textSize = 15f
             gravity = Gravity.CENTER
             setPadding(28, 28, 28, 28)
             setBackgroundColor(0xFF101216.toInt())
+            isClickable = true
+            setOnClickListener {
+                nativeStartFailed = true
+                startActivity(Intent(this@NativeX11DesktopActivity, UbuntuDesktopActivity::class.java))
+                finish()
+            }
         }
         setContentView(FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
