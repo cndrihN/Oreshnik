@@ -30,6 +30,7 @@ class NativeX11DesktopActivity : AppCompatActivity() {
     private var stoppedByService = false
     private var desktopServiceStarted = false
     private var nativeStartFailed = false
+    private var fallbackRequested = false
     private lateinit var status: TextView
     private lateinit var screen: ScreenView
 
@@ -47,13 +48,20 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     status.setBackgroundColor(0xCC8B1E1E.toInt())
                     status.isClickable = true
                     status.setOnClickListener {
-                        startActivity(Intent(this@NativeX11DesktopActivity, UbuntuDesktopActivity::class.java))
-                        finish()
+                        fallbackRequested = true
+                        status.isClickable = false
+                        status.text = "Stopping native display and opening VNC fallback…"
+                        UbuntuDesktopService.stop(this@NativeX11DesktopActivity)
                     }
                 }
                 UbuntuDesktopService.ACTION_STOPPED -> {
                     stoppedByService = true
-                    if (!nativeStartFailed) finish()
+                    if (fallbackRequested) {
+                        startActivity(Intent(this@NativeX11DesktopActivity, UbuntuDesktopActivity::class.java))
+                        finish()
+                    } else if (!nativeStartFailed) {
+                        finish()
+                    }
                 }
             }
         }
