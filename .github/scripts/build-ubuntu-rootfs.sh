@@ -72,43 +72,12 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   golang-go rustc cargo \
   lftp smbclient libsmbclient \
   logrotate bsdutils lsof ffmpeg \
-  tigervnc-standalone-server tigervnc-tools novnc websockify dbus-x11 \
+  dbus-x11 \
   xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal xfce4-settings xfce4-appfinder \
   xfce4-screenshooter xfce4-taskmanager thunar mousepad xarchiver ristretto galculator \
   x11-utils x11-xserver-utils fonts-dejavu-core fonts-liberation \
   openjdk-21-jdk-headless
 
-# Ubuntu ships noVNC's proxy launcher outside the standard PATH on some package
-# builds (for example, /usr/share/novnc/utils/novnc_proxy). Expose the actual
-# package-owned launcher through /usr/local/bin so Oreshnik's dynamic command
-# inventory and WorkspaceCommandTool can find and execute it.
-NOVNC_PROXY_SOURCE="$(sudo chroot "$ROOTFS" /bin/sh -c '
-  for candidate in /usr/share/novnc/utils/novnc_proxy /usr/bin/novnc_proxy /usr/share/novnc/novnc_proxy; do
-    if [ -x "$candidate" ]; then printf "%s\\n" "$candidate"; exit 0; fi
-  done
-  dpkg-query -L novnc 2>/dev/null | while IFS= read -r candidate; do
-    case "$candidate" in
-      */novnc_proxy) if [ -x "$candidate" ]; then printf "%s\\n" "$candidate"; exit 0; fi ;;
-    esac
-  done
-')"
-test -n "$NOVNC_PROXY_SOURCE" || {
-  echo "::error::Ubuntu novnc package is installed but its novnc_proxy executable could not be located."
-  sudo chroot "$ROOTFS" dpkg-query -L novnc || true
-  exit 1
-}
-sudo tee "$ROOTFS/usr/local/bin/novnc_proxy" >/dev/null <<EOF
-#!/bin/sh
-exec "$NOVNC_PROXY_SOURCE" "\$@"
-EOF
-sudo chmod 0755 "$ROOTFS/usr/local/bin/novnc_proxy"
-sudo test -x "$ROOTFS/usr/local/bin/novnc_proxy"
-sudo chroot "$ROOTFS" /usr/local/bin/novnc_proxy --help >/dev/null 2>&1 || {
-  # The proxy can return status 2 for --help; require that it actually launches
-  # and emits its usage text rather than accepting a non-working wrapper.
-  sudo chroot "$ROOTFS" /bin/sh -c '/usr/local/bin/novnc_proxy --help 2>&1 | grep -qi usage'
-}
-echo "Verified noVNC proxy launcher: $NOVNC_PROXY_SOURCE"
 
 # PHP is installed as a normal Ubuntu ARM64 CLI runtime, not an Android/JNI library.
 # Keep the third-party signing key scoped to the PHP package repository.
