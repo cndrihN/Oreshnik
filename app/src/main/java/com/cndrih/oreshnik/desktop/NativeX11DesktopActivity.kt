@@ -193,14 +193,54 @@ class NativeX11DesktopActivity : AppCompatActivity() {
                     screen.viewTreeObserver.removeOnGlobalLayoutListener(this)
                 }
                 if (retainedSessionActive) {
-                    status.text = "Ubuntu XFCE desktop"
-                    status.setBackgroundColor(0x88000000.toInt())
-                    Log.i("NativeX11Desktop", "Reattached to the retained X11 server and active XFCE service.")
+                    // The recreated Activity is initially measured with the previous window
+                    // bounds. Do not expose the retained X11 session as ready until Android's
+                    // orientation/resize transition has settled; ScreenView.onSizeChanged()
+                    // otherwise resizes the live root drawable while XFCE is reconnecting.
+                    showRetainedDesktopWhenDisplayStable()
                     return
                 }
                 startNativeDesktopWhenDisplayStable(cookieHex)
             }
         })
+    }
+
+    /**
+     * A recreated Activity reuses the live X server and XFCE process. Wait for the
+     * replacement ScreenView to settle at its final geometry before declaring the
+     * retained session attached. This path must never restart the X server/service.
+     */
+    private fun showRetainedDesktopWhenDisplayStable() {
+        if (isFinishing || isDestroyed || !desktopServiceStarted) return
+        if (nativeGeometryWaitStartedAtMs == 0L) {
+            nativeGeometryWaitStartedAtMs = SystemClock.elapsedRealtime()
+        }
+
+        val expectedWidth = screen.width
+        val expectedHeight = screen.height
+        screen.postDelayed({
+            if (isFinishing || isDestroyed || !desktopServiceStarted) return@postDelayed
+            val geometryStable = screen.isLaidOut &&
+                screen.width > 0 && screen.height > 0 &&
+                screen.width == expectedWidth && screen.height == expectedHeight
+            val landscapeReady = screen.width >= screen.height
+            val geometryWaitExpired = SystemClock.elapsedRealtime() - nativeGeometryWaitStartedAtMs >=
+                NATIVE_GEOMETRY_WAIT_TIMEOUT_MS
+            if (!geometryStable || (!landscapeReady && !geometryWaitExpired)) {
+                showRetainedDesktopWhenDisplayStable()
+                return@postDelayed
+            }
+
+            if (!landscapeReady) {
+                Log.w("NativeX11Desktop",
+                    "Retained X11 session reattached after geometry timeout at ${screen.width}x${screen.height}.")
+            } else {
+                Log.i("NativeX11Desktop",
+                    "Retained X11 session reattached after stable display geometry ${screen.width}x${screen.height}.")
+            }
+            status.text = "Ubuntu XFCE desktop"
+            status.setBackgroundColor(0x88000000.toInt())
+        }, 1_250L)
     }
 
     /**
