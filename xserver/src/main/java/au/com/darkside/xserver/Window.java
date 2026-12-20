@@ -356,6 +356,30 @@ public class Window extends Resource {
     }
 
     /**
+     * Resize the root window without replacing its X resource identity.
+     * Child windows and client-held resource IDs must survive Android view resizes.
+     *
+     * @param width  The new root width.
+     * @param height The new root height.
+     */
+    public synchronized void resizeRoot(int width, int height) {
+        if (_parent != null || width <= 0 || height <= 0) return;
+        if (_orect.width() == width && _orect.height() == height) return;
+
+        Drawable previousDrawable = _drawable;
+        Drawable resizedDrawable = new Drawable(
+                width, height, previousDrawable.getDepth(), null,
+                _attributes[AttrBackgroundPixel]);
+        resizedDrawable.clear();
+        new Canvas(resizedDrawable.getBitmap()).drawBitmap(
+                previousDrawable.getBitmap(), 0, 0, null);
+
+        _orect.set(0, 0, width, height);
+        _irect.set(0, 0, width, height);
+        _drawable = resizedDrawable;
+    }
+
+    /**
      * Return the window's cumulative event mask.
      *
      * @return The window's event mask.
@@ -2403,7 +2427,7 @@ public class Window extends Resource {
                     ErrorCode.write(client, ErrorCode.Length, opcode, 0);
                 } else {
                     int vid = _xServer.getRootVisual().getId();
-                    byte mapState = (byte) (_isMapped ? 0 : 2);
+                    byte mapState = !_isMapped ? (byte) 0 : (isViewable() ? (byte) 2 : (byte) 1);
 
                     synchronized (io) {
                         Util.writeReplyHeader(client, (byte) 2);
