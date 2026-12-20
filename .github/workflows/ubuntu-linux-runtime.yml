@@ -860,7 +860,7 @@ jobs:
               fi
             done < "$REPORT/disabled-home-packages.txt"
           }
-          trap 'status=$?; trap - EXIT; restore_home_packages; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\\tremote-exit=%s\\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
+          trap 'status=$?; trap - EXIT; restore_home_packages; adb -s "$D" shell rm -f "$APP_NVIDIA_CONFIG" >/dev/null 2>&1 || true; rm -f "$RELEASE_DIR/nvidia-ci-config.json"; printf "%s\tremote-exit=%s\n" "$(date -Is)" "$status" >> "$REPORT/execution-status.txt"; exit "$status"' EXIT
           mark_step "remote-script-started"
           cd "$RELEASE_DIR"
           EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < "$RELEASE_DIR/ubuntu-runtime.sha256")"
