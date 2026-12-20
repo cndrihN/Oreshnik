@@ -750,7 +750,26 @@ jobs:
           echo "XAPK and concatenated main/patch OBB SHA256 verified." | tee "$REPORT/deployment.txt"
           mark_step "xapk-and-obb-checksums-verified"
           
-          echo "===== Build and load pinned Linux 7.0 Ashmem compatibility module =====" | tee "$REPORT/ashmem-build.txt"
+          echo "===== Verify/reuse or build pinned Linux 7.0 Ashmem compatibility module =====" | tee "$REPORT/ashmem-build.txt"
+          KERNEL_RELEASE="$(uname -r)"
+          ASHMEM_COMMIT="1ec533fa82ecb2d34a45141a10fbc7b4d80c1d7a"
+          ASHMEM_SOURCE="/opt/oreshnik/redroid-modules"
+          ASHMEM_MODULE="/lib/modules/$KERNEL_RELEASE/extra/ashmem_linux.ko"
+          ASHMEM_REUSE=false
+          if [[ -s "$ASHMEM_MODULE" && -d "$ASHMEM_SOURCE/.git" ]]; then
+            MODULE_SOURCE_COMMIT="$(sudo git -C "$ASHMEM_SOURCE" rev-parse HEAD 2>/dev/null || true)"
+            MODULE_VERMAGIC="$(modinfo -F vermagic "$ASHMEM_MODULE" 2>/dev/null || true)"
+            MODULE_KERNEL="$(printf '%s\n' "$MODULE_VERMAGIC" | awk '{print $1}')"
+            if [[ "$MODULE_SOURCE_COMMIT" == "$ASHMEM_COMMIT" && "$MODULE_KERNEL" == "$KERNEL_RELEASE" ]]; then
+              ASHMEM_REUSE=true
+            fi
+          fi
+
+          if [[ "$ASHMEM_REUSE" == true ]]; then
+            echo "Reusing cached Ashmem module for kernel $KERNEL_RELEASE at source $ASHMEM_COMMIT." | tee -a "$REPORT/ashmem-build.txt"
+            sudo depmod -a "$KERNEL_RELEASE"
+            sudo modprobe ashmem_linux 2>&1 | tee -a "$REPORT/ashmem-build.txt"
+          else
           KERNEL_RELEASE="$(uname -r)"
           KERNEL_BUILD="/lib/modules/$KERNEL_RELEASE/build"
           sudo apt-get update
@@ -819,6 +838,7 @@ jobs:
           sudo depmod -a "$KERNEL_RELEASE"
           echo ashmem_linux | sudo tee /etc/modules-load.d/oreshnik-ashmem.conf >/dev/null
           sudo modprobe ashmem_linux 2>&1 | tee -a "$REPORT/ashmem-build.txt"
+          fi
           mark_step "ashmem-module-loaded"
           ASHMEM_MINOR="$(awk '$2 == "ashmem" { print $1; exit }' /proc/misc)"
           if [[ -z "$ASHMEM_MINOR" ]]; then
@@ -843,26 +863,42 @@ jobs:
           }
           mark_step "ashmem-module-built-loaded-and-device-verified"
           
-          echo "===== Recreate clean Android 16 test container with Ashmem exposed =====" | tee -a "$REPORT/deployment.txt"
+          echo "===== Reuse or create Android 16 test container with Ashmem exposed =====" | tee -a "$REPORT/deployment.txt"
           DATA_DIR="/opt/oreshnik/redroid-data/android16"
           BACKUP_DIR="/opt/oreshnik/redroid-data/android16-pre-ashmem-$UPSTREAM_RUN"
-          sudo docker rm -f oreshnik-android16 >/dev/null 2>&1 || true
-          if [[ -d "$DATA_DIR" ]]; then
-            sudo mv "$DATA_DIR" "$BACKUP_DIR"
-            echo "Previous Android data preserved at $BACKUP_DIR" | tee -a "$REPORT/deployment.txt"
+          REDROID_IMAGE="redroid/redroid:16.0.0_64only-latest"
+          CONTAINER_REUSE=false
+          if sudo docker inspect oreshnik-android16 >/dev/null 2>&1; then
+            EXISTING_RUNNING="$(sudo docker inspect --format '{{.State.Running}}' oreshnik-android16 2>/dev/null || true)"
+            EXISTING_IMAGE="$(sudo docker inspect --format '{{.Config.Image}}' oreshnik-android16 2>/dev/null || true)"
+            EXISTING_DEVICES="$(sudo docker inspect --format '{{range .HostConfig.Devices}}{{println .PathOnHost .PathInContainer .CgroupPermissions}}{{end}}' oreshnik-android16 2>/dev/null || true)"
+            if [[ "$EXISTING_RUNNING" == "true" && "$EXISTING_IMAGE" == "$REDROID_IMAGE" ]] &&
+               grep -Fq "/dev/ashmem /dev/ashmem rwm" <<< "$EXISTING_DEVICES"; then
+              CONTAINER_REUSE=true
+            fi
           fi
-          sudo install -d -m 0755 "$DATA_DIR"
-          sudo docker run -d \
-            --name oreshnik-android16 \
-            --restart unless-stopped \
-            --privileged \
-            --memory 12g \
-            --cpus 2 \
-            --device /dev/ashmem:/dev/ashmem:rwm \
-            -v "$DATA_DIR:/data" \
-            -p 127.0.0.1:5555:5555 \
-            redroid/redroid:16.0.0_64only-latest \
-            androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1 | tee -a "$REPORT/deployment.txt"
+
+          if [[ "$CONTAINER_REUSE" == true ]]; then
+            echo "Reusing the running Android 16 container with the verified Ashmem device mapping." | tee -a "$REPORT/deployment.txt"
+          else
+            sudo docker rm -f oreshnik-android16 >/dev/null 2>&1 || true
+            if [[ -d "$DATA_DIR" ]]; then
+              sudo mv "$DATA_DIR" "$BACKUP_DIR"
+              echo "Previous Android data preserved at $BACKUP_DIR" | tee -a "$REPORT/deployment.txt"
+            fi
+            sudo install -d -m 0755 "$DATA_DIR"
+            sudo docker run -d \
+              --name oreshnik-android16 \
+              --restart unless-stopped \
+              --privileged \
+              --memory 12g \
+              --cpus 2 \
+              --device /dev/ashmem:/dev/ashmem:rwm \
+              -v "$DATA_DIR:/data" \
+              -p 127.0.0.1:5555:5555 \
+              "$REDROID_IMAGE" \
+              androidboot.use_memfd=1 ro.secure=0 ro.debuggable=1 | tee -a "$REPORT/deployment.txt"
+          fi
           mark_step "android16-container-created"
           
           echo "===== Check Android 16 container ====="
