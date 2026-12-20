@@ -108,17 +108,20 @@ class UbuntuDesktopEndToEndTest {
                 val x11Check = runWorkspace(commandTool, """
                     set -eu
                     test -s /root/.Xauthority
-                    test "$(stat -c '%a' /root/.Xauthority)" = 600
+                    stat -c '%a' /root/.Xauthority | grep -qx 600
                     grep -Fxq 'display=127.0.0.1:100' /tmp/oreshnik-xfce-session-ready
 
-                    # A client without the session cookie must be rejected.
-                    if env -u XAUTHORITY xdpyinfo -display 127.0.0.1:100 >/dev/null 2>&1; then
+                    # An explicitly empty authority file prevents libX11 from falling
+                    # back to the default /root/.Xauthority search path.
+                    : > /tmp/oreshnik-empty-Xauthority
+                    if DISPLAY=127.0.0.1:100 XAUTHORITY=/tmp/oreshnik-empty-Xauthority \
+                       xdpyinfo -display 127.0.0.1:100 >/dev/null 2>&1; then
                       echo UNAUTHENTICATED_X11_CLIENT_WAS_ACCEPTED
                       exit 41
                     fi
 
                     # The same client succeeds with the per-session MIT cookie.
-                    DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority                       xdpyinfo -display 127.0.0.1:100 >/tmp/oreshnik-native-xdpyinfo.txt
+                    DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority xdpyinfo -display 127.0.0.1:100 >/tmp/oreshnik-native-xdpyinfo.txt
                     grep -q 'dimensions:' /tmp/oreshnik-native-xdpyinfo.txt
                     grep -q 'depth of root window' /tmp/oreshnik-native-xdpyinfo.txt
                     xwininfo -display 127.0.0.1:100 -root -tree >/tmp/oreshnik-native-root-windows.txt
