@@ -68,7 +68,7 @@ class UbuntuDesktopService : Service() {
             .setContentTitle("Ubuntu desktop is running")
             .setContentText("Tap to return to the Ubuntu desktop.")
             .setContentIntent(PendingIntent.getActivity(
-                this, NOTIFICATION_ID, Intent(this, UbuntuDesktopActivity::class.java),
+                this, NOTIFICATION_ID, Intent(this, if (nativeCookieHex == null) UbuntuDesktopActivity::class.java else NativeX11DesktopActivity::class.java),
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             ))
             .setOngoing(true)
