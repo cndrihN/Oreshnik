@@ -159,7 +159,7 @@ jobs:
                     "git",
                     ["diff", "--name-only", run.head_sha, context.sha],
                     { encoding: "utf8" }
-                  ).split("\\n").filter(Boolean);
+                  ).split("\n").filter(Boolean);
                   const apkInputChanged = changedFiles.some(path =>
                     (path.startsWith("app/") &&
                       !path.startsWith("app/src/androidTest/") &&
