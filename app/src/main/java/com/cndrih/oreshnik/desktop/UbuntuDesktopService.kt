@@ -210,11 +210,11 @@ class UbuntuDesktopService : Service() {
     private fun buildNativeX11Script(cookieHex: String): String = """
         set -eu
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-          pkill -TERM -x "@@stale" 2>/dev/null || true
+          pkill -TERM -x "${'stale" 2>/dev/null || true}stale" 2>/dev/null || true
         done
         sleep 1
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-          pkill -KILL -x "@@stale" 2>/dev/null || true
+          pkill -KILL -x "${'stale" 2>/dev/null || true}stale" 2>/dev/null || true
         done
         rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
         mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
@@ -244,10 +244,10 @@ class UbuntuDesktopService : Service() {
         </channel>
         EOF
         dbus-run-session -- xfce4-session > /root/.config/xfce4/native-xfce.log 2>&1 &
-        XFCE_PID=@@!
+        XFCE_PID=${'!}!
         XFCE_READY=0
-        for attempt in @@(seq 1 120); do
-          if ! kill -0 "@@XFCE_PID" 2>/dev/null; then
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
             echo 'XFCE session manager exited before native X11 became ready.' >&2
             tail -n 120 /root/.config/xfce4/native-xfce.log >&2 || true
             exit 73
@@ -256,38 +256,38 @@ class UbuntuDesktopService : Service() {
              pgrep -x xfce4-panel >/dev/null 2>&1 &&
              pgrep -x xfdesktop >/dev/null 2>&1 &&
              pgrep -x xfwm4 >/dev/null 2>&1 &&
-             xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
             XFCE_READY=1
             break
           fi
           sleep 0.5
         done
-        if [ "@@XFCE_READY" -ne 1 ]; then
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
           echo 'XFCE or authenticated native X11 did not become ready.' >&2
           tail -n 120 /root/.config/xfce4/native-xfce.log >&2 || true
           ps -ef >&2 || true
           exit 74
         fi
         {
-          printf 'display=%s\n' "@@DISPLAY"
-          printf 'xfce4-session=%s\n' "@@(pgrep -xo xfce4-session)"
-          printf 'xfce4-panel=%s\n' "@@(pgrep -xo xfce4-panel)"
-          printf 'xfdesktop=%s\n' "@@(pgrep -xo xfdesktop)"
-          printf 'xfwm4=%s\n' "@@(pgrep -xo xfwm4)"
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
         } > /tmp/oreshnik-xfce-session-ready.tmp
         mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
         echo NATIVE_X11_XFCE_READY
-        wait "@@XFCE_PID"
-    """.trimIndent().replace("__COOKIE_HEX__", cookieHex).replace("@@", "\$")
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("__COOKIE_HEX__", cookieHex)
     /** Start XFCE against the standalone XServer XSDL app's native X11 display. */
     private fun buildXsdlScript(): String = """
         set -eu
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-          pkill -TERM -x "@@stale" 2>/dev/null || true
+          pkill -TERM -x "${'stale" 2>/dev/null || true}stale" 2>/dev/null || true
         done
         sleep 1
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
-          pkill -KILL -x "@@stale" 2>/dev/null || true
+          pkill -KILL -x "${'stale" 2>/dev/null || true}stale" 2>/dev/null || true
         done
         rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
         mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
@@ -296,8 +296,8 @@ class UbuntuDesktopService : Service() {
         # XSDL exposes an X11 TCP listener. Re-enable access control and allow
         # only Oreshnik's IPv4 loopback connection before starting desktop clients.
         xhost - +127.0.0.1
-        XHOST_OUTPUT=@@(xhost)
-        printf '%s\n' "@@XHOST_OUTPUT@@" | grep -Fq '127.0.0.1' || {
+        XHOST_OUTPUT=${'(xhost)}(xhost)
+        printf '%s\n' "${'$'}{XHOST_OUTPUT}" | grep -Fq '127.0.0.1' || {
           echo 'XServer XSDL did not retain the localhost-only X11 access rule.' >&2
           exit 76
         }
@@ -310,10 +310,10 @@ class UbuntuDesktopService : Service() {
         </channel>
         EOF
         dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
-        XFCE_PID=@@!
+        XFCE_PID=${'!}!
         XFCE_READY=0
-        for attempt in @@(seq 1 120); do
-          if ! kill -0 "@@XFCE_PID" 2>/dev/null; then
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
             echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
             tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
             exit 73
@@ -322,37 +322,37 @@ class UbuntuDesktopService : Service() {
              pgrep -x xfce4-panel >/dev/null 2>&1 &&
              pgrep -x xfdesktop >/dev/null 2>&1 &&
              pgrep -x xfwm4 >/dev/null 2>&1 &&
-             xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
             XFCE_READY=1
             break
           fi
           sleep 0.5
         done
-        if [ "@@XFCE_READY" -ne 1 ]; then
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
           echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
           tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
           ps -ef >&2 || true
           exit 74
         fi
         {
-          printf 'display=%s\n' "@@DISPLAY"
-          printf 'xfce4-session=%s\n' "@@(pgrep -xo xfce4-session)"
-          printf 'xfce4-panel=%s\n' "@@(pgrep -xo xfce4-panel)"
-          printf 'xfdesktop=%s\n' "@@(pgrep -xo xfdesktop)"
-          printf 'xfwm4=%s\n' "@@(pgrep -xo xfwm4)"
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
         } > /tmp/oreshnik-xfce-session-ready.tmp
         mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
         echo XSDL_XFCE_READY
         # Keep the service alive only while the external XSDL display is accepting clients.
-        while kill -0 "@@XFCE_PID" 2>/dev/null; do
-          if ! xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
             echo 'XServer XSDL display disconnected.' >&2
             exit 75
           fi
           sleep 2
         done
-        wait "@@XFCE_PID"
-    """.trimIndent().replace("@@", "\\$")
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
     private fun stopDesktop() {
         scope.launch {
             lifecycleMutex.withLock {
@@ -479,10 +479,10 @@ class UbuntuDesktopService : Service() {
         </channel>
         EOF
         dbus-run-session -- xfce4-session > /root/.config/xfce4/xsdl-xfce.log 2>&1 &
-        XFCE_PID=@@!
+        XFCE_PID=${'!}!
         XFCE_READY=0
-        for attempt in @@(seq 1 120); do
-          if ! kill -0 "@@XFCE_PID" 2>/dev/null; then
+        for attempt in ${'(seq 1 120); do}(seq 1 120); do
+          if ! kill -0 "${'XFCE_PID" 2>/dev/null; then}XFCE_PID" 2>/dev/null; then
             echo 'XFCE session manager exited before XServer XSDL became ready.' >&2
             tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
             exit 73
@@ -491,37 +491,37 @@ class UbuntuDesktopService : Service() {
              pgrep -x xfce4-panel >/dev/null 2>&1 &&
              pgrep -x xfdesktop >/dev/null 2>&1 &&
              pgrep -x xfwm4 >/dev/null 2>&1 &&
-             xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+             xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
             XFCE_READY=1
             break
           fi
           sleep 0.5
         done
-        if [ "@@XFCE_READY" -ne 1 ]; then
+        if [ "${'XFCE_READY" -ne 1 ]; then}XFCE_READY" -ne 1 ]; then
           echo 'XFCE or XServer XSDL display 127.0.0.1:0 did not become ready.' >&2
           tail -n 120 /root/.config/xfce4/xsdl-xfce.log >&2 || true
           ps -ef >&2 || true
           exit 74
         fi
         {
-          printf 'display=%s\n' "@@DISPLAY"
-          printf 'xfce4-session=%s\n' "@@(pgrep -xo xfce4-session)"
-          printf 'xfce4-panel=%s\n' "@@(pgrep -xo xfce4-panel)"
-          printf 'xfdesktop=%s\n' "@@(pgrep -xo xfdesktop)"
-          printf 'xfwm4=%s\n' "@@(pgrep -xo xfwm4)"
+          printf 'display=%s\n' "${'DISPLAY"}DISPLAY"
+          printf 'xfce4-session=%s\n' "${'(pgrep -xo xfce4-session)"}(pgrep -xo xfce4-session)"
+          printf 'xfce4-panel=%s\n' "${'(pgrep -xo xfce4-panel)"}(pgrep -xo xfce4-panel)"
+          printf 'xfdesktop=%s\n' "${'(pgrep -xo xfdesktop)"}(pgrep -xo xfdesktop)"
+          printf 'xfwm4=%s\n' "${'(pgrep -xo xfwm4)"}(pgrep -xo xfwm4)"
         } > /tmp/oreshnik-xfce-session-ready.tmp
         mv /tmp/oreshnik-xfce-session-ready.tmp /tmp/oreshnik-xfce-session-ready
         echo XSDL_XFCE_READY
         # Keep the service alive only while the external XSDL display is accepting clients.
-        while kill -0 "@@XFCE_PID" 2>/dev/null; do
-          if ! xdpyinfo -display "@@DISPLAY" >/dev/null 2>&1; then
+        while kill -0 "${'XFCE_PID" 2>/dev/null; do}XFCE_PID" 2>/dev/null; do
+          if ! xdpyinfo -display "${'DISPLAY" >/dev/null 2>&1; then}DISPLAY" >/dev/null 2>&1; then
             echo 'XServer XSDL display disconnected.' >&2
             exit 75
           fi
           sleep 2
         done
-        wait "@@XFCE_PID"
-    """.trimIndent().replace("@@", "\\$")
+        wait "${'XFCE_PID"}XFCE_PID"
+    """.trimIndent().replace("${'", "\\$")}", "\\$")
     private fun stopDesktop() {
         scope.launch {
             lifecycleMutex.withLock {
