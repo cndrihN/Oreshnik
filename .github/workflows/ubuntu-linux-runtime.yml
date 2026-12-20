@@ -1077,19 +1077,72 @@ jobs:
           [[ "$ANDROID_ABI" == "arm64-v8a" ]]
           mark_step "android16-release-sdk-and-arm64-verified"
           
-          echo "===== Install app and place the bundled OBB ====="
+          echo "===== Prepare verified device-side OBB cache and install release APK ====="
+          DEVICE_OBB_DIR="/sdcard/Android/obb/$PACKAGE"
+          DEVICE_OBB_CACHE="/sdcard/Android/obb/.oreshnik-cache/$EXPECTED_ROOTFS_SHA"
+          adb -s "$D" shell mkdir -p "$DEVICE_OBB_CACHE"
+
+          ensure_device_obb_cache_file() {
+            local name="$1"
+            local host_file="$EXTRACT_DIR/Android/obb/$PACKAGE/$name"
+            local expected_sha cached_sha installed_sha
+            test -s "$host_file"
+            expected_sha="$(sha256sum "$host_file" | awk '{print $1}')"
+            cached_sha="$(adb -s "$D" shell sha256sum "$DEVICE_OBB_CACHE/$name" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+
+            if [[ "$cached_sha" != "$expected_sha" ]]; then
+              installed_sha="$(adb -s "$D" shell sha256sum "$DEVICE_OBB_DIR/$name" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+              if [[ "$installed_sha" == "$expected_sha" ]]; then
+                echo "Preserving already-installed $name in the device OBB cache."
+                if ! adb -s "$D" shell mv "$DEVICE_OBB_DIR/$name" "$DEVICE_OBB_CACHE/$name" >/dev/null 2>&1; then
+                  adb -s "$D" shell cp "$DEVICE_OBB_DIR/$name" "$DEVICE_OBB_CACHE/$name"
+                  adb -s "$D" shell rm -f "$DEVICE_OBB_DIR/$name"
+                fi
+              else
+                echo "Caching the verified $name payload on Android 16 (first use or rootfs changed)."
+                adb -s "$D" shell rm -f "$DEVICE_OBB_CACHE/$name"
+                adb -s "$D" push "$host_file" "$DEVICE_OBB_CACHE/$name"
+              fi
+            fi
+
+            cached_sha="$(adb -s "$D" shell sha256sum "$DEVICE_OBB_CACHE/$name" 2>/dev/null | tr -d '\r' | awk '{print $1}' || true)"
+            [[ "$cached_sha" == "$expected_sha" ]] || {
+              echo "::error::Device OBB cache checksum mismatch for $name."
+              exit 1
+            }
+          }
+
+          prepare_device_obb_cache() {
+            ensure_device_obb_cache_file "$MAIN_OBB_NAME"
+            if [[ -n "$PATCH_OBB_NAME" ]]; then
+              ensure_device_obb_cache_file "$PATCH_OBB_NAME"
+            fi
+          }
+
+          restore_device_obbs_to_package_dir() {
+            adb -s "$D" shell mkdir -p "$DEVICE_OBB_DIR"
+            for name in "$MAIN_OBB_NAME" "$PATCH_OBB_NAME"; do
+              [[ -n "$name" ]] || continue
+              adb -s "$D" shell rm -f "$DEVICE_OBB_DIR/$name"
+              if ! adb -s "$D" shell mv "$DEVICE_OBB_CACHE/$name" "$DEVICE_OBB_DIR/$name" >/dev/null 2>&1; then
+                adb -s "$D" shell cp "$DEVICE_OBB_CACHE/$name" "$DEVICE_OBB_DIR/$name"
+              fi
+              adb -s "$D" shell test -s "$DEVICE_OBB_DIR/$name"
+            done
+          }
+
+          # The cache lives outside the package-specific OBB directory, so Android
+          # package uninstall does not remove it. It is keyed by the verified rootfs SHA.
+          prepare_device_obb_cache
+          mark_step "rootfs-obb-device-cache-verified"
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
           adb -s "$D" install "$EXTRACT_DIR/$PACKAGE.apk"
-          adb -s "$D" shell mkdir -p "/sdcard/Android/obb/$PACKAGE"
-          adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
-          adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
-          adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME" | tee "$REPORT/obb-install.txt"
+          restore_device_obbs_to_package_dir
+          adb -s "$D" shell ls -lh "$DEVICE_OBB_DIR/$MAIN_OBB_NAME" | tee "$REPORT/obb-install.txt"
           if [[ -n "$PATCH_OBB_NAME" ]]; then
-            adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
-            adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
-            adb -s "$D" shell ls -lh "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME" | tee -a "$REPORT/obb-install.txt"
+            adb -s "$D" shell ls -lh "$DEVICE_OBB_DIR/$PATCH_OBB_NAME" | tee -a "$REPORT/obb-install.txt"
           fi
-          
+
           echo "===== Launch Oreshnik with its declared launcher activity ====="
           adb -s "$D" logcat -c
           set +e
@@ -1118,22 +1171,13 @@ jobs:
           mark_step "oreshnik-release-launch-verified"
 
           echo "===== Switch to unminified debug APK for Android instrumentation ====="
-          # The signed release is tested above as the shipped artifact. Its R8 mapping
-          # proves several app classes used by instrumentation are renamed or removed,
-          # and R8 strips androidx.tracing.Trace because only the test runner references it.
-          # Android test APKs share production classes with their target package, so install
-          # the matching unminified debug target before invoking AndroidJUnitRunner.
+          # Preserve OBBs outside the app-specific directory before uninstall. Reuse the
+          # verified rootfs-keyed device cache after the unminified debug APK is installed.
+          prepare_device_obb_cache
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
           adb -s "$D" install "$RELEASE_DIR/Oreshnik-debug.apk"
-          # Android may remove app-specific external OBB files during uninstall; restore
-          # the verified OBB payload before launching instrumentation on the debug target.
-          adb -s "$D" shell mkdir -p "/sdcard/Android/obb/$PACKAGE"
-          adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$MAIN_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
-          adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
-          if [[ -n "$PATCH_OBB_NAME" ]]; then
-            adb -s "$D" push "$EXTRACT_DIR/Android/obb/$PACKAGE/$PATCH_OBB_NAME" "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
-            adb -s "$D" shell test -s "/sdcard/Android/obb/$PACKAGE/$PATCH_OBB_NAME"
-          fi
+          restore_device_obbs_to_package_dir
+          mark_step "rootfs-obb-restored-for-debug-target"
           adb -s "$D" shell run-as "$PACKAGE" id | tee "$REPORT/debug-target-run-as.txt"
           grep -q 'uid=' "$REPORT/debug-target-run-as.txt"
           printf 'Instrumentation target: Oreshnik-debug.apk (unminified, debuggable).\n' | tee "$REPORT/instrumentation-target.txt"
