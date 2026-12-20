@@ -320,7 +320,7 @@ class OreshnikApplication : Application() {
     val taskRuns: StateFlow<List<TaskRun>> = _taskRuns.asStateFlow()
     internal val taskRunWriteMutex = Mutex()
     private val agentRecoveryScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val agentExecutions = ConcurrentHashMap<String, AgentTaskExecutionState>()
+    private val agentTaskRegistry = AgentTaskRegistry(AgentTaskRegistry.DEFAULT_MAX_CONCURRENT)
     private val idleFollowUpGate = AgentTaskFollowUpGate()
 
     @Volatile private var visibleConversationKey: String? = null
@@ -336,7 +336,7 @@ class OreshnikApplication : Application() {
     internal fun setVisibleConversation(sessionId: String?, incognito: Boolean) {
         val key = executionKey(sessionId, incognito)
         visibleConversationKey = key
-        val progress = agentExecutions[key]?.progress
+        val progress = agentTaskRegistry.find(key)?.progress
         foregroundActivity?.get()?.let { activity ->
             activity.runOnUiThread {
                 if (visibleConversationKey == key) activity.renderAgentProgress(progress)
@@ -346,44 +346,79 @@ class OreshnikApplication : Application() {
 
     /** Task coroutine context takes precedence over the selected conversation. */
     internal fun currentAgentExecution(): AgentTaskExecutionState? =
-        AgentTaskExecutionContext.current() ?: visibleConversationKey?.let(agentExecutions::get)
+        AgentTaskExecutionContext.current() ?: visibleConversationKey?.let(agentTaskRegistry::find)
 
     internal fun isAgentExecutionVisible(execution: AgentTaskExecutionState): Boolean =
         visibleConversationKey == execution.key
+
+    internal val maxConcurrentAgentTasks: Int
+        get() = agentTaskRegistry.maxConcurrent
+
+    /** Returns the conversation key used to isolate task state for a chat. */
+    internal fun conversationKey(sessionId: String?, incognito: Boolean): String =
+        executionKey(sessionId, incognito)
+
+    /**
+     * Explains why a new task cannot start in this conversation, or null when it can.
+     * Kept separate from registration so the UI can reject a submission before mutating the
+     * transcript with a user message and placeholder.
+     */
+    internal fun taskStartRejection(sessionId: String?, incognito: Boolean): AgentTaskRegistration? {
+        val key = executionKey(sessionId, incognito)
+        agentTaskRegistry.find(key)?.let { return AgentTaskRegistration.ConversationBusy(it) }
+        if (agentTaskRegistry.registeredCount() >= agentTaskRegistry.maxConcurrent) {
+            return AgentTaskRegistration.CapacityReached(
+                agentTaskRegistry.registeredCount(),
+                agentTaskRegistry.maxConcurrent
+            )
+        }
+        return null
+    }
 
     /** Register one independent task for a conversation. A task in another chat is unaffected. */
     internal fun createAgentExecution(
         sessionId: String?,
         incognito: Boolean,
         placeholderTimestamp: Long
-    ): AgentTaskExecutionState = synchronized(agentExecutions) {
-        val key = executionKey(sessionId, incognito)
-        val existing = agentExecutions[key]
-        check(existing?.job?.isActive != true) {
-            "A task is already running in this conversation."
-        }
-        AgentTaskExecutionState(sessionId, incognito, placeholderTimestamp).also {
-            agentExecutions[key] = it
+    ): AgentTaskExecutionState {
+        val execution = AgentTaskExecutionState(sessionId, incognito, placeholderTimestamp)
+        return when (val result = agentTaskRegistry.tryRegister(execution)) {
+            is AgentTaskRegistration.Started -> result.execution
+            is AgentTaskRegistration.ConversationBusy ->
+                throw IllegalStateException("A task is already running in this conversation.")
+            is AgentTaskRegistration.CapacityReached ->
+                throw IllegalStateException(
+                    "Up to ${result.maxConcurrent} tasks can run at once. Wait for one to finish."
+                )
         }
     }
+
+    /** Index the task's stable run id so cancellation and recovery can resolve it without UI state. */
+    internal fun bindAgentRunId(execution: AgentTaskExecutionState, runId: String?) {
+        agentTaskRegistry.bindRunId(execution, runId)
+    }
+
+    internal fun findAgentExecutionByRunId(runId: String): AgentTaskExecutionState? =
+        agentTaskRegistry.findByRunId(runId)
 
     internal fun removeAgentExecution(execution: AgentTaskExecutionState) {
-        agentExecutions.remove(execution.key, execution)
+        agentTaskRegistry.remove(execution)
     }
 
-    internal fun hasActiveAgentTasks(): Boolean =
-        agentExecutions.values.any { it.job?.isActive == true }
+    internal fun hasActiveAgentTasks(): Boolean = agentTaskRegistry.hasActive()
 
-    internal fun activeAgentTaskPlaceholders(): Set<Long> =
-        agentExecutions.values.filter { it.job?.isActive == true }
-            .mapNotNull { it.placeholderTimestamp.takeIf { stamp -> stamp > 0L } }
-            .toSet()
+    /** Number of tasks registered in this process, including one that is being started. */
+    internal fun activeAgentTaskCount(): Int = agentTaskRegistry.registeredCount()
+
+    internal fun activeAgentTaskPlaceholders(): Set<Long> = agentTaskRegistry.activePlaceholders()
 
     internal fun cancelActiveAgentTasks(reason: String) {
-        agentExecutions.values.forEach { execution ->
-            execution.job?.takeIf { it.isActive }?.cancel(CancellationException(reason))
-        }
+        agentTaskRegistry.cancelActive(reason)
     }
+
+    /** Cancels a single task by run id; other conversations' tasks are unaffected. */
+    internal fun cancelAgentTask(runId: String, reason: String): Boolean =
+        agentTaskRegistry.cancel(runId, reason)
 
     /** App-level exception recovery is tied to the coroutine's task, never the selected chat. */
     val agentTaskScope = CoroutineScope(
@@ -457,7 +492,7 @@ class OreshnikApplication : Application() {
         newOperation: Boolean = false
     ) {
         val execution = AgentTaskExecutionContext.current()
-            ?: agentExecutions.values.firstOrNull { it.placeholderTimestamp == placeholderTimestamp }
+            ?: agentTaskRegistry.snapshot().firstOrNull { it.placeholderTimestamp == placeholderTimestamp }
             ?: return
         if (execution.placeholderTimestamp != placeholderTimestamp) return
         val now = SystemClock.elapsedRealtime()
@@ -509,7 +544,7 @@ class OreshnikApplication : Application() {
     @Synchronized
     fun clearAgentProgress(placeholderTimestamp: Long) {
         val execution = AgentTaskExecutionContext.current()
-            ?: agentExecutions.values.firstOrNull { it.placeholderTimestamp == placeholderTimestamp }
+            ?: agentTaskRegistry.snapshot().firstOrNull { it.placeholderTimestamp == placeholderTimestamp }
             ?: return
         val current = execution.progress
         if (current?.placeholderTimestamp != placeholderTimestamp) return

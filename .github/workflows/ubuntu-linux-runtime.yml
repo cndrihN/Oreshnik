@@ -3,7 +3,6 @@ name: Oreshnik Ubuntu Linux Runtime
 on:
   push:
     branches:
-      - feat/ubuntu-linux-runtime
       - main
     paths:
       - 'app/**'
@@ -146,7 +145,7 @@ jobs:
       - name: Find latest run with verified rootfs and APK artifacts
         id: previous
         if: steps.diff.outputs.rootfs_changed == 'false'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         env:
           ANDROID_CHANGED: ${{ steps.diff.outputs.android_changed }}
           INSTRUMENTATION_ONLY: ${{ steps.diff.outputs.instrumentation_only }}
@@ -712,7 +711,7 @@ jobs:
           echo "Oracle Android 16 report is valid: all recorded instrumentation tests passed."
 
       - name: Configure pinned SSH access to the new Oracle Oreshnik VM
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -733,7 +732,7 @@ jobs:
 
       - name: Transfer XAPK, instrumentation APK and hashes to Oracle VM
         id: transfer
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -788,7 +787,7 @@ jobs:
           fi
           echo "cached_xapk_dir=$CACHED_XAPK_DIR" >> "$GITHUB_OUTPUT"
       - name: Install XAPK contents and run Ubuntu, Python, APT and Android regression tests
-        if: (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -1526,7 +1525,7 @@ jobs:
             "UPSTREAM_RUN='$UPSTREAM_RUN' MAIN_OBB_NAME='$MAIN_OBB_NAME' PATCH_OBB_NAME='$PATCH_OBB_NAME' CACHED_XAPK_DIR='$CACHED_XAPK_DIR' bash '$REMOTE_PATH'" < /dev/null
 
       - name: Retrieve Oracle VM deployment report
-        if: always() && (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
@@ -1560,7 +1559,7 @@ jobs:
 
       # PR validation intentionally skips the protected Oracle deployment and has no device report to upload.
       - name: Upload Oracle Android 16 test report
-        if: always() && (github.event_name == 'push' && (github.ref == 'refs/heads/feat/ubuntu-linux-runtime' || github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
+        if: always() && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch') && (needs.detect-changes.outputs.rootfs_changed == 'true' || needs.detect-changes.outputs.android_changed == 'true')
         uses: actions/upload-artifact@v7
         with:
           name: Oreshnik-Ubuntu-Oracle-Android16-report
@@ -1660,7 +1659,7 @@ jobs:
 
       - name: Archive and remove obsolete branches after verified main release
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main'
-        uses: actions/github-script@v7
+        uses: actions/github-script@v8
         with:
           script: |
             const { owner, repo } = context.repo;

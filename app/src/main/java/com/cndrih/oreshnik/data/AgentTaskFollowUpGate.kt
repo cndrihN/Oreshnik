@@ -57,16 +57,31 @@ internal class AgentTaskFollowUpGate {
 internal class ChatSubmissionGate(
     private val duplicateWindowMs: Long = 850L
 ) {
-    private var lastFingerprint: String? = null
-    private var lastElapsedRealtime = Long.MIN_VALUE
+    private data class Submission(val fingerprint: String, val elapsedRealtime: Long)
+
+    // Each conversation keeps its own debounce window so an identical message submitted in a
+    // different session while two tasks run concurrently is never suppressed.
+    private val lastByScope = HashMap<String, Submission>()
 
     @Synchronized
-    fun accept(fingerprint: String, elapsedRealtime: Long): Boolean {
+    fun accept(fingerprint: String, elapsedRealtime: Long, scopeKey: String = ""): Boolean {
         require(fingerprint.isNotBlank())
-        val elapsed = elapsedRealtime - lastElapsedRealtime
-        if (fingerprint == lastFingerprint && elapsed in 0..duplicateWindowMs) return false
-        lastFingerprint = fingerprint
-        lastElapsedRealtime = elapsedRealtime
+        val previous = lastByScope[scopeKey]
+        if (previous != null && previous.fingerprint == fingerprint) {
+            val elapsed = elapsedRealtime - previous.elapsedRealtime
+            if (elapsed in 0..duplicateWindowMs) return false
+        }
+        lastByScope[scopeKey] = Submission(fingerprint, elapsedRealtime)
+        if (lastByScope.size > MAX_SCOPES) {
+            val cutoff = elapsedRealtime - duplicateWindowMs
+            lastByScope.keys.filter { key ->
+                key != scopeKey && (lastByScope[key]?.elapsedRealtime ?: Long.MIN_VALUE) < cutoff
+            }.forEach(lastByScope::remove)
+        }
         return true
+    }
+
+    companion object {
+        private const val MAX_SCOPES = 64
     }
 }

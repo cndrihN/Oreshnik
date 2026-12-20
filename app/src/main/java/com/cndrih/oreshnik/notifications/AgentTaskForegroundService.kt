@@ -67,13 +67,22 @@ class AgentTaskForegroundService : Service() {
             this, NOTIFICATION_ID, openIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val activeTasks = (application as? OreshnikApplication)?.activeAgentTaskCount()?.coerceAtLeast(1) ?: 1
+        val title = if (activeTasks > 1) {
+            getString(R.string.agent_task_service_title_multiple, activeTasks)
+        } else {
+            getString(R.string.agent_task_service_title)
+        }
+        val text = if (activeTasks > 1) {
+            getString(R.string.agent_task_service_text_multiple)
+        } else {
+            getString(R.string.agent_task_service_text)
+        }
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_oreshnik_monochrome)
-            .setContentTitle("Oreshnik is working")
-            .setContentText("Your AI task continues while the app is in the background.")
-            .setStyle(NotificationCompat.BigTextStyle().bigText(
-                "Oreshnik is processing your request. Return to the app to send a follow-up or review progress."
-            ))
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(text))
             .setContentIntent(pending)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

@@ -36,10 +36,10 @@ jobs:
           yes | sdkmanager --licenses
           sdkmanager "platforms;android-36" "build-tools;36.0.0"
 
-      - name: Set up Gradle 8.13
+      - name: Set up Gradle 8.14.9
         uses: gradle/actions/setup-gradle@v6
         with:
-          gradle-version: '8.13'
+          gradle-version: '8.14.9'
 
       - name: Assemble debug and instrumentation APKs and run unit tests
         run: gradle --no-daemon assembleDebug testDebugUnitTest assembleDebugAndroidTest

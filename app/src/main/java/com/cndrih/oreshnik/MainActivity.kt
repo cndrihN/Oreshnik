@@ -800,7 +800,7 @@ class MainActivity : AppCompatActivity() {
         dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
             // Dismiss only the progress window. The coroutine and extraction keep running.
             dialog.dismiss()
-            toast("Workspace setup continues in the background. Check your notifications for progress.")
+            toastResource(R.string.toast_workspace_setup_continues_in_the_background_chec)
         }
         taskNotifications.runtimeProgress("Preparing Ubuntu Linux workspace runtime…", 0, 1)
         lifecycleScope.launch {
@@ -833,7 +833,7 @@ class MainActivity : AppCompatActivity() {
                 percent.text = "100% · Setup complete"
                 file.text = it
                 window.decorView.postDelayed({ if (!isFinishing) dialog.dismiss() }, 900)
-                toast("Ubuntu Linux runtime is ready")
+                toastResource(R.string.toast_ubuntu_linux_runtime_is_ready)
             }.onFailure { error ->
                 AppFileLogger.error("RuntimeInstaller", "First-run runtime extraction failed", error)
                 taskNotifications.runtimeFinished(false, error.message ?: "Runtime extraction failed. Open Oreshnik and retry setup.")
@@ -998,7 +998,7 @@ class MainActivity : AppCompatActivity() {
         setIntent(intent)
         if (intent.action == ACTION_REQUEST_SCREEN_RECORDING) {
             if (::prefs.isInitialized && prefs.aiScreenRecordingEnabled) requestScreenRecordingConsent()
-            else toast("Enable Allow screen recording in Oreshnik Settings first.")
+            else toastResource(R.string.toast_enable_allow_screen_recording_in_oreshnik_settin)
             return
         }
         val isOAuthReturn = intent.action ==
@@ -1020,13 +1020,13 @@ class MainActivity : AppCompatActivity() {
             val action = pendingMicAction
             pendingMicAction = null
             if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) action?.invoke()
-            else toast("Microphone permission is needed for voice mode")
+            else toastResource(R.string.toast_microphone_permission_is_needed_for_voice_mode)
         } else if (requestCode == requestNotificationPermission && grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
-            toast("Notifications are off. Enable them in Android app settings to receive background task updates.")
+            toastResource(R.string.toast_notifications_are_off_enable_them_in_android_app)
         }
         else if (requestCode == requestConnectorLocationPermission || requestCode == requestConnectorCalendarPermission) {
             if (grantResults.none { it == PackageManager.PERMISSION_GRANTED }) {
-                toast("Permission was not granted. You can enable it later in Android app settings.")
+                toastResource(R.string.toast_permission_was_not_granted_you_can_enable_it_lat)
             }
             connectors()
         }
@@ -1069,14 +1069,14 @@ class MainActivity : AppCompatActivity() {
                     com.cndrih.oreshnik.interview.ScreenRecordingService.start(this, resultCode, data)
                 }.onSuccess {
                     AppFileLogger.functionEvent("ScreenRecording", "projectionConsent", "GRANTED")
-                    toast("Screen recording started. Use the ongoing notification or Settings to stop.")
+                    toastResource(R.string.toast_screen_recording_started_use_the_ongoing_notific)
                 }.onFailure { error ->
                     AppFileLogger.error("ScreenRecording", "Unable to start the approved screen recording session", error)
                     toast("Screen recording could not start: ${error.message.orEmpty().take(140)}")
                 }
             } else {
                 AppFileLogger.functionEvent("ScreenRecording", "projectionConsent", "CANCELLED")
-                toast("Screen recording was not started.")
+                toastResource(R.string.toast_screen_recording_was_not_started)
             }
             return
         }
@@ -1140,12 +1140,12 @@ class MainActivity : AppCompatActivity() {
                 val selected = repository.cached().firstOrNull { it.url == repository.selectedUrl() }
                 if (selected == null || selected.protocol != "SOCKS5" || selected.status != "verified-on-device") {
                     repository.setEnabled(false)
-                    toast("Choose and verify a SOCKS5 server before starting the device VPN")
+                    toastResource(R.string.toast_choose_and_verify_a_socks5_server_before_startin)
                 } else {
                     repository.setEnabled(true)
                     val credentials = repository.credentials()
                     com.cndrih.oreshnik.network.OreshnikVpnService.start(this, selected.url, credentials.first, credentials.second)
-                    toast("Starting Oreshnik VPN…")
+                    toastResource(R.string.toast_starting_oreshnik_vpn)
                     lifecycleScope.launch {
                         val active = awaitVpnActive()
                         chat()
@@ -1154,7 +1154,7 @@ class MainActivity : AppCompatActivity() {
                 }
             } else {
                 com.cndrih.oreshnik.network.PublicProxyRepository(this).setEnabled(false)
-                toast("Android VPN permission was not granted")
+                toastResource(R.string.toast_android_vpn_permission_was_not_granted)
                 chat()
             }
             return
@@ -1163,7 +1163,7 @@ class MainActivity : AppCompatActivity() {
             if (resultCode == RESULT_OK) data?.data?.let { uri -> runCatching {
                 val output = contentResolver.openOutputStream(uri) ?: error("Unable to open export destination")
                 output.bufferedWriter().use { it.write(AppFileLogger.latestText(5000)) }
-                toast("Diagnostic log exported")
+                toastResource(R.string.toast_diagnostic_log_exported)
             }.onFailure { AppFileLogger.error("Diagnostics", "Log export failed", it); toast("Log export failed: ${it.message}") } }
             return
         }
@@ -1226,7 +1226,7 @@ class MainActivity : AppCompatActivity() {
                             contentResolver.openOutputStream(uri)?.bufferedWriter(Charsets.UTF_8)?.use { it.write(csv) }
                                 ?: error("Unable to open CSV destination")
                         }
-                    }.onSuccess { toast("Exported all 10,000 professional skills to CSV") }
+                    }.onSuccess { toastResource(R.string.toast_exported_all_10_000_professional_skills_to_csv) }
                         .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Catalogue CSV export failed: ${it.message}") }
                 }
                 return
@@ -1266,7 +1266,7 @@ class MainActivity : AppCompatActivity() {
                             runCatching {
                                 contentResolver.openOutputStream(uri)?.use { it.write(backup.toByteArray(Charsets.UTF_8)) }
                                     ?: error("Unable to open backup destination")
-                            }.onSuccess { toast("Database backup exported") }
+                            }.onSuccess { toastResource(R.string.toast_database_backup_exported) }
                                 .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Backup export failed: ${it.message}") }
                         }
                         .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Backup creation failed: ${it.message}") }
@@ -1315,7 +1315,7 @@ class MainActivity : AppCompatActivity() {
                                         dialog.show()
                                     }
                                     if (!approved) {
-                                        toast("Restore cancelled; no data or credentials were changed.")
+                                        toastResource(R.string.toast_restore_cancelled_no_data_or_credentials_were_ch)
                                         return@launch
                                     }
                                     runCatching {
@@ -1355,7 +1355,7 @@ class MainActivity : AppCompatActivity() {
                                 it.write(sessionJson(selected).toString(2).toByteArray(Charsets.UTF_8))
                             } ?: error("Unable to open export destination")
                         }
-                    }.onSuccess { toast("Conversation exported") }
+                    }.onSuccess { toastResource(R.string.toast_conversation_exported) }
                         .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Conversation export failed: ${it.message}") }
                     pendingExportSession = null
                 }
@@ -1408,7 +1408,7 @@ class MainActivity : AppCompatActivity() {
                     messages.clear()
                     messages.addAll(imported.messages)
                     chat()
-                    toast("Conversation imported")
+                    toastResource(R.string.toast_conversation_imported)
                 }
             }
         } catch (e: Exception) {
@@ -2386,7 +2386,7 @@ class MainActivity : AppCompatActivity() {
                                 .toTypedArray()
                             if (selectedUris.isEmpty()) {
                                 browserPanel?.handleFileResult(null)
-                                toast("Select at least one available chat attachment.")
+                                toastResource(R.string.toast_select_at_least_one_available_chat_attachment)
                             } else {
                                 AppFileLogger.functionEvent("Browser", "selectChatUploads", "SUCCESS",
                                     "selectedCount=${selectedUris.size} source=conversation_attachments")
@@ -2410,7 +2410,7 @@ class MainActivity : AppCompatActivity() {
                                     browserPanel?.handleFileResult(arrayOf(uri))
                                 } else {
                                     browserPanel?.handleFileResult(null)
-                                    toast("That chat attachment is no longer available.")
+                                    toastResource(R.string.toast_that_chat_attachment_is_no_longer_available)
                                 }
                             }
                         }
@@ -2511,6 +2511,10 @@ class MainActivity : AppCompatActivity() {
             body.addView(welcome, LinearLayout.LayoutParams(-1, 0, 1f))
         }
         messages.forEachIndexed { index, m -> bubble(m, index == messages.lastIndex) }
+        // Returning to a session whose task is still streaming restores the tokens received so far.
+        if (activeTaskJob?.isActive == true && streamBuffer.isNotEmpty()) {
+            showStreamedText(streamBuffer.toString())
+        }
         topBar.menu.findItem(R.id.action_chat_artifacts)?.isVisible =
             !incognito && artifactStore.forSession(sessionStore.activeId()).isNotEmpty()
         browserPanel?.let { panel ->
@@ -2720,7 +2724,7 @@ class MainActivity : AppCompatActivity() {
         }
         val webButton = if (webOn) roundIcon(R.drawable.ic_globe) {
             prefs.webSearchEnabled = false
-            toast("Web search off")
+            toastResource(R.string.toast_web_search_off)
             chat()
         }.apply {
             setPadding(dp(7), dp(7), dp(7), dp(7))
@@ -2734,7 +2738,7 @@ class MainActivity : AppCompatActivity() {
 
         val micButton = roundIcon(R.drawable.ic_composer_mic) {
             if (activeTaskJob?.isActive == true) {
-                toast("Voice input is unavailable while an agent task is running")
+                toastResource(R.string.toast_voice_input_is_unavailable_while_an_agent_task_i)
             } else {
                 val intent = Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                     putExtra(
@@ -2753,7 +2757,7 @@ class MainActivity : AppCompatActivity() {
                 } catch (e: Exception) {
                     AppFileLogger.warn("Voice", "Speech recognizer could not be launched.", e)
                     pendingDictation = null
-                    toast("Speech input isn't available on this device")
+                    toastResource(R.string.toast_speech_input_isn_t_available_on_this_device)
                 }
             }
         }
@@ -3229,13 +3233,13 @@ class MainActivity : AppCompatActivity() {
                     com.cndrih.oreshnik.network.OreshnikVpnService.stop(this@MainActivity)
                 }
                 routeChip.text = "Off"
-                toast("VPN / proxy routing stopped")
+                toastResource(R.string.toast_vpn_proxy_routing_stopped)
                 return@setOnCheckedChangeListener
             }
             val selected = proxyRepository.cached().firstOrNull { it.url == proxyRepository.selectedUrl() }
             if (selected == null || selected.status != "verified-on-device") {
                 setRouteSwitchChecked(false)
-                toast("Open Settings → Proxy / VPN servers and verify a server first")
+                toastResource(R.string.toast_open_settings_proxy_vpn_servers_and_verify_a_ser)
                 return@setOnCheckedChangeListener
             }
             val credentials = proxyRepository.credentials()
@@ -3267,7 +3271,7 @@ class MainActivity : AppCompatActivity() {
                     if (!fullVpn) {
                         proxyRepository.setEnabled(true)
                         routeChip.text = "Proxy active"
-                        toast("Oreshnik AI traffic is routed through the selected proxy")
+                        toastResource(R.string.toast_oreshnik_ai_traffic_is_routed_through_the_select)
                     } else {
                         // Android VPN excludes this package to prevent recursion, so explicitly route
                         // this app's AI connection through the same unauthenticated SOCKS5 endpoint.
@@ -3357,7 +3361,7 @@ class MainActivity : AppCompatActivity() {
                     button.isEnabled = true
                     result.onSuccess {
                         captureChip.text = if (rootAccessManager.enabled) "Off" else "Needs root"
-                        toast("Traffic capture stopped and iptables rules removed")
+                        toastResource(R.string.toast_traffic_capture_stopped_and_iptables_rules_remov)
                     }.onFailure { error ->
                         button.isChecked = true
                         captureChip.text = "Capturing"
@@ -3505,7 +3509,7 @@ class MainActivity : AppCompatActivity() {
             null,
             {
                 if (trafficCaptureManager.hasUsageStatsAccess()) {
-                    toast("Android Usage Access is already enabled")
+                    toastResource(R.string.toast_android_usage_access_is_already_enabled)
                 } else {
                     oreshnikAlertDialogBuilder(this@MainActivity)
                         .setTitle("Optional per-app network accounting")
@@ -3579,7 +3583,7 @@ class MainActivity : AppCompatActivity() {
             AppFileLogger.error("Attachment", "Android document picker could not be launched.", e)
             AppFileLogger.functionEvent("ChatAttachment", "pickMedia", "FAILED",
                 "requestCode=$code errorType=${e.javaClass.simpleName}")
-            toast("No file picker available")
+            toastResource(R.string.toast_no_file_picker_available)
         }
     }
 
@@ -3608,7 +3612,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             AppFileLogger.error("Attachment", "System camera capture could not be launched (video=$video).", e)
             pendingCapturePath = null
-            toast("No camera app available")
+            toastResource(R.string.toast_no_camera_app_available)
         }
     }
 
@@ -3633,7 +3637,7 @@ class MainActivity : AppCompatActivity() {
                     File(path).delete()
                     AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult", "FAILED",
                         "source=camera kind=${if (video) "video" else "image"}")
-                    toast("The camera file was empty or exceeded your configured attachment limit")
+                    toastResource(R.string.toast_the_camera_file_was_empty_or_exceeded_your_confi)
                 } else {
                     val reviewed = if (video) suspendCancellableCoroutine<Attachment?> { continuation ->
                         showVideoRangeDialog(att) { selected -> if (continuation.isActive) continuation.resume(selected) }
@@ -3644,7 +3648,7 @@ class MainActivity : AppCompatActivity() {
                     AppFileLogger.functionEvent("ChatAttachment", "handleAttachmentResult",
                         if (accepted) "SUCCESS" else if (reviewed == null) "CANCELLED" else "REJECTED",
                         "source=camera kind=${if (video) "video" else "image"} attached=$accepted pendingCount=${pendingAttachments.size} configuredMax=${prefs.maxChatAttachments}")
-                    if (reviewed != null && !accepted) toast("The configured chat attachment limit was reached")
+                    if (reviewed != null && !accepted) toastResource(R.string.toast_the_configured_chat_attachment_limit_was_reached)
                     chat()
                 }
             }
@@ -3702,7 +3706,7 @@ class MainActivity : AppCompatActivity() {
         val durationMs = AttachmentUtils.videoDurationMs(attachment.path)
         if (durationMs <= 0L) {
             deleteAttachmentFiles(attachment)
-            toast("This video could not be opened or its duration could not be read")
+            toastResource(R.string.toast_this_video_could_not_be_opened_or_its_duration_c)
             onSelected(null)
             return
         }
@@ -3866,7 +3870,7 @@ class MainActivity : AppCompatActivity() {
             }
             dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                 if (endMs <= startMs) {
-                    toast("Choose an end time after the start time")
+                    toastResource(R.string.toast_choose_an_end_time_after_the_start_time)
                     return@setOnClickListener
                 }
                 complete(attachment.copy(videoStartMs = startMs, videoEndMs = endMs))
@@ -3878,7 +3882,7 @@ class MainActivity : AppCompatActivity() {
             preview.visibility = View.GONE
             previewPoster.visibility = View.VISIBLE
             AppFileLogger.warn("VideoPreview", "VideoView playback failed (what=$what, extra=$extra); retaining decoded frame preview.")
-            toast("The video player could not decode this file. A frame preview is still available.")
+            toastResource(R.string.toast_the_video_player_could_not_decode_this_file_a_fr)
             true
         }
         preview.setOnPreparedListener { player ->
@@ -3945,7 +3949,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     if (activeTaskJob?.isActive == true) {
                         // Changing the color mode recreates the activity, which would cancel the running task.
-                        toast("Wait for the running task to finish before changing the color mode")
+                        toastResource(R.string.toast_wait_for_the_running_task_to_finish_before_chang)
                         return@setOnClickListener
                     }
                     prefs.themeMode = mode
@@ -3974,14 +3978,14 @@ class MainActivity : AppCompatActivity() {
         if (attachments.size > prefs.maxChatAttachments) {
             AppFileLogger.functionEvent("ChatAttachment", "validateSendLimits", "REJECTED",
                 "attachmentCount=${attachments.size} configuredMax=${prefs.maxChatAttachments}")
-            toast("This message exceeds your configured ${prefs.maxChatAttachments}-file attachment limit")
+            toast(getString(R.string.toast_attachment_count_limit, prefs.maxChatAttachments))
             return
         }
         val oversizedAttachment = attachments.firstOrNull { File(it.path).length() > AttachmentUtils.maxFileBytes(this) }
         if (oversizedAttachment != null) {
             AppFileLogger.functionEvent("ChatAttachment", "validateSendLimits", "REJECTED",
                 "reason=size_limit extension=${oversizedAttachment.name.substringAfterLast('.', "").lowercase().take(12)}")
-            toast("An attachment exceeds your configured ${prefs.maxChatAttachmentSizeMb} MB file-size limit")
+            toast(getString(R.string.toast_attachment_size_limit, prefs.maxChatAttachmentSizeMb))
             return
         }
         val taskState = application as OreshnikApplication
@@ -3996,28 +4000,32 @@ class MainActivity : AppCompatActivity() {
         val submissionElapsed = android.os.SystemClock.elapsedRealtime()
         if (activeTaskJob?.isActive == true) {
             if (attachments.isNotEmpty()) {
-                toast("Text follow-ups are supported while a task is running. Add media after this task finishes.")
+                toastResource(R.string.toast_text_follow_ups_are_supported_while_a_task_is_ru)
                 return
             }
             if (text.isBlank()) return
             if (!taskState.activeAgentIncognito && sessionStore.activeId() != taskState.activeAgentSessionId) {
-                toast("The running task belongs to another chat. Return to that conversation to send a follow-up.")
+                toastResource(R.string.toast_the_running_task_belongs_to_another_chat_return)
                 return
             }
             val placeholderAt = taskState.activeAgentPlaceholderTimestamp
                 ?.let { timestamp -> messages.indexOfFirst { it.role == "assistant" && it.createdAt == timestamp } }
                 ?.takeIf { it >= 0 }
             if (placeholderAt == null) {
-                toast("This task's conversation is not available in the current chat. Return to the original conversation.")
+                toastResource(R.string.toast_this_task_s_conversation_is_not_available_in_the)
                 return
             }
             val followUp = ChatMessage("user", text.trim(), taskState.nextChatMessageTimestamp())
-            if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
+            val activeTaskScope = taskState.conversationKey(
+                taskState.activeAgentSessionId,
+                taskState.activeAgentIncognito
+            )
+            if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed, activeTaskScope)) {
                 AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event for the active task.")
                 return
             }
             if (!taskState.agentTaskFollowUpGate.offer(followUp)) {
-                toast("The model is finishing its response. Send your next message after it completes.")
+                toastResource(R.string.toast_the_model_is_finishing_its_response_send_your_ne)
                 return
             }
             messages.add(placeholderAt, followUp)
@@ -4025,24 +4033,38 @@ class MainActivity : AppCompatActivity() {
             draftText = ""
             // The task coroutine persists accepted follow-ups with its own serialized session snapshot.
             chat()
-            toast("Follow-up added to the current task")
+            toastResource(R.string.toast_follow_up_added_to_the_current_task)
             return
         }
         if ((agentProfileStore.active().model.ifBlank { prefs.model }).isBlank()) {
-            oreshnikAlertDialogBuilder(this).setMessage("Choose a model in Settings first.")
+            oreshnikAlertDialogBuilder(this).setMessage(getString(R.string.toast_choose_model_first))
                 .setPositiveButton("Open settings") { _, _ -> settings() }.setNegativeButton("Cancel", null).show()
             return
         }
-        if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed)) {
+        val isIncognito = incognito
+        val taskSessionId = if (isIncognito) null else sessionStore.activeId()
+        val submissionScope = taskState.conversationKey(taskSessionId, isIncognito)
+        if (!taskState.chatSubmissionGate.accept(submissionFingerprint, submissionElapsed, submissionScope)) {
             AppFileLogger.info("AgentTask", "Ignored duplicate composer submission event.")
             return
         }
-        val isIncognito = incognito
+        // Reject before mutating the transcript when this conversation already has a live task or
+        // the process-wide concurrency bound is full.
+        when (val rejection = taskState.taskStartRejection(taskSessionId, isIncognito)) {
+            is AgentTaskRegistration.ConversationBusy -> {
+                toastResource(R.string.toast_a_task_is_already_running_in_this_conversation)
+                return
+            }
+            is AgentTaskRegistration.CapacityReached -> {
+                toast(getString(R.string.toast_task_concurrency_limit, rejection.maxConcurrent))
+                return
+            }
+            else -> Unit
+        }
         val attachmentNames = attachments.joinToString { it.name }
         val userMessage = ChatMessage("user", text.ifBlank { attachmentNames }, taskState.nextChatMessageTimestamp())
         pendingAttachments.clear()
         draftText = ""
-        val taskSessionId = if (isIncognito) null else sessionStore.activeId()
         val taskExtrasSessionId = taskSessionId
             ?: if (isIncognito) MessageExtrasStore.INCOGNITO_SESSION_ID else MessageExtrasStore.UNASSIGNED_SESSION_ID
         messages.add(userMessage)
@@ -4149,7 +4171,7 @@ class MainActivity : AppCompatActivity() {
                     conversationId = taskSessionId.orEmpty(),
                     placeholderTimestamp = placeholder.createdAt
                 )
-                taskExecutionState.runId = runId.ifBlank { null }
+                appTaskState.bindAgentRunId(taskExecutionState, runId.ifBlank { null })
                 trace("info", "Task accepted", "Agent: ${taskAgent.name} · Model: $taskModel")
                 val activeAgent = agentProfileStore.active()
                 val taskRequiresSwarm = com.cndrih.oreshnik.agents.WorkspaceTaskPolicy.requiresSwarm(text)
@@ -5239,6 +5261,11 @@ class MainActivity : AppCompatActivity() {
                     taskState.removeAgentExecution(taskExecutionState)
                     if (!taskState.hasActiveAgentTasks()) {
                         com.cndrih.oreshnik.notifications.AgentTaskForegroundService.stop(applicationContext)
+                    } else {
+                        // Keep the foreground service alive and refresh its notification while
+                        // another conversation's task is still running.
+                        runCatching { com.cndrih.oreshnik.notifications.AgentTaskForegroundService.start(applicationContext) }
+                            .onFailure { AppFileLogger.error("AgentTaskService", "Could not refresh the background task foreground service.", it) }
                     }
                     taskState.refreshForegroundChat(taskSessionId, isIncognito, taskMessages.toList(), placeholder.createdAt)
                 }
@@ -6468,7 +6495,7 @@ class MainActivity : AppCompatActivity() {
                 addView(content, FrameLayout.LayoutParams(-1, -1))
                 setOnClickListener {
                     runCatching { startExternalActivity(Intent(Intent.ACTION_VIEW, Uri.parse(seeMoreUrl))) }
-                        .onFailure { toast("Unable to open the search source in your browser.") }
+                        .onFailure { toastResource(R.string.toast_unable_to_open_the_search_source_in_your_browser) }
                 }
             }
             deck.addView(seeMore, LinearLayout.LayoutParams(dp(142), dp(150)).apply { marginEnd = dp(4) })
@@ -6703,7 +6730,7 @@ class MainActivity : AppCompatActivity() {
         if (item.kind == "app" && item.packageName.isNotBlank()) {
             val launch = packageManager.getLaunchIntentForPackage(item.packageName)
             if (launch == null) {
-                toast("This app has no launchable activity")
+                toastResource(R.string.toast_this_app_has_no_launchable_activity)
             } else {
                 runCatching { startExternalActivity(launch) }.onFailure { toast("Unable to open ${item.title}") }
             }
@@ -6712,7 +6739,7 @@ class MainActivity : AppCompatActivity() {
         if (item.localPath.isNotBlank()) {
             val file = trustedLocalRichFile(item)
             if (file == null) {
-                toast("This local file is no longer available or is outside Oreshnik's trusted storage folders")
+                toastResource(R.string.toast_this_local_file_is_no_longer_available_or_is_out)
                 return
             }
             oreshnikAlertDialogBuilder(this)
@@ -6734,7 +6761,7 @@ class MainActivity : AppCompatActivity() {
         val destination = if (preview && item.kind == "image" && item.sourceUrl.isNotBlank()) {
             item.sourceUrl
         } else item.url.ifBlank { item.sourceUrl }
-        if (destination.isNotBlank()) openUrl(destination) else toast("No preview link is available")
+        if (destination.isNotBlank()) openUrl(destination) else toastResource(R.string.toast_no_preview_link_is_available)
     }
 
     /**
@@ -6744,7 +6771,7 @@ class MainActivity : AppCompatActivity() {
     internal fun openUrl(url: String) {
         val uri = runCatching { Uri.parse(url.trim()) }.getOrNull() ?: return
         if (uri.scheme?.lowercase() !in setOf("http", "https") || uri.host.isNullOrBlank()) {
-            toast("Only valid HTTP or HTTPS links can be opened")
+            toastResource(R.string.toast_only_valid_http_or_https_links_can_be_opened)
             return
         }
         oreshnikAlertDialogBuilder(this)
@@ -6759,13 +6786,13 @@ class MainActivity : AppCompatActivity() {
                     startExternalActivity(Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE))
                 } catch (e: Exception) {
                     AppFileLogger.warn("Navigation", "External browser could not open the requested link.", e)
-                    toast("No external browser can open this link")
+                    toastResource(R.string.toast_no_external_browser_can_open_this_link)
                 }
             }
             .setNegativeButton("Copy Link") { _, _ ->
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Link", url))
-                toast("Link copied")
+                toastResource(R.string.toast_link_copied)
             }
             .show()
     }
@@ -6892,7 +6919,7 @@ class MainActivity : AppCompatActivity() {
                 setOnClickListener {
                     val task = activeTaskJob
                     if (task?.isActive == true) {
-                        toast("Stopping agent task…")
+                        toastResource(R.string.toast_stopping_agent_task)
                         task.cancel()
                     }
                 }
@@ -7131,7 +7158,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Re-run the last user turn: drop the latest reply and ask the model again with the same text and attachments. */
     internal fun retryLast() {
-        if (activeTaskJob?.isActive == true) { toast("A task is already running"); return }
+        if (activeTaskJob?.isActive == true) { toastResource(R.string.toast_a_task_is_already_running); return }
         val lastAssistant = messages.indexOfLast { it.role == "assistant" }
         if (lastAssistant < 0) return
         val userIndex = (lastAssistant downTo 0).firstOrNull { messages[it].role == "user" } ?: return
@@ -7144,7 +7171,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     internal fun toggleIncognito() {
-        if (activeTaskJob?.isActive == true) { toast("Wait for the running task to finish first"); return }
+        if (activeTaskJob?.isActive == true) { toastResource(R.string.toast_wait_for_the_running_task_to_finish_first); return }
         incognito = !incognito
         messages.clear()
         pendingAttachments.toList().forEach { attachment ->
@@ -7155,7 +7182,7 @@ class MainActivity : AppCompatActivity() {
         draftText = ""
         extrasStore.clearMemory()
         if (incognito) {
-            toast("Incognito chat: this conversation won't be saved")
+            toastResource(R.string.toast_incognito_chat_this_conversation_won_t_be_saved)
             chat()
         } else {
             lifecycleScope.launch {
@@ -7183,15 +7210,15 @@ class MainActivity : AppCompatActivity() {
 
     internal fun openInterviewAssistant() {
         if (!prefs.aiInterviewAssistantEnabled) {
-            toast("Enable Floating interview assistant in Settings first.")
+            toastResource(R.string.toast_enable_floating_interview_assistant_in_settings)
             return
         }
         if (!prefs.aiInterviewAudioEnabled && !prefs.aiScreenObservationEnabled) {
-            toast("Enable Live microphone analysis or Live screen observation in Settings first.")
+            toastResource(R.string.toast_enable_live_microphone_analysis_or_live_screen_o)
             return
         }
         if (!Settings.canDrawOverlays(this)) {
-            toast("Allow Oreshnik to display over other apps, then open the assistant again.")
+            toastResource(R.string.toast_allow_oreshnik_to_display_over_other_apps_then_o)
             startExternalActivity(Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:" + packageName)
@@ -7207,7 +7234,7 @@ class MainActivity : AppCompatActivity() {
         if (!prefs.aiInterviewAudioEnabled && prefs.aiScreenObservationEnabled &&
             (Build.VERSION.SDK_INT < 30 || DeviceUseAccessibilityService.current == null)
         ) {
-            toast("Enable Oreshnik Device Use in Android Accessibility settings to use Visual mode.")
+            toastResource(R.string.toast_enable_oreshnik_device_use_in_android_accessibil)
             startExternalActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             return
         }
@@ -7252,11 +7279,11 @@ class MainActivity : AppCompatActivity() {
 
     internal fun requestScreenRecordingConsent() {
         if (!prefs.aiScreenRecordingEnabled) {
-            toast("Enable Allow screen recording in Settings first.")
+            toastResource(R.string.toast_enable_allow_screen_recording_in_settings_first)
             return
         }
         if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
-            toast("A screen recording is already active.")
+            toastResource(R.string.toast_a_screen_recording_is_already_active)
             return
         }
         runCatching {
@@ -7271,7 +7298,7 @@ class MainActivity : AppCompatActivity() {
     internal fun openLastScreenRecording() {
         val recording = com.cndrih.oreshnik.interview.ScreenRecordingService.lastRecording(this)
         if (recording == null) {
-            toast("No saved screen recording was found.")
+            toastResource(R.string.toast_no_saved_screen_recording_was_found)
             return
         }
         runCatching {
@@ -7564,13 +7591,13 @@ class MainActivity : AppCompatActivity() {
 
     /** Hands-free voice conversation: speech-to-text -> active OpenAI-compatible model -> text-to-speech. */
     internal fun startVoiceMode() {
-        if (activeTaskJob?.isActive == true) { toast("Wait for the running task to finish first"); return }
-        if ((agentProfileStore.active().model.ifBlank { prefs.model }).isBlank()) { toast("Choose a model in Settings first."); return }
+        if (activeTaskJob?.isActive == true) { toastResource(R.string.toast_wait_for_the_running_task_to_finish_first); return }
+        if ((agentProfileStore.active().model.ifBlank { prefs.model }).isBlank()) { toastResource(R.string.toast_choose_a_model_in_settings_first); return }
         withMicPermission {
             // A task may have started while Android's permission dialog was open.
             if (activeTaskJob?.isActive == true || isFinishing || isDestroyed) {
                 pendingMicAction = null
-                toast("Voice mode is unavailable while an agent task is running")
+                toastResource(R.string.toast_voice_mode_is_unavailable_while_an_agent_task_is)
                 return@withMicPermission
             }
             val voiceSessionId = if (incognito) null else sessionStore.activeId()
@@ -8461,7 +8488,7 @@ class MainActivity : AppCompatActivity() {
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 val label = name.text?.toString()?.trim().orEmpty()
-                if (label.isBlank()) { toast("Agent name is required"); return@setPositiveButton }
+                if (label.isBlank()) { toastResource(R.string.toast_agent_name_is_required); return@setPositiveButton }
                 val profile = AgentProfile(
                     id = existing?.id ?: UUID.randomUUID().toString(),
                     name = label,
@@ -8632,7 +8659,7 @@ class MainActivity : AppCompatActivity() {
         results.forEach { skill ->
             val add = iconButton(if (savedIds.contains(skill.id)) R.drawable.ic_check else R.drawable.ic_plus, "Add skill") { }
             add.setOnClickListener {
-                if (skillStore.list().any { it.id == skill.id }) toast("Skill already in your library")
+                if (skillStore.list().any { it.id == skill.id }) toastResource(R.string.toast_skill_already_in_your_library)
                 else runCatching {
                     skillStore.save(skill)
                     val active = agentProfileStore.active()
@@ -8661,7 +8688,7 @@ class MainActivity : AppCompatActivity() {
             actions = listOf(
                 iconButton(R.drawable.ic_save, "Save memory") {
                     runCatching { memoryStore.save(agent.id, editor.text?.toString().orEmpty()) }
-                        .onSuccess { toast("Agent memory saved"); memories() }
+                        .onSuccess { toastResource(R.string.toast_agent_memory_saved); memories() }
                         .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save memory: ${it.message}") }
                 },
                 overflowButton(listOf("Clear memory" to {
@@ -8681,7 +8708,7 @@ class MainActivity : AppCompatActivity() {
         oreshnikAlertDialogBuilder(this).setTitle(if (existing == null) "New skill" else "Edit skill")
             .setView(layout).setNegativeButton("Cancel", null).setPositiveButton("Save") { _, _ ->
                 val label = name.editableText?.toString()?.trim().orEmpty()
-                if (label.isBlank()) { toast("Skill name is required"); return@setPositiveButton }
+                if (label.isBlank()) { toastResource(R.string.toast_skill_name_is_required); return@setPositiveButton }
                 val savedSkill = AgentSkill(existing?.id ?: UUID.randomUUID().toString(), label,
                     description.editableText?.toString().orEmpty(), instructions.editableText?.toString().orEmpty(),
                     existing?.enabled ?: true, category = existing?.category ?: "Custom",
@@ -8711,7 +8738,7 @@ class MainActivity : AppCompatActivity() {
                         add("Export current conversation" to {
                             lifecycleScope.launch {
                                 val current = withContext(Dispatchers.IO) { sessionStore.findFromRoom(active.id) }
-                                if (current == null) toast("The active conversation could not be loaded for export.")
+                                if (current == null) toastResource(R.string.toast_the_active_conversation_could_not_be_loaded_for)
                                 else exportSession(current)
                             }
                         })
@@ -8812,7 +8839,7 @@ class MainActivity : AppCompatActivity() {
                 throw cancelled
             } catch (error: Exception) {
                 AppFileLogger.error("ConversationStore", "Could not create a new conversation.", error)
-                toast("Couldn't create a new chat. Please try again.")
+                toastResource(R.string.toast_couldn_t_create_a_new_chat_please_try_again)
             }
         }
     }
@@ -9426,7 +9453,7 @@ class MainActivity : AppCompatActivity() {
     internal fun browseConnectors() {
         AppFileLogger.functionEvent("Screen", "browseConnectors", "ENTER", "")
         if (!mcpToolPolicyStore.discoveryEnabled()) {
-            toast("Connector discovery is turned off. Enable it on the Connectors screen to browse the directory.")
+            toastResource(R.string.toast_connector_discovery_is_turned_off_enable_it_on_t)
             return
         }
         resetBody()
@@ -9816,7 +9843,7 @@ class MainActivity : AppCompatActivity() {
                 val endpoint = endpointField.text?.toString()?.trim().orEmpty()
                 val parsed = Uri.parse(endpoint)
                 if (label.isBlank() || parsed.scheme != "https" || parsed.host.isNullOrBlank()) {
-                    toast("Enter a connector name and a valid HTTPS MCP server URL.")
+                    toastResource(R.string.toast_enter_a_connector_name_and_a_valid_https_mcp_ser)
                     return@setOnClickListener
                 }
                 val id = existing?.id ?: UUID.randomUUID().toString()
@@ -9824,7 +9851,7 @@ class MainActivity : AppCompatActivity() {
                     !existing.endpoint.trim().trimEnd('/').equals(endpoint.trim().trimEnd('/'), ignoreCase = true)
                 val existingAccounts = if (endpointChanged) mcpAccountStore.list(id) else emptyList()
                 if (endpointChanged && (mcpAccountStore.hasUnreadableData() || existingAccounts.isNotEmpty())) {
-                    toast("This connector has saved accounts and credentials. Remove those accounts first, or create a separate connector for the new endpoint.")
+                    toastResource(R.string.toast_this_connector_has_saved_accounts_and_credential)
                     return@setOnClickListener
                 }
                 val updated = McpServerProfile(
@@ -9941,7 +9968,7 @@ class MainActivity : AppCompatActivity() {
                 (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
                     ClipData.newPlainText("MCP endpoint", current.endpoint)
                 )
-                toast("Connector URL copied")
+                toastResource(R.string.toast_connector_url_copied)
             }),
             titleSize = 16f,
             subSize = 13f
@@ -10388,7 +10415,7 @@ class MainActivity : AppCompatActivity() {
         val profile = pendingGoogleMcpProfile
         val account = pendingGoogleMcpAccount
         if (profile == null || account == null) {
-            toast("Google sign-in state expired. Start connecting the account again.")
+            toastResource(R.string.toast_google_sign_in_state_expired_start_connecting_th)
             clearPendingGoogleWorkspaceSignIn()
             return
         }
@@ -10673,7 +10700,7 @@ class MainActivity : AppCompatActivity() {
         saveButton.setOnClickListener {
             val requestedAlias = aliasField.text?.toString()?.trim().orEmpty()
             if (requestedAlias.isBlank()) {
-                toast("Enter an account name.")
+                toastResource(R.string.toast_enter_an_account_name)
                 return@setOnClickListener
             }
             val alias = runCatching { mcpAccountStore.uniqueAlias(profile.id, requestedAlias) }
@@ -10686,7 +10713,7 @@ class MainActivity : AppCompatActivity() {
                 aliasField.setText(alias)
             }
             if (profile.endpoint.isBlank() || !profile.endpoint.startsWith("https://")) {
-                toast("Add a valid HTTPS MCP endpoint before signing in.")
+                toastResource(R.string.toast_add_a_valid_https_mcp_endpoint_before_signing_in)
                 return@setOnClickListener
             }
             val mode = authMode.selectedItemPosition
@@ -10713,7 +10740,7 @@ class MainActivity : AppCompatActivity() {
                     val token = bearerField.text?.toString()?.trim().orEmpty()
                     if (token.isBlank()) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter the bearer token for this account.")
+                        toastResource(R.string.toast_enter_the_bearer_token_for_this_account)
                         return@setOnClickListener
                     }
                     mcpCredentialVault.saveAccountBearer(account.id, token)
@@ -10725,7 +10752,7 @@ class MainActivity : AppCompatActivity() {
                     if (headerName.isBlank() || headerValue.isBlank() ||
                         headerName.equals("Authorization", ignoreCase = true)) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter a valid custom HTTP header name and value.")
+                        toastResource(R.string.toast_enter_a_valid_custom_http_header_name_and_value)
                         return@setOnClickListener
                     }
                     val headerAccount = account.copy(authMode = "header", headerName = headerName)
@@ -10743,7 +10770,7 @@ class MainActivity : AppCompatActivity() {
                     val password = basicPasswordField.text?.toString().orEmpty()
                     if (username.isBlank() || password.isBlank()) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter the HTTP Basic username and password or Application Password.")
+                        toastResource(R.string.toast_enter_the_http_basic_username_and_password_or_ap)
                         return@setOnClickListener
                     }
                     val basicAccount = account.copy(authMode = "basic", authUsername = username)
@@ -10757,7 +10784,7 @@ class MainActivity : AppCompatActivity() {
                             .split(Regex("\\s+")).filter { it.isNotBlank() }
                         if (scopes.isEmpty()) {
                             mcpAccountStore.remove(account.id)
-                            toast("Select at least one Google Workspace permission.")
+                            toastResource(R.string.toast_select_at_least_one_google_workspace_permission)
                             return@setOnClickListener
                         }
                         saveButton.isEnabled = false
@@ -10781,16 +10808,16 @@ class MainActivity : AppCompatActivity() {
                     if ((registration == McpConnectorManifest.Registration.BYO_CLIENT ||
                         registration == McpConnectorManifest.Registration.CIMD) && clientId.isNullOrBlank()) {
                         mcpAccountStore.remove(account.id)
-                        toast("Enter the OAuth client ID or Client ID Metadata Document URL.")
+                        toastResource(R.string.toast_enter_the_oauth_client_id_or_client_id_metadata)
                         return@setOnClickListener
                     }
                     if (isFigmaConnector(profile) && registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
-                        toast("Enter the Figma OAuth client secret from your Figma developer app.")
+                        toastResource(R.string.toast_enter_the_figma_oauth_client_secret_from_your_fi)
                         return@setOnClickListener
                     }
                     if (isGitHubMcpConnector(profile) &&
                         registration == McpConnectorManifest.Registration.BYO_CLIENT && clientSecret.isBlank()) {
-                        toast("Enter the client secret from your GitHub OAuth App.")
+                        toastResource(R.string.toast_enter_the_client_secret_from_your_github_oauth_a)
                         return@setOnClickListener
                     }
                     saveButton.isEnabled = false
@@ -10930,13 +10957,13 @@ class MainActivity : AppCompatActivity() {
             dialog.setOnShowListener {
                 dialog.getButton(android.content.DialogInterface.BUTTON_POSITIVE).setOnClickListener {
                     runCatching { launchOAuthBrowser(device.verificationUri) }
-                        .onFailure { toast("Open github.com/login/device and enter the code shown here.") }
+                        .onFailure { toastResource(R.string.toast_open_github_com_login_device_and_enter_the_code) }
                 }
                 dialog.getButton(android.content.DialogInterface.BUTTON_NEUTRAL).setOnClickListener {
                     (getSystemService(CLIPBOARD_SERVICE) as? ClipboardManager)?.setPrimaryClip(
                         ClipData.newPlainText("GitHub device code", device.userCode)
                     )
-                    toast("GitHub code copied.")
+                    toastResource(R.string.toast_github_code_copied)
                 }
             }
             dialog.show()
@@ -11042,14 +11069,14 @@ class MainActivity : AppCompatActivity() {
                 if (existing.authorizationServer == "https://github.com" && !isGitHubMcpConnector(profile)) {
                     val clientId = existing.clientId
                     if (clientId.isNullOrBlank()) {
-                        toast("The saved GitHub account is missing its OAuth client ID. Add a new GitHub account.")
+                        toastResource(R.string.toast_the_saved_github_account_is_missing_its_oauth_cl)
                     } else {
                         startGitHubDeviceFlow(profile, account, clientId, scopes)
                     }
                     return@setPositiveButton
                 }
                 if (scopes.isEmpty()) {
-                    toast("Enter at least one permission scope.")
+                    toastResource(R.string.toast_enter_at_least_one_permission_scope)
                     return@setPositiveButton
                 }
                 lifecycleScope.launch {
@@ -11068,7 +11095,7 @@ class MainActivity : AppCompatActivity() {
                         mcpCredentialVault.savePendingOAuth(account.id, McpOAuthClient(context = applicationContext).serializePending(pending))
                         runCatching { launchOAuthBrowser(pending.authorizationUrl) }.onFailure {
                             mcpCredentialVault.clearPendingOAuth(account.id)
-                            toast("No browser is available to complete sign-in.")
+                            toastResource(R.string.toast_no_browser_is_available_to_complete_sign_in)
                         }
                     }.onFailure { error ->
                         oreshnikAlertDialogBuilder(this@MainActivity)
@@ -11096,7 +11123,7 @@ class MainActivity : AppCompatActivity() {
         }
         if (pendingAccount == null) {
             AppFileLogger.warn("McpOAuth", "Callback did not match any saved pending authorization; state value was not logged.")
-            toast("OAuth sign-in could not be matched to a pending account. Start again from Connectors.")
+            toastResource(R.string.toast_oauth_sign_in_could_not_be_matched_to_a_pending)
             return
         }
         val (account, pending) = pendingAccount
@@ -11157,7 +11184,7 @@ class MainActivity : AppCompatActivity() {
                         "account=${savedAccount.id.take(8)} endpointHost=${profile.endpoint.substringAfter("://").substringBefore('/')}")
                     connectMcp(profile, savedAccount)
                 } else {
-                    toast("OAuth completed, but the saved connector account could not be found.")
+                    toastResource(R.string.toast_oauth_completed_but_the_saved_connector_account)
                 }
             }.onFailure { error ->
                 mcpCredentialVault.clearPendingOAuth(account.id)
@@ -11754,14 +11781,14 @@ class MainActivity : AppCompatActivity() {
 
     // ---------------------------------------------------------------------------------- project list
     internal fun shareConversation() {
-        if (messages.isEmpty()) { toast("Nothing to share yet"); return }
+        if (messages.isEmpty()) { toastResource(R.string.toast_nothing_to_share_yet); return }
         val text = messages.filterNot { it.isTransientNotice }.joinToString("\n\n") { (if (it.role == "user") "You: " else "Oreshnik: ") + it.content }
         startExternalActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_TEXT, text) }, "Share conversation"))
     }
 
     internal fun showConversationOutline() {
         val items = messages.filter { it.role == "user" }.map { it.content.lineSequence().firstOrNull().orEmpty().take(80).ifBlank { "(attachment)" } }
-        if (items.isEmpty()) { toast("No messages in this conversation yet"); return }
+        if (items.isEmpty()) { toastResource(R.string.toast_no_messages_in_this_conversation_yet); return }
         oreshnikAlertDialogBuilder(this).setTitle("Conversation outline")
             .setItems(items.toTypedArray()) { _, which ->
                 // Jump roughly to the chosen exchange.
@@ -12069,7 +12096,7 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Save") { _, _ ->
                         val value = field.text?.toString()?.toIntOrNull()
-                        if (value == null || value !in 1..8) toast("Enter a whole number from 1 to 8.")
+                        if (value == null || value !in 1..8) toastResource(R.string.toast_enter_a_whole_number_from_1_to_8)
                         else {
                             prefs.maxChatAttachments = value
                             AppFileLogger.functionEvent("ChatAttachmentSettings", "maxAttachments", "UPDATED", "value=$value")
@@ -12096,7 +12123,7 @@ class MainActivity : AppCompatActivity() {
                     .setNegativeButton("Cancel", null)
                     .setPositiveButton("Save") { _, _ ->
                         val value = field.text?.toString()?.toIntOrNull()
-                        if (value == null || value !in 1..500) toast("Enter a whole number from 1 to 500.")
+                        if (value == null || value !in 1..500) toastResource(R.string.toast_enter_a_whole_number_from_1_to_500)
                         else {
                             prefs.maxChatAttachmentSizeMb = value
                             AppFileLogger.functionEvent("ChatAttachmentSettings", "maxFileSizeMb", "UPDATED", "value=$value")
@@ -12146,7 +12173,7 @@ class MainActivity : AppCompatActivity() {
                     .setPositiveButton("Save") { _, _ ->
                         val value = field.text?.toString()?.toIntOrNull()
                         if (value == null || value !in 1..64) {
-                            toast("Enter a whole number from 1 to 64.")
+                            toastResource(R.string.toast_enter_a_whole_number_from_1_to_64)
                         } else {
                             prefs.maxConcurrentSubagents = value
                             AppFileLogger.functionEvent(
@@ -12293,7 +12320,7 @@ class MainActivity : AppCompatActivity() {
             lifecycleScope.launch {
                 val result = runCatching { withContext(Dispatchers.IO) { api.listModels() } }
                 result.onSuccess { list ->
-                    if (list.isEmpty()) toast("No models returned")
+                    if (list.isEmpty()) toastResource(R.string.toast_no_models_returned)
                     else oreshnikAlertDialogBuilder(this@MainActivity).setTitle("Available models")
                         .setItems(list.toTypedArray()) { _, i ->
                             model.setText(list[i])
@@ -12313,7 +12340,7 @@ class MainActivity : AppCompatActivity() {
             actions = listOf(
                 iconButton(R.drawable.ic_save, "Save connection") {
                     runCatching { saveProviderFields() }
-                        .onSuccess { toast("Provider settings saved securely") }
+                        .onSuccess { toastResource(R.string.toast_provider_settings_saved_securely) }
                         .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save provider: ${it.message}") }
                 },
                 overflowButton(listOf(
@@ -12508,10 +12535,10 @@ class MainActivity : AppCompatActivity() {
             chip = if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) "Stop" else "Record",
             onClick = {
                 if (!prefs.aiScreenRecordingEnabled) {
-                    toast("Enable Allow screen recording first.")
+                    toastResource(R.string.toast_enable_allow_screen_recording_first)
                 } else if (com.cndrih.oreshnik.interview.ScreenRecordingService.isRecording) {
                     com.cndrih.oreshnik.interview.ScreenRecordingService.stop(this)
-                    toast("Stopping screen recording…")
+                    toastResource(R.string.toast_stopping_screen_recording)
                     settings()
                 } else {
                     requestScreenRecordingConsent()
@@ -12832,7 +12859,7 @@ class MainActivity : AppCompatActivity() {
                             .setPositiveButton("Save") { _, _ ->
                                 val custom = customInput.text?.toString()?.toIntOrNull()
                                 if (custom == null || custom !in 12..5_000) {
-                                    toast("Enter a whole number between 12 and 5,000.")
+                                    toastResource(R.string.toast_enter_a_whole_number_between_12_and_5_000)
                                 } else {
                                     prefs.maxAgentSteps = custom
                                     AppFileLogger.info("AgentSafety", "Custom maximum agent steps set to $custom")
@@ -12963,7 +12990,7 @@ class MainActivity : AppCompatActivity() {
             setOnCheckedChangeListener { button, checked ->
                 if (!checked && trafficCaptureManager.isEnabled()) {
                     button.isChecked = true
-                    toast("Stop Traffic capture first so Oreshnik can remove its iptables rules safely.")
+                    toastResource(R.string.toast_stop_traffic_capture_first_so_oreshnik_can_remov)
                 } else prefs.rootAccessEnabled = checked
             }
         }
@@ -12976,7 +13003,7 @@ class MainActivity : AppCompatActivity() {
         }, chip = if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) "Granted" else "Optional", onClick = {
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
                 ensureNotificationPermission()
-            } else toast("Notification permission is already granted")
+            } else toastResource(R.string.toast_notification_permission_is_already_granted)
         })
         device.row("Manage Android permissions", "Open Oreshnik's system permission page to review microphone, notifications and other grants.", onClick = {
             startExternalActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + packageName)))
@@ -13271,8 +13298,11 @@ class MainActivity : AppCompatActivity() {
         profiles.forEach { profile ->
             val active = profile.id == providerProfileStore.activeId()
             fun use() {
-                if (activeTaskJob?.isActive == true) {
-                    toast("Stop the running task before switching providers")
+                // Provider profiles are process-global; block switching while any conversation's task runs.
+                if (activeTaskJob?.isActive == true ||
+                    (application as? OreshnikApplication)?.hasActiveAgentTasks() == true
+                ) {
+                    toastResource(R.string.toast_stop_the_running_task_before_switching_providers)
                 } else {
                     providerProfileStore.setActive(profile.id)
                     applyProviderProfile(profile)
@@ -13323,7 +13353,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Save") { _, _ ->
                 val label = name.text?.toString()?.trim().orEmpty()
                 val endpoint = url.text?.toString()?.trim().orEmpty()
-                if (label.isBlank()) { toast("Provider name is required"); return@setPositiveButton }
+                if (label.isBlank()) { toastResource(R.string.toast_provider_name_is_required); return@setPositiveButton }
                 val profile = ProviderProfile(
                     id = existing?.id ?: UUID.randomUUID().toString(),
                     name = label,
@@ -13337,7 +13367,7 @@ class MainActivity : AppCompatActivity() {
                     if (key.text?.isNotBlank() == true) vault.save(key.text.toString(), profile.id)
                     if (existing == null && providerProfileStore.list().size == 1) providerProfileStore.setActive(profile.id)
                     if (profile.id == providerProfileStore.activeId()) applyProviderProfile(profile)
-                }.onSuccess { providerProfiles(); toast("Provider profile saved") }
+                }.onSuccess { providerProfiles(); toastResource(R.string.toast_provider_profile_saved) }
                     .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save profile: ${it.message}") }
             }
             .show()
@@ -13479,7 +13509,7 @@ class MainActivity : AppCompatActivity() {
         val selected = selectedProviderClient()
         if (selected == null) {
             AppFileLogger.functionEvent("AiGarbageCleaner", "run", "REJECTED", "reason=no_provider")
-            toast("Configure a model for the selected provider before running AI Garbage Cleaner")
+            toastResource(R.string.toast_configure_a_model_for_the_selected_provider_befo)
             return
         }
         val cleanupStartedAt = android.os.SystemClock.elapsedRealtime()
@@ -13593,7 +13623,7 @@ class MainActivity : AppCompatActivity() {
                                         "errorType=" + error.javaClass.simpleName +
                                             " durationMs=" + (android.os.SystemClock.elapsedRealtime() - deleteStartedAt)
                                     )
-                                    toast("Cache deletion failed. Check diagnostic logs.")
+                                    toastResource(R.string.toast_cache_deletion_failed_check_diagnostic_logs)
                                 }
                             }
                         }
@@ -13971,7 +14001,7 @@ class MainActivity : AppCompatActivity() {
             action(R.drawable.ic_copy) {
                 val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
                 clipboard.setPrimaryClip(ClipData.newPlainText("Oreshnik message", m.content))
-                toast("Message copied")
+                toastResource(R.string.toast_message_copied)
             }
             action(R.drawable.ic_share) {
                 val intent = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, m.content)
@@ -14435,9 +14465,9 @@ class MainActivity : AppCompatActivity() {
     /** Pins a launcher shortcut that reopens the current conversation (the "Add to home" menu entry). */
     internal fun addChatToHome() {
         val sessionId = sessionStore.activeId()
-        if (sessionId == null || messages.isEmpty()) { toast("Nothing to add yet"); return }
+        if (sessionId == null || messages.isEmpty()) { toastResource(R.string.toast_nothing_to_add_yet); return }
         if (!androidx.core.content.pm.ShortcutManagerCompat.isRequestPinShortcutSupported(this)) {
-            toast("This launcher can't add shortcuts to the home screen")
+            toastResource(R.string.toast_this_launcher_can_t_add_shortcuts_to_the_home_sc)
             return
         }
         val label = (sessionStore.active()?.title?.takeIf { it.isNotBlank() && it != "New conversation" }
@@ -14453,7 +14483,7 @@ class MainActivity : AppCompatActivity() {
             .setIcon(androidx.core.graphics.drawable.IconCompat.createWithResource(this, R.mipmap.ic_launcher))
             .setIntent(launch)
             .build()
-        if (!androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(this, shortcut, null)) toast("Couldn't add the shortcut")
+        if (!androidx.core.content.pm.ShortcutManagerCompat.requestPinShortcut(this, shortcut, null)) toastResource(R.string.toast_couldn_t_add_the_shortcut)
     }
 
     /** Opens the conversation a pinned home-screen shortcut points at. */
@@ -14462,7 +14492,7 @@ class MainActivity : AppCompatActivity() {
         if (request.action == ACTION_REQUEST_SCREEN_RECORDING) {
             request.action = null
             if (prefs.aiScreenRecordingEnabled) requestScreenRecordingConsent()
-            else toast("Enable Allow screen recording in Oreshnik Settings first.")
+            else toastResource(R.string.toast_enable_allow_screen_recording_in_oreshnik_settin)
             return
         }
         if (request.action == com.cndrih.oreshnik.mcp.McpOAuthCallbackActivity.ACTION_MCP_OAUTH_CALLBACK) {
@@ -14482,7 +14512,7 @@ class MainActivity : AppCompatActivity() {
         if (readAloudIcon === icon) { stopReadAloud(); return }
         stopReadAloud()
         val text = speakableText(raw)
-        if (text.isBlank()) { toast("Nothing to read aloud"); return }
+        if (text.isBlank()) { toastResource(R.string.toast_nothing_to_read_aloud); return }
         val run = ++readAloudRun
         readAloudIcon = icon
         icon.setImageResource(R.drawable.ic_stop)
@@ -14519,7 +14549,7 @@ class MainActivity : AppCompatActivity() {
                     } else {
                         readAloudTts = null
                         stopReadAloud()
-                        toast("Text-to-speech isn't available on this device")
+                        toastResource(R.string.toast_text_to_speech_isn_t_available_on_this_device)
                     }
                 }
             }
@@ -14899,6 +14929,10 @@ class MainActivity : AppCompatActivity() {
             AppFileLogger.warn("UI", "User-visible operation failure: $s")
         }
         android.widget.Toast.makeText(this, s, android.widget.Toast.LENGTH_LONG).show()
+    }
+    /** Resolves a localized string resource for user-visible feedback. */
+    internal fun toastResource(resId: Int) {
+        toast(getString(resId))
     }
     internal fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     /** Fractional dp -> px, for measurements taken from the reference that are not whole dp. */

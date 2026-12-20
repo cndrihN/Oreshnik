@@ -16,7 +16,7 @@ This document describes the current repository layout and validation path. It re
 
 ### `.github/workflows/ubuntu-linux-runtime.yml`
 
-This is the primary automated Android/Ubuntu validation path. It runs for pushes to `main` and `feat/ubuntu-linux-runtime`, and for pull requests targeting `main`. It builds or reuses verified APK/rootfs artifacts, deploys to the Oracle Android 16 device, runs Android instrumentation, and then runs the NVIDIA provider/tool integration suite as a separately staged instrumentation invocation.
+This is the primary automated Android/Ubuntu validation path. It runs for pushes to `main` and for pull requests targeting `main`. It builds or reuses verified APK/rootfs artifacts, deploys to the Oracle Android 16 device, runs Android instrumentation, and then runs the NVIDIA provider/tool integration suite as a separately staged instrumentation invocation.
 
 The NVIDIA test is excluded from the first broad instrumentation invocation because it requires a short-lived secret configuration file. It is still a mandatory later step in the same workflow job; the job fails unless it returns a positive test summary.
 
