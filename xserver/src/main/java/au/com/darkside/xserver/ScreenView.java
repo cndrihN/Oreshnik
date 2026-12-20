@@ -654,6 +654,22 @@ public class ScreenView extends View {
     @Override
     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
+        if (width <= 0 || height <= 0) return;
+
+        // Android can report more than one layout size after the X server starts
+        // (for example, when system insets or display geometry settle). Never
+        // recreate the root X resource or clipboard window: existing clients may
+        // still hold references to root and child XIDs.
+        if (_rootWindow != null) {
+            _rootWindow.resizeRoot(width, height);
+            _currentCursorX = Math.max(0, Math.min(_currentCursorX, width - 1));
+            _currentCursorY = Math.max(0, Math.min(_currentCursorY, height - 1));
+            _motionX = _currentCursorX;
+            _motionY = _currentCursorY;
+            _drawnCursor = null;
+            postInvalidate();
+            return;
+        }
 
         _rootWindow = new Window(_rootId, _xServer, null, this, null, 0, 0, width, height, 0, false, true);
         _sharedClipboardWindow = new Window(_xServer.nextFreeResourceId()+1, _xServer, null, this, _rootWindow, -1, -1, 1, 1, 0, true, false); // hidden window managing android <-> xServer clipboard
