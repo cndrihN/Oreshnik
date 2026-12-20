@@ -267,8 +267,9 @@ class UbuntuDesktopService : Service() {
         cookie = bytes.fromhex(os.environ["DISPLAY_COOKIE_HEX"])
         if len(cookie) != 16:
             raise SystemExit("X11 cookie must be exactly 16 bytes")
-        values = (struct.pack(">H", 0), b"127.0.0.1", b"100", b"MIT-MAGIC-COOKIE-1", cookie)
+        values = (b"127.0.0.1", b"100", b"MIT-MAGIC-COOKIE-1", cookie)
         with open("/root/.Xauthority", "wb") as authority:
+            authority.write(struct.pack(">H", 0))  # FamilyInternet is not length-prefixed.
             for value in values:
                 authority.write(struct.pack(">H", len(value)))
                 authority.write(value)
