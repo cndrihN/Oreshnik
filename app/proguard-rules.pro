@@ -8,6 +8,9 @@
 # The PHP runner exposes native methods called from the embedded PHP runtime.
 -keep class com.cndrih.oreshnik.tools.PhpRunner { *; }
 
+# Hev registers these native methods by the canonical class name from JNI_OnLoad.
+-keep class hev.htproxy.TProxyService { *; }
+
 # PDFBox Android uses reflective constructors for SecurityHandler implementations and classes
 # in its document-interchange package. These are the library's published consumer rules.
 -keep,allowobfuscation class * extends com.tom_roush.pdfbox.pdmodel.encryption.SecurityHandler {
