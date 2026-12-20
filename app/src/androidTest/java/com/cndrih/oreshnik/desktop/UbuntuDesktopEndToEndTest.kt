@@ -116,21 +116,30 @@ class UbuntuDesktopEndToEndTest {
 
                     data = pathlib.Path("/root/.Xauthority").read_bytes()
                     offset = 0
-                    family = struct.unpack_from(">H", data, offset)[0]
-                    offset += 2
-                    fields = []
-                    for _ in range(4):
-                        length = struct.unpack_from(">H", data, offset)[0]
+                    records = []
+                    while offset < len(data):
+                        family = struct.unpack_from(">H", data, offset)[0]
                         offset += 2
-                        fields.append(data[offset:offset + length])
-                        offset += length
-                    assert offset == len(data), "Xauthority record contains trailing or missing bytes"
-                    assert family == 0, f"Expected FamilyInternet (0), got {family}"
-                    assert fields[0] == socket.inet_aton("127.0.0.1"), "Xauthority address must be raw IPv4 bytes"
-                    assert fields[1] == b"100", "Xauthority display number is wrong"
-                    assert fields[2] == b"MIT-MAGIC-COOKIE-1", "Xauthority protocol is wrong"
-                    assert len(fields[3]) == 16, "Xauthority cookie must be exactly 128 bits"
-                    print("XAUTHORITY_FAMILY_IPV4_DISPLAY_AND_COOKIE_FORMAT_OK")
+                        fields = []
+                        for _ in range(4):
+                            length = struct.unpack_from(">H", data, offset)[0]
+                            offset += 2
+                            fields.append(data[offset:offset + length])
+                            offset += length
+                        records.append((family, *fields))
+                    assert len(records) == 2, f"Expected two Xauthority records, got {len(records)}"
+                    internet, wildcard = records
+                    assert internet[0] == 0, f"Expected FamilyInternet (0), got {internet[0]}"
+                    assert internet[1] == socket.inet_aton("127.0.0.1"), "Xauthority IPv4 address must be raw loopback bytes"
+                    assert internet[2] == b"100", "Xauthority IPv4 display number is wrong"
+                    assert internet[3] == b"MIT-MAGIC-COOKIE-1", "Xauthority IPv4 protocol is wrong"
+                    assert len(internet[4]) == 16, "Xauthority cookie must be exactly 128 bits"
+                    assert wildcard[0] == 65535, f"Expected FamilyWild (65535), got {wildcard[0]}"
+                    assert wildcard[1] == b"", "FamilyWild address must be empty"
+                    assert wildcard[2] == b"100", "FamilyWild display number is wrong"
+                    assert wildcard[3] == b"MIT-MAGIC-COOKIE-1", "FamilyWild protocol is wrong"
+                    assert wildcard[4] == internet[4], "FamilyWild and IPv4 records must use the same per-session cookie"
+                    print("XAUTHORITY_IPV4_AND_FAMILY_WILD_COOKIE_FORMAT_OK")
                     PY
                     grep -Fxq 'display=127.0.0.1:100' /tmp/oreshnik-xfce-session-ready
 
