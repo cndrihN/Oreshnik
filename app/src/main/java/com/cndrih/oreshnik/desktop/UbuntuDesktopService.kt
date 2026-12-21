@@ -335,11 +335,11 @@ class UbuntuDesktopService : Service() {
         fi
         PIXBUF_THUMBNAILER="$(command -v gdk-pixbuf-thumbnailer || true)"
         if [ -z "${'$'}PIXBUF_THUMBNAILER" ]; then
-          PIXBUF_THUMBNAILER="$(find /usr/bin /usr/lib /usr/libexec \\( -type f -o -type l \\) -name gdk-pixbuf-thumbnailer -print -quit 2>/dev/null || true)"
+          PIXBUF_THUMBNAILER="$(find /usr/bin /usr/lib /usr/libexec \( -type f -o -type l \) -name gdk-pixbuf-thumbnailer -print -quit 2>/dev/null || true)"
         fi
         PIXBUF_CSOURCE="$(command -v gdk-pixbuf-csource || true)"
         if [ -z "${'$'}PIXBUF_CSOURCE" ]; then
-          PIXBUF_CSOURCE="$(find /usr/bin /usr/lib /usr/libexec \\( -type f -o -type l \\) -name gdk-pixbuf-csource -print -quit 2>/dev/null || true)"
+          PIXBUF_CSOURCE="$(find /usr/bin /usr/lib /usr/libexec \( -type f -o -type l \) -name gdk-pixbuf-csource -print -quit 2>/dev/null || true)"
         fi
         PIXBUF_SMOKE_OUTPUT="${'$'}XFCE_TMP_DIR/svg-loader-smoke.out"
         if [ -n "${'$'}PIXBUF_THUMBNAILER" ] && [ -x "${'$'}PIXBUF_THUMBNAILER" ]; then
@@ -354,7 +354,7 @@ class UbuntuDesktopService : Service() {
           "${'$'}PIXBUF_CSOURCE" --raw --name=oreshnik_svg_smoke "${'$'}SVG_SMOKE_FILE" > "${'$'}PIXBUF_SMOKE_OUTPUT"
         else
           echo "No gdk-pixbuf thumbnailer or csource tool found." >&2
-          find /usr -type f \\( -name "gdk-pixbuf-*" -o -name "gdk-pixbuf_*" \\) -print 2>/dev/null | sort >&2 || true
+          find /usr -type f \( -name "gdk-pixbuf-*" -o -name "gdk-pixbuf_*" \) -print 2>/dev/null | sort >&2 || true
           exit 84
         fi
         test -s "${'$'}PIXBUF_SMOKE_OUTPUT"
