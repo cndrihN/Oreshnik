@@ -88,6 +88,11 @@ public class XShape {
                     int x = io.readShort();
                     int y = io.readShort();
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        io.readSkip(bytesRemaining - 12);
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
 
                     bytesRemaining -= 12;
 
@@ -126,6 +131,10 @@ public class XShape {
                     int y = io.readShort();
                     int pid = io.readInt();    // Pixmap ID.
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
                     Pixmap p = (pid == 0) ? null : (Pixmap) xServer.getResource(pid);
                     Region r = (p == null) ? null : createRegion(p);
 
@@ -149,7 +158,15 @@ public class XShape {
                     int y = io.readShort();
                     int swid = io.readInt();
                     Window sw = (Window) xServer.getResource(swid);
+                    if (sw == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, swid);
+                        break;
+                    }
                     Window dw = (Window) xServer.getResource(dwid);
+                    if (dw == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, dwid);
+                        break;
+                    }
                     Region sr = sw.getShapeRegion(srcKind);
                     Rect irect = sw.getIRect();
 
@@ -173,6 +190,10 @@ public class XShape {
                     int x = io.readShort();
                     int y = io.readShort();
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
                     Region r = w.getShapeRegion(shapeKind);
 
                     if (r != null && (x != 0 || y != 0)) {
@@ -189,6 +210,10 @@ public class XShape {
                 } else {
                     int wid = io.readInt();
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
                     boolean bs = w.isBoundingShaped();
                     boolean cs = w.isClipShaped();
                     Rect orect;
@@ -230,6 +255,10 @@ public class XShape {
                     io.readSkip(3);
 
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
 
                     if (enable) w.addShapeSelectInput(client);
                     else w.removeShapeSelectInput(client);
@@ -242,6 +271,10 @@ public class XShape {
                 } else {
                     int wid = io.readInt();
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
                     boolean enabled = w.shapeSelectInputEnabled(client);
 
                     synchronized (io) {
@@ -263,6 +296,10 @@ public class XShape {
                     io.readSkip(3);
 
                     Window w = (Window) xServer.getResource(wid);
+                    if (w == null) {
+                        ErrorCode.writeWithMinorOpcode(client, ErrorCode.Window, arg, opcode, wid);
+                        break;
+                    }
                     Region r = w.getShapeRegion(shapeKind);
                     Rect irect = w.getIRect();
                     byte ordering = 0;    // Unsorted.
