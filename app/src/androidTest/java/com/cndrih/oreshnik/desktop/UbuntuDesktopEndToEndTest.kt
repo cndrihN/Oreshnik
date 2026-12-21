@@ -102,9 +102,9 @@ class UbuntuDesktopEndToEndTest {
                     )
                 }
                 assertTrue(
-                    "Native XFCE did not establish a private, writable Glycin TMPDIR. " +
+                    "Native XFCE did not establish a GdkPixbuf cache without the unsupported Glycin sandbox loader. " +
                         desktopLog.readText().takeLast(8_000),
-                    desktopLog.readText().contains("NATIVE_XFCE_TMPDIR_READY=")
+                    desktopLog.readText().contains("NATIVE_XFCE_PIXBUF_LEGACY_LOADERS_READY")
                 )
 
                 // Recreate the host Activity while XFCE is connected. The retained XServer,
