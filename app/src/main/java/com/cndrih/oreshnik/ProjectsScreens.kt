@@ -96,7 +96,7 @@ import android.os.Build
 internal fun MainActivity.projects() {
     AppFileLogger.functionEvent("Screen", "projects", "ENTER")
         val activity = this
-        resetBody(R.id.nav_projects)
+        resetBody()
         currentProjectId = null
         setTopBar("", null, null)
         setLogicalScreenTitle("Projects")
@@ -378,7 +378,7 @@ internal fun MainActivity.projectDetail(id: String) {
     AppFileLogger.functionEvent("Screen", "projectDetail", "ENTER", "projectId=$id")
         val activity = this
         val project = projectStore.get(id) ?: run { projects(); return }
-        resetBody(R.id.nav_projects)
+        resetBody()
         currentProjectId = id
         setTopBar("", { projects() }, listOf(
             (if (project.pinned) "Unpin" else "Pin") to { projectStore.update(id) { it.copy(pinned = !it.pinned) }; projectDetail(id) },
@@ -520,7 +520,7 @@ internal fun MainActivity.projectContext(id: String) {
         val activity = this
         val project = projectStore.get(id) ?: run { projects(); return }
         // Context is part of Projects, so keep the Projects tab selected and visible.
-        resetBody(R.id.nav_projects)
+        resetBody()
         currentProjectId = id
         setTopBar("Context", { projectDetail(id) }, null)
 
@@ -767,7 +767,7 @@ internal fun MainActivity.editProjectFile(id: String, file: ProjectFile?) {
 internal fun MainActivity.projectMemory(id: String) {
         val project = projectStore.get(id) ?: run { projects(); return }
         // Project memory is still within the Projects section; preserve its selected dock item.
-        resetBody(R.id.nav_projects)
+        resetBody()
         currentProjectId = id
         // Claude's Memory page has only a back arrow and centered title (no overflow action menu).
         setTopBar("Memory", { projectDetail(id) }, null)

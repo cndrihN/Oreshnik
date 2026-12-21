@@ -113,7 +113,7 @@ internal fun MainActivity.editedLabel(time: Long): String =
 internal fun MainActivity.artifacts(sessionId: String? = null) {
     AppFileLogger.functionEvent("Screen", "artifacts", "ENTER")
         artSession = sessionId
-        resetBody(R.id.nav_artifacts)
+        resetBody()
         setScreenTitle("Artifacts")
         topBar.menu.findItem(R.id.action_filter)?.isVisible = true
         val token = ++artifactsToken
@@ -185,7 +185,7 @@ internal fun MainActivity.artifacts(sessionId: String? = null) {
         lifecycleScope.launch {
             val before = artifactStore.list().size
             scanArtifacts()
-            if (token == artifactsToken && selectedTab == R.id.nav_artifacts && !isFinishing && artifactStore.list().size != before) render()
+            if (token == artifactsToken && !isFinishing && artifactStore.list().size != before) render()
         }
     }
 
@@ -507,7 +507,7 @@ internal fun MainActivity.projectArtifactSummary(a: Artifact): String {
 
 internal fun MainActivity.openArtifact(artifact: Artifact, back: () -> Unit) {
         val a = if (artifact.transient) artifact else artifactStore.get(artifact.id) ?: artifact
-        resetBody(tabHidden)
+        resetBody()
         setTopBar(a.title, back, artifactMenu(a) { openArtifact(a, back) })
         var showCode = !(a.isWeb || a.kind == "docs" || a.kind == "project")
         val holder = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }

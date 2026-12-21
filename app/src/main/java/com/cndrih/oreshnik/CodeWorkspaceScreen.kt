@@ -129,7 +129,7 @@ internal fun MainActivity.workspaceFiles() {
     AppFileLogger.functionEvent("Screen", "workspaceFiles", "ENTER")
         runCatching { workspaceFolderAccess.syncFromSelected() }
             .onFailure { toast("Project folder sync failed: ${it.message}") }
-        resetBody(R.id.nav_code)
+        resetBody()
         val root = workspaceRoot()
         val current = if (workspaceDirectory.isBlank()) root else workspaceFile(workspaceDirectory)
         if (!current.exists() || !current.isDirectory) workspaceDirectory = ""
@@ -524,7 +524,7 @@ internal fun MainActivity.reviewWorkspaceChanges() {
             toast("Unable to load staged changes: ${it.message}")
             return
         }
-        resetBody(R.id.nav_code)
+        resetBody()
         heading("Review changes", "Review the agent's staged multi-file edits before applying them.")
         button("Back to project workspace") { workspaceFiles() }
         if (changes.isEmpty()) {
@@ -640,7 +640,7 @@ internal fun MainActivity.searchWorkspace(rawQuery: String) {
         val activity = this
         val query = rawQuery.trim()
         if (query.isBlank()) { toast("Enter a word or phrase to search"); return }
-        resetBody(R.id.nav_code)
+        resetBody()
         heading("Workspace search", "Matches for “$query” across project files.")
         button("Back to project workspace") { workspaceFiles() }
         val root = workspaceRoot()
