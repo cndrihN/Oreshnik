@@ -299,7 +299,7 @@ class UbuntuDesktopService : Service() {
         if [ ! -s "${'$'}PIXBUF_MODULE_LIST" ]; then
           echo "No usable non-Glycin GdkPixbuf loader modules were found under /usr/lib." >&2
           echo "Installed librsvg/GdkPixbuf packages:" >&2
-          dpkg-query -W -f='${binary:Package}=${Version}\n' 'librsvg2-common' 'libgdk-pixbuf*' 2>&1 >&2 || true
+          dpkg-query -W 'librsvg2-common' 'libgdk-pixbuf*' 2>&1 >&2 || true
           echo "Discovered loader entries (including symlinks):" >&2
           find /usr/lib -name 'libpixbufloader-*.so' -print 2>&1 >&2 || true
           exit 81
