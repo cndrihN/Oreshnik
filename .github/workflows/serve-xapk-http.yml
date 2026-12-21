@@ -8,9 +8,9 @@ on:
         required: false
         default: "/home/ubuntu"
       ports:
-        description: "Comma-separated TCP ports to try (first reachable wins for the URL)"
+        description: "Comma-separated TCP ports to try for direct HTTP (optional)"
         required: false
-        default: "8080,80,8000,8888,3000,5000"
+        default: "8080,80,8000"
 
 permissions:
   contents: read
@@ -21,7 +21,7 @@ concurrency:
 
 jobs:
   serve:
-    name: Start persistent HTTP server and verify public URL
+    name: Start persistent HTTP server and expose a public URL
     runs-on: ubuntu-24.04
     steps:
       - name: Configure pinned SSH access to Oracle VM
@@ -61,7 +61,7 @@ jobs:
             SHARE="\$SRC/xapk-http"
             mkdir -p "\$SHARE"
             ln -sfn "\$SRC/Oreshnik-ubuntu-runtime.xapk" "\$SHARE/Oreshnik-ubuntu-runtime.xapk"
-            [ -f "\$SRC/XAPK-SHA256SUMS" ] && cp -f "\$SRC/XAPK-SHA256SUMS" "\$SHARE/XAPK-SHA256SUMS" || true
+            [ -f "\$SRC/XAPK-SHA256SUMS" ] && cp -f "\$SRC/XAPK-SHA256SUMS" "\$SHARE/" || true
             for p in \$(echo "$PORTS" | tr ',' ' '); do
               p="\$(echo "\$p" | xargs)"
               [ -n "\$p" ] || continue
@@ -78,34 +78,71 @@ jobs:
             (ss -ltnp 2>/dev/null || netstat -ltnp 2>/dev/null) | grep -E "http.server|:(80|8000|8080|8888|3000|5000)\b" || true
           REMOTE
 
-      - name: Probe public URLs from runner and report
+      - name: Start cloudflared Quick Tunnel (outbound, no firewall change) and verify URL
         env:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
-          PORTS: ${{ inputs.ports }}
-          GH_TOKEN: ${{ github.token }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
         run: |
           set -uo pipefail
-          FOUND=""
-          for p in $(echo "$PORTS" | tr ',' ' '); do
-            p="$(echo "$p" | xargs)"
-            [ -n "$p" ] || continue
-            URL="http://$SSH_HOST:$p/Oreshnik-ubuntu-runtime.xapk"
-            code="$(timeout 12 curl -sS -o /dev/null -r 0-0 -w '%{http_code}' "$URL" 2>/dev/null || true)"
-            echo "port $p -> HTTP $code"
-            if [[ "$code" == "200" || "$code" == "206" ]]; then
-              echo "REACHABLE_URL=$URL" >> "$GITHUB_ENV"
-              [ -z "$FOUND" ] && FOUND="$URL"
+          SSH_BASE="ssh -p $SSH_PORT -i $RUNNER_TEMP/oreshnik-vm-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/oreshnik-known-hosts"
+          RAW="$($SSH_BASE "$SSH_USER@$SSH_HOST" bash -s <<REMOTE
+            set -uo pipefail
+            CF="\$HOME/.local/bin/cloudflared"
+            mkdir -p "\$HOME/.local/bin"
+            if [ ! -x "\$CF" ]; then
+              ARCH="\$(uname -m)"
+              case "\$ARCH" in
+                aarch64|arm64) CF_ASSET="cloudflared-linux-arm64" ;;
+                *) CF_ASSET="cloudflared-linux-amd64" ;;
+              esac
+              echo "downloading \$CF_ASSET"
+              curl -fsSL --retry 3 "https://github.com/cloudflare/cloudflared/releases/latest/download/\$CF_ASSET" -o "\$CF.tmp" || { echo "TUNNEL_ERROR=download failed"; exit 0; }
+              mv "\$CF.tmp" "\$CF" && chmod +x "\$CF"
             fi
-          done
+            pkill -f "cloudflared tunnel --url" 2>/dev/null || true
+            sleep 1
+            rm -f /tmp/oreshnik-tunnel.log
+            setsid nohup "\$CF" tunnel --no-autoupdate --url http://127.0.0.1:8080 > /tmp/oreshnik-tunnel.log 2>&1 < /dev/null &
+            echo "tunnel pid=\$!"
+            for i in \$(seq 1 45); do
+              U="\$(grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' /tmp/oreshnik-tunnel.log | head -1 || true)"
+              if [ -n "\$U" ]; then echo "TUNNEL_URL=\$U"; break; fi
+              sleep 1
+            done
+            echo "=== tunnel log tail ==="
+            tail -8 /tmp/oreshnik-tunnel.log
+          REMOTE
+          )"
+          echo "=== remote output ==="
+          echo "$RAW"
+          URL="$(echo "$RAW" | grep -oE 'https://[a-z0-9-]+\.trycloudflare\.com' | head -1 || true)"
+          DL_URL="${URL}/Oreshnik-ubuntu-runtime.xapk"
+          echo "TUNNEL_BASE=$URL"
+          echo "DOWNLOAD_URL=$DL_URL"
+          if [ -n "$URL" ]; then
+            code=""
+            for i in 1 2 3 4 5 6; do
+              code="$(timeout 15 curl -sS -L -o /dev/null -r 0-0 -w '%{http_code}' "$DL_URL" 2>/dev/null || true)"
+              echo "verify attempt $i -> HTTP $code"
+              [[ "$code" == "200" || "$code" == "206" ]] && break
+              sleep 5
+            done
+          else
+            code=""
+          fi
           {
-            echo "## Direct XAPK download URL(s)"
+            echo "## Direct XAPK download URL"
             echo
-            if [ -n "$FOUND" ]; then
-              echo "**$FOUND**"
+            if [[ -n "$URL" && ( "$code" == "200" || "$code" == "206" ) ]]; then
+              echo "**$DL_URL**"
               echo
-              echo "Tested with an HTTP Range request (HTTP 200/206 = reachable, real download progress in browser)."
+              echo "Public URL via an outbound Cloudflare Quick Tunnel (no inbound firewall port needed). Verified with an HTTP Range request — HTTP $code. Open in a browser for real download progress."
+              echo
+              echo "Note: Quick Tunnel URLs are temporary and change when the tunnel or VM restarts."
             else
-              echo "No tested port was reachable from the public internet. The Oracle Cloud security list / NSG likely blocks inbound HTTP. Open one of the tested ports in the OCI console, then re-run this workflow."
+              echo "Could not establish/verify a public tunnel URL. Check the job log for the cloudflared output."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "FINAL_REACHABLE_URL=$FOUND"
+          echo "FINAL_DOWNLOAD_URL=$DL_URL"
+          echo "FINAL_VERIFY_CODE=$code"
