@@ -396,14 +396,1624 @@ class UbuntuDesktopEndToEndTest {
                       printf 'NATIVE_XFCE_PROCESS_ALIVE component=%s pid=%s\n' "${'$'}component" "${'$'}pid"
                     done
                     for component in xfce4-panel xfdesktop xfwm4; do
-                      pid="$(pgrep -xo "$component")"
-                      if ! tr '\0' '\n' < "/proc/$pid/environ" |
-                           grep -Fxq 'GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache'; then
-                        echo "GTK process $component (PID $pid) did not inherit the verified Glycin-free GdkPixbuf cache."
-                        tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(GDK_PIXBUF_MODULE_FILE|GLYCIN_DISABLE_SANDBOX)=' || true
+                      pid="$(pgrep -xo "${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
                         exit 1
                       fi
-                      printf 'NATIVE_XFCE_GDK_PIXBUF_CACHE_INHERITED component=%s pid=%s\n' "$component" "$pid"
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}component")"
+                      if ! tr '\0' '\n' < "/proc/${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}pid/environ" |
+                           grep -Fxq 'GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache'; then
+                        echo "GTK process ${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}component (PID ${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}pid) did not inherit the verified Glycin-free GdkPixbuf cache."
+                        tr '\0' '\n' < "/proc/${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}pid/environ" | grep -E '^(GDK_PIXBUF_MODULE_FILE|GLYCIN_DISABLE_SANDBOX)=' || true
+                        exit 1
+                      fi
+                      printf 'NATIVE_XFCE_GDK_PIXBUF_CACHE_INHERITED component=%s pid=%s\n' "${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}component" "${'
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
+                    cat /tmp/oreshnik-native-wm-check.txt
+                    echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+
+                val guiAppsCheck = runWorkspace(commandTool, """
+                    set -eu
+                    mkdir -p /tmp/oreshnik-native-desktop-smoke
+                    printf 'Oreshnik native X11 editor smoke test\n' > /tmp/oreshnik-native-desktop-smoke/editor-test.txt
+                    dbus-run-session -- sh -c '
+                      set -eu
+                      export DISPLAY=127.0.0.1:100
+                      export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+                      thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
+                      mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
+                      xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
+                      cleanup() {
+                        pkill -x thunar 2>/dev/null || true
+                        pkill -x mousepad 2>/dev/null || true
+                        pkill -x xfce4-terminal 2>/dev/null || true
+                      }
+                      trap cleanup EXIT
+                      marker_ready=false
+                      launch_attempt=0
+                      while [ "${'$'}launch_attempt" -lt 8 ]; do
+                        launch_attempt=$((launch_attempt + 1))
+                        if test -s /tmp/oreshnik-native-desktop-smoke/terminal-marker; then
+                          marker_ready=true
+                          break
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}marker_ready" != true ]; then
+                        echo "Terminal did not start its command within ${'$'}launch_attempt seconds."
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      windows_ready=false
+                      attempt=0
+                      while [ "${'$'}attempt" -lt 12 ]; do
+                        attempt=$((attempt + 1))
+                        # Retry transient BadWindow responses while XFCE maps client windows.
+                        if xwininfo -display 127.0.0.1:100 -root -tree \
+                             >/tmp/oreshnik-native-desktop-smoke/windows.txt \
+                             2>/tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt; then
+                          if grep -Eqi "File Manager|Thunar" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Mousepad" /tmp/oreshnik-native-desktop-smoke/windows.txt &&
+                             grep -qi "Oreshnik Native X11 Terminal" /tmp/oreshnik-native-desktop-smoke/windows.txt; then
+                            windows_ready=true
+                            break
+                          fi
+                        fi
+                        sleep 1
+                      done
+                      if [ "${'$'}windows_ready" != true ]; then
+                        echo "GUI windows did not appear in a stable X11 tree after ${'$'}attempt attempts."
+                        cat /tmp/oreshnik-native-desktop-smoke/xwininfo-error.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/windows.txt || true
+                        cat /tmp/oreshnik-native-desktop-smoke/thunar.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/mousepad.log || true
+                        cat /tmp/oreshnik-native-desktop-smoke/terminal.log || true
+                        exit 1
+                      fi
+                      echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
+                      cat /tmp/oreshnik-native-desktop-smoke/windows.txt
+                    '
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
+                assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
+                    guiAppsCheck.take(6500),
+                    guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
+            } finally {
+                desktopActivity?.let { activity ->
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
+                }
+                // Explicitly request service cleanup even if Activity startup failed before
+                // it recorded desktopServiceStarted. Verify both the native port and service state.
+                UbuntuDesktopService.stop(context)
+                val stopped = waitUntil(20_000L) {
+                    !canConnect(NativeX11DesktopActivity.X11_PORT, 200) &&
+                        !UbuntuDesktopService.isSessionActive(context)
+                }
+                assertTrue(
+                    "Native X11 listener or Ubuntu foreground service remained active after test cleanup.",
+                    stopped
+                )
+                instrumentation.removeMonitor(monitor)
+            }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
+        }
+    }
+
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
+    private suspend fun runWorkspace(
+        commandTool: WorkspaceCommandTool,
+        script: String,
+        timeoutSeconds: Long = 60,
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
+    ): String {
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val result = commandTool.execute(
+            ToolRequest(
+                arguments = mapOf(
+                    "action" to "run",
+                    "project" to ".",
+                    "command" to "sh",
+                    "args" to JSONArray(listOf("-c", script)).toString(),
+                    "timeout_seconds" to timeoutSeconds.toString()
+                )
+            )
+        )
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
+        val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
+            "\nDesktop session log (last 12000 chars):\n" +
+                runCatching { log.readText().takeLast(12000) }
+                    .getOrElse { "Unable to read desktop session log: ${it.message}" }
+        }.orEmpty()
+        assertTrue(
+            "Ubuntu workspace command failed: " + result.output.take(3500) + desktopDiagnostics,
+            result.success && result.output.contains("Exit code: 0")
+        )
+        return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
+    }
+
+    private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
+        val deadline = SystemClock.elapsedRealtime() + timeoutMs
+        while (SystemClock.elapsedRealtime() < deadline) {
+            if (runCatching { condition() }.getOrDefault(false)) return true
+            SystemClock.sleep(200L)
+        }
+        return runCatching { condition() }.getOrDefault(false)
+    }
+
+    private fun canConnect(port: Int, timeoutMs: Int): Boolean = runCatching {
+        java.net.Socket().use { it.connect(java.net.InetSocketAddress("127.0.0.1", port), timeoutMs) }
+        true
+    }.getOrDefault(false)
+
+    private fun findScreenView(root: View): ScreenView? {
+        if (root is ScreenView) return root
+        if (root is ViewGroup) {
+            for (index in 0 until root.childCount) {
+                findScreenView(root.getChildAt(index))?.let { return it }
+            }
+        }
+        return null
+    }
+}
+}pid"
                     done
                     echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
                     cat /tmp/oreshnik-native-wm-check.txt
