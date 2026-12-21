@@ -114,9 +114,9 @@ class UbuntuDesktopEndToEndTest {
                         !nativeStartupLog.contains("NATIVE_XFCE_STARTUP_FAILED")
                 )
                 assertTrue(
-                    "PRoot did not expose Glycin overflowuid/overflowgid compatibility files. " +
+                    "Native XFCE did not disable the unsupported nested Glycin bwrap sandbox. " +
                         desktopLog.readText().takeLast(8_000),
-                    desktopLog.readText().contains("NATIVE_PROOT_GLYCIN_OVERFLOW_SYSCTLS=65534,65534")
+                    desktopLog.readText().contains("NATIVE_GLYCIN_SANDBOX_DISABLED_FOR_PROOT=1")
                 )
                 assertTrue(
                     "Native XFCE did not establish its private writable TMPDIR. " +
@@ -409,8 +409,10 @@ class UbuntuDesktopEndToEndTest {
                       set -eu
                       export DISPLAY=127.0.0.1:100
                       export XAUTHORITY=/root/.Xauthority
-                      # WorkspaceCommandTool starts a separate PRoot command; reuse the
-                      # Glycin-free cache produced by the long-lived desktop service.
+                      # WorkspaceCommandTool starts a separate PRoot process, so explicitly
+                      # carry the Glycin sandbox compatibility setting into GUI apps.
+                      export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+                      # Keep the reduced GdkPixbuf cache for legacy GTK pixbuf loads.
                       export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
                       thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
                       mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &

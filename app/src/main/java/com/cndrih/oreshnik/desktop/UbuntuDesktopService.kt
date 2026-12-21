@@ -283,22 +283,17 @@ class UbuntuDesktopService : Service() {
     private fun buildNativeX11Script(cookieHex: String): String = """
         set -eu
         # Give this long-lived desktop session an isolated scratch directory.
-        # PRoot cannot provide Glycin's nested bubblewrap sandbox reliably, so build
-        # a GdkPixbuf loader cache that uses librsvg for SVGs and excludes Glycin.
-        # This prevents GTK/XFCE from launching the failing glycin-svg worker.
+        # GTK's Glycin SVG loader launches bubblewrap with --unshare-all. PRoot
+        # cannot create those nested namespaces, so disable only Glycin's loader
+        # sandbox for this desktop process tree; apps still run as Android's app UID.
+        export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+        echo NATIVE_GLYCIN_SANDBOX_DISABLED_FOR_PROOT=1
         mkdir -p /root/.cache
         XFCE_TMP_DIR="$(mktemp -d /root/.cache/oreshnik-xfce-tmp.XXXXXX)"
         chmod 700 "${'$'}XFCE_TMP_DIR"
         export TMPDIR="${'$'}XFCE_TMP_DIR"
         export TMP="${'$'}XFCE_TMP_DIR"
         export TEMP="${'$'}XFCE_TMP_DIR"
-        OVERFLOW_UID="$(cat /proc/sys/kernel/overflowuid)"
-        OVERFLOW_GID="$(cat /proc/sys/kernel/overflowgid)"
-        if [ "${'$'}OVERFLOW_UID" != "65534" ] || [ "${'$'}OVERFLOW_GID" != "65534" ]; then
-          echo "PRoot Glycin compatibility sysctls are not bound: overflowuid=${'$'}OVERFLOW_UID overflowgid=${'$'}OVERFLOW_GID" >&2
-          exit 78
-        fi
-        echo "NATIVE_PROOT_GLYCIN_OVERFLOW_SYSCTLS=${'$'}OVERFLOW_UID,${'$'}OVERFLOW_GID"
         if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/oreshnik-xfce-scratch.XXXXXX")"; then
           echo "XFCE temp directory cannot create a XFCE scratch file: ${'$'}TMPDIR" >&2
           df -h "${'$'}TMPDIR" >&2 || true
