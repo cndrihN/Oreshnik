@@ -1,0 +1,314 @@
+name: Release XAPK (app tests only)
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - '.github/workflows/release-xapk-app-only.yml'
+
+permissions:
+  contents: write
+  actions: read
+
+concurrency:
+  group: release-xapk-app-only
+  cancel-in-progress: false
+
+jobs:
+  build-apks:
+    name: Build signed release, debug and instrumentation APKs
+    uses: ./.github/workflows/android-build.yml
+    with:
+      include_ubuntu_runtime: true
+      rootfs_artifact_run_id: "50721888809"
+    secrets: inherit
+
+  package-test-deploy:
+    name: Package XAPK, run app-level tests, publish release
+    needs: build-apks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+
+      - name: Download fresh APK artifacts
+        uses: actions/download-artifact@v8
+        with:
+          name: Oreshnik-apks
+          path: apks
+          run-id: ${{ github.run_id }}
+          github-token: ${{ github.token }}
+
+      - name: Download verified Ubuntu ARM64 root filesystem
+        uses: actions/download-artifact@v8
+        with:
+          name: oreshnik-ubuntu-arm64-rootfs
+          path: ubuntu-runtime
+          run-id: 50721888809
+          github-token: ${{ github.token }}
+
+      - name: Verify signed APK artifacts
+        run: |
+          set -euo pipefail
+          test -s apks/Oreshnik-release.apk
+          test -s apks/Oreshnik-debug.apk
+          test -s apks/Oreshnik-androidTest.apk
+          APKSIGNER="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$APKSIGNER" verify --verbose apks/Oreshnik-release.apk | tee release-signing.txt
+          "$APKSIGNER" verify --verbose apks/Oreshnik-androidTest.apk | tee androidTest-signing.txt
+          REL_CERT="$("$APKSIGNER" verify --print-certs apks/Oreshnik-release.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          TEST_CERT="$("$APKSIGNER" verify --print-certs apks/Oreshnik-androidTest.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
+          test -n "$REL_CERT"
+          test "$REL_CERT" = "$TEST_CERT"
+          python3 .github/scripts/verify-instrumentation-classpath.py apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk
+          ls -lh apks/Oreshnik-release.apk apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk
+
+      - name: Verify Ubuntu rootfs and package XAPK
+        id: package-current
+        run: |
+          set -euo pipefail
+          PACKAGE="com.cndrih.oreshnik"
+          VERSION_CODE="$(grep -E 'versionCode[[:space:]]*=' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+' | head -n1)"
+          VERSION_NAME="$(grep -E 'versionName[[:space:]]*=' app/build.gradle.kts | head -n1 | sed -E 's/.*=[[:space:]]*["\x27]([^"\x27]+)["\x27].*/\1/')"
+          MIN_SDK="$(sed -nE 's/^[[:space:]]*minSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          TARGET_SDK="$(sed -nE 's/^[[:space:]]*targetSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' app/build.gradle.kts | head -n1)"
+          test -n "$VERSION_CODE" && test -n "$VERSION_NAME" && test -n "$MIN_SDK" && test -n "$TARGET_SDK"
+
+          gzip -t ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz
+          sha256sum -c <(printf '%s  %s\n' "$(cat ubuntu-runtime/ubuntu-runtime.sha256)" ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz)
+          cat ubuntu-runtime/ubuntu-runtime.properties
+
+          EXPECTED_PARTS="$(sed -n 's/^archive_parts=//p' ubuntu-runtime/ubuntu-runtime.properties | head -n1)"
+          test "$EXPECTED_PARTS" -ge 1 && test "$EXPECTED_PARTS" -le 2
+          SPLIT_DIR="$RUNNER_TEMP/ubuntu-obb-parts"
+          XAPK_ROOT="$RUNNER_TEMP/Oreshnik-xapk"
+          rm -rf "$SPLIT_DIR" "$XAPK_ROOT"
+          mkdir -p "$SPLIT_DIR" "$XAPK_ROOT/Android/obb/$PACKAGE"
+          split -b 1800M -d -a 2 ubuntu-runtime/ubuntu-arm64-rootfs.tar.gz "$SPLIT_DIR/part."
+          mapfile -t PARTS < <(find "$SPLIT_DIR" -maxdepth 1 -type f -name 'part.*' | sort)
+          test "${#PARTS[@]}" -eq "$EXPECTED_PARTS"
+          ACTUAL_ROOTFS_SHA="$(cat "${PARTS[@]}" | sha256sum | awk '{print $1}')"
+          EXPECTED_ROOTFS_SHA="$(tr -d '[:space:]' < ubuntu-runtime/ubuntu-runtime.sha256)"
+          [[ "$ACTUAL_ROOTFS_SHA" == "$EXPECTED_ROOTFS_SHA" ]]
+
+          MAIN_OBB_NAME="main.${VERSION_CODE}.${PACKAGE}.obb"
+          PATCH_OBB_NAME="patch.${VERSION_CODE}.${PACKAGE}.obb"
+          cp "${PARTS[0]}" "$XAPK_ROOT/Android/obb/$PACKAGE/$MAIN_OBB_NAME"
+          if [[ "${#PARTS[@]}" -eq 2 ]]; then cp "${PARTS[1]}" "$XAPK_ROOT/Android/obb/$PACKAGE/$PATCH_OBB_NAME"; fi
+          for obb in "$XAPK_ROOT/Android/obb/$PACKAGE/"*.obb; do
+            test "$(stat -c '%s' "$obb")" -lt 2000000000
+            ls -lh "$obb"
+          done
+          cp apks/Oreshnik-release.apk "$XAPK_ROOT/$PACKAGE.apk"
+          python3 - "$XAPK_ROOT" "$PACKAGE" "$VERSION_CODE" "$VERSION_NAME" "$MIN_SDK" "$TARGET_SDK" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          root = Path(sys.argv[1])
+          package, version_code, version_name, min_sdk, target_sdk = sys.argv[2:]
+          obb_dir = root / "Android" / "obb" / package
+          obbs = sorted(obb_dir.glob("*.obb"), key=lambda p: 0 if p.name.startswith("main.") else 1)
+          if not obbs or len(obbs) > 2 or not obbs[0].name.startswith("main."):
+              raise SystemExit("Expected one main OBB and optionally one patch OBB.")
+          apk = root / f"{package}.apk"
+          total_size = apk.stat().st_size + sum(path.stat().st_size for path in obbs)
+          manifest = {
+              "xapk_version": 1,
+              "package_name": package,
+              "name": "Oreshnik",
+              "version_code": int(version_code),
+              "version_name": version_name,
+              "min_sdk_version": int(min_sdk),
+              "target_sdk_version": int(target_sdk),
+              "total_size": total_size,
+              "expansions": [
+                  {
+                      "file": str(path.relative_to(root)).replace(os.sep, "/"),
+                      "install_location": "EXTERNAL_STORAGE",
+                      "install_path": str(path.relative_to(root)).replace(os.sep, "/"),
+                  }
+                  for path in obbs
+              ],
+          }
+          (root / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+          PY
+          cp "$XAPK_ROOT/manifest.json" Oreshnik-xapk-manifest.json
+          cp "$XAPK_ROOT/$PACKAGE.apk" Oreshnik-xapk-release.apk
+          (cd "$XAPK_ROOT" && zip -0qr "$GITHUB_WORKSPACE/Oreshnik-ubuntu-runtime.xapk" .)
+          unzip -tq Oreshnik-ubuntu-runtime.xapk
+          sha256sum Oreshnik-ubuntu-runtime.xapk > XAPK-SHA256SUMS
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          ls -lh Oreshnik-ubuntu-runtime.xapk "$XAPK_ROOT/$PACKAGE.apk"
+
+      - name: Configure pinned SSH access to Oracle VM
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            test -n "${!name:-}" || { echo "::error::Missing repository secret $name"; exit 1; }
+          done
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-known-hosts"
+          ACTUAL_FP="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED_FP="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch."; exit 1; }
+
+      - name: Run app-level instrumentation tests on Android 16 (no Ubuntu desktop / VPN)
+        id: app-tests
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/app-tests"
+          cp apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk "$RUNNER_TEMP/app-tests/"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$RUNNER_TEMP/app-tests/Oreshnik-debug.apk" \
+            "$RUNNER_TEMP/app-tests/Oreshnik-androidTest.apk" \
+            "$SSH_USER@$SSH_HOST:/tmp/"
+
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" bash -s <<'REMOTE' | tee "$RUNNER_TEMP/app-tests/instrumentation.txt"
+          set -euo pipefail
+          D=127.0.0.1:5555
+          PACKAGE=com.cndrih.oreshnik
+          if ! sudo docker inspect oreshnik-android16 >/dev/null 2>&1; then
+            echo "::error::Android 16 test container oreshnik-android16 is missing."
+            exit 1
+          fi
+          if [[ "$(sudo docker inspect --format '{{.State.Running}}' oreshnik-android16)" != "true" ]]; then
+            sudo docker start oreshnik-android16
+          fi
+          timeout 10 adb disconnect "$D" >/dev/null 2>&1 || true
+          for attempt in $(seq 1 60); do
+            timeout 10 adb connect "$D" >/dev/null 2>&1 || true
+            BOOT="$(timeout 8 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+            [[ "$BOOT" == "1" ]] && break
+            sleep 3
+          done
+          BOOT="$(timeout 8 adb -s "$D" shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)"
+          [[ "$BOOT" == "1" ]] || { echo "::error::Android 16 container did not boot."; exit 1; }
+          SDK="$(adb -s "$D" shell getprop ro.build.version.sdk | tr -d '\r')"
+          [[ "$SDK" == "36" ]] || { echo "::error::Expected SDK 36, got $SDK"; exit 1; }
+          adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
+          adb -s "$D" install /tmp/Oreshnik-debug.apk
+          adb -s "$D" install /tmp/Oreshnik-androidTest.apk
+          adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test"
+          set +e
+          timeout 30m adb -s "$D" shell am instrument -w -r \
+            -e class 'com.cndrih.oreshnik.MainActivityNavigationSmokeTest,com.cndrih.oreshnik.AppScreensRegressionTest,com.cndrih.oreshnik.AppSubsystemRegressionTest,com.cndrih.oreshnik.ActivityRecreationSessionRestoreTest,com.cndrih.oreshnik.mcp.McpToolPolicyStoreTest,com.cndrih.oreshnik.mcp.McpSchemaValidationTest,com.cndrih.oreshnik.skills.SkillCsvCodecTest,com.cndrih.oreshnik.skills.AgentMemoryStoreTest,com.cndrih.oreshnik.tools.WorkspaceFileToolTest,com.cndrih.oreshnik.tools.WorkspaceChangeSetStoreTest' \
+            "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1
+          TEST_EXIT=$?
+          set -e
+          rm -f /tmp/Oreshnik-debug.apk /tmp/Oreshnik-androidTest.apk
+          [[ "$TEST_EXIT" -eq 0 ]] || exit "$TEST_EXIT"
+          REMOTE
+          grep -Eq 'OK \([1-9][0-9]* tests?\)' "$RUNNER_TEMP/app-tests/instrumentation.txt"
+          ! grep -Eq 'INSTRUMENTATION_FAILED|FAILURES!!!' "$RUNNER_TEMP/app-tests/instrumentation.txt"
+          grep -E 'OK \(|Tests run:|INSTRUMENTATION_CODE:' "$RUNNER_TEMP/app-tests/instrumentation.txt"
+          echo "test_summary=$(grep -F 'OK (' "$RUNNER_TEMP/app-tests/instrumentation.txt" | tail -n1 | sed 's/[[:cntrl:]]$//')" >> "$GITHUB_OUTPUT"
+
+      - name: Copy assembled XAPK to Oracle VM home path
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS Oreshnik-xapk-manifest.json \
+            "$SSH_USER@$SSH_HOST:/home/ubuntu/"
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" "cd /home/ubuntu && sha256sum -c XAPK-SHA256SUMS && ls -lh Oreshnik-ubuntu-runtime.xapk"
+
+      - name: Build split final XAPK release assets
+        id: final-assets
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+          RUN_ID: ${{ github.run_id }}
+          COMMIT_SHA: ${{ github.sha }}
+          VERSION_CODE: ${{ steps.package-current.outputs.version_code }}
+          TEST_SUMMARY: ${{ steps.app-tests.outputs.test_summary }}
+        run: |
+          set -euo pipefail
+          RELEASE_ASSETS="$RUNNER_TEMP/oreshnik-final-release-assets"
+          rm -rf "$RELEASE_ASSETS"
+          mkdir -p "$RELEASE_ASSETS"
+          cp apks/Oreshnik-release.apk apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk "$RELEASE_ASSETS/"
+          cp Oreshnik-ubuntu-runtime.xapk XAPK-SHA256SUMS "$RELEASE_ASSETS/"
+          split -b 1800M -d -a 2 Oreshnik-ubuntu-runtime.xapk "$RELEASE_ASSETS/Oreshnik-ubuntu-runtime.xapk.part"
+          mapfile -t XAPK_PARTS < <(find "$RELEASE_ASSETS" -maxdepth 1 -type f -name 'Oreshnik-ubuntu-runtime.xapk.part[0-9][0-9]' | sort)
+          test "${#XAPK_PARTS[@]}" -ge 2
+          for part in "${XAPK_PARTS[@]}"; do
+            test "$(stat -c '%s' "$part")" -lt 2147483648
+            ls -lh "$part"
+          done
+          (cd "$RELEASE_ASSETS" && sha256sum Oreshnik-ubuntu-runtime.xapk.part* > Oreshnik-XAPK-PARTS-SHA256SUMS)
+          cp .github/scripts/assemble-xapk.sh .github/scripts/assemble-xapk.ps1 .github/scripts/README-XAPK.txt "$RELEASE_ASSETS/"
+          chmod 755 "$RELEASE_ASSETS/assemble-xapk.sh"
+          XAPK_SHA="$(awk '{print $1}' XAPK-SHA256SUMS)"
+          XAPK_BYTES="$(stat -c '%s' Oreshnik-ubuntu-runtime.xapk)"
+          {
+            echo "Application: Oreshnik"
+            echo "Application ID: com.cndrih.oreshnik"
+            echo "Build number: $RUN_NUMBER"
+            echo "Workflow run: $RUN_ID"
+            echo "Commit: $COMMIT_SHA"
+            echo "Version code: $VERSION_CODE"
+            echo "XAPK bytes: $XAPK_BYTES"
+            echo "XAPK SHA-256: $XAPK_SHA"
+            echo "Release validation: signed APK/XAPK + app-level instrumentation ($TEST_SUMMARY)."
+            echo "Ubuntu desktop and VPN end-to-end tests were intentionally skipped for this release."
+            echo "The XAPK is distributed as numbered chunks; the assembler scripts reconstruct the exact bytes and verify the SHA-256."
+          } > "$RELEASE_ASSETS/XAPK-RELEASE-INFO.txt"
+          (cd "$RELEASE_ASSETS" && sha256sum Oreshnik-release.apk Oreshnik-debug.apk Oreshnik-androidTest.apk \
+            Oreshnik-ubuntu-runtime.xapk.part* XAPK-SHA256SUMS Oreshnik-XAPK-PARTS-SHA256SUMS \
+            assemble-xapk.sh assemble-xapk.ps1 README-XAPK.txt XAPK-RELEASE-INFO.txt > RELEASE-ASSET-SHA256SUMS)
+          ls -lh "$RELEASE_ASSETS"
+
+      - name: Publish final signed XAPK GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: oreshnik-final-app-${{ github.run_number }}
+          name: Oreshnik Final XAPK Release ${{ github.run_number }} (app tests only)
+          target_commitish: ${{ github.sha }}
+          make_latest: true
+          generate_release_notes: false
+          fail_on_unmatched_files: true
+          body: |
+            Final signed Oreshnik Android release with the bundled Ubuntu ARM64 workspace runtime.
+            Validated with unit tests, APK signing/classpath checks, XAPK integrity checks, and app-level Android 16 instrumentation (${{ steps.app-tests.outputs.test_summary }}).
+            Ubuntu desktop and VPN end-to-end tests were intentionally skipped for this release.
+            The XAPK is split into numbered parts to stay below GitHub's per-file release-asset limit.
+            Download every Oreshnik-ubuntu-runtime.xapk.partNN asset and run assemble-xapk.sh or assemble-xapk.ps1 in the same folder. The assembler verifies the reconstructed XAPK SHA-256.
+          files: |
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-release.apk
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-debug.apk
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-androidTest.apk
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-ubuntu-runtime.xapk.part*
+            ${{ runner.temp }}/oreshnik-final-release-assets/XAPK-SHA256SUMS
+            ${{ runner.temp }}/oreshnik-final-release-assets/Oreshnik-XAPK-PARTS-SHA256SUMS
+            ${{ runner.temp }}/oreshnik-final-release-assets/RELEASE-ASSET-SHA256SUMS
+            ${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.sh
+            ${{ runner.temp }}/oreshnik-final-release-assets/assemble-xapk.ps1
+            ${{ runner.temp }}/oreshnik-final-release-assets/README-XAPK.txt
+            ${{ runner.temp }}/oreshnik-final-release-assets/XAPK-RELEASE-INFO.txt
