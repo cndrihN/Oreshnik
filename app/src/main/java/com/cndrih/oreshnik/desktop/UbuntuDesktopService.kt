@@ -290,7 +290,7 @@ class UbuntuDesktopService : Service() {
           exit 80
         fi
         PIXBUF_MODULE_LIST="${'$'}XFCE_TMP_DIR/gdk-pixbuf-modules.list"
-        find /usr/lib -type f -name 'libpixbufloader-*.so' ! -iname '*glycin*' -print |
+        find /usr/lib \( -type f -o -type l \) -name 'libpixbufloader-*.so' ! -iname '*glycin*' -print |
           sort > "${'$'}PIXBUF_MODULE_LIST"
         if [ ! -s "${'$'}PIXBUF_MODULE_LIST" ]; then
           echo "No non-Glycin GdkPixbuf loader modules were found under /usr/lib." >&2
