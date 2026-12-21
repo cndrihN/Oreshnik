@@ -90,17 +90,29 @@ class UbuntuDesktopEndToEndTest {
                     as? NativeX11DesktopActivity
                 assertNotNull("Selecting Ubuntu desktop did not open the native X11 Activity.", desktopActivity)
 
-                val nativeReady = waitUntil(90_000L) {
+                // Stop waiting as soon as the native startup script reports either
+                // readiness or a terminal startup failure. Previously the test waited
+                // the full 90 seconds even when the service had already exited.
+                val nativeStartupFinished = waitUntil(90_000L) {
                     desktopLog.isFile && runCatching {
-                        desktopLog.readText().contains("NATIVE_X11_XFCE_READY")
+                        val log = desktopLog.readText()
+                        log.contains("NATIVE_X11_XFCE_READY") ||
+                            log.contains("NATIVE_XFCE_STARTUP_FAILED")
                     }.getOrDefault(false)
                 }
-                if (!nativeReady) {
-                    throw AssertionError(
-                        "Native X11/XFCE did not become ready. desktop-session.log: " +
-                            desktopLog.takeIf { it.isFile }?.readText()?.takeLast(8000).orEmpty()
-                    )
-                }
+                val nativeStartupLog = desktopLog.takeIf { it.isFile }
+                    ?.let { runCatching { it.readText().takeLast(12_000) }.getOrDefault("(unable to read desktop-session.log)") }
+                    .orEmpty()
+                assertTrue(
+                    "Native X11/XFCE startup did not finish within 90 seconds. " +
+                        "desktop-session.log: $nativeStartupLog",
+                    nativeStartupFinished
+                )
+                assertTrue(
+                    "Native X11/XFCE startup failed. desktop-session.log: $nativeStartupLog",
+                    nativeStartupLog.contains("NATIVE_X11_XFCE_READY") &&
+                        !nativeStartupLog.contains("NATIVE_XFCE_STARTUP_FAILED")
+                )
                 assertTrue(
                     "Native XFCE did not establish a private, writable Glycin TMPDIR. " +
                         desktopLog.readText().takeLast(8_000),
@@ -241,7 +253,7 @@ class UbuntuDesktopEndToEndTest {
 
                     # Verify the session cache contains librsvg but no Glycin loader.
                     test -s /tmp/oreshnik-gdk-pixbuf-loaders.cache
-                    grep -Fq 'libpixbufloader-svg.so' /tmp/oreshnik-gdk-pixbuf-loaders.cache
+                    grep -Eq 'libpixbufloader[_-]svg\.so' /tmp/oreshnik-gdk-pixbuf-loaders.cache
                     if grep -qi glycin /tmp/oreshnik-gdk-pixbuf-loaders.cache; then
                       echo "GdkPixbuf cache still contains a Glycin module."
                       exit 42
