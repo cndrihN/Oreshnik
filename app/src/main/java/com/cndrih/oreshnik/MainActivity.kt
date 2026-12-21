@@ -36,7 +36,6 @@ import com.cndrih.oreshnik.browser.BrowserUsePanel
 import com.cndrih.oreshnik.ui.FaviconLoader
 import com.cndrih.oreshnik.ui.OreshnikAnimatedLogo
 import com.cndrih.oreshnik.ui.ChatBubbleWidthPolicy
-import com.cndrih.oreshnik.ui.BottomNavigationVisibilityPolicy
 import com.cndrih.oreshnik.ui.RemotePreviewLoader
 import com.cndrih.oreshnik.ui.SwarmOrchestrationCardView
 import com.cndrih.oreshnik.device.DeviceUseAccessibilityService
@@ -1447,15 +1446,12 @@ class MainActivity : AppCompatActivity() {
     internal fun navigateTo(itemId: Int) = AppFileLogger.trace(
         "Navigation", "navigateTo", "destinationId=" + itemId + " historyDepth=" + screenHistory.size
     ) {
-        // Keep primary-section transitions on one real back stack. Clearing it here caused
-        // Back from Projects/Code/Artifacts/Tools to delegate to Android and finish the Activity.
+        // Keep primary-section transitions on one real back stack so Back returns within Oreshnik.
         when (itemId) {
             R.id.nav_chat -> chat()
             R.id.nav_agents -> agents()
             R.id.nav_sessions -> sessions()
             R.id.nav_projects -> projects()
-            R.id.nav_code -> workspaceFiles()
-            R.id.nav_artifacts -> artifacts()
             R.id.nav_tools -> tools()
             R.id.nav_skills -> skills()
             R.id.nav_settings -> settings()
@@ -1662,10 +1658,8 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Clears the scrolling content area and hides the pinned composer; chat() shows it again.
-     * The shared bottom dock belongs to all four primary sections: Chat, Projects, Code and Artifacts.
-     * Full-screen viewers and standalone drawer screens pass tabHidden and keep it hidden.
      */
-    internal fun resetBody(tab: Int = tabHidden) {
+    internal fun resetBody() {
         if (readAloudIcon != null) stopReadAloud()
         chatScreenActive = false
         updateScrollDownButton()
@@ -1676,11 +1670,6 @@ class MainActivity : AppCompatActivity() {
             composerHost.visibility = View.GONE
         }
         updateChatOverlayInsets?.invoke()
-        selectedTab = tab
-        navWanted = BottomNavigationVisibilityPolicy.isPrimaryTab(
-            tab, R.id.nav_chat, R.id.nav_projects, R.id.nav_code, R.id.nav_artifacts
-        )
-        if (::bottomNavHost.isInitialized) { styleBottomNav(); applyNavVisibility() }
     }
 
     internal fun shell() {
@@ -1699,8 +1688,6 @@ class MainActivity : AppCompatActivity() {
                 androidx.core.view.WindowInsetsCompat.Type.systemBars() or androidx.core.view.WindowInsetsCompat.Type.ime()
             )
             v.setPadding(bars.left, bars.top, bars.right, bars.bottom)
-            val imeNow = insets.isVisible(androidx.core.view.WindowInsetsCompat.Type.ime())
-            if (imeNow != imeVisible) { imeVisible = imeNow; if (::bottomNavHost.isInitialized) applyNavVisibility() }
             insets
         }
         topBar = MaterialToolbar(this).apply {
@@ -1774,8 +1761,8 @@ class MainActivity : AppCompatActivity() {
         scrollFrame.addView(scrollDownButton, FrameLayout.LayoutParams(dp(44), dp(44), android.view.Gravity.BOTTOM or android.view.Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(12) })
         scroll.setOnScrollChangeListener { _, _, _, _, _ -> updateScrollDownButton() }
         body.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> updateScrollDownButton() }
-        // Float the composer and navigation over the conversation, so the last messages can scroll
-        // underneath the translucent surfaces instead of stopping above them.
+        // Float the chat composer over the conversation so the last messages can scroll
+        // underneath the input card instead of stopping above it.
         scrollFrame.clipChildren = false
         scrollFrame.clipToPadding = false
         content.addView(scrollFrame, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -1786,18 +1773,11 @@ class MainActivity : AppCompatActivity() {
             clipToPadding = false
             visibility = View.GONE
         }
-        scrollFrame.addView(buildBottomNav(), FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
         scrollFrame.addView(composerHost, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
 
         updateChatOverlayInsets = {
-            val navHeight = if (bottomNavHost.visibility == View.VISIBLE) bottomNavHost.height else 0
             val composerHeight = if (composerHost.visibility == View.VISIBLE) composerHost.height else 0
-            val composerParams = composerHost.layoutParams as? FrameLayout.LayoutParams
-            if (composerParams != null && composerParams.bottomMargin != navHeight) {
-                composerParams.bottomMargin = navHeight
-                composerHost.layoutParams = composerParams
-            }
-            val overlayHeight = composerHeight + navHeight
+            val overlayHeight = composerHeight
             val scrollBottomPadding = overlayHeight + dp(16)
             if (scroll.paddingBottom != scrollBottomPadding) {
                 scroll.setPadding(scroll.paddingLeft, scroll.paddingTop, scroll.paddingRight, scrollBottomPadding)
@@ -1812,13 +1792,9 @@ class MainActivity : AppCompatActivity() {
         composerHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateChatOverlayInsets?.invoke()
         }
-        bottomNavHost.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
-            updateChatOverlayInsets?.invoke()
-        }
         scrollFrame.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
             updateChatOverlayInsets?.invoke()
         }
-        bottomNavHost.post { updateChatOverlayInsets?.invoke() }
         appDrawer.addView(content, androidx.drawerlayout.widget.DrawerLayout.LayoutParams(-1, -1))
 
         fun drawerShape(color: Int, radius: Float = dp(14).toFloat()) =
@@ -1878,9 +1854,10 @@ class MainActivity : AppCompatActivity() {
 
         drawerRows.clear()
         addDrawerItem("Chat", R.drawable.ic_chat, R.id.nav_chat)
+        addDrawerItem("Projects", R.drawable.ic_projects, R.id.nav_projects)
         addDrawerItem("Agents", R.drawable.ic_agent, R.id.nav_agents)
         addDrawerItem("Sessions", R.drawable.ic_session, R.id.nav_sessions)
-        addDrawerItem("Skills & memory", R.drawable.ic_auto_awesome, R.id.nav_skills)
+        addDrawerItem("Skills", R.drawable.ic_auto_awesome, R.id.nav_skills)
         addDrawerItem("Ubuntu desktop", R.drawable.ic_build, R.id.nav_ubuntu_desktop)
         addDrawerItem("Settings", R.drawable.ic_settings_line, R.id.nav_settings)
         // The app opens in Chat; subsequent navigation updates the highlight through markDrawer().
@@ -2453,7 +2430,8 @@ class MainActivity : AppCompatActivity() {
         closeBrowserPanelIfConversationChanged()
         liveStepLabel = null
         liveAnswer = null
-        resetBody(if (!incognito && projectStore.get(chatProjectId) != null) R.id.nav_projects else R.id.nav_chat)
+        resetBody()
+        markDrawer(if (!incognito && projectStore.get(chatProjectId) != null) R.id.nav_projects else R.id.nav_chat)
         chatScreenActive = true
         updateGhostIcon()
         val projectRoute = chatProjectId?.takeIf { !incognito && projectStore.get(it) != null }
@@ -11973,7 +11951,7 @@ class MainActivity : AppCompatActivity() {
     internal fun settings() {
         AppFileLogger.functionEvent("Screen", "settings", "ENTER", "")
         // Settings is a standalone section, not the ChatUI main screen; hide the shared bottom dock.
-        resetBody(tabHidden)
+        resetBody()
         val activeProvider = providerProfileStore.active() ?: providerProfileStore.ensureLegacyProfile(prefs)
         heading("Settings", "Appearance, provider and device preferences.")
 
@@ -14908,14 +14886,6 @@ class MainActivity : AppCompatActivity() {
     // =====================================================================================================
     // Claude-style bottom navigation (Chat · Projects · Code · Artifacts), Artifacts tab and viewer.
     // =====================================================================================================
-    internal val tabNone = 0
-    internal val tabHidden = -1
-    internal lateinit var bottomNavHost: FrameLayout
-    internal class TabViews(val box: LinearLayout, val icon: ImageView, val label: TextView)
-    internal val bottomTabs = mutableMapOf<Int, TabViews>()
-    internal var selectedTab = 0
-    internal var navWanted = false
-    internal var imeVisible = false
     private val screenHistory = mutableListOf<String>()
     private var currentScreenHistoryTitle = ""
     private var hasResolvedScreenTitle = false
@@ -14927,103 +14897,6 @@ class MainActivity : AppCompatActivity() {
     internal var artSession: String? = null
     internal var artifactsToken = 0
     internal val artifactBase = "https://oreshnik.artifact/"
-
-    internal fun buildBottomNav(): View {
-        // Measured from the Claude reference at 2.75 px/dp: 62.5dp pill, 21dp side margins, 2dp inner padding, tabs fill the
-        // pill edge to edge and the selected tab is a full stadium, with a restrained 1dp surface shadow.
-        // 15.6dp gap above it to the composer (8dp composer margin + 7.6dp here), so spacing stays consistent.
-        bottomNavHost = FrameLayout(this).apply {
-            setPadding(dp(21), dpf(7.6f), dp(21), dp(8))
-            clipChildren = false
-            clipToPadding = false
-        }
-        val pill = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            background = android.graphics.drawable.GradientDrawable().apply {
-                setColor(
-                    if (isNightMode()) androidx.core.graphics.ColorUtils.setAlphaComponent(getColor(R.color.button_surface), 232)
-                    else getColor(R.color.button_surface)
-                )
-                cornerRadius = dp(40).toFloat()
-            }
-            outlineProvider = android.view.ViewOutlineProvider.BACKGROUND
-            // A subtle 1dp shadow separates the dock from scrolling content in both themes.
-            elevation = dp(1).toFloat()
-            translationZ = 0f
-            stateListAnimator = null
-            setPadding(dp(2), dp(2), dp(2), dp(2))
-        }
-        bottomTabs.clear()
-        listOf(
-            Triple(R.id.nav_chat, "Chat", R.drawable.ic_chat),
-            Triple(R.id.nav_projects, "Projects", R.drawable.ic_projects),
-            Triple(R.id.nav_code, "Code", R.drawable.ic_code),
-            Triple(R.id.nav_artifacts, "Artifacts", R.drawable.ic_artifacts)
-        ).forEach { (id, label, iconRes) ->
-            val box = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = android.view.Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { openTab(id) }
-            }
-            val icon = ImageView(this).apply {
-                setImageResource(iconRes)
-                imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_primary))
-            }
-            val text = TextView(this).apply {
-                this.text = label
-                textSize = 11f
-                includeFontPadding = false
-                // The reference uses a clean, medium-weight sans label rather than a heavy bold.
-                typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-                setTextColor(getColor(R.color.text_primary))
-                setPadding(0, dp(1), 0, 0)
-            }
-            box.addView(icon, LinearLayout.LayoutParams(dp(24), dp(24)))
-            box.addView(text, LinearLayout.LayoutParams(-2, -2))
-            bottomTabs[id] = TabViews(box, icon, text)
-            pill.addView(box, LinearLayout.LayoutParams(0, -1, 1f))
-        }
-        bottomNavHost.addView(pill, FrameLayout.LayoutParams(-1, dpf(62.5f)))
-        return bottomNavHost
-    }
-
-    internal fun styleBottomNav() {
-        bottomTabs.forEach { (id, views) ->
-            val selected = id == selectedTab
-            val tint = getColor(if (selected) R.color.accent_blue else R.color.text_primary)
-            views.box.background = if (selected) roundedBg(getColor(R.color.nav_pill_selected), 40) else null
-            views.icon.imageTintList = android.content.res.ColorStateList.valueOf(tint)
-            views.label.setTextColor(tint)
-        }
-    }
-
-    /** The bar hides while the keyboard is open and on full-screen viewers/editors. */
-    internal fun applyNavVisibility() {
-        val allowedSection = BottomNavigationVisibilityPolicy.isPrimaryTab(
-            selectedTab, R.id.nav_chat, R.id.nav_projects, R.id.nav_code, R.id.nav_artifacts
-        )
-        bottomNavHost.visibility = if (navWanted && allowedSection && !imeVisible) View.VISIBLE else View.GONE
-        updateChatOverlayInsets?.invoke()
-    }
-
-    internal fun openTab(id: Int) {
-        AppFileLogger.functionEvent("Navigation", "openTab", "ENTER", "destinationId=" + id + " historyDepth=" + screenHistory.size)
-        if (id == R.id.nav_chat) {
-            val inProject = !incognito && projectStore.get(chatProjectId) != null
-            if (inProject && messages.isEmpty()) {
-                // The open chat is an empty project chat: reuse it as an ordinary chat instead of piling up empty sessions.
-                sessionStore.activeId()?.let { projectStore.link(it, null) }
-                chatProjectId = null
-                navigateTo(R.id.nav_chat)
-            } else if (inProject) {
-                markDrawer(R.id.nav_chat)
-                startNewSession(null)
-            } else navigateTo(R.id.nav_chat)
-        } else navigateTo(id)
-    }
 
     internal fun releasePreviews() {
         previewViews.forEach { web ->
