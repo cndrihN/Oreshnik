@@ -280,7 +280,7 @@ class UbuntuDesktopEndToEndTest {
                     xwininfo -display 127.0.0.1:100 -root >/tmp/oreshnik-native-root-window.txt
                     grep -Eqi 'Window id:.*root window' /tmp/oreshnik-native-root-window.txt
                     echo NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK
-                """.trimIndent())
+                """.trimIndent(), diagnosticLog = desktopLog)
                 assertTrue("Native X11 authentication or display query failed: " + x11Check.take(5000),
                     x11Check.contains("NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK"))
                 val desktopSessionStillActive = UbuntuDesktopService.isSessionActive(context)
@@ -311,32 +311,86 @@ class UbuntuDesktopEndToEndTest {
                     wm_attempt=0
                     while [ "${'$'}wm_attempt" -lt 8 ]; do
                       wm_attempt=${'$'}((wm_attempt + 1))
+                      # Clear service-startup probe output before each independent attempt.
+                      : > /tmp/oreshnik-native-wm-xdpyinfo.txt
+                      : > /tmp/oreshnik-native-wm-check.txt
                       if DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority \
                            timeout 4s xdpyinfo -display 127.0.0.1:100 \
-                           >/tmp/oreshnik-native-wm-xdpyinfo.txt 2>&1 &&
-                         DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority \
+                           >/tmp/oreshnik-native-wm-xdpyinfo.txt 2>&1; then
+                        xdpyinfo_exit=0
+                      else
+                        xdpyinfo_exit=${'$'}?
+                      fi
+                      # Always run xprop, even when xdpyinfo fails, so its exit code and
+                      # fresh output are available instead of accidentally reusing old data.
+                      if DISPLAY=127.0.0.1:100 XAUTHORITY=/root/.Xauthority \
                            timeout 4s xprop -display 127.0.0.1:100 -root _NET_SUPPORTING_WM_CHECK \
-                           >/tmp/oreshnik-native-wm-check.txt 2>&1 &&
-                         grep -q 'window id #' /tmp/oreshnik-native-wm-check.txt; then
+                           >/tmp/oreshnik-native-wm-check.txt 2>&1; then
+                        xprop_exit=0
+                      else
+                        xprop_exit=${'$'}?
+                      fi
+                      if grep -q 'window id #' /tmp/oreshnik-native-wm-check.txt; then
+                        wm_marker_exit=0
+                      else
+                        wm_marker_exit=${'$'}?
+                      fi
+                      printf 'NATIVE_XFCE_WM_PROBE attempt=%s xdpyinfo_exit=%s xprop_exit=%s wm_marker_exit=%s\n' \
+                        "${'$'}wm_attempt" "${'$'}xdpyinfo_exit" "${'$'}xprop_exit" "${'$'}wm_marker_exit"
+                      if [ "${'$'}xdpyinfo_exit" -eq 0 ] &&
+                         [ "${'$'}xprop_exit" -eq 0 ] &&
+                         [ "${'$'}wm_marker_exit" -eq 0 ]; then
                         wm_ready=true
                         break
                       fi
                       sleep 1
                     done
                     if [ "${'$'}wm_ready" != true ]; then
+                      : > /tmp/oreshnik-native-wm-root.txt
+                      if xwininfo -display 127.0.0.1:100 -root \
+                           >/tmp/oreshnik-native-wm-root.txt 2>&1; then
+                        xwininfo_exit=0
+                      else
+                        xwininfo_exit=${'$'}?
+                      fi
                       echo "X11/WM probe still failed after ${'$'}wm_attempt attempts."
+                      printf 'NATIVE_XFCE_WM_FINAL_PROBES xdpyinfo_exit=%s xprop_exit=%s xwininfo_exit=%s\n' \
+                        "${'$'}xdpyinfo_exit" "${'$'}xprop_exit" "${'$'}xwininfo_exit"
                       cat /tmp/oreshnik-native-wm-xdpyinfo.txt || true
                       cat /tmp/oreshnik-native-wm-check.txt || true
-                      xwininfo -display 127.0.0.1:100 -root \
-                        >/tmp/oreshnik-native-wm-root.txt 2>&1 || true
                       cat /tmp/oreshnik-native-wm-root.txt || true
+                      ps -ef || true
                       exit 1
                     fi
+
+                    session_ready_file=/tmp/oreshnik-xfce-session-ready
+                    if [ ! -s "${'$'}session_ready_file" ]; then
+                      echo "XFCE startup PID marker is missing or empty: ${'$'}session_ready_file"
+                      exit 1
+                    fi
+                    for component in xfce4-session xfce4-panel xfdesktop xfwm4; do
+                      pid="$(sed -n "s/^${'$'}component=//p" "${'$'}session_ready_file" | head -n 1)"
+                      case "${'$'}pid" in
+                        ''|*[!0-9]*)
+                          echo "Missing or invalid PID for ${'$'}component: '${'$'}pid'"
+                          cat "${'$'}session_ready_file" || true
+                          exit 1
+                          ;;
+                      esac
+                      if ! kill -0 "${'$'}pid" 2>/dev/null; then
+                        echo "XFCE component ${'$'}component PID ${'$'}pid is no longer alive."
+                        ps -ef || true
+                        exit 1
+                      fi
+                      process_name="$(ps -p "${'$'}pid" -o comm= | tr -d '[:space:]' || true)"
+                      if [ "${'$'}process_name" != "${'$'}component" ]; then
+                        echo "XFCE component PID mismatch: expected ${'$'}component, found '${'$'}process_name' for PID ${'$'}pid."
+                        ps -p "${'$'}pid" -o pid=,comm=,args= || true
+                        exit 1
+                      fi
+                      printf 'NATIVE_XFCE_PROCESS_ALIVE component=%s pid=%s\n' "${'$'}component" "${'$'}pid"
+                    done
                     cat /tmp/oreshnik-native-wm-check.txt
-                    grep -q 'xfce4-session=' /tmp/oreshnik-xfce-session-ready
-                    grep -q 'xfce4-panel=' /tmp/oreshnik-xfce-session-ready
-                    grep -q 'xfdesktop=' /tmp/oreshnik-xfce-session-ready
-                    grep -q 'xfwm4=' /tmp/oreshnik-xfce-session-ready
                     echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
                 """.trimIndent(), diagnosticLog = desktopLog)
                 assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
@@ -406,7 +460,7 @@ class UbuntuDesktopEndToEndTest {
                       echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
                       cat /tmp/oreshnik-native-desktop-smoke/windows.txt
                     '
-                """.trimIndent(), timeoutSeconds = 45)
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog)
                 assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
                     guiAppsCheck.take(6500),
                     guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
@@ -439,12 +493,40 @@ class UbuntuDesktopEndToEndTest {
         }
     }
 
+    private fun assertNativeDesktopSessionAlive(desktopLog: File) {
+        val wrapperLog = runCatching {
+            desktopLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        val exitCode = Regex("(?m)^NATIVE_XFCE_SESSION_EXIT_CODE=(-?\\d+)\\s*$")
+            .find(wrapperLog)?.groupValues?.getOrNull(1)
+        val failureLog = File(
+            desktopLog.absoluteFile.parentFile,
+            "native-xfce-startup-failure.log"
+        )
+        val startupFailure = runCatching {
+            failureLog.takeIf { it.isFile }?.readText().orEmpty()
+        }.getOrDefault("")
+        if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
+
+        throw AssertionError(buildString {
+            appendLine("Native XFCE desktop session exited before the regression check completed.")
+            exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (startupFailure.isNotBlank()) {
+                appendLine("Native XFCE startup failure marker:")
+                appendLine(startupFailure.takeLast(4_000))
+            }
+            appendLine("Desktop session log tail:")
+            appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
+        })
+    }
+
     private suspend fun runWorkspace(
         commandTool: WorkspaceCommandTool,
         script: String,
         timeoutSeconds: Long = 60,
         diagnosticLog: File? = null
     ): String {
+        diagnosticLog?.let(::assertNativeDesktopSessionAlive)
         val result = commandTool.execute(
             ToolRequest(
                 arguments = mapOf(
@@ -456,6 +538,7 @@ class UbuntuDesktopEndToEndTest {
                 )
             )
         )
+        diagnosticLog?.let(::assertNativeDesktopSessionAlive)
         val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
             "\nDesktop session log (last 12000 chars):\n" +
                 runCatching { log.readText().takeLast(12000) }

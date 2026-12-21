@@ -133,6 +133,17 @@ class UbuntuDesktopService : Service() {
                     check(manager.isInstalled()) {
                         "Ubuntu is not ready yet. Complete Ubuntu runtime setup in Oreshnik Settings first."
                     }
+                    // Keep startup failures out of desktop-session.log: the long-lived
+                    // PRoot process owns that file descriptor and may still write to it.
+                    val startupFailureLog = File(
+                        manager.persistentLogDirectory,
+                        "native-xfce-startup-failure.log"
+                    )
+                    if (requestedDisplayMode == MODE_NATIVE_X11) {
+                        check(!startupFailureLog.exists() || startupFailureLog.delete()) {
+                            "Could not clear the previous native XFCE startup failure marker."
+                        }
+                    }
 
                     if (requestedDisplayMode == MODE_XSDL) {
                         var xsdlReady = false
@@ -252,10 +263,10 @@ class UbuntuDesktopService : Service() {
                         runCatching {
                             val failureLog = File(
                                 UbuntuRuntimeManager(applicationContext).persistentLogDirectory,
-                                "desktop-session.log"
+                                "native-xfce-startup-failure.log"
                             )
-                            failureLog.appendText(
-                                "\nNATIVE_XFCE_STARTUP_FAILED: " +
+                            failureLog.writeText(
+                                "NATIVE_XFCE_STARTUP_FAILED: " +
                                     error.message.orEmpty().replace('\n', ' ').take(1000) + "\n"
                             )
                         }
