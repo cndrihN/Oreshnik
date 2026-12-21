@@ -1847,7 +1847,28 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(getColor(R.color.text_primary))
                 setPadding(dp(16), 0, 0, 0)
             }, LinearLayout.LayoutParams(0, dp(48), 1f))
-            row.setOnClickListener { navigateTo(itemId) }
+            row.setOnClickListener {
+                if (itemId == R.id.nav_chat) {
+                    val inProject = !incognito && projectStore.get(chatProjectId) != null
+                    if (inProject && messages.isEmpty()) {
+                        // Leaving an empty project chat should unlink it and open ordinary Chat.
+                        sessionStore.activeId()?.let { projectStore.link(it, null) }
+                        chatProjectId = null
+                        navigateTo(R.id.nav_chat)
+                    } else if (inProject) {
+                        // A populated project chat remains intact; create a separate ordinary chat.
+                        markDrawer(R.id.nav_chat)
+                        startNewSession(null)
+                        if (::appDrawer.isInitialized && appDrawer.isDrawerOpen(androidx.core.view.GravityCompat.START)) {
+                            appDrawer.closeDrawer(androidx.core.view.GravityCompat.START)
+                        }
+                    } else {
+                        navigateTo(itemId)
+                    }
+                } else {
+                    navigateTo(itemId)
+                }
+            }
             drawerRows[itemId] = row
             drawerItems.addView(row, LinearLayout.LayoutParams(-1, dp(48)).apply { bottomMargin = dp(2) })
         }
