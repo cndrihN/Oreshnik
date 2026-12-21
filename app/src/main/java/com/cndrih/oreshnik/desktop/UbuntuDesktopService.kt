@@ -294,11 +294,11 @@ class UbuntuDesktopService : Service() {
         export TEMP="${'$'}XFCE_TMP_DIR"
         OVERFLOW_UID="$(cat /proc/sys/kernel/overflowuid)"
         OVERFLOW_GID="$(cat /proc/sys/kernel/overflowgid)"
-        if [ "$OVERFLOW_UID" != "65534" ] || [ "$OVERFLOW_GID" != "65534" ]; then
-          echo "PRoot Glycin compatibility sysctls are not bound: overflowuid=$OVERFLOW_UID overflowgid=$OVERFLOW_GID" >&2
+        if [ "${'$'}OVERFLOW_UID" != "65534" ] || [ "${'$'}OVERFLOW_GID" != "65534" ]; then
+          echo "PRoot Glycin compatibility sysctls are not bound: overflowuid=${'$'}OVERFLOW_UID overflowgid=${'$'}OVERFLOW_GID" >&2
           exit 78
         fi
-        echo "NATIVE_PROOT_GLYCIN_OVERFLOW_SYSCTLS=$OVERFLOW_UID,$OVERFLOW_GID"
+        echo "NATIVE_PROOT_GLYCIN_OVERFLOW_SYSCTLS=${'$'}OVERFLOW_UID,${'$'}OVERFLOW_GID"
         if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/oreshnik-xfce-scratch.XXXXXX")"; then
           echo "XFCE temp directory cannot create a XFCE scratch file: ${'$'}TMPDIR" >&2
           df -h "${'$'}TMPDIR" >&2 || true
