@@ -8,6 +8,8 @@ on:
       - main
     paths:
       - '.github/workflows/release-xapk-app-only.yml'
+      - 'app/build.gradle.kts'
+      - 'app/proguard-rules.pro'
 
 permissions:
   contents: write
@@ -67,7 +69,7 @@ jobs:
           TEST_CERT="$("$APKSIGNER" verify --print-certs apks/Oreshnik-androidTest.apk | awk -F': ' '/Signer #1 certificate SHA-256 digest:/ {print $2; exit}')"
           test -n "$REL_CERT"
           test "$REL_CERT" = "$TEST_CERT"
-          python3 .github/scripts/verify-instrumentation-classpath.py apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk
+          python3 .github/scripts/verify-instrumentation-classpath.py apks/Oreshnik-release.apk apks/Oreshnik-androidTest.apk
           ls -lh apks/Oreshnik-release.apk apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk
 
       - name: Verify Ubuntu rootfs and package XAPK
@@ -174,11 +176,11 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$RUNNER_TEMP/app-tests"
-          cp apks/Oreshnik-debug.apk apks/Oreshnik-androidTest.apk "$RUNNER_TEMP/app-tests/"
+          cp apks/Oreshnik-release.apk apks/Oreshnik-androidTest.apk "$RUNNER_TEMP/app-tests/"
           scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
             -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
             -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
-            "$RUNNER_TEMP/app-tests/Oreshnik-debug.apk" \
+            "$RUNNER_TEMP/app-tests/Oreshnik-release.apk" \
             "$RUNNER_TEMP/app-tests/Oreshnik-androidTest.apk" \
             "$SSH_USER@$SSH_HOST:/tmp/"
 
@@ -206,7 +208,7 @@ jobs:
           [[ "$SDK" == "36" ]] || exit 1
           echo "=== install APKs ==="
           adb -s "$D" uninstall "$PACKAGE" >/dev/null 2>&1 || true
-          adb -s "$D" install /tmp/Oreshnik-debug.apk || exit 1
+          adb -s "$D" install /tmp/Oreshnik-release.apk || exit 1
           adb -s "$D" install /tmp/Oreshnik-androidTest.apk || exit 1
           adb -s "$D" shell pm list instrumentation | grep -F "$PACKAGE.test" || exit 1
           echo "=== instrumentation ==="
@@ -214,7 +216,7 @@ jobs:
             -e class 'com.cndrih.oreshnik.MainActivityNavigationSmokeTest,com.cndrih.oreshnik.AppScreensRegressionTest,com.cndrih.oreshnik.AppSubsystemRegressionTest,com.cndrih.oreshnik.ActivityRecreationSessionRestoreTest,com.cndrih.oreshnik.mcp.McpToolPolicyStoreTest,com.cndrih.oreshnik.mcp.McpSchemaValidationTest,com.cndrih.oreshnik.skills.SkillCsvCodecTest,com.cndrih.oreshnik.skills.AgentMemoryStoreTest,com.cndrih.oreshnik.tools.WorkspaceFileToolTest,com.cndrih.oreshnik.tools.WorkspaceChangeSetStoreTest' \
             "$PACKAGE.test/androidx.test.runner.AndroidJUnitRunner" 2>&1
           TEST_EXIT=$?
-          rm -f /tmp/Oreshnik-debug.apk /tmp/Oreshnik-androidTest.apk
+          rm -f /tmp/Oreshnik-release.apk /tmp/Oreshnik-debug.apk /tmp/Oreshnik-androidTest.apk
           echo "TEST_EXIT=$TEST_EXIT"
           exit "$TEST_EXIT"
           REMOTE

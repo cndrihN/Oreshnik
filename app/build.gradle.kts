@@ -29,9 +29,12 @@ android {
             isShrinkResources = false
         }
         release {
-            // R8 performs code shrinking, optimization and obfuscation.
-            isMinifyEnabled = true
-            isShrinkResources = true
+            // Ship the full class/resource set in the release APK packaged inside the XAPK.
+            // R8 shrinking/obfuscation removes or renames JNI, reflection and serialization
+            // entry points and makes the shipped APK differ from the APK exercised by
+            // instrumentation tests. proguard-rules.pro is retained for easy re-enablement.
+            isMinifyEnabled = false
+            isShrinkResources = false
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
