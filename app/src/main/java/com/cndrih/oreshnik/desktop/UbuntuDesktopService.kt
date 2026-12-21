@@ -279,6 +279,8 @@ class UbuntuDesktopService : Service() {
         df -h "${'$'}TMPDIR" >&2 || true
         df -i "${'$'}TMPDIR" >&2 || true
 
+        rm -f /tmp/oreshnik-gdk-pixbuf-loaders.cache /tmp/oreshnik-native-svg-loader-smoke.png
+
         PIXBUF_QUERY="$(command -v gdk-pixbuf-query-loaders || true)"
         if [ -z "${'$'}PIXBUF_QUERY" ]; then
           PIXBUF_QUERY="$(find /usr/lib -type f -name gdk-pixbuf-query-loaders -print -quit)"
@@ -323,7 +325,6 @@ class UbuntuDesktopService : Service() {
           pkill -KILL -x "${'$'}stale" 2>/dev/null || true
         done
         rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
-        rm -f /tmp/oreshnik-gdk-pixbuf-loaders.cache /tmp/oreshnik-native-svg-loader-smoke.png
         mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
         DISPLAY_COOKIE_HEX='__COOKIE_HEX__' python3 - <<'PY'
         import hashlib
