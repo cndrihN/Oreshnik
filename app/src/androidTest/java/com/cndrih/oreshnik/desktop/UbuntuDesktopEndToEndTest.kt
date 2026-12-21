@@ -206,8 +206,9 @@ class UbuntuDesktopEndToEndTest {
                 val requiredCommands = setOf(
                     "xdpyinfo", "xwininfo", "xprop", "dbus-run-session",
                     "xfce4-session", "xfce4-panel", "xfdesktop", "xfwm4",
-                    "xfce4-terminal", "thunar", "mousepad",
-                    "gdk-pixbuf-query-loaders", "gdk-pixbuf-thumbnailer"
+                    // GdkPixbuf helper tools are not all exposed on PATH in Ubuntu 26.04.
+                    // The service resolves them by path and validates the SVG decode output.
+                    "xfce4-terminal", "thunar", "mousepad"
                 )
                 val missing = requiredCommands - inventory
                 assertTrue("Ubuntu command inventory is missing native desktop components: $missing",
@@ -258,7 +259,7 @@ class UbuntuDesktopEndToEndTest {
                       echo "GdkPixbuf cache still contains a Glycin module."
                       exit 42
                     fi
-                    test -s /tmp/oreshnik-native-svg-loader-smoke.png
+                    test -s /tmp/oreshnik-native-svg-loader-smoke.out
                     echo NATIVE_X11_LIBRSVG_LOADER_CACHE_AND_SVG_DECODE_OK
 
                     # An explicitly empty authority file prevents libX11 from falling
@@ -349,6 +350,9 @@ class UbuntuDesktopEndToEndTest {
                       set -eu
                       export DISPLAY=127.0.0.1:100
                       export XAUTHORITY=/root/.Xauthority
+                      # WorkspaceCommandTool starts a separate PRoot command; reuse the
+                      # Glycin-free cache produced by the long-lived desktop service.
+                      export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
                       thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
                       mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
                       xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &
