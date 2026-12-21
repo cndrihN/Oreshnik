@@ -100,9 +100,6 @@ class AppScreensRegressionTest {
                 scenario.onActivity { it.skills() }
                 assertScreenContains(scenario, "Screen regression skill $suffix", "Skills")
 
-                scenario.onActivity { it.memories() }
-                assertScreenContains(scenario, "VISIBLE_AGENT_MEMORY_$suffix", "Agent memory")
-
                 scenario.onActivity { it.sessions() }
                 assertScreenContains(scenario, "Recent session $suffix", "Sessions")
 

@@ -524,7 +524,7 @@ internal fun MainActivity.openArtifact(artifact: Artifact, back: () -> Unit) {
                 holder.addView(frame, LinearLayout.LayoutParams(-1, -1))
             } else if (!showCode) {
                 val previewText = if (a.kind == "project") projectArtifactSummary(a) else a.content
-                holder.addView(proseView(previewText, getColor(R.color.text_primary), true, true), LinearLayout.LayoutParams(-1, -2))
+                holder.addView(proseView(previewText, getColor(R.color.text_primary), true), LinearLayout.LayoutParams(-1, -2))
             } else {
                 val codeCard = MaterialCardView(this).apply {
                     radius = dp(14).toFloat(); cardElevation = 0f; strokeWidth = 0

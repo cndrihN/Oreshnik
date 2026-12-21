@@ -854,27 +854,6 @@ internal fun MainActivity.projectMemory(id: String) {
         accountCard.addView(switchRow, LinearLayout.LayoutParams(-1, -2))
         body.addView(accountCard, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(2) })
 
-        val viewAccount = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            background = roundedBg(getColor(R.color.composer_surface), 14)
-            setPadding(dp(12), 0, dp(12), 0)
-            minimumHeight = dp(56)
-            isClickable = true
-            isFocusable = true
-            ripple(this)
-            setOnClickListener { memories() }
-        }
-        viewAccount.addView(TextView(this).apply {
-            text = "View account memory"
-            textSize = 18f
-            setTextColor(getColor(R.color.text_primary))
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        viewAccount.addView(ImageView(this).apply {
-            setImageResource(R.drawable.ic_chevron_right)
-            imageTintList = android.content.res.ColorStateList.valueOf(getColor(R.color.text_secondary))
-        }, LinearLayout.LayoutParams(dp(22), dp(22)))
-        body.addView(viewAccount, LinearLayout.LayoutParams(-1, -2))
     }
 
 internal fun MainActivity.editProjectMemory(id: String) {
