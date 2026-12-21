@@ -150,6 +150,9 @@ class NativeX11DesktopActivity : AppCompatActivity() {
         val cookieHex = cookie.joinToString("") { "%02x".format(it.toInt() and 0xff) }
         displayServer = server
         screen = server.screen
+        // Preserve the running XFCE/X11 root through Android's transient portrait layout
+        // when the landscape host Activity is recreated.
+        screen.setRetainLandscapeRootGeometry(true)
         // A retained ScreenView may still be attached to the previous Activity's root.
         (screen.parent as? ViewGroup)?.removeView(screen)
 
