@@ -254,6 +254,14 @@ class UbuntuDesktopEndToEndTest {
                 """.trimIndent())
                 assertTrue("Native X11 authentication or display query failed: " + x11Check.take(5000),
                     x11Check.contains("NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK"))
+                assertTrue(
+                    "A short-lived Ubuntu workspace command stopped the foreground XFCE session.",
+                    UbuntuDesktopService.isSessionActive(context)
+                )
+                assertTrue(
+                    "A short-lived Ubuntu workspace command closed the embedded X11 listener.",
+                    canConnect(NativeX11DesktopActivity.X11_PORT, 500)
+                )
 
                 val sessionCheck = runWorkspace(commandTool, """
                     set -eu

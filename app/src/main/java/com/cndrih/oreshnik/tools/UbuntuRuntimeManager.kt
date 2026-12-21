@@ -18,6 +18,7 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.Collections
 import java.util.Locale
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 
@@ -468,14 +469,34 @@ internal class UbuntuRuntimeManager(context: Context) {
     }
 
     fun configureProot(processBuilder: ProcessBuilder) {
+        // Every concurrent PRoot process needs private scratch space. A long-lived
+        // XFCE session must not share socket aliases or temporary files with one-off
+        // workspace commands running against the same Ubuntu rootfs.
+        val tempRoot = File(app.cacheDir, "proot-tmp").apply { mkdirs() }.canonicalFile
+        val tempDirectory = File(tempRoot, "session-${UUID.randomUUID()}")
+        check(tempDirectory.mkdirs()) { "Unable to create an isolated PRoot temporary directory." }
+        runCatching { Os.chmod(tempDirectory.absolutePath, 0x1c0) } // 0700
         processBuilder.environment()["PROOT_LOADER"] = prootLoader.absolutePath
-        processBuilder.environment()["PROOT_TMP_DIR"] = File(app.cacheDir, "proot-tmp").apply { mkdirs() }.absolutePath
+        processBuilder.environment()["PROOT_TMP_DIR"] = tempDirectory.absolutePath
         processBuilder.environment().remove("LD_LIBRARY_PATH")
         processBuilder.environment().remove("LD_PRELOAD")
         listOf("JAVA_HOME", "JDK_HOME", "ANDROID_HOME", "ANDROID_SDK_ROOT", "COMPOSER_HOME",
             "npm_config_cache", "npm_package_config_node_gyp_nodedir", "RZ_PREFIX", "R2_PREFIX",
             "R2_LIBR_PLUGINS", "R2_LIBDIR", "R2_DATDIR", "ORESHNIK_NDK_HOME", "ANDROID_SYSROOT")
             .forEach { processBuilder.environment().remove(it) }
+    }
+
+    fun cleanupProotTempDirectory(processBuilder: ProcessBuilder) {
+        val root = File(app.cacheDir, "proot-tmp").canonicalFile
+        val configured = processBuilder.environment()["PROOT_TMP_DIR"] ?: return
+        val directory = runCatching { File(configured).canonicalFile }.getOrNull() ?: return
+        // Only remove a session directory created directly under our private root.
+        if (directory.parentFile == root && directory.name.startsWith("session-")) {
+            runCatching { directory.deleteRecursively() }
+                .onFailure {
+                    AppFileLogger.warn("UbuntuRuntime", "Unable to clean PRoot temporary directory: ${it.message}")
+                }
+        }
     }
 
     fun invalidateCommandInventory() {

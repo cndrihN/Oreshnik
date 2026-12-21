@@ -40,6 +40,7 @@ class UbuntuDesktopService : Service() {
     @Volatile private var latestStartId = 0
     @Volatile private var shutdownRequested = false
     private var desktopProcess: Process? = null
+    private var desktopProotProcessBuilder: ProcessBuilder? = null
     private var activeDisplayMode: String? = null
     private var activeNativeCookieHex: String? = null
     private var activeStartId: Int = 0
@@ -159,11 +160,12 @@ class UbuntuDesktopService : Service() {
                     activeNativeCookieHex = nativeCookieHex
                     val workspace = WorkspaceFolderAccess(applicationContext).root
                     val args = manager.commandArguments("bash", listOf("-c", script), workspace)
-                    desktopProcess = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
+                    val desktopBuilder = ProcessBuilder(listOf(manager.prootExecutable().absolutePath) + args)
                         .redirectErrorStream(true)
                         .redirectOutput(File(manager.persistentLogDirectory, "desktop-session.log"))
                         .also(manager::configureProot)
-                        .start()
+                    desktopProotProcessBuilder = desktopBuilder
+                    desktopProcess = desktopBuilder.start()
                     activeStartId = startId
                     setSessionActive(true)
                     var ready = false
@@ -214,6 +216,7 @@ class UbuntuDesktopService : Service() {
                                     "Ubuntu desktop process exited with code $exitCode."
                                 )
                                 desktopProcess = null
+                                cleanupDesktopProotTempDirectory()
                                 activeDisplayMode = null
                                 activeNativeCookieHex = null
                                 setSessionActive(false)
@@ -510,23 +513,34 @@ class UbuntuDesktopService : Service() {
                         """.trimIndent()
                         val workspace = WorkspaceFolderAccess(applicationContext).root
                         val args = manager.commandArguments("bash", listOf("-c", stopScript), workspace)
-                        val stopProcess = ProcessBuilder(
+                        val stopBuilder = ProcessBuilder(
                             listOf(manager.prootExecutable().absolutePath) + args
-                        ).also(manager::configureProot).start()
-                        if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
-                            stopProcess.destroy()
-                            if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
-                                stopProcess.destroyForcibly()
-                                stopProcess.waitFor(1, TimeUnit.SECONDS)
+                        ).also(manager::configureProot)
+                        try {
+                            val stopProcess = stopBuilder.start()
+                            if (!stopProcess.waitFor(5, TimeUnit.SECONDS)) {
+                                stopProcess.destroy()
+                                if (!stopProcess.waitFor(1, TimeUnit.SECONDS)) {
+                                    stopProcess.destroyForcibly()
+                                    stopProcess.waitFor(1, TimeUnit.SECONDS)
+                                }
                             }
+                        } finally {
+                            manager.cleanupProotTempDirectory(stopBuilder)
                         }
                     }
                 }.onFailure { error ->
                     AppFileLogger.error("UbuntuDesktop", "Unable to run the desktop stop command", error)
                 }
-                desktopProcess?.destroy()
-                if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+                desktopProcess?.let { process ->
+                    if (process.isAlive) process.destroy()
+                    if (process.isAlive && !process.waitFor(750, TimeUnit.MILLISECONDS)) {
+                        process.destroyForcibly()
+                        process.waitFor(750, TimeUnit.MILLISECONDS)
+                    }
+                }
                 desktopProcess = null
+                cleanupDesktopProotTempDirectory()
                 activeDisplayMode = null
                 activeNativeCookieHex = null
                 setSessionActive(false)
@@ -550,6 +564,16 @@ class UbuntuDesktopService : Service() {
         shutdownJob = stopJob
         stopJob.invokeOnCompletion {
             if (shutdownJob === stopJob) shutdownJob = null
+        }
+    }
+
+    private fun cleanupDesktopProotTempDirectory() {
+        val builder = desktopProotProcessBuilder ?: return
+        desktopProotProcessBuilder = null
+        runCatching {
+            UbuntuRuntimeManager(applicationContext).cleanupProotTempDirectory(builder)
+        }.onFailure {
+            AppFileLogger.warn("UbuntuDesktop", "Unable to clean desktop PRoot scratch directory: ${it.message}")
         }
     }
 
@@ -591,9 +615,16 @@ class UbuntuDesktopService : Service() {
     override fun onDestroy() {
         if (!shutdownRequested) {
             shutdownJob?.cancel()
-            desktopProcess?.destroy()
-            if (desktopProcess?.isAlive == true) desktopProcess?.destroyForcibly()
+            desktopProcess?.let { process ->
+                if (process.isAlive) process.destroy()
+                if (process.isAlive && !runCatching {
+                        process.waitFor(750, TimeUnit.MILLISECONDS)
+                    }.getOrDefault(false)) {
+                    process.destroyForcibly()
+                }
+            }
             desktopProcess = null
+            cleanupDesktopProotTempDirectory()
             setSessionActive(false)
         }
         scope.cancel()

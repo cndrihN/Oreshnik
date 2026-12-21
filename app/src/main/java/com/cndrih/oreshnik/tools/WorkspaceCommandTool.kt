@@ -123,6 +123,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
 
     override suspend fun execute(request: ToolRequest): ToolResult = withContext(Dispatchers.IO) {
         var process: Process? = null
+        var prootProcessBuilder: ProcessBuilder? = null
         var log: File? = null
         var ubuntuRuntimeForCleanup: UbuntuRuntimeManager? = null
         var ubuntuPackageLockAcquired = false
@@ -364,7 +365,7 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             // Keep stdin as a pipe so Python, shells and other Ubuntu tools can
             // receive request-provided input. WorkspaceCommandInput closes the pipe
             // immediately (including for empty input), giving commands a reliable EOF.
-            process = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
+            val commandProcessBuilder = ProcessBuilder(listOf(executable.absolutePath) + commandArgs)
                 .directory(project)
                 .redirectErrorStream(true)
                 .apply {
@@ -380,7 +381,9 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
                     }
                     resourceManager.configureChildProcess(environment(), command, commandArgs)
                     if (useUbuntu) ubuntuRuntime.configureProot(this)
-                }.start()
+                }
+            if (useUbuntu) prootProcessBuilder = commandProcessBuilder
+            process = commandProcessBuilder.start()
             request.onProgress?.invoke(ToolProgressUpdate(progressTitle, "Process started · monitoring operation…"))
             val runningProcess = process ?: error("Process failed to start.")
             active.set(runningProcess)
@@ -518,6 +521,12 @@ class WorkspaceCommandTool(context: Context, private val workspaceAccess: Worksp
             ToolResult(false, error.message ?: "Command execution failed", "command_runner_error")
         } finally {
             process?.let(WorkspaceProcessTreeTerminator::terminate)
+            prootProcessBuilder?.let { builder ->
+                runCatching { ubuntuRuntimeForCleanup?.cleanupProotTempDirectory(builder) }
+                    .onFailure {
+                        AppFileLogger.warn("WorkspaceCommand", "Unable to clean isolated PRoot scratch directory: ${it.message}")
+                    }
+            }
             if (workspaceAccess.hasPendingLocalChanges) {
                 runCatching { workspaceAccess.syncToSelected() }
                     .onFailure { AppFileLogger.error("WorkspaceCommand", "Deferred linked-folder push failed; local changes remain preserved in the mirror.", it) }
