@@ -373,6 +373,33 @@ class UbuntuDesktopService : Service() {
         test -s "${'$'}PIXBUF_SMOKE_OUTPUT"
         cp "${'$'}PIXBUF_SMOKE_OUTPUT" /tmp/oreshnik-native-svg-loader-smoke.out
         echo NATIVE_XFCE_LIBRSVG_SVG_DECODE_OK
+
+        # The custom cache above is only honoured by processes that actually
+        # inherit GDK_PIXBUF_MODULE_FILE. XFCE/Gtk helpers that are re-exec'd,
+        # D-Bus-activated or forked by xfce4-session drop that variable and fall
+        # back to the system loaders.cache, which still registers glycin's
+        # bwrap-spawning SVG loader. That loader cannot nest inside PRoot, so
+        # libwnck's default_icon_at_size gets a null base and aborts the session
+        # with SIGABRT (134). Overwrite every system loaders.cache with the
+        # verified librsvg-only cache so *every* process decodes SVG in-process,
+        # and disable glycin's sandbox as a defence in depth.
+        export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+        SYSTEM_PIXBUF_CACHE_LIST="${'$'}XFCE_TMP_DIR/system-pixbuf-caches.list"
+        find /usr/lib \( -type f -o -type l \) -path '*/gdk-pixbuf-2.0/*/loaders.cache' -print > "${'$'}SYSTEM_PIXBUF_CACHE_LIST" 2>/dev/null || true
+        if [ ! -s "${'$'}SYSTEM_PIXBUF_CACHE_LIST" ]; then
+          echo 'No system GdkPixbuf loaders.cache found to override.' >&2
+          exit 85
+        fi
+        while IFS= read -r system_cache; do
+          cp /tmp/oreshnik-gdk-pixbuf-loaders.cache "${'$'}system_cache"
+          if grep -qi glycin "${'$'}system_cache"; then
+            echo "System cache ${'$'}system_cache still references Glycin after override." >&2
+            exit 86
+          fi
+          echo "NATIVE_XFCE_SYSTEM_PIXBUF_CACHE_OVERRIDDEN=${'$'}system_cache"
+        done < "${'$'}SYSTEM_PIXBUF_CACHE_LIST"
+        echo NATIVE_XFCE_SYSTEM_PIXBUF_CACHES_OVERRIDDEN=1
+
         trap 'rm -rf "${'$'}XFCE_TMP_DIR"' EXIT
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
@@ -428,7 +455,8 @@ class UbuntuDesktopService : Service() {
           export DISPLAY=127.0.0.1:100
           export XAUTHORITY=/root/.Xauthority
           export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
-          dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
+          export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+          dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE GLYCIN_DISABLE_SANDBOX
           echo NATIVE_XFCE_DBUS_GDK_PIXBUF_CACHE_PROPAGATED=1
           exec xfce4-session
         ' > /root/.config/xfce4/native-xfce.log 2>&1 &

@@ -119,6 +119,12 @@ class UbuntuDesktopEndToEndTest {
                     desktopLog.readText().contains("NATIVE_GDK_PIXBUF_CACHE_EXCLUDES_GLYCIN=1")
                 )
                 assertTrue(
+                    "Native XFCE did not override the system GdkPixbuf caches with the " +
+                        "librsvg-only cache; GTK helpers would fall back to glycin's bwrap " +
+                        "loader. " + desktopLog.readText().takeLast(8_000),
+                    desktopLog.readText().contains("NATIVE_XFCE_SYSTEM_PIXBUF_CACHES_OVERRIDDEN=1")
+                )
+                assertTrue(
                     "Native XFCE did not establish its private writable TMPDIR. " +
                         desktopLog.readText().takeLast(8_000),
                     desktopLog.readText().contains("NATIVE_XFCE_TMPDIR_READY=")
