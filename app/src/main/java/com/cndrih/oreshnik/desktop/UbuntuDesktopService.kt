@@ -409,23 +409,23 @@ class UbuntuDesktopService : Service() {
         BWRAP_SHIM_DIR=/tmp/oreshnik-bwrap-bin
         mkdir -p "${'$'}BWRAP_SHIM_DIR"
         cat > "${'$'}BWRAP_SHIM_DIR/bwrap" <<'SHIM'
-#!/bin/sh
-while [ "${'$'}#" -gt 0 ]; do
-  case "${'$'}1" in
-    --unshare-all|--die-with-parent|--clearenv|--share-net|--disable-userns|--no-reaper)
-      shift ;;
-    --chdir|--tmpfs|--dev|--seccomp|--ro-bind-data|--remount-ro)
-      shift 2 ;;
-    --ro-bind|--ro-bind-try|--bind|--bind-try|--setenv|--symlink)
-      shift 3 ;;
-    -*)
-      shift ;;
-    *)
-      exec "${'$'}@" ;;
-  esac
-done
-exit 1
-SHIM
+        #!/bin/sh
+        while [ "${'$'}#" -gt 0 ]; do
+          case "${'$'}1" in
+            --unshare-all|--die-with-parent|--clearenv|--share-net|--disable-userns|--no-reaper)
+              shift ;;
+            --chdir|--tmpfs|--dev|--seccomp|--ro-bind-data|--remount-ro)
+              shift 2 ;;
+            --ro-bind|--ro-bind-try|--bind|--bind-try|--setenv|--symlink)
+              shift 3 ;;
+            -*)
+              shift ;;
+            *)
+              exec "${'$'}@" ;;
+          esac
+        done
+        exit 1
+        SHIM
         chmod 0755 "${'$'}BWRAP_SHIM_DIR/bwrap"
         export PATH="${'$'}BWRAP_SHIM_DIR:${'$'}PATH"
         echo NATIVE_XFCE_BWRAP_SHIM_READY="${'$'}BWRAP_SHIM_DIR/bwrap"
