@@ -293,7 +293,7 @@ class UbuntuDesktopService : Service() {
         df -h "${'$'}TMPDIR" >&2 || true
         df -i "${'$'}TMPDIR" >&2 || true
 
-        rm -f /tmp/oreshnik-gdk-pixbuf-loaders.cache /tmp/oreshnik-native-svg-loader-smoke.png
+        rm -f /tmp/oreshnik-gdk-pixbuf-loaders.cache /tmp/oreshnik-native-svg-loader-smoke.out /tmp/oreshnik-native-svg-loader-smoke.png
 
         PIXBUF_QUERY="$(command -v gdk-pixbuf-query-loaders || true)"
         if [ -z "${'$'}PIXBUF_QUERY" ]; then
@@ -333,9 +333,32 @@ class UbuntuDesktopService : Service() {
           echo "No installed image-missing.svg icon is available for the librsvg smoke test." >&2
           exit 83
         fi
-        gdk-pixbuf-thumbnailer -s 32 "${'$'}SVG_SMOKE_FILE" "${'$'}XFCE_TMP_DIR/svg-loader-smoke.png"
-        test -s "${'$'}XFCE_TMP_DIR/svg-loader-smoke.png"
-        cp "${'$'}XFCE_TMP_DIR/svg-loader-smoke.png" /tmp/oreshnik-native-svg-loader-smoke.png
+        PIXBUF_THUMBNAILER="$(command -v gdk-pixbuf-thumbnailer || true)"
+        if [ -z "${'$'}PIXBUF_THUMBNAILER" ]; then
+          PIXBUF_THUMBNAILER="$(find /usr/bin /usr/lib /usr/libexec \\( -type f -o -type l \\) -name gdk-pixbuf-thumbnailer -print -quit 2>/dev/null || true)"
+        fi
+        PIXBUF_CSOURCE="$(command -v gdk-pixbuf-csource || true)"
+        if [ -z "${'$'}PIXBUF_CSOURCE" ]; then
+          PIXBUF_CSOURCE="$(find /usr/bin /usr/lib /usr/libexec \\( -type f -o -type l \\) -name gdk-pixbuf-csource -print -quit 2>/dev/null || true)"
+        fi
+        PIXBUF_SMOKE_OUTPUT="${'$'}XFCE_TMP_DIR/svg-loader-smoke.out"
+        if [ -n "${'$'}PIXBUF_THUMBNAILER" ] && [ -x "${'$'}PIXBUF_THUMBNAILER" ]; then
+          PIXBUF_SMOKE_PNG="${'$'}XFCE_TMP_DIR/svg-loader-smoke.png"
+          "${'$'}PIXBUF_THUMBNAILER" -s 32 "${'$'}SVG_SMOKE_FILE" "${'$'}PIXBUF_SMOKE_PNG"
+          test -s "${'$'}PIXBUF_SMOKE_PNG"
+          cp "${'$'}PIXBUF_SMOKE_PNG" "${'$'}PIXBUF_SMOKE_OUTPUT"
+        elif [ -n "${'$'}PIXBUF_CSOURCE" ] && [ -x "${'$'}PIXBUF_CSOURCE" ]; then
+          # Ubuntu 26.04 ships gdk-pixbuf-csource but no longer ships the legacy
+          # gdk-pixbuf-thumbnailer binary. csource loads the input through GdkPixbuf
+          # and therefore exercises the active Glycin-free loader cache as well.
+          "${'$'}PIXBUF_CSOURCE" --raw --name=oreshnik_svg_smoke "${'$'}SVG_SMOKE_FILE" > "${'$'}PIXBUF_SMOKE_OUTPUT"
+        else
+          echo "No gdk-pixbuf thumbnailer or csource tool found." >&2
+          find /usr -type f \\( -name "gdk-pixbuf-*" -o -name "gdk-pixbuf_*" \\) -print 2>/dev/null | sort >&2 || true
+          exit 84
+        fi
+        test -s "${'$'}PIXBUF_SMOKE_OUTPUT"
+        cp "${'$'}PIXBUF_SMOKE_OUTPUT" /tmp/oreshnik-native-svg-loader-smoke.out
         echo NATIVE_XFCE_LIBRSVG_SVG_DECODE_OK
         trap 'rm -rf "${'$'}XFCE_TMP_DIR"' EXIT
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
