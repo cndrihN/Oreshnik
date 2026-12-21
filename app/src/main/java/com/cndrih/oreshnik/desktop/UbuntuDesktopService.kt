@@ -294,7 +294,16 @@ class UbuntuDesktopService : Service() {
         # Do not restrict discovery to -type f: that silently drops valid loaders.
         find /usr/lib -name 'libpixbufloader-*.so' ! -iname '*glycin*' -print |
           while IFS= read -r module; do
-            [ -f "${'
+            [ -f "${'$'}module" ] && printf '%s\n' "${'$'}module"
+          done | sort -u > "${'$'}PIXBUF_MODULE_LIST"
+        if [ ! -s "${'$'}PIXBUF_MODULE_LIST" ]; then
+          echo "No usable non-Glycin GdkPixbuf loader modules were found under /usr/lib." >&2
+          echo "Installed librsvg/GdkPixbuf packages:" >&2
+          dpkg-query -W -f='${binary:Package}=${Version}\n' 'librsvg2-common' 'libgdk-pixbuf*' 2>&1 >&2 || true
+          echo "Discovered loader entries (including symlinks):" >&2
+          find /usr/lib -name 'libpixbufloader-*.so' -print 2>&1 >&2 || true
+          exit 81
+        fi
         # Read from a regular file: /dev/fd process substitution is not
         # available in every Android PRoot mount namespace.
         mapfile -t PIXBUF_MODULES < "${'$'}PIXBUF_MODULE_LIST"
