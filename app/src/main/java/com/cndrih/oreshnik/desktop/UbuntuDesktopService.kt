@@ -289,16 +289,16 @@ class UbuntuDesktopService : Service() {
           echo "gdk-pixbuf-query-loaders is missing; cannot disable the Glycin loader safely." >&2
           exit 80
         fi
-        PIXBUF_MODULE_LIST="$XFCE_TMP_DIR/gdk-pixbuf-modules.list"
+        PIXBUF_MODULE_LIST="${'$'}XFCE_TMP_DIR/gdk-pixbuf-modules.list"
         find /usr/lib -type f -name 'libpixbufloader-*.so' ! -iname '*glycin*' -print |
-          sort > "$PIXBUF_MODULE_LIST"
-        if [ ! -s "$PIXBUF_MODULE_LIST" ]; then
+          sort > "${'$'}PIXBUF_MODULE_LIST"
+        if [ ! -s "${'$'}PIXBUF_MODULE_LIST" ]; then
           echo "No non-Glycin GdkPixbuf loader modules were found under /usr/lib." >&2
           exit 81
         fi
         # Read from a regular file: /dev/fd process substitution is not
         # available in every Android PRoot mount namespace.
-        mapfile -t PIXBUF_MODULES < "$PIXBUF_MODULE_LIST"
+        mapfile -t PIXBUF_MODULES < "${'$'}PIXBUF_MODULE_LIST"
         if [ "${'$'}{#PIXBUF_MODULES[@]}" -eq 0 ] ||
            ! printf '%s\n' "${'$'}{PIXBUF_MODULES[@]}" | grep -q '/libpixbufloader-svg\.so$'; then
           echo "The librsvg GdkPixbuf SVG loader is missing from the Ubuntu rootfs." >&2
