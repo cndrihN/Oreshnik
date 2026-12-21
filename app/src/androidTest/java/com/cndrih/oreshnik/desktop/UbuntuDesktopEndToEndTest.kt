@@ -101,6 +101,11 @@ class UbuntuDesktopEndToEndTest {
                             desktopLog.takeIf { it.isFile }?.readText()?.takeLast(8000).orEmpty()
                     )
                 }
+                assertTrue(
+                    "Native XFCE did not establish a private, writable Glycin TMPDIR. " +
+                        desktopLog.readText().takeLast(8_000),
+                    desktopLog.readText().contains("NATIVE_XFCE_TMPDIR_READY=")
+                )
 
                 // Recreate the host Activity while XFCE is connected. The retained XServer,
                 // port 6100 listener, X11 cookie and foreground service must survive it.
@@ -254,9 +259,22 @@ class UbuntuDesktopEndToEndTest {
                 """.trimIndent())
                 assertTrue("Native X11 authentication or display query failed: " + x11Check.take(5000),
                     x11Check.contains("NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK"))
+                val desktopSessionStillActive = UbuntuDesktopService.isSessionActive(context)
+                val desktopFailureDiagnostics = if (desktopSessionStillActive) {
+                    ""
+                } else {
+                    val wrapperLog = runCatching { desktopLog.readText().takeLast(9_000) }
+                        .getOrDefault("(unable to read desktop-session.log)")
+                    val xfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log")
+                    val xfceDiagnostics = runCatching {
+                        xfceLog.takeIf { it.isFile }?.readText()?.takeLast(9_000)
+                    }.getOrNull().orEmpty()
+                    "\nDesktop wrapper log:\n$wrapperLog\nNative XFCE log:\n$xfceDiagnostics"
+                }
                 assertTrue(
-                    "A short-lived Ubuntu workspace command stopped the foreground XFCE session.",
-                    UbuntuDesktopService.isSessionActive(context)
+                    "A short-lived Ubuntu workspace command stopped the foreground XFCE session." +
+                        desktopFailureDiagnostics,
+                    desktopSessionStillActive
                 )
                 assertTrue(
                     "A short-lived Ubuntu workspace command closed the embedded X11 listener.",

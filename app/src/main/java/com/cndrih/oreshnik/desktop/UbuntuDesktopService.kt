@@ -211,10 +211,24 @@ class UbuntuDesktopService : Service() {
                             val exitCode = runCatching { managedProcess.waitFor() }.getOrDefault(-1)
                             lifecycleMutex.withLock {
                                 if (desktopProcess !== managedProcess) return@withLock
-                                AppFileLogger.info(
-                                    "UbuntuDesktop",
-                                    "Ubuntu desktop process exited with code $exitCode."
+                                val desktopLog = File(
+                                    UbuntuRuntimeManager(applicationContext).persistentLogDirectory,
+                                    "desktop-session.log"
                                 )
+                                val desktopDiagnostics = runCatching {
+                                    desktopLog.takeIf { it.isFile }?.readText()?.takeLast(9_000)
+                                }.getOrNull().orEmpty()
+                                if (exitCode == 0) {
+                                    AppFileLogger.info(
+                                        "UbuntuDesktop",
+                                        "Ubuntu desktop process exited with code 0."
+                                    )
+                                } else {
+                                    AppFileLogger.error(
+                                        "UbuntuDesktop",
+                                        "Ubuntu desktop process exited with code $exitCode. Desktop diagnostics:\n$desktopDiagnostics"
+                                    )
+                                }
                                 desktopProcess = null
                                 cleanupDesktopProotTempDirectory()
                                 activeDisplayMode = null
@@ -243,12 +257,33 @@ class UbuntuDesktopService : Service() {
 
     private fun buildNativeX11Script(cookieHex: String): String = """
         set -eu
-        # Ubuntu 26.04's gdk-pixbuf loads SVG icons through glycin's sandboxed
-        # loader (bwrap). Nested bubblesandbox cannot run inside Oreshnik's PRoot
-        # userspace, so the SVG loader exits early and libwnck aborts xfce4-panel
-        # with `default_icon_at_size: assertion failed (base)` (SIGABRT / 134).
-        # Force glycin's in-process loader; only trusted local icon assets are used.
+        # Ubuntu 26.04's GTK/Glycin loader can abort XFCE with SIGABRT (134) if
+        # temporary-file creation fails. Give this long-lived desktop session an
+        # isolated, verified temp directory rather than sharing Ubuntu's /tmp with
+        # concurrent workspace commands. The loader remains in-process because PRoot
+        # cannot provide its nested bubblewrap sandbox.
         export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+        mkdir -p /root/.cache
+        XFCE_TMP_DIR="$(mktemp -d /root/.cache/oreshnik-xfce-tmp.XXXXXX)"
+        chmod 700 "${'$'}XFCE_TMP_DIR"
+        export TMPDIR="${'$'}XFCE_TMP_DIR"
+        export TMP="${'$'}XFCE_TMP_DIR"
+        export TEMP="${'$'}XFCE_TMP_DIR"
+        if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/gdk-pixbuf-glycin-tmp.XXXXXX")"; then
+          echo "XFCE temp directory cannot create a Glycin scratch file: ${'$'}TMPDIR" >&2
+          df -h "${'$'}TMPDIR" >&2 || true
+          df -i "${'$'}TMPDIR" >&2 || true
+          exit 79
+        fi
+        printf 'Oreshnik XFCE temp probe\n' > "${'$'}XFCE_TMP_PROBE"
+        rm -f "${'$'}XFCE_TMP_PROBE"
+        echo "NATIVE_XFCE_TMPDIR_READY=${'$'}TMPDIR"
+        df -h "${'$'}TMPDIR" >&2 || true
+        df -i "${'$'}TMPDIR" >&2 || true
+        # Remove only abandoned Glycin temp files; do not touch recent files that
+        # could belong to another still-running Ubuntu GUI process.
+        find /tmp -maxdepth 1 -type f -name 'gdk-pixbuf-glycin-tmp.*' -mmin +60 -delete 2>/dev/null || true
+        trap 'rm -rf "${'$'}XFCE_TMP_DIR"' EXIT
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
         done
