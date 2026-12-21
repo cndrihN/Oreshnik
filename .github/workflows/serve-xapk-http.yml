@@ -1,0 +1,111 @@
+name: Serve assembled XAPK over HTTP on Oracle VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_dir:
+        description: "Directory on the VM containing Oreshnik-ubuntu-runtime.xapk"
+        required: false
+        default: "/home/ubuntu"
+      ports:
+        description: "Comma-separated TCP ports to try (first reachable wins for the URL)"
+        required: false
+        default: "8080,80,8000,8888,3000,5000"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copy-xapk-oracle
+  cancel-in-progress: false
+
+jobs:
+  serve:
+    name: Start persistent HTTP server and verify public URL
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Configure pinned SSH access to Oracle VM
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            test -n "${!name:-}" || { echo "::error::Missing repository secret $name"; exit 1; }
+          done
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-known-hosts"
+          ACTUAL_FP="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED_FP="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch."; exit 1; }
+          echo "SSH_HOST=$SSH_HOST" >> "$GITHUB_ENV"
+
+      - name: Start persistent HTTP server(s) on the VM
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SOURCE_DIR: ${{ inputs.source_dir }}
+          PORTS: ${{ inputs.ports }}
+        run: |
+          set -euo pipefail
+          SSH_BASE="ssh -p $SSH_PORT -i $RUNNER_TEMP/oreshnik-vm-key -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$RUNNER_TEMP/oreshnik-known-hosts"
+          $SSH_BASE "$SSH_USER@$SSH_HOST" bash -s <<REMOTE
+            set -euo pipefail
+            SRC="$SOURCE_DIR"
+            test -s "\$SRC/Oreshnik-ubuntu-runtime.xapk" || { echo "::error::XAPK not found in \$SRC on VM"; ls -lh "\$SRC" || true; exit 1; }
+            SHARE="\$SRC/xapk-http"
+            mkdir -p "\$SHARE"
+            ln -sfn "\$SRC/Oreshnik-ubuntu-runtime.xapk" "\$SHARE/Oreshnik-ubuntu-runtime.xapk"
+            [ -f "\$SRC/XAPK-SHA256SUMS" ] && cp -f "\$SRC/XAPK-SHA256SUMS" "\$SHARE/XAPK-SHA256SUMS" || true
+            for p in \$(echo "$PORTS" | tr ',' ' '); do
+              p="\$(echo "\$p" | xargs)"
+              [ -n "\$p" ] || continue
+              if pgrep -f "http.server \$p " >/dev/null 2>&1; then
+                echo "http.server already running on \$p"
+                continue
+              fi
+              setsid nohup python3 -m http.server "\$p" --bind 0.0.0.0 --directory "\$SHARE" \
+                >"/tmp/oreshnik-http-\$p.log" 2>&1 < /dev/null &
+              echo "started http.server on \$p (pid \$!)"
+            done
+            sleep 2
+            echo "=== listeners ==="
+            (ss -ltnp 2>/dev/null || netstat -ltnp 2>/dev/null) | grep -E "http.server|:(80|8000|8080|8888|3000|5000)\b" || true
+          REMOTE
+
+      - name: Probe public URLs from runner and report
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          PORTS: ${{ inputs.ports }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -uo pipefail
+          FOUND=""
+          for p in $(echo "$PORTS" | tr ',' ' '); do
+            p="$(echo "$p" | xargs)"
+            [ -n "$p" ] || continue
+            URL="http://$SSH_HOST:$p/Oreshnik-ubuntu-runtime.xapk"
+            code="$(timeout 12 curl -sS -o /dev/null -r 0-0 -w '%{http_code}' "$URL" 2>/dev/null || true)"
+            echo "port $p -> HTTP $code"
+            if [[ "$code" == "200" || "$code" == "206" ]]; then
+              echo "REACHABLE_URL=$URL" >> "$GITHUB_ENV"
+              [ -z "$FOUND" ] && FOUND="$URL"
+            fi
+          done
+          {
+            echo "## Direct XAPK download URL(s)"
+            echo
+            if [ -n "$FOUND" ]; then
+              echo "**$FOUND**"
+              echo
+              echo "Tested with an HTTP Range request (HTTP 200/206 = reachable, real download progress in browser)."
+            else
+              echo "No tested port was reachable from the public internet. The Oracle Cloud security list / NSG likely blocks inbound HTTP. Open one of the tested ports in the OCI console, then re-run this workflow."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "FINAL_REACHABLE_URL=$FOUND"
