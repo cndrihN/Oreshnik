@@ -163,6 +163,8 @@ public class ScreenView extends View {
     private int _motionY;
     private int _buttons = 0;
     private boolean _isBlanked = false;
+    // A live landscape desktop must ignore Android's transient portrait Activity-recreation bounds.
+    private volatile boolean _retainLandscapeRootGeometry = false;
 	private boolean	_arrowsAsButtons = false;
     private boolean	_inhibitBackButton = false;
     private boolean	_enableTouchClicks = true;
@@ -456,6 +458,17 @@ public class ScreenView extends View {
      *
      * @return The screen's root window.
      */
+    /**
+     * Keep an already-landscape X11 root at its last geometry while Android temporarily
+     * measures a recreated landscape Activity with portrait bounds.
+     *
+     * The first root creation is deliberately not affected, so initial layout can still
+     * settle from portrait to landscape before the X11 server starts accepting clients.
+     */
+    public void setRetainLandscapeRootGeometry(boolean retain) {
+        _retainLandscapeRootGeometry = retain;
+    }
+
     public Window getRootWindow() {
         return _rootWindow;
     }
@@ -655,6 +668,17 @@ public class ScreenView extends View {
     protected void onSizeChanged(int width, int height, int oldWidth, int oldHeight) {
         super.onSizeChanged(width, height, oldWidth, oldHeight);
         if (width <= 0 || height <= 0) return;
+
+        // During a landscape Activity recreation Android may attach the retained ScreenView
+        // using the old portrait bounds before applying the requested landscape orientation.
+        // Resizing the live X11 root to that transient geometry disrupts XFCE clients. Ignore
+        // only portrait sizes when the existing root is already landscape; allow the first
+        // root creation and the eventual landscape resize to proceed normally.
+        if (_rootWindow != null && _retainLandscapeRootGeometry && width < height &&
+                _rootWindow.getORect().width() >= _rootWindow.getORect().height()) {
+            postInvalidate();
+            return;
+        }
 
         // Android can report more than one layout size after the X server starts
         // (for example, when system insets or display geometry settle). Never
