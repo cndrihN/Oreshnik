@@ -541,6 +541,27 @@ class UbuntuDesktopService : Service() {
           ps -ef >&2 || true
           exit 78
         fi
+        # A WM can be registered on the root window before pgrep resolves the
+        # xfwm4 process (xfwm4 --replace --daemon re-execs itself). Wait until
+        # all four component PIDs are resolvable so the readiness marker never
+        # carries an empty xfwm4 PID.
+        MARKER_READY=0
+        for attempt in ${'$'}(seq 1 40); do
+          if pgrep -xo xfce4-session >/dev/null 2>&1 &&
+             pgrep -xo xfce4-panel >/dev/null 2>&1 &&
+             pgrep -xo xfdesktop >/dev/null 2>&1 &&
+             pgrep -xo xfwm4 >/dev/null 2>&1; then
+            MARKER_READY=1
+            break
+          fi
+          sleep 0.5
+        done
+        if [ "${'$'}MARKER_READY" -ne 1 ]; then
+          echo 'XFCE component PIDs did not all resolve before writing the ready marker.' >&2
+          pgrep -a -x xfwm4 >&2 || true
+          ps -ef >&2 || true
+          exit 79
+        fi
         {
           printf 'display=%s\n' "${'$'}DISPLAY"
           printf 'xfce4-session=%s\n' "${'$'}(pgrep -xo xfce4-session)"
