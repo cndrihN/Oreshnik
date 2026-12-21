@@ -1,11 +1,13 @@
 package com.cndrih.oreshnik.desktop
 
 import android.app.Instrumentation
+import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import androidx.core.view.GravityCompat
-import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import au.com.darkside.xserver.ScreenView
@@ -22,6 +24,8 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
 @RunWith(AndroidJUnit4::class)
@@ -39,16 +43,34 @@ class UbuntuDesktopEndToEndTest {
         assertTrue("Ubuntu Android SDK/NDK component did not verify: ${sdk.message}", sdk.installed)
 
         val monitor = instrumentation.addMonitor(NativeX11DesktopActivity::class.java.name, null, false)
+        val mainMonitor = instrumentation.addMonitor(MainActivity::class.java.name, null, false)
+        var mainActivity: MainActivity? = null
         var desktopActivity: NativeX11DesktopActivity? = null
         val desktopLog = File(ubuntu.persistentLogDirectory, "desktop-session.log")
         // Never allow a stale READY marker from a previous attempt to satisfy this run.
         desktopLog.writeText("")
 
-        ActivityScenario.launch(MainActivity::class.java).use { mainScenario ->
+        try {
+            // The stock ActivityScenario launcher waits for the global main queue to become idle.
+            // MainActivity's startup/empty states animate continuously, so the idle barrier can
+            // stay pending on Android 16/Redroid even after it is resumed. Start the real Activity
+            // directly and synchronize through bounded main-looper callbacks instead.
+            context.startActivity(Intent(context, MainActivity::class.java).apply {
+                addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                        Intent.FLAG_ACTIVITY_NO_ANIMATION
+                )
+            })
+            mainActivity = instrumentation.waitForMonitorWithTimeout(mainMonitor, 20_000L)
+                as? MainActivity
+            assertNotNull("Starting MainActivity did not create the real application shell.", mainActivity)
+
             try {
                 val shellReady = waitUntil(45_000L) {
                     var ready = false
-                    mainScenario.onActivity { activity ->
+                    runOnMain("inspect MainActivity drawer readiness") {
+                        val activity = requireNotNull(mainActivity)
                         ready = activity.appDrawer.isLaidOut &&
                             activity.drawerRows[R.id.nav_ubuntu_desktop] != null
                     }
@@ -56,7 +78,8 @@ class UbuntuDesktopEndToEndTest {
                 }
                 assertTrue("MainActivity did not expose its Ubuntu desktop drawer entry.", shellReady)
 
-                mainScenario.onActivity { activity ->
+                runOnMain("open Ubuntu desktop drawer item") {
+                    val activity = requireNotNull(mainActivity)
                     activity.appDrawer.openDrawer(GravityCompat.START, false)
                     val desktopRow = activity.drawerRows[R.id.nav_ubuntu_desktop]
                     assertNotNull("Ubuntu desktop drawer item is missing.", desktopRow)
@@ -66,7 +89,6 @@ class UbuntuDesktopEndToEndTest {
                 desktopActivity = instrumentation.waitForMonitorWithTimeout(monitor, 15_000L)
                     as? NativeX11DesktopActivity
                 assertNotNull("Selecting Ubuntu desktop did not open the native X11 Activity.", desktopActivity)
-                instrumentation.waitForIdleSync()
 
                 val nativeReady = waitUntil(90_000L) {
                     desktopLog.isFile && runCatching {
@@ -86,7 +108,7 @@ class UbuntuDesktopEndToEndTest {
                     NativeX11DesktopActivity::class.java.name, null, false
                 )
                 try {
-                    instrumentation.runOnMainSync {
+                    runOnMain("recreate native X11 Activity") {
                         requireNotNull(desktopActivity).recreate()
                     }
                     val recreatedActivity = instrumentation.waitForMonitorWithTimeout(
@@ -116,7 +138,7 @@ class UbuntuDesktopEndToEndTest {
                     ?.let { runCatching { it.readText().takeLast(16000) }.getOrDefault("(unable to read desktop-session.log)") }
                     .orEmpty()
                 val activityFinishing = AtomicReference(false)
-                instrumentation.runOnMainSync {
+                runOnMain("inspect native X11 Activity state") {
                     activityFinishing.set(desktopActivity?.isFinishing == true)
                 }
                 assertFalse(
@@ -131,8 +153,8 @@ class UbuntuDesktopEndToEndTest {
                 var stableScreenSinceMs = 0L
                 val screenVisible = waitUntil(20_000L) {
                     val sampleAtMs = SystemClock.elapsedRealtime()
-                    instrumentation.runOnMainSync {
-                        val view = findScreenView(desktopActivity!!.window.decorView)
+                    runOnMain("sample native X11 surface geometry") {
+                        val view = findScreenView(requireNotNull(desktopActivity).window.decorView)
                         screenView.set(view)
                         if (view != null && view.isShown && view.width > 0 &&
                             view.height > 0 && view.width >= view.height) {
@@ -337,7 +359,9 @@ class UbuntuDesktopEndToEndTest {
                     guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
             } finally {
                 desktopActivity?.let { activity ->
-                    runCatching { instrumentation.runOnMainSync { activity.finish() } }
+                    runCatching {
+                        runOnMain("finish native X11 Activity") { activity.finish() }
+                    }
                 }
                 // Explicitly request service cleanup even if Activity startup failed before
                 // it recorded desktopServiceStarted. Verify both the native port and service state.
@@ -352,6 +376,13 @@ class UbuntuDesktopEndToEndTest {
                 )
                 instrumentation.removeMonitor(monitor)
             }
+        } finally {
+            mainActivity?.let { activity ->
+                runCatching {
+                    runOnMain("finish MainActivity") { activity.finish() }
+                }
+            }
+            instrumentation.removeMonitor(mainMonitor)
         }
     }
 
@@ -382,6 +413,37 @@ class UbuntuDesktopEndToEndTest {
             result.success && result.output.contains("Exit code: 0")
         )
         return result.output
+    }
+
+    /**
+     * Runs one bounded action on Android's main looper without waiting for global queue idleness.
+     * Animated screens and the native X11 surface can keep frame callbacks scheduled indefinitely;
+     * explicit callbacks still provide deterministic synchronization with the UI thread.
+     */
+    private fun runOnMain(
+        operation: String,
+        action: () -> Unit
+    ) {
+        val completed = CountDownLatch(1)
+        val failure = AtomicReference<Throwable?>()
+        val handler = Handler(Looper.getMainLooper())
+        check(handler.post {
+            try {
+                action()
+            } catch (error: Throwable) {
+                failure.set(error)
+            } finally {
+                completed.countDown()
+            }
+        }) { "Could not post '$operation' to Android's main looper." }
+        if (!completed.await(5, TimeUnit.SECONDS)) {
+            throw AssertionError(
+                "Android's main looper did not process '$operation' within 5 seconds."
+            )
+        }
+        failure.get()?.let { error ->
+            throw AssertionError("Main-thread action '$operation' failed.", error)
+        }
     }
 
     private fun waitUntil(timeoutMs: Long, condition: () -> Boolean): Boolean {
