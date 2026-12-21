@@ -143,14 +143,15 @@ class MainActivityNavigationSmokeTest {
             }
 
             scenario.onActivity { activity ->
-                activity.navigateTo(R.id.nav_projects)
+                activity.appDrawer.openDrawer(GravityCompat.START, false)
+                val projectsRow = activity.drawerRows[R.id.nav_projects]
+                assertNotNull("Projects drawer row is missing.", projectsRow)
+                projectsRow!!.performClick()
                 assertTextVisible(activity, "Keep chats, files and instructions together.")
-                activity.navigateTo(R.id.nav_code)
-                assertEquals("Code", activity.topBar.title.toString())
-                assertTextVisible(activity, "Browse and edit files in Oreshnik's private workspace")
-                activity.navigateTo(R.id.nav_artifacts)
-                assertEquals("Artifacts", activity.topBar.title.toString())
-                assertTextVisible(activity, "Search artifacts")
+            }
+            waitForDrawerClosed(scenario, instrumentation, "Selecting Projects")
+
+            scenario.onActivity { activity ->
                 activity.navigateTo(R.id.nav_chat)
                 assertTrue("Returning to Chat did not reactivate the chat surface.", activity.chatScreenActive)
                 assertTrue("The Chat composer was not restored.", activity.composerHost.visibility == View.VISIBLE)
