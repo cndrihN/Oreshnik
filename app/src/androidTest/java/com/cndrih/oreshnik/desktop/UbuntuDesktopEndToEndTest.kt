@@ -280,7 +280,7 @@ class UbuntuDesktopEndToEndTest {
                     xwininfo -display 127.0.0.1:100 -root >/tmp/oreshnik-native-root-window.txt
                     grep -Eqi 'Window id:.*root window' /tmp/oreshnik-native-root-window.txt
                     echo NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK
-                """.trimIndent(), diagnosticLog = desktopLog)
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
                 assertTrue("Native X11 authentication or display query failed: " + x11Check.take(5000),
                     x11Check.contains("NATIVE_X11_COOKIE_AUTH_AND_DISPLAY_OK"))
                 val desktopSessionStillActive = UbuntuDesktopService.isSessionActive(context)
@@ -392,7 +392,7 @@ class UbuntuDesktopEndToEndTest {
                     done
                     cat /tmp/oreshnik-native-wm-check.txt
                     echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
-                """.trimIndent(), diagnosticLog = desktopLog)
+                """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
                 assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
                     sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
 
@@ -460,7 +460,7 @@ class UbuntuDesktopEndToEndTest {
                       echo NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK
                       cat /tmp/oreshnik-native-desktop-smoke/windows.txt
                     '
-                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog)
+                """.trimIndent(), timeoutSeconds = 45, diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
                 assertTrue("XFCE GUI windows did not render through the native Android X11 server: " +
                     guiAppsCheck.take(6500),
                     guiAppsCheck.contains("NATIVE_X11_THUNAR_MOUSEPAD_AND_TERMINAL_WINDOWS_OK"))
@@ -493,7 +493,10 @@ class UbuntuDesktopEndToEndTest {
         }
     }
 
-    private fun assertNativeDesktopSessionAlive(desktopLog: File) {
+    private fun assertNativeDesktopSessionAlive(
+        desktopLog: File,
+        nativeXfceLog: File?
+    ) {
         val wrapperLog = runCatching {
             desktopLog.takeIf { it.isFile }?.readText().orEmpty()
         }.getOrDefault("")
@@ -508,14 +511,20 @@ class UbuntuDesktopEndToEndTest {
         }.getOrDefault("")
         if (exitCode == null && !startupFailure.contains("NATIVE_XFCE_STARTUP_FAILED")) return
 
+        val nativeLog = runCatching {
+            nativeXfceLog?.takeIf { it.isFile }?.readText()?.takeLast(16_000)
+        }.getOrNull().orEmpty()
         throw AssertionError(buildString {
             appendLine("Native XFCE desktop session exited before the regression check completed.")
             exitCode?.let { appendLine("NATIVE_XFCE_SESSION_EXIT_CODE=$it") }
+            if (exitCode == "134") appendLine("Exit 134 indicates SIGABRT (signal 6).")
             if (startupFailure.isNotBlank()) {
                 appendLine("Native XFCE startup failure marker:")
                 appendLine(startupFailure.takeLast(4_000))
             }
-            appendLine("Desktop session log tail:")
+            appendLine("Native XFCE process log:")
+            appendLine(nativeLog.ifBlank { "(empty, missing, or unreadable)" })
+            appendLine("Desktop wrapper log tail:")
             appendLine(wrapperLog.takeLast(12_000).ifBlank { "(empty or unavailable)" })
         })
     }
@@ -524,9 +533,10 @@ class UbuntuDesktopEndToEndTest {
         commandTool: WorkspaceCommandTool,
         script: String,
         timeoutSeconds: Long = 60,
-        diagnosticLog: File? = null
+        diagnosticLog: File? = null,
+        nativeXfceLog: File? = null
     ): String {
-        diagnosticLog?.let(::assertNativeDesktopSessionAlive)
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
         val result = commandTool.execute(
             ToolRequest(
                 arguments = mapOf(
@@ -538,7 +548,7 @@ class UbuntuDesktopEndToEndTest {
                 )
             )
         )
-        diagnosticLog?.let(::assertNativeDesktopSessionAlive)
+        diagnosticLog?.let { assertNativeDesktopSessionAlive(it, nativeXfceLog) }
         val desktopDiagnostics = diagnosticLog?.takeIf { it.isFile }?.let { log ->
             "\nDesktop session log (last 12000 chars):\n" +
                 runCatching { log.readText().takeLast(12000) }
