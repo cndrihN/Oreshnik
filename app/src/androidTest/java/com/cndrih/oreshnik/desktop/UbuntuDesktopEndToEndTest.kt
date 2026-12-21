@@ -194,7 +194,8 @@ class UbuntuDesktopEndToEndTest {
                 val requiredCommands = setOf(
                     "xdpyinfo", "xwininfo", "xprop", "dbus-run-session",
                     "xfce4-session", "xfce4-panel", "xfdesktop", "xfwm4",
-                    "xfce4-terminal", "thunar", "mousepad"
+                    "xfce4-terminal", "thunar", "mousepad",
+                    "gdk-pixbuf-query-loaders", "gdk-pixbuf-thumbnailer"
                 )
                 val missing = requiredCommands - inventory
                 assertTrue("Ubuntu command inventory is missing native desktop components: $missing",
@@ -237,6 +238,16 @@ class UbuntuDesktopEndToEndTest {
                     print("XAUTHORITY_IPV4_AND_FAMILY_WILD_COOKIE_FORMAT_OK")
                     PY
                     grep -Fxq 'display=127.0.0.1:100' /tmp/oreshnik-xfce-session-ready
+
+                    # Verify the session cache contains librsvg but no Glycin loader.
+                    test -s /tmp/oreshnik-gdk-pixbuf-loaders.cache
+                    grep -Fq 'libpixbufloader-svg.so' /tmp/oreshnik-gdk-pixbuf-loaders.cache
+                    if grep -qi glycin /tmp/oreshnik-gdk-pixbuf-loaders.cache; then
+                      echo "GdkPixbuf cache still contains a Glycin module."
+                      exit 42
+                    fi
+                    test -s /tmp/oreshnik-native-svg-loader-smoke.png
+                    echo NATIVE_X11_LIBRSVG_LOADER_CACHE_AND_SVG_DECODE_OK
 
                     # An explicitly empty authority file prevents libX11 from falling
                     # back to the default /root/.Xauthority search path.

@@ -76,6 +76,7 @@ sudo chroot "$ROOTFS" /usr/bin/env DEBIAN_FRONTEND=noninteractive apt-get instal
   xfce4-session xfce4-panel xfdesktop4 xfwm4 xfce4-terminal xfce4-settings xfce4-appfinder \
   xfce4-screenshooter xfce4-taskmanager thunar mousepad xarchiver ristretto galculator \
   x11-utils x11-xserver-utils fonts-dejavu-core fonts-liberation \
+  librsvg2-common libgdk-pixbuf-2.0-bin \
   openjdk-21-jdk-headless
 
 

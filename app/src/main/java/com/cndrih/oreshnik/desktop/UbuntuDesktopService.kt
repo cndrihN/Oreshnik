@@ -257,20 +257,18 @@ class UbuntuDesktopService : Service() {
 
     private fun buildNativeX11Script(cookieHex: String): String = """
         set -eu
-        # Ubuntu 26.04's GTK/Glycin loader can abort XFCE with SIGABRT (134) if
-        # temporary-file creation fails. Give this long-lived desktop session an
-        # isolated, verified temp directory rather than sharing Ubuntu's /tmp with
-        # concurrent workspace commands. The loader remains in-process because PRoot
-        # cannot provide its nested bubblewrap sandbox.
-        export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+        # Give this long-lived desktop session an isolated scratch directory.
+        # PRoot cannot provide Glycin's nested bubblewrap sandbox reliably, so build
+        # a GdkPixbuf loader cache that uses librsvg for SVGs and excludes Glycin.
+        # This prevents GTK/XFCE from launching the failing glycin-svg worker.
         mkdir -p /root/.cache
         XFCE_TMP_DIR="$(mktemp -d /root/.cache/oreshnik-xfce-tmp.XXXXXX)"
         chmod 700 "${'$'}XFCE_TMP_DIR"
         export TMPDIR="${'$'}XFCE_TMP_DIR"
         export TMP="${'$'}XFCE_TMP_DIR"
         export TEMP="${'$'}XFCE_TMP_DIR"
-        if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/gdk-pixbuf-glycin-tmp.XXXXXX")"; then
-          echo "XFCE temp directory cannot create a Glycin scratch file: ${'$'}TMPDIR" >&2
+        if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/oreshnik-xfce-scratch.XXXXXX")"; then
+          echo "XFCE temp directory cannot create a XFCE scratch file: ${'$'}TMPDIR" >&2
           df -h "${'$'}TMPDIR" >&2 || true
           df -i "${'$'}TMPDIR" >&2 || true
           exit 79
@@ -280,9 +278,42 @@ class UbuntuDesktopService : Service() {
         echo "NATIVE_XFCE_TMPDIR_READY=${'$'}TMPDIR"
         df -h "${'$'}TMPDIR" >&2 || true
         df -i "${'$'}TMPDIR" >&2 || true
-        # Remove only abandoned Glycin temp files; do not touch recent files that
-        # could belong to another still-running Ubuntu GUI process.
-        find /tmp -maxdepth 1 -type f -name 'gdk-pixbuf-glycin-tmp.*' -mmin +60 -delete 2>/dev/null || true
+
+        PIXBUF_QUERY="$(command -v gdk-pixbuf-query-loaders || true)"
+        if [ -z "${'$'}PIXBUF_QUERY" ]; then
+          PIXBUF_QUERY="$(find /usr/lib -type f -name gdk-pixbuf-query-loaders -print -quit)"
+        fi
+        if [ -z "${'$'}PIXBUF_QUERY" ] || [ ! -x "${'$'}PIXBUF_QUERY" ]; then
+          echo "gdk-pixbuf-query-loaders is missing; cannot disable the Glycin loader safely." >&2
+          exit 80
+        fi
+        mapfile -t PIXBUF_MODULES < <(
+          find /usr/lib -name 'libpixbufloader-*.so' ! -iname '*glycin*' -print | sort
+        )
+        if [ "${'$'}{#PIXBUF_MODULES[@]}" -eq 0 ] ||
+           ! printf '%s\n' "${'$'}{PIXBUF_MODULES[@]}" | grep -q '/libpixbufloader-svg\.so$'; then
+          echo "The librsvg GdkPixbuf SVG loader is missing from the Ubuntu rootfs." >&2
+          printf '%s\n' "${'$'}{PIXBUF_MODULES[@]}" >&2
+          exit 81
+        fi
+        "${'$'}PIXBUF_QUERY" "${'$'}{PIXBUF_MODULES[@]}" > "${'$'}XFCE_TMP_DIR/gdk-pixbuf-loaders.cache"
+        test -s "${'$'}XFCE_TMP_DIR/gdk-pixbuf-loaders.cache"
+        if grep -qi glycin "${'$'}XFCE_TMP_DIR/gdk-pixbuf-loaders.cache"; then
+          echo "Generated GdkPixbuf cache unexpectedly still references Glycin." >&2
+          exit 82
+        fi
+        grep -Fq 'libpixbufloader-svg.so' "${'$'}XFCE_TMP_DIR/gdk-pixbuf-loaders.cache"
+        export GDK_PIXBUF_MODULE_FILE="${'$'}XFCE_TMP_DIR/gdk-pixbuf-loaders.cache"
+        cp "${'$'}GDK_PIXBUF_MODULE_FILE" /tmp/oreshnik-gdk-pixbuf-loaders.cache
+        SVG_SMOKE_FILE="$(find /usr/share/icons -type f -name image-missing.svg -print -quit)"
+        if [ -z "${'$'}SVG_SMOKE_FILE" ]; then
+          echo "No installed image-missing.svg icon is available for the librsvg smoke test." >&2
+          exit 83
+        fi
+        gdk-pixbuf-thumbnailer -s 32 "${'$'}SVG_SMOKE_FILE" "${'$'}XFCE_TMP_DIR/svg-loader-smoke.png"
+        test -s "${'$'}XFCE_TMP_DIR/svg-loader-smoke.png"
+        cp "${'$'}XFCE_TMP_DIR/svg-loader-smoke.png" /tmp/oreshnik-native-svg-loader-smoke.png
+        echo NATIVE_XFCE_LIBRSVG_SVG_DECODE_OK
         trap 'rm -rf "${'$'}XFCE_TMP_DIR"' EXIT
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
@@ -292,6 +323,7 @@ class UbuntuDesktopService : Service() {
           pkill -KILL -x "${'$'}stale" 2>/dev/null || true
         done
         rm -f /tmp/oreshnik-xfce-session-ready /tmp/oreshnik-xfce-session-ready.tmp
+        rm -f /tmp/oreshnik-gdk-pixbuf-loaders.cache /tmp/oreshnik-native-svg-loader-smoke.png
         mkdir -p /root/.config/xfce4/xfconf/xfce-perchannel-xml
         DISPLAY_COOKIE_HEX='__COOKIE_HEX__' python3 - <<'PY'
         import hashlib
