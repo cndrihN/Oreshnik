@@ -30,7 +30,7 @@ internal class ThemePreviewView(
             paint.color = if (dark) 0xFF8A887F.toInt() else 0xFF9A988F.toInt()
             canvas.drawRoundRect(android.graphics.RectF(inner.left + 12 * d, inner.top + 14 * d, inner.left + 60 * d, inner.top + 17 * d), 2 * d, 2 * d, paint)
             canvas.drawRoundRect(android.graphics.RectF(inner.left + 12 * d, inner.top + 22 * d, inner.left + 44 * d, inner.top + 25 * d), 2 * d, 2 * d, paint)
-            paint.color = if (dark) 0xFFA3E635.toInt() else 0xFF65A30D.toInt()
+            paint.color = if (dark) 0xFFAEE193.toInt() else 0xFF65A30D.toInt()
             canvas.drawCircle(inner.right - 14 * d, inner.bottom - 14 * d, 6 * d, paint)
             canvas.restore()
         }
@@ -49,7 +49,7 @@ internal class ThemePreviewView(
         if (selected) {
             paint.style = android.graphics.Paint.Style.STROKE
             paint.strokeWidth = 2.5f * d
-            paint.color = 0xFFA3E635.toInt()
+            paint.color = 0xFFAEE193.toInt()
             canvas.drawRoundRect(outer, r, r, paint)
             paint.style = android.graphics.Paint.Style.FILL
         }
