@@ -114,9 +114,9 @@ class UbuntuDesktopEndToEndTest {
                         !nativeStartupLog.contains("NATIVE_XFCE_STARTUP_FAILED")
                 )
                 assertTrue(
-                    "Native XFCE did not disable the unsupported nested Glycin bwrap sandbox. " +
+                    "Native XFCE did not create a Glycin-free GdkPixbuf loader cache. " +
                         desktopLog.readText().takeLast(8_000),
-                    desktopLog.readText().contains("NATIVE_GLYCIN_SANDBOX_DISABLED_FOR_PROOT=1")
+                    desktopLog.readText().contains("NATIVE_GDK_PIXBUF_CACHE_EXCLUDES_GLYCIN=1")
                 )
                 assertTrue(
                     "Native XFCE did not establish its private writable TMPDIR. " +
@@ -395,11 +395,23 @@ class UbuntuDesktopEndToEndTest {
                       fi
                       printf 'NATIVE_XFCE_PROCESS_ALIVE component=%s pid=%s\n' "${'$'}component" "${'$'}pid"
                     done
+                    for component in xfce4-panel xfdesktop xfwm4; do
+                      pid="$(pgrep -xo "$component")"
+                      if ! tr '\0' '\n' < "/proc/$pid/environ" |
+                           grep -Fxq 'GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache'; then
+                        echo "GTK process $component (PID $pid) did not inherit the verified Glycin-free GdkPixbuf cache."
+                        tr '\0' '\n' < "/proc/$pid/environ" | grep -E '^(GDK_PIXBUF_MODULE_FILE|GLYCIN_DISABLE_SANDBOX)=' || true
+                        exit 1
+                      fi
+                      printf 'NATIVE_XFCE_GDK_PIXBUF_CACHE_INHERITED component=%s pid=%s\n' "$component" "$pid"
+                    done
+                    echo NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1
                     cat /tmp/oreshnik-native-wm-check.txt
                     echo NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY
                 """.trimIndent(), diagnosticLog = desktopLog, nativeXfceLog = File(ubuntu.rootfs, "root/.config/xfce4/native-xfce.log"))
                 assertTrue("XFCE session readiness evidence is incomplete: " + sessionCheck.take(5000),
-                    sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
+                    sessionCheck.contains("NATIVE_XFCE_GDK_PIXBUF_CACHE_PROPAGATED_TO_GTK_PROCESSES=1") &&
+                        sessionCheck.contains("NATIVE_XFCE_SESSION_PANEL_DESKTOP_AND_WM_READY"))
 
                 val guiAppsCheck = runWorkspace(commandTool, """
                     set -eu
@@ -409,11 +421,10 @@ class UbuntuDesktopEndToEndTest {
                       set -eu
                       export DISPLAY=127.0.0.1:100
                       export XAUTHORITY=/root/.Xauthority
-                      # WorkspaceCommandTool starts a separate PRoot process, so explicitly
-                      # carry the Glycin sandbox compatibility setting into GUI apps.
-                      export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
-                      # Keep the reduced GdkPixbuf cache for legacy GTK pixbuf loads.
+                      # WorkspaceCommandTool starts a separate PRoot process and D-Bus
+                      # session, so propagate the verified Glycin-free cache to activated apps.
                       export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
+                      dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE
                       thunar /workspace >/tmp/oreshnik-native-desktop-smoke/thunar.log 2>&1 &
                       mousepad /tmp/oreshnik-native-desktop-smoke/editor-test.txt >/tmp/oreshnik-native-desktop-smoke/mousepad.log 2>&1 &
                       xfce4-terminal --disable-server --title="Oreshnik Native X11 Terminal" --command="sh -c \"printf TERMINAL_WINDOW_OK > /tmp/oreshnik-native-desktop-smoke/terminal-marker; sleep 30\"" >/tmp/oreshnik-native-desktop-smoke/terminal.log 2>&1 &

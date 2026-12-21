@@ -43,6 +43,16 @@ internal class UbuntuRuntimeManager(context: Context) {
         mkdirs()
         runCatching { Os.chmod(absolutePath, 0x3ff) }
     }
+    // Supply readable PRoot-visible overflow IDs so Glycin can probe bwrap safely.
+    private val prootCompatDirectory: File = File(app.cacheDir, "proot-compat").apply { mkdirs() }
+    private val overflowUidFile: File = File(prootCompatDirectory, "overflowuid").apply {
+        if (!isFile || readText() != "65534\n") writeText("65534\n")
+        runCatching { Os.chmod(absolutePath, 0x1a4) }
+    }
+    private val overflowGidFile: File = File(prootCompatDirectory, "overflowgid").apply {
+        if (!isFile || readText() != "65534\n") writeText("65534\n")
+        runCatching { Os.chmod(absolutePath, 0x1a4) }
+    }
     private val sha256Pattern = Regex("[a-f0-9]{64}")
 
     private fun obbFiles(): List<File> {
@@ -438,6 +448,8 @@ internal class UbuntuRuntimeManager(context: Context) {
             "-b", "/dev/zero:/dev/zero",
             "-b", "/dev/urandom:/dev/urandom",
             "-b", "/proc:/proc",
+            "-b", overflowUidFile.absolutePath + ":/proc/sys/kernel/overflowuid",
+            "-b", overflowGidFile.absolutePath + ":/proc/sys/kernel/overflowgid"
         ) + deviceBindings + listOf(
             "-b", resolverFile.absolutePath + ":/etc/resolv.conf",
             "-b", persistentLogDirectory.canonicalPath + ":/var/log/oreshnik",
