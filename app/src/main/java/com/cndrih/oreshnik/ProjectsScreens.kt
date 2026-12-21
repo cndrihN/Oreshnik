@@ -106,7 +106,7 @@ internal fun MainActivity.projects() {
         )
         body.addView(TextView(this).apply {
             text = if (showArchivedProjects) "Archived projects" else "Projects"
-            typeface = Typeface.SERIF; textSize = 34f
+            textSize = 34f
             setTextColor(getColor(R.color.text_primary))
             setPadding(0, dp(8), 0, dp(4))
         })
@@ -396,7 +396,7 @@ internal fun MainActivity.projectDetail(id: String) {
         ))
         setLogicalScreenTitle(project.name)
         body.addView(TextView(this).apply {
-            text = project.name; typeface = Typeface.SERIF; textSize = 36f
+            text = project.name; textSize = 36f
             setTextColor(getColor(R.color.text_primary)); setPadding(0, dp(12), 0, dp(6))
         })
         if (project.description.isNotBlank()) body.addView(TextView(this).apply {

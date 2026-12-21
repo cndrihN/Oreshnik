@@ -1840,7 +1840,6 @@ class MainActivity : AppCompatActivity() {
         drawer.addView(TextView(this).apply {
             text = "Oreshnik"
             textSize = 26f
-            typeface = Typeface.SERIF
             setTextColor(getColor(R.color.text_primary))
             setPadding(dp(4), dp(4), 0, dp(20))
         })
@@ -2500,12 +2499,10 @@ class MainActivity : AppCompatActivity() {
                 text = if (chatProject != null) android.text.SpannableString("How can I help with ${chatProject.name}?").apply {
                     setSpan(android.text.style.ForegroundColorSpan(getColor(R.color.accent_blue)), 20, 20 + chatProject.name.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
                 } else "Let’s have a think"
-                // Claude's project-chat welcome title is a compact serif heading (about 22sp),
-                // not the oversized 28sp title previously used here.
+                // Keep the project-chat welcome title compact and use the app's default UI typeface.
                 textSize = 22f
                 gravity = android.view.Gravity.CENTER
-                typeface = Typeface.SERIF
-                setTextColor(getColor(R.color.text_primary))
+                    setTextColor(getColor(R.color.text_primary))
                 setPadding(0, dp(18), 0, 0)
             }, LinearLayout.LayoutParams(-1, -2))
             body.addView(welcome, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -3562,7 +3559,6 @@ class MainActivity : AppCompatActivity() {
             )
             chat()
         }
-        rowPanel("Memory", "Saved notes and skills", R.drawable.ic_memory) { memories() }
 
         showSheet(dialog, root)
     }
@@ -5521,7 +5517,6 @@ class MainActivity : AppCompatActivity() {
             view,
             displayContent,
             getColor(R.color.text_primary),
-            serif = true,
             markdown = true
         )
         if (nearBottom) {
@@ -8529,7 +8524,6 @@ class MainActivity : AppCompatActivity() {
             actions = listOf(
                 iconButton(R.drawable.ic_plus, "Create custom skill") { editSkill(null) },
                 overflowButton(listOf(
-                    "Agent memory" to { memories() },
                     "Import skills (.csv)" to {
                         val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply { addCategory(Intent.CATEGORY_OPENABLE); type = "text/*" }
                         startExternalActivityForResult(intent, requestImportSkills)
@@ -8674,30 +8668,6 @@ class MainActivity : AppCompatActivity() {
         skillsPager(column, skillCatalogOffset, results.size, null,
             { skillCatalogOffset = (skillCatalogOffset - 40).coerceAtLeast(0); skills() },
             { skillCatalogOffset += 40; skills() })
-    }
-
-    internal fun memories() {
-        resetBody()
-        val agent = agentProfileStore.active()
-        heading("Agent memory", "Private notes stored on this device and included in future tasks for '${agent.name}'.", back = { skills() })
-        val current = memoryStore.read(agent.id)
-        lateinit var editor: TextInputEditText
-        val column = panel(
-            agent.name,
-            chips = listOf("${current.length}/12000 characters"),
-            actions = listOf(
-                iconButton(R.drawable.ic_save, "Save memory") {
-                    runCatching { memoryStore.save(agent.id, editor.text?.toString().orEmpty()) }
-                        .onSuccess { toastResource(R.string.toast_agent_memory_saved); memories() }
-                        .onFailure { AppFileLogger.error("UiAction", "MainActivity operation failed.", it); toast("Unable to save memory: ${it.message}") }
-                },
-                overflowButton(listOf("Clear memory" to {
-                    confirm("Clear all saved memory for '${agent.name}'?", "Clear") { memoryStore.clear(agent.id); memories() }
-                }))
-            )
-        )
-        editor = column.input("Project context, preferences, decisions or facts to retain", current, lines = 10)
-        column.note("Up to 12,000 characters per agent. Notes stay in private storage and are not shared with other agent profiles.")
     }
 
     internal fun editSkill(existing: AgentSkill?) {
@@ -13418,7 +13388,6 @@ class MainActivity : AppCompatActivity() {
         titleRow.addView(TextView(this).apply {
             text = title
             setTextAppearance(com.google.android.material.R.style.TextAppearance_Material3_HeadlineSmall)
-            typeface = Typeface.SERIF
             textSize = 24f
             setTextColor(getColor(R.color.text_primary))
             letterSpacing = -.02f
@@ -13445,9 +13414,8 @@ class MainActivity : AppCompatActivity() {
     )
 
     /** One block of prose. Assistant replies are rendered as Markdown; user messages stay plain text. */
-    internal fun proseView(content: String, foreground: Int, serif: Boolean, markdown: Boolean): TextView = TextView(this).apply {
+    internal fun proseView(content: String, foreground: Int, markdown: Boolean): TextView = TextView(this).apply {
         textSize = 15f
-        if (serif) typeface = Typeface.SERIF
         setTextColor(foreground)
         setLineSpacing(dp(3).toFloat(), 1f)
         if (markdown) {
@@ -13686,8 +13654,7 @@ class MainActivity : AppCompatActivity() {
         parent: android.view.ViewGroup,
         rawContent: String,
         foreground: Int,
-        serif: Boolean = false,
-        markdown: Boolean = serif,
+        markdown: Boolean = false,
         artifactKeyPrefix: String? = null,
         compactUserContent: Boolean = false
     ) {
@@ -13697,7 +13664,7 @@ class MainActivity : AppCompatActivity() {
 
         fun addProseBlock(value: String, bottomMarginPx: Int = 0) {
             val width = if (compactUserContent) ViewGroup.LayoutParams.WRAP_CONTENT else ViewGroup.LayoutParams.MATCH_PARENT
-            parent.addView(proseView(value, foreground, serif, markdown), LinearLayout.LayoutParams(
+            parent.addView(proseView(value, foreground, markdown), LinearLayout.LayoutParams(
                 width,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
@@ -13957,7 +13924,7 @@ class MainActivity : AppCompatActivity() {
                     column,
                     m.content.ifBlank { if (isUser) "" else "No response." },
                     getColor(if (isUser) R.color.user_message_text else R.color.text_primary),
-                    serif = !isUser,
+                    markdown = !isUser,
                     artifactKeyPrefix = if (isUser) null else "${if (incognito) "incognito" else sessionStore.activeId()}:${m.createdAt}",
                     compactUserContent = isUser
                 )
@@ -15070,7 +15037,7 @@ class MainActivity : AppCompatActivity() {
 
     /**
      * Toolbar title of an empty project chat, as in the Claude app: the Projects icon (15.5dp, bottom on the baseline, 5.6dp gap)
-     * followed by the project name in a 17.5sp serif. A ReplacementSpan is used because ImageSpan.ALIGN_CENTER needs API 29.
+     * followed by the project name in the standard UI typeface. A ReplacementSpan is used because ImageSpan.ALIGN_CENTER needs API 29.
      */
     internal fun projectTitleWithIcon(name: String): CharSequence {
         val icon = androidx.appcompat.content.res.AppCompatResources.getDrawable(this, R.drawable.ic_projects)!!.mutate()
@@ -15080,7 +15047,6 @@ class MainActivity : AppCompatActivity() {
         title.setSpan(TitleIconSpan(icon, dpf(5.6f), dpf(1f)), 0, 1, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         val from = title.length
         title.append(name)
-        title.setSpan(android.text.style.TypefaceSpan("serif"), from, title.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         title.setSpan(android.text.style.RelativeSizeSpan(17.5f / 15f), from, title.length, android.text.Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
         return title
     }

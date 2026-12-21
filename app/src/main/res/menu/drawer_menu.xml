@@ -5,7 +5,7 @@
         <item android:id="@+id/nav_agents" android:icon="@drawable/ic_smart_toy" android:title="Agents" />
         <item android:id="@+id/nav_sessions" android:icon="@drawable/ic_history" android:title="Sessions" />
         <item android:id="@+id/nav_tools" android:icon="@drawable/ic_build" android:title="Tools &amp; runtime" />
-        <item android:id="@+id/nav_skills" android:icon="@drawable/ic_auto_awesome" android:title="Skills &amp; memory" />
+        <item android:id="@+id/nav_skills" android:icon="@drawable/ic_auto_awesome" android:title="Skills" />
     </group>
     <item android:title="Preferences">
         <menu>

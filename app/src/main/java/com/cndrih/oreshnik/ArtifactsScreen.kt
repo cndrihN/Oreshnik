@@ -395,7 +395,7 @@ internal fun MainActivity.artifactPreview(a: Artifact, widthPx: Int, heightPx: I
             frame.addView(TextView(this).apply {
                 text = a.content.take(700)
                 textSize = if (widthPx < dp(200)) 5.5f else 8f
-                typeface = if (a.kind == "docs") Typeface.SERIF else Typeface.MONOSPACE
+                typeface = if (a.kind == "docs") Typeface.DEFAULT else Typeface.MONOSPACE
                 setTextColor(getColor(R.color.text_secondary))
                 setPadding(dp(8), dp(8), dp(8), dp(8))
                 maxLines = 40
