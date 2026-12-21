@@ -400,6 +400,36 @@ class UbuntuDesktopService : Service() {
         done < "${'$'}SYSTEM_PIXBUF_CACHE_LIST"
         echo NATIVE_XFCE_SYSTEM_PIXBUF_CACHES_OVERRIDDEN=1
 
+        # Final defence: glycin's SVG loader is D-Bus-activated and launches
+        # itself through `bwrap --unshare-all ...`, which cannot nest inside
+        # PRoot. Shadow bwrap on PATH with a shim that skips bwrap's own
+        # options and execs the real payload (the glycin loader) directly.
+        # SVG icons then decode in-process regardless of which cache any
+        # process resolves or which environment it inherited.
+        BWRAP_SHIM_DIR=/tmp/oreshnik-bwrap-bin
+        mkdir -p "${'$'}BWRAP_SHIM_DIR"
+        cat > "${'$'}BWRAP_SHIM_DIR/bwrap" <<'SHIM'
+#!/bin/sh
+while [ "${'$'}#" -gt 0 ]; do
+  case "${'$'}1" in
+    --unshare-all|--die-with-parent|--clearenv|--share-net|--disable-userns|--no-reaper)
+      shift ;;
+    --chdir|--tmpfs|--dev|--seccomp|--ro-bind-data|--remount-ro)
+      shift 2 ;;
+    --ro-bind|--ro-bind-try|--bind|--bind-try|--setenv|--symlink)
+      shift 3 ;;
+    -*)
+      shift ;;
+    *)
+      exec "${'$'}@" ;;
+  esac
+done
+exit 1
+SHIM
+        chmod 0755 "${'$'}BWRAP_SHIM_DIR/bwrap"
+        export PATH="${'$'}BWRAP_SHIM_DIR:${'$'}PATH"
+        echo NATIVE_XFCE_BWRAP_SHIM_READY="${'$'}BWRAP_SHIM_DIR/bwrap"
+
         trap 'rm -rf "${'$'}XFCE_TMP_DIR"' EXIT
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
@@ -456,7 +486,8 @@ class UbuntuDesktopService : Service() {
           export XAUTHORITY=/root/.Xauthority
           export GDK_PIXBUF_MODULE_FILE=/tmp/oreshnik-gdk-pixbuf-loaders.cache
           export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
-          dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE GLYCIN_DISABLE_SANDBOX
+          export PATH=/tmp/oreshnik-bwrap-bin:${'$'}PATH
+          dbus-update-activation-environment DISPLAY XAUTHORITY GDK_PIXBUF_MODULE_FILE GLYCIN_DISABLE_SANDBOX PATH
           echo NATIVE_XFCE_DBUS_GDK_PIXBUF_CACHE_PROPAGATED=1
           exec xfce4-session
         ' > /root/.config/xfce4/native-xfce.log 2>&1 &
