@@ -1,0 +1,84 @@
+name: Copy assembled XAPK to Oracle VM
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag containing the XAPK parts"
+        required: false
+        default: "oreshnik-final-534"
+        type: string
+      remote_dir:
+        description: "Destination directory on the Oracle VM"
+        required: false
+        default: "/opt/oreshnik/downloads"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: copy-xapk-oracle
+  cancel-in-progress: false
+
+jobs:
+  copy:
+    name: Assemble and copy XAPK to Oracle VM
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Download XAPK parts from release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          mkdir -p xapk
+          gh release download "$RELEASE_TAG" --repo cndrihN/Oreshnik \
+            --pattern 'Oreshnik-ubuntu-runtime.xapk.part*' --dir xapk
+          gh release download "$RELEASE_TAG" --repo cndrihN/Oreshnik \
+            --pattern 'XAPK-SHA256SUMS' --dir xapk
+          cat xapk/Oreshnik-ubuntu-runtime.xapk.part* > xapk/Oreshnik-ubuntu-runtime.xapk
+          (cd xapk && sha256sum -c XAPK-SHA256SUMS)
+          ls -lh xapk/Oreshnik-ubuntu-runtime.xapk
+
+      - name: Configure pinned SSH access to Oracle VM
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            test -n "${!name:-}" || { echo "::error::Missing repository secret $name"; exit 1; }
+          done
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-known-hosts"
+          ACTUAL_FP="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED_FP="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch."; exit 1; }
+
+      - name: Copy XAPK to Oracle VM
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          REMOTE_DIR: ${{ inputs.remote_dir }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" "mkdir -p '$REMOTE_DIR'"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            xapk/Oreshnik-ubuntu-runtime.xapk xapk/XAPK-SHA256SUMS \
+            "$SSH_USER@$SSH_HOST:$REMOTE_DIR/"
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes \
+            -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" \
+            "cd '$REMOTE_DIR' && sha256sum -c XAPK-SHA256SUMS && ls -lh Oreshnik-ubuntu-runtime.xapk"
