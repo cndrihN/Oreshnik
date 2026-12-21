@@ -291,7 +291,12 @@ class UbuntuDesktopService : Service() {
         chmod 700 "${'$'}XFCE_TMP_DIR"
         export TMPDIR="${'$'}XFCE_TMP_DIR"
         export TMP="${'$'}XFCE_TMP_DIR"
-        export TEMP="${'        if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/oreshnik-xfce-scratch.XXXXXX")"; then
+        export TEMP="${'$}XFCE_TMP_DIR"
+        # Android/PRoot cannot create Glycin's nested bubblewrap sandbox.
+        # Keep SVG loading available but run the loader in the Ubuntu rootfs.
+        export GLYCIN_DISABLE_SANDBOX=i-know-the-risks
+        echo "NATIVE_XFCE_GLYCIN_SANDBOX_DISABLED=${'$}GLYCIN_DISABLE_SANDBOX"
+        if ! XFCE_TMP_PROBE="$(mktemp "${'$'}TMPDIR/oreshnik-xfce-scratch.XXXXXX")"; then
           echo "XFCE temp directory cannot create a XFCE scratch file: ${'$'}TMPDIR" >&2
           df -h "${'$'}TMPDIR" >&2 || true
           df -i "${'$'}TMPDIR" >&2 || true
