@@ -114,9 +114,16 @@ class UbuntuDesktopEndToEndTest {
                         !nativeStartupLog.contains("NATIVE_XFCE_STARTUP_FAILED")
                 )
                 assertTrue(
-                    "Native XFCE did not establish a private, writable Glycin TMPDIR. " +
+                    "Native XFCE did not establish its private writable TMPDIR. " +
                         desktopLog.readText().takeLast(8_000),
                     desktopLog.readText().contains("NATIVE_XFCE_TMPDIR_READY=")
+                )
+                assertTrue(
+                    "Native XFCE did not disable Glycin bubblewrap before launching GTK/XFCE. " +
+                        desktopLog.readText().takeLast(8_000),
+                    desktopLog.readText().contains(
+                        "NATIVE_XFCE_GLYCIN_SANDBOX_DISABLED=i-know-the-risks"
+                    )
                 )
 
                 // Recreate the host Activity while XFCE is connected. The retained XServer,
