@@ -106,6 +106,11 @@ class UbuntuDesktopEndToEndTest {
                         desktopLog.readText().takeLast(8_000),
                     desktopLog.readText().contains("NATIVE_XFCE_PIXBUF_LEGACY_LOADERS_READY")
                 )
+                assertTrue(
+                    "Native XFCE did not disable the separate Glycin SVG sandbox loader. " +
+                        desktopLog.readText().takeLast(8_000),
+                    desktopLog.readText().contains("NATIVE_XFCE_GLYCIN_SVG_DISABLED")
+                )
 
                 // Recreate the host Activity while XFCE is connected. The retained XServer,
                 // port 6100 listener, X11 cookie and foreground service must survive it.

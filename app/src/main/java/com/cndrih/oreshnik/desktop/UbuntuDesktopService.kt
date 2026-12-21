@@ -380,6 +380,7 @@ class UbuntuDesktopService : Service() {
           XFCE_EXIT_CODE=${'$'}?
         fi
         echo "NATIVE_XFCE_SESSION_EXIT_CODE=${'$'}XFCE_EXIT_CODE" >&2
+        find /usr/share/glycin-loaders -type f -name 'glycin-svg.conf.oreshnik-disabled' -exec sh -c 'mv "${'$'}1" "${'$'}{1%.oreshnik-disabled}"' _ {} \; 2>/dev/null || true
         echo "NATIVE_XFCE_SESSION_DIAGNOSTICS_BEGIN" >&2
         tail -n 180 /root/.config/xfce4/native-xfce.log >&2 || true
         ps -ef >&2 || true
@@ -518,6 +519,7 @@ class UbuntuDesktopService : Service() {
                     val manager = UbuntuRuntimeManager(applicationContext)
                     if (manager.isInstalled()) {
                         val stopScript = """
+                            find /usr/share/glycin-loaders -type f -name 'glycin-svg.conf.oreshnik-disabled' -exec sh -c 'mv "${'$'}1" "${'$'}{1%.oreshnik-disabled}"' _ {} \; 2>/dev/null || true
                             pkill -TERM -x xfce4-session 2>/dev/null || true
                             pkill -TERM -x xfce4-panel 2>/dev/null || true
                             pkill -TERM -x xfdesktop 2>/dev/null || true
@@ -1661,6 +1663,25 @@ class UbuntuDesktopService : Service() {
           test -s /tmp/oreshnik-svg-loader-probe.png
           rm -f /tmp/oreshnik-svg-loader-probe.png
         fi
+        # GTK's direct Glycin SVG loader bypasses GDK_PIXBUF_MODULE_FILE and
+        # starts nested bubblewrap, which cannot create namespaces under PRoot.
+        # Disable only the Glycin SVG loader config; librsvg remains available
+        # through the filtered legacy GdkPixbuf cache above.
+        GLYCIN_SVG_CONFIG_COUNT=0
+        while IFS= read -r glycin_svg_config; do
+          [ -n "${'$'}glycin_svg_config" ] || continue
+          mv "${'$'}glycin_svg_config" "${'$'}glycin_svg_config.oreshnik-disabled"
+          GLYCIN_SVG_CONFIG_COUNT=${'$'}((GLYCIN_SVG_CONFIG_COUNT + 1))
+        done < <(find /usr/share/glycin-loaders -type f -path '*/conf.d/glycin-svg.conf' -print)
+        if [ "${'$'}GLYCIN_SVG_CONFIG_COUNT" -lt 1 ]; then
+          echo 'Unable to locate the Glycin SVG loader config; refusing to start unstable XFCE.' >&2
+          exit 80
+        fi
+        if find /usr/share/glycin-loaders -type f -path '*/conf.d/glycin-svg.conf' -print -quit | grep -q .; then
+          echo 'Glycin SVG loader config is still active after isolation.' >&2
+          exit 81
+        fi
+        echo NATIVE_XFCE_GLYCIN_SVG_DISABLED
         echo NATIVE_XFCE_PIXBUF_LEGACY_LOADERS_READY
         for stale in xfce4-session xfce4-panel xfdesktop xfwm4 xfsettingsd xfconfd xfce4-notifyd; do
           pkill -TERM -x "${'$'}stale" 2>/dev/null || true
