@@ -1,5 +1,7 @@
 name: Release XAPK (app tests only)
 
+# Triggered by a push to main that modifies this workflow so the reusable
+# android-build.yml sees github.event_name == 'push' and signs the release APK.
 on:
   push:
     branches:
