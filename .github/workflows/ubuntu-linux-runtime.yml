@@ -1528,7 +1528,11 @@ jobs:
               -printf '%T@ %p\n' | sort -nr | awk 'NR > 2 { $1=""; sub(/^ /, ""); print }'
           )
           for old_release in "${OLD_RELEASES[@]}"; do
-            [[ -n "$old_release" ]] && rm -rf -- "$old_release"
+            # Post-test housekeeping must never fail the job after a green run:
+            # a stale snapshot can be owned by another user on a reused VM.
+            if [[ -n "$old_release" ]] && ! rm -rf -- "$old_release" 2>/dev/null; then
+              echo "Warning: could not prune old release snapshot $old_release (permission denied or in use)." >&2
+            fi
           done
 
           # Preserve only the newest prior Android data snapshot; report files live elsewhere.
@@ -1538,7 +1542,9 @@ jobs:
               -printf '%T@ %p\n' | sort -nr | awk 'NR > 1 { $1=""; sub(/^ /, ""); print }'
           )
           for old_backup in "${OLD_BACKUPS[@]}"; do
-            [[ -n "$old_backup" ]] && rm -rf -- "$old_backup"
+            if [[ -n "$old_backup" ]] && ! rm -rf -- "$old_backup" 2>/dev/null; then
+              echo "Warning: could not prune old data snapshot $old_backup (permission denied or in use)." >&2
+            fi
           done
 
           echo "Pruned extracted XAPK contents and old Oracle snapshots after successful Android instrumentation."
