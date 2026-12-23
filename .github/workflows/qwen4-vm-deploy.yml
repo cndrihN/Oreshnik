@@ -137,8 +137,11 @@ jobs:
           sudo mv /tmp/qwen4-llama.cpp "$MODEL_DIR/llama.cpp"
           sudo chown -R qwen4:qwen4 "$MODEL_DIR/llama.cpp"
           echo "llama.cpp source directory verified at commit $CLONED_COMMIT."
-          cmake -S "$MODEL_DIR/llama.cpp" -B "$MODEL_DIR/llama.cpp/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=ON
-          cmake --build "$MODEL_DIR/llama.cpp/build" --config Release --target llama-server -j4
+          # The source tree is owned by qwen4 and /opt/qwen4 is intentionally private (0750).
+          # Run CMake as that account; the SSH deployment user cannot traverse the private model directory.
+          sudo -u qwen4 env HOME="$MODEL_DIR" cmake -S "$MODEL_DIR/llama.cpp" -B "$MODEL_DIR/llama.cpp/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=ON
+          sudo -u qwen4 env HOME="$MODEL_DIR" cmake --build "$MODEL_DIR/llama.cpp/build" --config Release --target llama-server -j4
+          sudo test -x "$MODEL_DIR/llama.cpp/build/bin/llama-server"
           sudo install -m 0755 "$MODEL_DIR/llama.cpp/build/bin/llama-server" /usr/local/bin/llama-server
           /usr/local/bin/llama-server --version
           echo "llama.cpp commit: $LLAMA_COMMIT"
