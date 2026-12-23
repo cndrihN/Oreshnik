@@ -1,0 +1,67 @@
+name: VM Read-Only Inventory
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Configure pinned SSH access
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            test -n "${!name:-}" || { echo "::error::Missing secret $name"; exit 1; }
+          done
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-known-hosts"
+          ACTUAL_FP="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED_FP="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL_FP" == "$EXPECTED_FP" ]] || { echo "::error::SSH fingerprint mismatch"; exit 1; }
+          echo "SSH_HOST=$SSH_HOST" >> "$GITHUB_ENV"
+          echo "SSH_USER=$SSH_USER" >> "$GITHUB_ENV"
+          echo "SSH_PORT=$SSH_PORT" >> "$GITHUB_ENV"
+
+      - name: Read-only inventory
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-known-hosts" \
+            "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -u
+          echo "===== IDENTITY ====="
+          whoami; echo "HOME=$HOME"; hostname
+          echo "===== TOP-LEVEL SIZE (maxdepth=2) ====="
+          sudo du -xh --max-depth=2 / 2>/dev/null | sort -h | tail -80
+          echo "===== HOME ====="
+          ls -lah "$HOME"
+          echo "===== HOME SUBDIRS (depth 2) ====="
+          find "$HOME" -maxdepth 2 -mindepth 1 -printf '%y %10s %p\n' 2>/dev/null | head -150
+          echo "===== /opt /srv /mnt /media ====="
+          ls -lah /opt /srv /mnt /media 2>/dev/null || true
+          echo "===== DOCKER ====="
+          docker ps -a 2>/dev/null || true
+          docker images 2>/dev/null || true
+          echo "===== LISTENERS ====="
+          ss -ltnp 2>/dev/null || true
+          echo "===== RUNNING SERVICES ====="
+          systemctl list-units --type=service --state=running --no-pager --plain 2>/dev/null | head -60
+          echo "===== CRON ====="
+          crontab -l 2>/dev/null || true
+          echo "===== SSH DIR (names only) ====="
+          ls -la "$HOME/.ssh" 2>/dev/null || true
+          echo "===== END INVENTORY ====="
+          REMOTE
