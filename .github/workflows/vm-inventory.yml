@@ -2,6 +2,9 @@ name: VM Read-Only Inventory
 
 on:
   workflow_dispatch:
+  push:
+    branches:
+      - oreshnik-vm-ops
 
 permissions:
   contents: read
