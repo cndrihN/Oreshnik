@@ -27,7 +27,14 @@ jobs:
         run: |
           set -euo pipefail
           for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY NGROK_AUTHTOKEN; do
-            [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* value for $name"; exit 1; }
+            [[ -n "${!name:-}" ]] || {
+              if [[ "$name" == "NGROK_AUTHTOKEN" ]]; then
+                echo "::error::Missing Actions secret NGROK_AUTHTOKEN. Add it under Settings > Secrets and variables > Actions."
+              else
+                echo "::error::Missing ORESHNIK_VM_* value for $name"
+              fi
+              exit 1
+            }
           done
           [[ "$SSH_PORT" == "22" ]] || { echo "::error::Expected pinned SSH port 22."; exit 1; }
 
@@ -101,7 +108,6 @@ jobs:
           echo "===== INSTALL BUILD DEPENDENCIES ====="
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential cmake git pkg-config libcurl4-openssl-dev libssl-dev openssl curl ca-certificates python3
-          sudo systemctl enable --now docker
 
           echo "===== CREATE DEDICATED SERVICE ACCOUNT ====="
           if ! id qwen4 >/dev/null 2>&1; then
