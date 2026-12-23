@@ -2,10 +2,6 @@ name: Deploy uncensored Qwen4 Q6 API on Oracle VM
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - ".github/workflows/qwen4-vm-deploy.yml"
 
 permissions:
   contents: read
@@ -27,9 +23,10 @@ jobs:
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
           SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+          NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
         run: |
           set -euo pipefail
-          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY NGROK_AUTHTOKEN; do
             [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* value for $name"; exit 1; }
           done
           [[ "$SSH_PORT" == "22" ]] || { echo "::error::Expected pinned SSH port 22."; exit 1; }
@@ -57,10 +54,30 @@ jobs:
           SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
           SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
           SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          NGROK_AUTHTOKEN: ${{ secrets.NGROK_AUTHTOKEN }}
         run: |
           set -euo pipefail
-          trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"' EXIT
-          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          [[ -n "${NGROK_AUTHTOKEN:-}" ]] || { echo "::error::Add the repository Actions secret NGROK_AUTHTOKEN, then run this workflow again."; exit 1; }
+          trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts" "$RUNNER_TEMP/ngrok-authtoken"' EXIT
+
+          SSH_OPTS=(-p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts")
+
+          # Bootstrap the dedicated account and private config directory before sending the tunnel credential.
+          ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo bash -s' <<'BOOTSTRAP'
+          set -euo pipefail
+          if ! id qwen4 >/dev/null 2>&1; then
+            sudo useradd --system --home-dir /opt/qwen4 --create-home --shell /usr/sbin/nologin qwen4
+          fi
+          sudo install -d -o root -g qwen4 -m 0750 /etc/qwen4
+          BOOTSTRAP
+
+          # Transfer the secret over the pinned SSH connection; never place it in the command line or workflow log.
+          printf '%s' "$NGROK_AUTHTOKEN" > "$RUNNER_TEMP/ngrok-authtoken"
+          chmod 600 "$RUNNER_TEMP/ngrok-authtoken"
+          scp -P "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" "$RUNNER_TEMP/ngrok-authtoken" "$SSH_USER@$SSH_HOST:/tmp/oreshnik-ngrok-authtoken"
+          ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo install -o root -g qwen4 -m 0640 /tmp/oreshnik-ngrok-authtoken /etc/qwen4/ngrok_authtoken && sudo rm -f /tmp/oreshnik-ngrok-authtoken'
+
+          ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
           set -euo pipefail
           export DEBIAN_FRONTEND=noninteractive
 
@@ -102,8 +119,12 @@ jobs:
           sudo curl -fL --retry 4 --retry-delay 3 "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/$LLAMA_COMMIT" -o /tmp/qwen4-llama.cpp.tar.gz
           sudo tar -xzf /tmp/qwen4-llama.cpp.tar.gz --strip-components=1 -C "$MODEL_DIR/llama.cpp"
           sudo rm -f /tmp/qwen4-llama.cpp.tar.gz
-          [[ -f "$MODEL_DIR/llama.cpp/CMakeLists.txt" ]] || {
-            echo "::error::Pinned llama.cpp source archive is missing CMakeLists.txt."
+          # The codeload archive can omit this root build entrypoint; retrieve it from the same pinned commit.
+          if [[ ! -f "$MODEL_DIR/llama.cpp/CMakeLists.txt" ]]; then
+            sudo curl -fL --retry 4 "https://raw.githubusercontent.com/ggml-org/llama.cpp/$LLAMA_COMMIT/CMakeLists.txt" -o "$MODEL_DIR/llama.cpp/CMakeLists.txt"
+          fi
+          [[ -f "$MODEL_DIR/llama.cpp/CMakeLists.txt" && -d "$MODEL_DIR/ggml" ]] || {
+            echo "::error::Pinned llama.cpp source tree is incomplete."
             sudo find "$MODEL_DIR/llama.cpp" -maxdepth 2 -type f | head -50 || true
             exit 1
           }
@@ -190,34 +211,74 @@ jobs:
           TEST_JSON="$(curl -fsS --max-time 600 -H "Authorization: Bearer $API_KEY" -H "Content-Type: application/json" "http://127.0.0.1:$API_PORT/v1/chat/completions" -d '{"model":"qwen4-35b-a3b-uncensored-q6","messages":[{"role":"user","content":"Reply with exactly: Qwen4 API ready."}],"temperature":0.1,"max_tokens":16,"stream":false}')"
           printf '%s' "$TEST_JSON" | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d["choices"][0]["message"].get("content",""); print("Inference test:", c); print("Prompt tokens:", d.get("usage",{}).get("prompt_tokens")); print("Completion tokens:", d.get("usage",{}).get("completion_tokens"))'
 
-          echo "===== START HTTPS QUICK TUNNEL ====="
-          if ! sudo docker image inspect cloudflare/cloudflared:latest >/dev/null 2>&1; then
-            sudo docker pull cloudflare/cloudflared:latest
-          fi
-          if sudo docker container inspect qwen4-cloudflared >/dev/null 2>&1; then
-            sudo docker rm -f qwen4-cloudflared >/dev/null
-          fi
-          sudo docker run -d --name qwen4-cloudflared --restart unless-stopped --network host cloudflare/cloudflared:latest tunnel --no-autoupdate --url "http://127.0.0.1:$API_PORT" >/dev/null
+          echo "===== INSTALL NGROK ARM64 AGENT ====="
+          curl -fL --retry 4 --retry-delay 3 "https://bin.equinox.io/c/bNyj1mQVY4c/ngrok-v3-stable-linux-arm64.tgz" -o /tmp/ngrok-arm64.tgz
+          sudo tar -xzf /tmp/ngrok-arm64.tgz -C /usr/local/bin ngrok
+          sudo rm -f /tmp/ngrok-arm64.tgz
+          sudo chmod 0755 /usr/local/bin/ngrok
+          /usr/local/bin/ngrok version
+
+          echo "===== WRITE PRIVATE NGROK CONFIG ====="
+          sudo install -d -o qwen4 -g qwen4 -m 0700 "$MODEL_DIR/.config/ngrok"
+          sudo bash -c '{
+            printf "version: 3\\nagent:\\n  authtoken: "
+            cat /etc/qwen4/ngrok_authtoken
+            printf "\\n"
+          } > /opt/qwen4/.config/ngrok/ngrok.yml'
+          sudo chown qwen4:qwen4 "$MODEL_DIR/.config/ngrok/ngrok.yml"
+          sudo chmod 0600 "$MODEL_DIR/.config/ngrok/ngrok.yml"
+          sudo -u qwen4 env HOME="$MODEL_DIR" /usr/local/bin/ngrok config check
+
+          echo "===== WRITE NGROK SYSTEMD SERVICE ====="
+          sudo tee /etc/systemd/system/qwen4-ngrok.service >/dev/null <<'NGROK_UNIT'
+          [Unit]
+          Description=ngrok HTTPS endpoint for the Qwen4 OpenAI-compatible API
+          Wants=network-online.target qwen4-api.service
+          After=network-online.target qwen4-api.service
+
+          [Service]
+          Type=simple
+          User=qwen4
+          Group=qwen4
+          Environment=HOME=/opt/qwen4
+          ExecStart=/usr/local/bin/ngrok http 18080 --log stdout --log-format json
+          Restart=always
+          RestartSec=5
+          LimitNOFILE=65536
+
+          [Install]
+          WantedBy=multi-user.target
+          NGROK_UNIT
+          sudo systemctl daemon-reload
+          sudo systemctl enable qwen4-ngrok.service
+          sudo systemctl restart qwen4-ngrok.service
+
+          echo "===== WAIT FOR NGROK HTTPS ENDPOINT ====="
           TUNNEL_URL=""
-          for attempt in $(seq 1 60); do
-            TUNNEL_URL="$(sudo docker logs qwen4-cloudflared 2>&1 | grep -Eo 'https://[a-z0-9-]+\\.trycloudflare\\.com' | tail -1 || true)"
+          for attempt in $(seq 1 90); do
+            TUNNEL_URL="$(curl -fsS --max-time 3 http://127.0.0.1:4040/api/tunnels 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((t.get("public_url","") for t in d.get("tunnels",[]) if t.get("public_url","").startswith("https://")), ""))' 2>/dev/null || true)"
             if [[ -n "$TUNNEL_URL" ]]; then break; fi
+            if ! sudo systemctl is-active --quiet qwen4-ngrok.service; then
+              echo "::error::ngrok service stopped during startup."
+              sudo journalctl -u qwen4-ngrok.service -n 100 --no-pager || true
+              exit 1
+            fi
             sleep 2
           done
-          if [[ -n "$TUNNEL_URL" ]]; then
-            echo "Quick tunnel URL: $TUNNEL_URL"
-            curl -fsS --max-time 30 "$TUNNEL_URL/health" >/dev/null
-            curl -fsS --max-time 30 -H "Authorization: Bearer $API_KEY" "$TUNNEL_URL/v1/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("Remote tunnel model(s):", ", ".join(x.get("id","?") for x in d.get("data",[])))'
-            echo "Public OpenAI-compatible base URL: $TUNNEL_URL/v1"
-          else
-            echo "::warning::Cloudflare Quick Tunnel URL was not detected. Local API is running on 127.0.0.1:18080."
-            sudo docker logs --tail 80 qwen4-cloudflared || true
+          if [[ -z "$TUNNEL_URL" ]]; then
+            echo "::error::ngrok did not publish an HTTPS endpoint."
+            sudo journalctl -u qwen4-ngrok.service -n 100 --no-pager || true
+            exit 1
           fi
+          echo "ngrok HTTPS endpoint: $TUNNEL_URL"
+          curl -fsS --max-time 30 "$TUNNEL_URL/health" >/dev/null
+          curl -fsS --max-time 30 -H "Authorization: Bearer $API_KEY" "$TUNNEL_URL/v1/models" | python3 -c 'import json,sys; d=json.load(sys.stdin); print("Remote model(s):", ", ".join(x.get("id","?") for x in d.get("data",[])))'
+          echo "Public OpenAI-compatible base URL: $TUNNEL_URL/v1"
 
           echo "===== FINAL STATUS ====="
           sudo systemctl is-enabled "$SERVICE_NAME"
           sudo systemctl is-active "$SERVICE_NAME"
-          sudo docker ps --filter name=qwen4-cloudflared --format 'Tunnel container: {{.Status}}'
+          sudo systemctl is-active qwen4-ngrok.service
           df -h /
           free -h
           echo "API key is stored privately at $API_CONFIG/api_keys.txt; it was not written to workflow logs."
