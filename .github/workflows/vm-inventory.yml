@@ -66,5 +66,9 @@ jobs:
           crontab -l 2>/dev/null || true
           echo "===== SSH DIR (names only) ====="
           ls -la "$HOME/.ssh" 2>/dev/null || true
+          echo "===== /opt/oreshnik TOP LEVEL ====="
+          ls -lah /opt/oreshnik 2>/dev/null || true
+          echo "===== /opt/oreshnik ENTRIES (depth 2 names) ====="
+          find /opt/oreshnik -maxdepth 2 -mindepth 1 -printf '%y %10s %p\n' 2>/dev/null | head -100
           echo "===== END INVENTORY ====="
           REMOTE
