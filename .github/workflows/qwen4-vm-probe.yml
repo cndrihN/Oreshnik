@@ -119,6 +119,16 @@ jobs:
           echo "===== LISTENING PORTS ====="
           ss -lnt 2>/dev/null | head -60 || true
 
+          echo "===== TOP-LEVEL DISK CONSUMPTION (READ ONLY) ====="
+          sudo du -xhd1 / 2>/dev/null | sort -h | tail -20
+          for p in /home /opt /var /root /srv /mnt; do
+            if test -d "$p"; then
+              echo "----- $p -----"
+              sudo du -xhd1 "$p" 2>/dev/null | sort -h | tail -15
+            fi
+          done
+          echo "===== DOCKER STORAGE (READ ONLY) ====="
+          sudo docker system df -v 2>/dev/null | head -100 || true
           echo "===== EXISTING ORESHNIK DATA PRESENCE (NO CHANGES) ====="
           for p in /opt/oreshnik /opt/oreshnik/source /opt/oreshnik/redroid-data /var/lib/docker; do
             if test -e "$p"; then du -sh "$p" 2>/dev/null; else echo "absent: $p"; fi
