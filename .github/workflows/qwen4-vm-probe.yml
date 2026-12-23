@@ -1,0 +1,127 @@
+name: Qwen4 Oracle VM hardware probe
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/qwen4-vm-probe.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  inspect:
+    name: Inspect Oracle VM for Qwen4 hosting
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Validate Oracle VM secrets
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* value for $name"; exit 1; }
+          done
+          [[ "$SSH_PORT" == "22" ]] || { echo "::error::The pinned Oracle VM host-key check expects SSH port 22."; exit 1; }
+
+      - name: Pin and verify Oracle VM host identity
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p 22 "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          test -s "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-vm-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch; refusing connection."; exit 1; }
+          echo "Pinned Oracle VM host identity verified."
+
+      - name: Read hardware, storage, runtime and network facts
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"' EXIT
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \\
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \\
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \\
+            "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set +e
+          echo "===== OS / KERNEL / ARCH ====="
+          cat /etc/os-release
+          uname -a
+          uname -m
+
+          echo "===== CPU ====="
+          if command -v lscpu >/dev/null 2>&1; then
+            lscpu | grep -E '^(Architecture|CPU\\(s\\)|Model name|Thread|Core|Socket|NUMA|Virtualization|Hypervisor vendor):'
+          else
+            grep -m1 -E '^(model name|Hardware)' /proc/cpuinfo
+          fi
+
+          echo "===== MEMORY ====="
+          free -h
+          grep -E '^(MemTotal|MemAvailable|SwapTotal|SwapFree):' /proc/meminfo
+          for f in /sys/fs/cgroup/memory.max /sys/fs/cgroup/memory/memory.limit_in_bytes; do
+            test -r "$f" && printf '%s=' "$f" && cat "$f"
+          done
+
+          echo "===== STORAGE ====="
+          df -hT
+          df -B1 /
+          lsblk -o NAME,SIZE,TYPE,FSTYPE,MOUNTPOINTS 2>/dev/null
+          for p in /opt /srv /mnt /home; do
+            test -d "$p" && df -hT "$p"
+          done
+
+          echo "===== GPU / ACCELERATOR ====="
+          if command -v nvidia-smi >/dev/null 2>&1; then
+            nvidia-smi
+            nvidia-smi --query-gpu=name,memory.total,compute_cap,driver_version --format=csv
+          else
+            echo "nvidia-smi unavailable"
+          fi
+          command -v rocm-smi >/dev/null 2>&1 && rocm-smi || true
+          command -v lspci >/dev/null 2>&1 && lspci | grep -Ei 'vga|3d|display|nvidia|amd' || true
+          ls -l /dev/nvidia* 2>/dev/null || true
+
+          echo "===== CONTAINERS / MODEL SERVERS ====="
+          command -v docker || true
+          docker version --format 'Docker {{.Server.Version}}' 2>/dev/null || sudo -n docker version --format 'Docker {{.Server.Version}}' 2>/dev/null || true
+          docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}' 2>/dev/null || sudo -n docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}' 2>/dev/null || true
+          command -v podman || true
+          command -v llama-server || true
+          command -v ollama || true
+          command -v vllm || true
+          command -v nvidia-container-cli || true
+          sudo -n true 2>/dev/null && echo "passwordless sudo: yes" || echo "passwordless sudo: no"
+
+          echo "===== NETWORK / MODEL DOWNLOAD REACHABILITY ====="
+          for url in https://huggingface.co https://github.com https://registry-1.docker.io https://ghcr.io; do
+            printf '%s -> ' "$url"
+            curl -LIsS --max-time 12 "$url" 2>&1 | head -1
+          done
+
+          echo "===== LISTENING PORTS ====="
+          ss -lnt 2>/dev/null | head -60 || true
+
+          echo "===== EXISTING ORESHNIK DATA PRESENCE (NO CHANGES) ====="
+          for p in /opt/oreshnik /opt/oreshnik/source /opt/oreshnik/redroid-data /var/lib/docker; do
+            if test -e "$p"; then du -sh "$p" 2>/dev/null; else echo "absent: $p"; fi
+          done
+          echo "===== END READ-ONLY PROBE ====="
+          REMOTE
