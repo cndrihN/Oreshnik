@@ -121,25 +121,22 @@ jobs:
           sudo install -d -o qwen4 -g qwen4 -m 0750 "$MODEL_DIR/.cache"
 
           echo "===== BUILD CURRENT LLAMA.CPP WITH ARM64 CPU OPTIMIZATIONS ====="
-          sudo rm -rf -- "$MODEL_DIR/llama.cpp"
-          sudo install -d -o qwen4 -g qwen4 -m 0750 "$MODEL_DIR/llama.cpp"
+          sudo rm -rf -- "$MODEL_DIR/llama.cpp" /tmp/qwen4-llama.cpp
           LLAMA_COMMIT="$(git ls-remote https://github.com/ggml-org/llama.cpp.git refs/heads/master | awk 'NR==1 {print $1}')"
           [[ "$LLAMA_COMMIT" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::Could not resolve the current llama.cpp master commit."; exit 1; }
           echo "Pinned llama.cpp source commit: $LLAMA_COMMIT"
-          sudo curl -fL --retry 4 --retry-delay 3 "https://codeload.github.com/ggml-org/llama.cpp/tar.gz/$LLAMA_COMMIT" -o /tmp/qwen4-llama.cpp.tar.gz
-          sudo tar -xzf /tmp/qwen4-llama.cpp.tar.gz --strip-components=1 -C "$MODEL_DIR/llama.cpp"
-          sudo rm -f /tmp/qwen4-llama.cpp.tar.gz
-          # The codeload archive can omit this root build entrypoint; retrieve it from the same pinned commit.
-          if [[ ! -f "$MODEL_DIR/llama.cpp/CMakeLists.txt" ]]; then
-            sudo curl -fL --retry 4 "https://raw.githubusercontent.com/ggml-org/llama.cpp/$LLAMA_COMMIT/CMakeLists.txt" -o "$MODEL_DIR/llama.cpp/CMakeLists.txt"
-          fi
-          [[ -f "$MODEL_DIR/llama.cpp/CMakeLists.txt" && -d "$MODEL_DIR/ggml" ]] || {
-            echo "::error::Pinned llama.cpp source tree is incomplete."
-            sudo find "$MODEL_DIR/llama.cpp" -maxdepth 2 -type f | head -50 || true
+          # Clone into a fresh temporary path. The codeload archive can omit required source directories.
+          sudo git clone --depth 1 --branch master https://github.com/ggml-org/llama.cpp.git /tmp/qwen4-llama.cpp
+          [[ -f /tmp/qwen4-llama.cpp/CMakeLists.txt && -f /tmp/qwen4-llama.cpp/ggml/CMakeLists.txt ]] || {
+            echo "::error::Git checkout of llama.cpp is incomplete."
+            sudo find /tmp/qwen4-llama.cpp -maxdepth 2 -type f | head -50 || true
             exit 1
           }
+          CLONED_COMMIT="$(sudo git -C /tmp/qwen4-llama.cpp rev-parse HEAD)"
+          [[ "$CLONED_COMMIT" == "$LLAMA_COMMIT" ]] || { echo "::error::llama.cpp commit changed during checkout; refusing unpinned build."; exit 1; }
+          sudo mv /tmp/qwen4-llama.cpp "$MODEL_DIR/llama.cpp"
           sudo chown -R qwen4:qwen4 "$MODEL_DIR/llama.cpp"
-          echo "llama.cpp source directory verified."
+          echo "llama.cpp source directory verified at commit $CLONED_COMMIT."
           cmake -S "$MODEL_DIR/llama.cpp" -B "$MODEL_DIR/llama.cpp/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=ON
           cmake --build "$MODEL_DIR/llama.cpp/build" --config Release --target llama-server -j4
           sudo install -m 0755 "$MODEL_DIR/llama.cpp/build/bin/llama-server" /usr/local/bin/llama-server
