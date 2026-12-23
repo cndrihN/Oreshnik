@@ -100,7 +100,7 @@ jobs:
             python3 - "$1" "$2" "$RUNNER_TEMP/qwen4-request.json" <<'PY'
           import json,sys
           prompt,limit,path=sys.argv[1],int(sys.argv[2]),sys.argv[3]
-          data={"model":"qwen4-35b-a3b-uncensored-q6","messages":[{"role":"user","content":prompt}],"temperature":0.2,"max_tokens":limit,"stream":False}
+          data={"model":"qwen4-35b-a3b-uncensored-q6","messages":[{"role":"user","content":prompt}],"reasoning_effort":"off","temperature":0.7,"top_p":0.8,"top_k":20,"presence_penalty":1.5,"max_tokens":limit,"stream":False}
           with open(path,"w") as f: json.dump(data,f)
           PY
           }
