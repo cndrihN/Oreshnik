@@ -239,15 +239,17 @@ jobs:
           /usr/local/bin/ngrok version
 
           echo "===== WRITE PRIVATE NGROK CONFIG ====="
-          sudo install -d -o qwen4 -g qwen4 -m 0700 "$MODEL_DIR/.config/ngrok"
+          NGROK_CONFIG="$API_CONFIG/ngrok.yml"
+          sudo install -d -o root -g qwen4 -m 0750 "$API_CONFIG"
           sudo bash -c '{
             printf "version: 3\\nagent:\\n  authtoken: "
             cat /etc/qwen4/ngrok_authtoken
             printf "\\n"
-          } > /opt/qwen4/.config/ngrok/ngrok.yml'
-          sudo chown qwen4:qwen4 "$MODEL_DIR/.config/ngrok/ngrok.yml"
-          sudo chmod 0600 "$MODEL_DIR/.config/ngrok/ngrok.yml"
-          sudo -u qwen4 env HOME="$MODEL_DIR" /usr/local/bin/ngrok config check
+          } > /etc/qwen4/ngrok.yml'
+          sudo chown root:qwen4 "$NGROK_CONFIG"
+          sudo chmod 0640 "$NGROK_CONFIG"
+          sudo -u qwen4 test -r "$NGROK_CONFIG" || { echo "::error::qwen4 cannot read the ngrok config."; exit 1; }
+          sudo -u qwen4 /usr/local/bin/ngrok config check --config "$NGROK_CONFIG"
 
           echo "===== WRITE NGROK SYSTEMD SERVICE ====="
           sudo tee /etc/systemd/system/qwen4-ngrok.service >/dev/null <<'NGROK_UNIT'
@@ -261,7 +263,7 @@ jobs:
           User=qwen4
           Group=qwen4
           Environment=HOME=/opt/qwen4
-          ExecStart=/usr/local/bin/ngrok http 18080 --log stdout --log-format json
+          ExecStart=/usr/local/bin/ngrok http --config /etc/qwen4/ngrok.yml 18080 --log stdout --log-format json
           Restart=always
           RestartSec=5
           LimitNOFILE=65536
