@@ -1,0 +1,255 @@
+name: Trial Qwen4 MTP speed optimization
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/qwen4-vm-mtp-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oreshnik-qwen4-mtp-trial
+  cancel-in-progress: false
+
+jobs:
+  trial:
+    name: Benchmark MTP and automatically roll back if it is not faster
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - name: Validate and pin Oracle VM SSH connection
+        id: connect
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* value for $name"; exit 1; }
+          done
+          [[ "$SSH_PORT" == "22" ]] || { echo "::error::Expected pinned SSH port 22."; exit 1; }
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          test -s "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-vm-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch; refusing connection."; exit 1; }
+          SSH_OPTS=(-p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts")
+          API_KEY="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo cat /etc/qwen4/api_keys.txt' | tr -d '\r\n')"
+          [[ "${#API_KEY}" -ge 48 ]] || { echo "::error::Could not retrieve the existing private API key from the VM."; exit 1; }
+          echo "::add-mask::$API_KEY"
+          printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" > "$RUNNER_TEMP/qwen4-auth.conf"
+          chmod 600 "$RUNNER_TEMP/qwen4-auth.conf"
+          unset API_KEY
+          TUNNEL_URL="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" "curl -fsS --max-time 8 http://127.0.0.1:4040/api/tunnels | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((t.get(\"public_url\",\"\") for t in d.get(\"tunnels\",[]) if t.get(\"public_url\",\"\").startswith(\"https://\")),\"\"))'")"
+          [[ "$TUNNEL_URL" == https://*.ngrok-free.dev || "$TUNNEL_URL" == https://*.ngrok.app ]] || { echo "::error::No valid public HTTPS ngrok endpoint was found."; exit 1; }
+          echo "Public ngrok endpoint: $TUNNEL_URL"
+          echo "base_url=$TUNNEL_URL/v1" >> "$GITHUB_OUTPUT"
+
+      - name: Enable MTP and non-thinking default with rollback backup
+        id: mtp
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS=(-p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts")
+          ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo bash -s' <<'REMOTE'
+          set -euo pipefail
+          SERVICE=/etc/systemd/system/qwen4-api.service
+          BACKUP=/root/qwen4-api.service.before-mtp-test
+          test -s "$SERVICE"
+          if [[ ! -s "$BACKUP" ]]; then cp -a "$SERVICE" "$BACKUP"; fi
+          python3 - "$SERVICE" <<'PY'
+          import pathlib,sys
+          p=pathlib.Path(sys.argv[1])
+          lines=p.read_text().splitlines()
+          updated=[]
+          found=False
+          for line in lines:
+              if line.startswith("ExecStart="):
+                  found=True
+                  for flag in ("--reasoning off","--spec-type draft-mtp","--spec-draft-n-max 3"):
+                      if flag not in line:
+                          line += " " + flag
+              updated.append(line)
+          if not found:
+              raise SystemExit("No ExecStart line found; leaving original service unchanged.")
+          p.write_text("\\n".join(updated)+"\\n")
+          PY
+          systemctl daemon-reload
+          systemctl restart qwen4-api.service
+          READY=0
+          for attempt in $(seq 1 90); do
+            if curl -fsS --max-time 5 http://127.0.0.1:18080/health >/dev/null 2>&1; then READY=1; break; fi
+            if ! systemctl is-active --quiet qwen4-api.service; then
+              echo "MTP service exited; showing recent logs."
+              journalctl -u qwen4-api.service -n 120 --no-pager || true
+              exit 1
+            fi
+            if (( attempt % 12 == 0 )); then
+              echo "Waiting for Q6 model plus MTP head to load ($attempt/90)"
+              journalctl -u qwen4-api.service -n 8 --no-pager || true
+              free -h
+              df -h /
+            fi
+            sleep 10
+          done
+          if [[ "$READY" != "1" ]]; then
+            echo "Timed out waiting for the MTP-enabled Qwen4 API."
+            journalctl -u qwen4-api.service -n 160 --no-pager || true
+            exit 1
+          fi
+          systemctl is-active qwen4-api.service
+          echo "MTP-enabled Q6 API is healthy on 127.0.0.1:18080."
+          REMOTE
+
+      - name: Test public API and compare MTP speed with baseline
+        shell: bash
+        env:
+          BASE_URL: ${{ steps.connect.outputs.base_url }}
+        run: |
+          set -uo pipefail
+          FAILURES=0
+          METRICS_FILE="$RUNNER_TEMP/qwen4-mtp-metrics.txt"
+          : > "$METRICS_FILE"
+          make_payload() {
+            python3 - "$1" "$2" "$RUNNER_TEMP/qwen4-mtp-request.json" <<'PY'
+          import json,sys
+          prompt,limit,path=sys.argv[1],int(sys.argv[2]),sys.argv[3]
+          body={"model":"qwen4-35b-a3b-uncensored-q6","messages":[{"role":"user","content":prompt}],"reasoning_effort":"off","temperature":0.7,"top_p":0.8,"top_k":20,"presence_penalty":1.5,"max_tokens":limit,"stream":False}
+          with open(path,"w") as f: json.dump(body,f)
+          PY
+          }
+          run_test() {
+            NAME="$1"; PROMPT="$2"; LIMIT="$3"
+            echo "===== MTP $NAME ====="
+            make_payload "$PROMPT" "$LIMIT"
+            METRICS="$(curl --silent --show-error --max-time 600 --config "$RUNNER_TEMP/qwen4-auth.conf" -H 'Content-Type: application/json' -o "$RUNNER_TEMP/qwen4-mtp-response.json" -w '%{http_code} %{time_total}' "$BASE_URL/chat/completions" --data-binary @"$RUNNER_TEMP/qwen4-mtp-request.json")"
+            CURL_STATUS=$?
+            if [[ "$CURL_STATUS" -ne 0 ]]; then
+              echo "::error::$NAME transport failed (curl exit $CURL_STATUS)."
+              FAILURES=$((FAILURES+1)); return
+            fi
+            read -r HTTP_CODE TOTAL_TIME <<< "$METRICS"
+            echo "HTTP=$HTTP_CODE total=${TOTAL_TIME}s"
+            if [[ "$HTTP_CODE" != "200" ]]; then
+              echo "::error::$NAME returned HTTP $HTTP_CODE"
+              head -c 800 "$RUNNER_TEMP/qwen4-mtp-response.json"; echo
+              FAILURES=$((FAILURES+1)); return
+            fi
+            python3 - "$RUNNER_TEMP/qwen4-mtp-response.json" "$NAME" "$TOTAL_TIME" "$METRICS_FILE" <<'PY'
+          import json,sys
+          path,name,elapsed,metrics=sys.argv[1:]
+          data=json.load(open(path))
+          choices=data.get("choices") or []
+          if not choices:
+              print(f"::error::{name}: response has no choices")
+              raise SystemExit(1)
+          msg=choices[0].get("message") or {}
+          content=msg.get("content") or ""
+          if isinstance(content,list):
+              content="".join(x.get("text","") for x in content if isinstance(x,dict))
+          usage=data.get("usage") or {}
+          tokens=usage.get("completion_tokens")
+          print("finish_reason:",choices[0].get("finish_reason"))
+          print("reasoning_content_present:",bool(msg.get("reasoning_content")))
+          print("completion_tokens:",tokens)
+          print("answer:",str(content)[:400].replace("\\n"," "))
+          if not str(content).strip() or not tokens:
+              print(f"::error::{name}: no usable visible answer or token usage")
+              raise SystemExit(1)
+          with open(metrics,"a") as f:
+              f.write(f"{int(tokens)} {float(elapsed)}\\n")
+          PY
+            PARSE_STATUS=$?
+            if [[ "$PARSE_STATUS" -ne 0 ]]; then FAILURES=$((FAILURES+1)); fi
+          }
+          run_test "exact-output" "Reply with exactly: QWEN4_PUBLIC_ENDPOINT_OK" 96
+          run_test "instruction-following" "What is 17 multiplied by 19? Reply with only the integer." 96
+          run_test "natural-language" "In two concise sentences, describe an orange sunset over the sea." 128
+          if [[ "$FAILURES" -ne 0 ]]; then
+            echo "::error::MTP trial failed one or more public inference checks."
+            exit 1
+          fi
+          python3 - "$METRICS_FILE" <<'PY'
+          import sys
+          rows=[(int(a),float(b)) for a,b in (line.split() for line in open(sys.argv[1]) if line.strip())]
+          total_tokens=sum(x for x,_ in rows)
+          total_seconds=sum(t for _,t in rows)
+          rate=total_tokens/total_seconds if total_seconds else 0
+          baseline=57/44.472654
+          required=baseline*1.10
+          print(f"MTP aggregate: {total_tokens} tokens / {total_seconds:.2f}s = {rate:.2f} tokens/s")
+          print(f"Previous non-thinking baseline: {baseline:.2f} tokens/s")
+          print(f"Minimum rate to keep MTP (10% improvement): {required:.2f} tokens/s")
+          if rate < required:
+              raise SystemExit("MTP did not beat the baseline by at least 10%; automatic rollback will run.")
+          print("MTP passed the speed gate and will remain enabled.")
+          PY
+
+      - name: Keep the faster MTP service and delete rollback backup
+        if: success()
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          SSH_OPTS=(-p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts")
+          ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo rm -f /root/qwen4-api.service.before-mtp-test'
+          echo "MTP remains enabled; rollback backup removed after the speed gate passed."
+
+      - name: Roll back MTP trial if any check fails or is cancelled
+        if: failure() || cancelled()
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          if [[ ! -s "$RUNNER_TEMP/oreshnik-vm-key" || ! -s "$RUNNER_TEMP/oreshnik-vm-known-hosts" ]]; then
+            echo "SSH bootstrap did not complete; there is no safe rollback connection."
+            exit 0
+          fi
+          SSH_OPTS=(-p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts")
+          ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo bash -s' <<'REMOTE'
+          set -euo pipefail
+          BACKUP=/root/qwen4-api.service.before-mtp-test
+          SERVICE=/etc/systemd/system/qwen4-api.service
+          if [[ -s "$BACKUP" ]]; then
+            cp -a "$BACKUP" "$SERVICE"
+            systemctl daemon-reload
+            systemctl restart qwen4-api.service
+            for attempt in $(seq 1 60); do
+              if curl -fsS --max-time 5 http://127.0.0.1:18080/health >/dev/null 2>&1; then
+                rm -f "$BACKUP"
+                echo "Original Qwen4 service restored and healthy."
+                exit 0
+              fi
+              sleep 5
+            done
+            journalctl -u qwen4-api.service -n 120 --no-pager || true
+            echo "Rollback was attempted but original service did not become healthy."
+            exit 1
+          fi
+          echo "No MTP backup exists; no service change to roll back."
+          REMOTE
+
+      - name: Remove temporary credentials and request files
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts" "$RUNNER_TEMP/qwen4-auth.conf" "$RUNNER_TEMP/qwen4-mtp-request.json" "$RUNNER_TEMP/qwen4-mtp-response.json" "$RUNNER_TEMP/qwen4-mtp-metrics.txt"
