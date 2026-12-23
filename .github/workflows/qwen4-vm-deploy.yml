@@ -95,12 +95,20 @@ jobs:
 
           echo "===== BUILD CURRENT LLAMA.CPP WITH ARM64 CPU OPTIMIZATIONS ====="
           if [[ ! -d "$MODEL_DIR/llama.cpp/.git" ]]; then
-            sudo -u qwen4 git clone --depth 1 https://github.com/ggml-org/llama.cpp.git "$MODEL_DIR/llama.cpp"
+            sudo rm -rf -- "$MODEL_DIR/llama.cpp"
+            sudo git clone --depth 1 https://github.com/ggml-org/llama.cpp.git "$MODEL_DIR/llama.cpp"
           else
-            sudo -u qwen4 git -C "$MODEL_DIR/llama.cpp" fetch --depth 1 origin master
-            sudo -u qwen4 git -C "$MODEL_DIR/llama.cpp" reset --hard FETCH_HEAD
+            sudo git -C "$MODEL_DIR/llama.cpp" fetch --depth 1 origin master
+            sudo git -C "$MODEL_DIR/llama.cpp" reset --hard FETCH_HEAD
           fi
-          LLAMA_COMMIT="$(sudo -u qwen4 git -C "$MODEL_DIR/llama.cpp" rev-parse --short HEAD)"
+          [[ -f "$MODEL_DIR/llama.cpp/CMakeLists.txt" ]] || {
+            echo "::error::llama.cpp checkout is missing CMakeLists.txt at $MODEL_DIR/llama.cpp"
+            sudo ls -la "$MODEL_DIR" || true
+            exit 1
+          }
+          LLAMA_COMMIT="$(sudo git -C "$MODEL_DIR/llama.cpp" rev-parse --short HEAD)"
+          echo "llama.cpp source directory verified."
+          sudo ls -ld "$MODEL_DIR/llama.cpp"
           cmake -S "$MODEL_DIR/llama.cpp" -B "$MODEL_DIR/llama.cpp/build" -DCMAKE_BUILD_TYPE=Release -DGGML_NATIVE=ON -DGGML_BUILD_TESTS=OFF -DLLAMA_BUILD_SERVER=ON -DLLAMA_CURL=ON
           cmake --build "$MODEL_DIR/llama.cpp/build" --config Release --target llama-server -j4
           sudo install -m 0755 "$MODEL_DIR/llama.cpp/build/bin/llama-server" /usr/local/bin/llama-server
