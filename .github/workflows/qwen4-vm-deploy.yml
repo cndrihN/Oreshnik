@@ -2,6 +2,10 @@ name: Deploy uncensored Qwen4 Q6 API on Oracle VM
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/qwen4-vm-deploy.yml"
 
 permissions:
   contents: read
