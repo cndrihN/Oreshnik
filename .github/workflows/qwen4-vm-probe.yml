@@ -127,6 +127,12 @@ jobs:
               sudo du -xhd1 "$p" 2>/dev/null | sort -h | tail -15
             fi
           done
+          echo "===== ORESHNIK WORKLOAD CONTENTS (READ ONLY) ====="
+          sudo findmnt -R /opt/oreshnik || true
+          sudo du -xhd1 /opt/oreshnik 2>/dev/null | sort -h | tail -40
+          sudo find /opt/oreshnik -xdev -type f -size +1G -printf '%s %p\\n' 2>/dev/null | sort -nr | head -40
+          echo "===== HOME DIRECTORY CONTENTS (READ ONLY) ====="
+          sudo du -xhd1 /home 2>/dev/null | sort -h | tail -30
           echo "===== DOCKER STORAGE (READ ONLY) ====="
           sudo docker system df -v 2>/dev/null | head -100 || true
           echo "===== EXISTING ORESHNIK DATA PRESENCE (NO CHANGES) ====="
