@@ -1,0 +1,176 @@
+name: Test Qwen4 public ngrok endpoint
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/qwen4-vm-endpoint-test.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oreshnik-qwen4-endpoint-test
+  cancel-in-progress: false
+
+jobs:
+  endpoint-test:
+    name: Verify public API, inference output and latency
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Validate Oracle VM connection secrets
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* value for $name"; exit 1; }
+          done
+          [[ "$SSH_PORT" == "22" ]] || { echo "::error::Expected pinned SSH port 22."; exit 1; }
+
+      - name: Pin Oracle VM identity and discover live ngrok endpoint
+        id: connect
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p "$SSH_PORT" "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          test -s "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-vm-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch; refusing connection."; exit 1; }
+
+          SSH_OPTS=(-p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=20 -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts")
+          API_KEY="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" 'sudo cat /etc/qwen4/api_keys.txt' | tr -d '\r\n')"
+          [[ "${#API_KEY}" -ge 48 ]] || { echo "::error::Could not retrieve the existing private API key from the VM."; exit 1; }
+          echo "::add-mask::$API_KEY"
+          printf 'header = "Authorization: Bearer %s"\n' "$API_KEY" > "$RUNNER_TEMP/qwen4-auth.conf"
+          chmod 600 "$RUNNER_TEMP/qwen4-auth.conf"
+          unset API_KEY
+
+          TUNNEL_URL="$(ssh "${SSH_OPTS[@]}" "$SSH_USER@$SSH_HOST" "curl -fsS --max-time 8 http://127.0.0.1:4040/api/tunnels | python3 -c 'import json,sys; d=json.load(sys.stdin); print(next((t.get(\"public_url\",\"\") for t in d.get(\"tunnels\",[]) if t.get(\"public_url\",\"\").startswith(\"https://\")),\"\"))'")"
+          [[ "$TUNNEL_URL" == https://*.ngrok-free.dev || "$TUNNEL_URL" == https://*.ngrok.app ]] || { echo "::error::No valid public HTTPS ngrok endpoint was found on the VM."; exit 1; }
+          echo "Public endpoint discovered: $TUNNEL_URL"
+          echo "base_url=$TUNNEL_URL/v1" >> "$GITHUB_OUTPUT"
+
+      - name: Verify public health and OpenAI model discovery
+        shell: bash
+        env:
+          BASE_URL: ${{ steps.connect.outputs.base_url }}
+        run: |
+          set -euo pipefail
+          HEALTH_TIME="$(curl --silent --show-error --fail --max-time 30 -o "$RUNNER_TEMP/qwen4-health.json" -w '%{time_total}' "${BASE_URL%/v1}/health")"
+          echo "Public /health: HTTP 200 in ${HEALTH_TIME}s"
+          cat "$RUNNER_TEMP/qwen4-health.json"
+          echo
+
+          HTTP_CODE="$(curl --silent --show-error --max-time 30 --config "$RUNNER_TEMP/qwen4-auth.conf" -o "$RUNNER_TEMP/qwen4-models.json" -w '%{http_code}' "$BASE_URL/models")"
+          [[ "$HTTP_CODE" == "200" ]] || { echo "::error::Public /v1/models returned HTTP $HTTP_CODE"; head -c 600 "$RUNNER_TEMP/qwen4-models.json"; exit 1; }
+          python3 - "$RUNNER_TEMP/qwen4-models.json" <<'PY'
+          import json,sys
+          data=json.load(open(sys.argv[1]))
+          ids=[item.get("id","") for item in data.get("data",[])]
+          expected="qwen4-35b-a3b-uncensored-q6"
+          print("Public model IDs:", ", ".join(ids) or "(none)")
+          if expected not in ids:
+              raise SystemExit(f"Expected model {expected!r} is not exposed by the public endpoint.")
+          PY
+
+      - name: Run public inference and latency tests
+        shell: bash
+        env:
+          BASE_URL: ${{ steps.connect.outputs.base_url }}
+        run: |
+          set -uo pipefail
+          FAILURES=0
+          create_payload() {
+            python3 - "$1" "$2" "$RUNNER_TEMP/qwen4-request.json" <<'PY'
+          import json,sys
+          prompt,limit,path=sys.argv[1],int(sys.argv[2]),sys.argv[3]
+          data={"model":"qwen4-35b-a3b-uncensored-q6","messages":[{"role":"user","content":prompt}],"temperature":0.2,"max_tokens":limit,"stream":False}
+          with open(path,"w") as f: json.dump(data,f)
+          PY
+          }
+          run_test() {
+            NAME="$1"; PROMPT="$2"; LIMIT="$3"
+            echo "===== $NAME ====="
+            create_payload "$PROMPT" "$LIMIT"
+            METRICS="$(curl --silent --show-error --max-time 360 --config "$RUNNER_TEMP/qwen4-auth.conf" -H 'Content-Type: application/json' -o "$RUNNER_TEMP/qwen4-response.json" -w '%{http_code} %{time_total} %{time_starttransfer}' "$BASE_URL/chat/completions" --data-binary @"$RUNNER_TEMP/qwen4-request.json")"
+            CURL_STATUS=$?
+            if [[ "$CURL_STATUS" -ne 0 ]]; then
+              echo "::error::$NAME transport failed (curl exit $CURL_STATUS)."
+              FAILURES=$((FAILURES+1))
+              return
+            fi
+            read -r HTTP_CODE TOTAL_TIME FIRST_BYTE <<< "$METRICS"
+            echo "HTTP=$HTTP_CODE total=${TOTAL_TIME}s first_byte=${FIRST_BYTE}s"
+            if [[ "$HTTP_CODE" != "200" ]]; then
+              echo "::error::$NAME returned HTTP $HTTP_CODE"
+              head -c 800 "$RUNNER_TEMP/qwen4-response.json"; echo
+              FAILURES=$((FAILURES+1))
+              return
+            fi
+            python3 - "$RUNNER_TEMP/qwen4-response.json" "$NAME" "$TOTAL_TIME" <<'PY'
+          import json,sys
+          p,name,elapsed=sys.argv[1:]
+          d=json.load(open(p))
+          choices=d.get("choices") or []
+          if not choices:
+              print(f"::error::{name}: response has no choices")
+              raise SystemExit(1)
+          choice=choices[0]
+          msg=choice.get("message") or {}
+          content=msg.get("content")
+          if isinstance(content,list):
+              content="".join(x.get("text","") for x in content if isinstance(x,dict))
+          content=content or ""
+          usage=d.get("usage") or {}
+          tokens=usage.get("completion_tokens")
+          print("finish_reason:",choice.get("finish_reason"))
+          print("completion_tokens:",tokens if tokens is not None else "not reported")
+          print("reasoning_content_present:",bool(msg.get("reasoning_content")))
+          print("answer:",content[:500].replace("\n"," "))
+          if not content.strip():
+              print(f"::error::{name}: model returned no user-visible message.content")
+              raise SystemExit(1)
+          try:
+              seconds=float(elapsed)
+              if tokens:
+                  print(f"measured_completion_rate: {tokens/seconds:.2f} tokens/s (whole-response time)")
+          except Exception:
+              pass
+          PY
+            PARSE_STATUS=$?
+            if [[ "$PARSE_STATUS" -ne 0 ]]; then FAILURES=$((FAILURES+1)); fi
+          }
+
+          run_test "Exact-output test" "Reply with exactly: QWEN4_PUBLIC_ENDPOINT_OK" 96
+          run_test "Instruction-following test" "What is 17 multiplied by 19? Reply with only the integer." 96
+          run_test "Natural-language generation test" "In two concise sentences, describe an orange sunset over the sea." 128
+
+          echo "===== ENDPOINT TEST SUMMARY ====="
+          echo "Failed inference checks: $FAILURES"
+          if [[ "$FAILURES" -ne 0 ]]; then
+            echo "::error::The endpoint did not pass every user-visible inference test."
+            exit 1
+          fi
+          echo "All public endpoint and user-visible inference tests passed."
+
+      - name: Remove temporary credentials
+        if: always()
+        shell: bash
+        run: |
+          rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts" "$RUNNER_TEMP/qwen4-auth.conf" "$RUNNER_TEMP/qwen4-request.json" "$RUNNER_TEMP/qwen4-response.json" "$RUNNER_TEMP/qwen4-models.json" "$RUNNER_TEMP/qwen4-health.json"
