@@ -38,7 +38,7 @@ jobs:
         run: |
           set -euo pipefail
           install -d -m 700 "$HOME/.ssh"
-          printf '%s\\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
           chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
           ssh-keyscan -T 10 -t ed25519 -p 22 "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
           test -s "$RUNNER_TEMP/oreshnik-vm-known-hosts"
@@ -56,9 +56,9 @@ jobs:
         run: |
           set -euo pipefail
           trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"' EXIT
-          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \\
-            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \\
-            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \\
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
             "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
           set +e
           echo "===== OS / KERNEL / ARCH ====="
@@ -68,7 +68,7 @@ jobs:
 
           echo "===== CPU ====="
           if command -v lscpu >/dev/null 2>&1; then
-            lscpu | grep -E '^(Architecture|CPU\\(s\\)|Model name|Thread|Core|Socket|NUMA|Virtualization|Hypervisor vendor):'
+            lscpu | grep -E '^(Architecture|CPU\(s\)|Model name|Thread|Core|Socket|NUMA|Virtualization|Hypervisor vendor):'
           else
             grep -m1 -E '^(model name|Hardware)' /proc/cpuinfo
           fi
@@ -102,7 +102,7 @@ jobs:
           echo "===== CONTAINERS / MODEL SERVERS ====="
           command -v docker || true
           docker version --format 'Docker {{.Server.Version}}' 2>/dev/null || sudo -n docker version --format 'Docker {{.Server.Version}}' 2>/dev/null || true
-          docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}' 2>/dev/null || sudo -n docker ps --format 'table {{.Names}}\\t{{.Image}}\\t{{.Status}}' 2>/dev/null || true
+          docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' 2>/dev/null || sudo -n docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}' 2>/dev/null || true
           command -v podman || true
           command -v llama-server || true
           command -v ollama || true
