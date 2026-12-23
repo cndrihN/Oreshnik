@@ -85,7 +85,7 @@ jobs:
               updated.append(line)
           if not found:
               raise SystemExit("No ExecStart line found; leaving original service unchanged.")
-          p.write_text("\\n".join(updated)+"\\n")
+          p.write_text("\n".join(updated)+"\n")
           PY
           systemctl daemon-reload
           systemctl restart qwen4-api.service
@@ -165,12 +165,12 @@ jobs:
           print("finish_reason:",choices[0].get("finish_reason"))
           print("reasoning_content_present:",bool(msg.get("reasoning_content")))
           print("completion_tokens:",tokens)
-          print("answer:",str(content)[:400].replace("\\n"," "))
+          print("answer:",str(content)[:400].replace("\n"," "))
           if not str(content).strip() or not tokens:
               print(f"::error::{name}: no usable visible answer or token usage")
               raise SystemExit(1)
           with open(metrics,"a") as f:
-              f.write(f"{int(tokens)} {float(elapsed)}\\n")
+              f.write(f"{int(tokens)} {float(elapsed)}\n")
           PY
             PARSE_STATUS=$?
             if [[ "$PARSE_STATUS" -ne 0 ]]; then FAILURES=$((FAILURES+1)); fi
