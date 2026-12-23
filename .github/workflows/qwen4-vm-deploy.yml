@@ -146,9 +146,9 @@ jobs:
           # llama-server is dynamically linked; install every companion GGML/llama library
           # and register the directory so both interactive checks and systemd can resolve them.
           sudo install -d -o root -g root -m 0755 /usr/local/lib/qwen4
-          SHARED_LIB_COUNT="$(sudo find "$MODEL_DIR/llama.cpp/build/bin" -maxdepth 1 -type f \( -name 'lib*.so' -o -name 'lib*.so.*' \) | wc -l)"
+          SHARED_LIB_COUNT="$(sudo find "$MODEL_DIR/llama.cpp/build/bin" -maxdepth 1 -type f -name 'lib*.so*' | wc -l)"
           [[ "$SHARED_LIB_COUNT" -gt 0 ]] || { echo "::error::No llama.cpp shared libraries were produced."; exit 1; }
-          sudo find "$MODEL_DIR/llama.cpp/build/bin" -maxdepth 1 -type f \( -name 'lib*.so' -o -name 'lib*.so.*' \) -exec install -m 0644 -t /usr/local/lib/qwen4 {} +
+          sudo find "$MODEL_DIR/llama.cpp/build/bin" -maxdepth 1 -type f -name 'lib*.so*' -exec install -m 0644 -t /usr/local/lib/qwen4 {} +
           [[ -f /usr/local/lib/qwen4/libllama-server-impl.so ]] || { echo "::error::Missing libllama-server-impl.so after install."; exit 1; }
           printf '%s\n' '/usr/local/lib/qwen4' | sudo tee /etc/ld.so.conf.d/qwen4.conf >/dev/null
           sudo ldconfig
