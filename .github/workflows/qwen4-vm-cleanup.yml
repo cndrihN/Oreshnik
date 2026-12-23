@@ -1,0 +1,114 @@
+name: Clear Oreshnik VM workload data for Qwen4
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/qwen4-vm-cleanup.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  cleanup:
+    name: Remove the 562 GB Oreshnik workload directory
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Validate Oracle VM secrets
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          for name in SSH_HOST SSH_USER SSH_PORT SSH_PRIVATE_KEY; do
+            [[ -n "${!name:-}" ]] || { echo "::error::Missing ORESHNIK_VM_* value for $name"; exit 1; }
+          done
+          [[ "$SSH_PORT" == "22" ]] || { echo "::error::Expected pinned SSH port 22."; exit 1; }
+
+      - name: Pin and verify Oracle VM host identity
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_PRIVATE_KEY: ${{ secrets.ORESHNIK_VM_SSH_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          install -d -m 700 "$HOME/.ssh"
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/oreshnik-vm-key"
+          chmod 600 "$RUNNER_TEMP/oreshnik-vm-key"
+          ssh-keyscan -T 10 -t ed25519 -p 22 "$SSH_HOST" 2>/dev/null > "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          test -s "$RUNNER_TEMP/oreshnik-vm-known-hosts"
+          ACTUAL="$(ssh-keygen -lf "$RUNNER_TEMP/oreshnik-vm-known-hosts" -E sha256 | awk 'NR==1 {print $2}')"
+          EXPECTED="SHA256:NAIm0XWjHckJeUlG+ERCnqJdb6FCaLgEqLD/1k8z+xM"
+          [[ "$ACTUAL" == "$EXPECTED" ]] || { echo "::error::Oracle VM SSH fingerprint mismatch; refusing to delete data."; exit 1; }
+          echo "Pinned Oracle VM host identity verified."
+
+      - name: Remove only the Oreshnik workload tree and verify reclaimed disk
+        shell: bash
+        env:
+          SSH_HOST: ${{ secrets.ORESHNIK_VM_HOST }}
+          SSH_USER: ${{ secrets.ORESHNIK_VM_USER }}
+          SSH_PORT: ${{ secrets.ORESHNIK_VM_PORT }}
+        run: |
+          set -euo pipefail
+          trap 'rm -f "$RUNNER_TEMP/oreshnik-vm-key" "$RUNNER_TEMP/oreshnik-vm-known-hosts"' EXIT
+          ssh -p "$SSH_PORT" -i "$RUNNER_TEMP/oreshnik-vm-key" \
+            -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15 \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/oreshnik-vm-known-hosts" \
+            "$SSH_USER@$SSH_HOST" 'bash -s' <<'REMOTE'
+          set -euo pipefail
+          TARGET="/opt/oreshnik"
+
+          echo "===== BEFORE CLEANUP ====="
+          df -h /
+          if [[ ! -d "$TARGET" || -L "$TARGET" ]]; then
+            echo "::error::Expected a real directory at $TARGET; refusing cleanup."
+            exit 1
+          fi
+          REAL_TARGET="$(readlink -f -- "$TARGET")"
+          [[ "$REAL_TARGET" == "$TARGET" ]] || {
+            echo "::error::Path resolution was not exactly $TARGET ($REAL_TARGET)."
+            exit 1
+          }
+          if mountpoint -q "$TARGET"; then
+            echo "::error::$TARGET is itself a mount point; refusing cleanup."
+            exit 1
+          fi
+          NESTED_MOUNTS="$(findmnt -rn -o TARGET | awk -v p="$TARGET/" 'index($0,p)==1 {print}')"
+          if [[ -n "$NESTED_MOUNTS" ]]; then
+            echo "::error::Nested mount points found under $TARGET; refusing cleanup."
+            printf '%s\n' "$NESTED_MOUNTS"
+            exit 1
+          fi
+          sudo du -shx -- "$TARGET"
+
+          echo "===== STOP ONLY THE KNOWN ORESHNIK ANDROID TEST CONTAINER ====="
+          if sudo docker container inspect oreshnik-android16 >/dev/null 2>&1; then
+            sudo docker rm -f oreshnik-android16
+          else
+            echo "oreshnik-android16 is not present."
+          fi
+
+          echo "===== DELETE THE CONFIRMED ORESHNIK DATA TREE ====="
+          sudo rm -rf --one-file-system -- "$TARGET"
+          sudo install -d -m 0755 "$TARGET"
+
+          echo "===== REMOVE THE OBSOLETE ANDROID TEST IMAGE IF UNUSED ====="
+          if sudo docker image inspect redroid/redroid:16.0.0_64only-latest >/dev/null 2>&1; then
+            if sudo docker ps -a --format '{{.Image}}' | grep -Fxq 'redroid/redroid:16.0.0_64only-latest'; then
+              echo "Android test image still referenced by another container; keeping it."
+            else
+              sudo docker image rm redroid/redroid:16.0.0_64only-latest || true
+            fi
+          fi
+
+          echo "===== AFTER CLEANUP ====="
+          test -d "$TARGET"
+          sudo du -shx -- "$TARGET"
+          df -h /
+          echo "===== CLEANUP COMPLETE ====="
+          REMOTE
