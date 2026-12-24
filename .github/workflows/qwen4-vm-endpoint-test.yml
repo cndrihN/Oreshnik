@@ -1,4 +1,5 @@
 name: Test Qwen4 public ngrok endpoint
+# Recheck current auth after service rollback
 
 on:
   workflow_dispatch:
